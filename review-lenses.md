@@ -318,8 +318,16 @@ change only on census evidence + owner word (ship-time fold, §FAMILY: META).
      read 480 s off the carrier); the number that wins is the one measured
      against the deployed artifact, never the one typed from memory, (3) FALSE-POSITIVE/NEGATIVE HISTORY —
      the CORRECTION rows in `events.jsonl` (vocabulary
-     `WITHDRAWN|REVOKED|SELF-CORRECTION|FALSIFIED` over the `what`/`by`/`kind`
+     `CORRECTION|RETRACT|WITHDRAWN|REVOKED|FALSIFIED` over the `what`/`by`/`kind`
      fields; re-derive the count at read time — the ledger grows every turn).
+     **`CORRECTION` is the corpus's own primary token and must be in the set** —
+     it is the word the rows themselves use (`n=1248` "CORRECTION to 1247: …",
+     `n=1272`, `n=11339`, `n=11643`, `n=12758`), and a vocabulary missing it
+     cannot match its own subject (c30 I-2). **State the count as a FLOOR, never
+     a total:** `grep`'s counter saturates (the c30 measurement returned
+     "200 matches shown, 201 total" for a pattern whose true count is higher), so
+     report "≥N (grep saturated)" or count with `grep -c` on a fixed corpus, never
+     a bare "N rows" read off a truncated display.
      **The old `grep -i 'retract\|reject'` query is RETIRED** — measured
      2026-11-19 over 15,749 events: it MISSED **97 of the 103** correction rows
      (**94.2%**), while **63** of its own 248 hits were mechanical
