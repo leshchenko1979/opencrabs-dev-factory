@@ -243,8 +243,9 @@ below needs a regular cadence to be worth anything.
    - **Design-gated exemption — a parked lane is NOT stalled (owner order 2026-09-19 03:49:33Z: *"if a lane is design-gated, don't nudge it anymore, just mark it in the ledger"*).** The gate test is **the LANE'S OWN STATEMENT — never the plan file.** The plan file is not evidence in either direction: #326 read `Editing` / `approved_at: null` though the owner HAD approved, and #346 read `Active` / `approved_at` set while its lane reported itself parked (ledger lesson n=8722). Action when a lane reports itself design-gated: stamp the park (`oc-ledger stamp note "<lane> design-gated — parked at owner gate"`), send NO nudge, and let the patrol continue past it. The lane leaves the stalled set when it reports itself unparked — not when the plan file changes.
 
 
-**Autonomous closure — limited disposal authority (owner option 2, ruling
-2026-09-08 20:0xZ, v0.4.112):** the Never-clause above is now BOUNDED. On
+### Autonomous closure — limited disposal authority (owner option 2, ruling 2026-09-08 20:0xZ, v0.4.112)
+
+The Never-clause above is now BOUNDED. On
 each sweep Triage MAY close an open fork issue WITHOUT the owner's word,
 ONLY when it meets one of:
 (a) **superseded-by** — the feature/fix landed via a different issue/PR
