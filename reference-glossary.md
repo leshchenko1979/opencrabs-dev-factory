@@ -49,8 +49,11 @@
   **The `cargo test --all-features` leg was DELETED 2026-11-20** — a description of the
   test leg as "all-features" is stale (`editor-ship.md:30`, `harvest.md:263-266`).
   Legacy synonyms "CI lint gate" / "lint gate" / "UPSTREAM CI TRIAD GATE"
-  all mean THIS gate ("the triad" = fmt/clippy/test); the named rule
-  UPSTREAM CI GATE (SKILL.md) is this gate run before any upstream PR.
+  all mean THIS gate; the named rule UPSTREAM CI GATE (SKILL.md) is this gate run
+  before any upstream PR. **"The triad" is RETIRED (c30 A-5):** the
+  `cargo test --all-features` leg was deleted 2026-11-20, so the gate is four jobs
+  (fmt + clippy + the nextest verdict + a separate `--doc` step), and the old noun
+  handed a lane one label over two different feature selections.
 - **ORDER gates** — the 4 pure-git pre-dispatch checks inside
   `oc-build ship` (SHAPE / EXISTENCE / CONTAINMENT / SIGNATURE); no cargo.
 - **S2 / S3** — deploy pipeline stages: S2 = sha-bound poll + auto-swap on

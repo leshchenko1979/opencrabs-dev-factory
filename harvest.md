@@ -148,9 +148,9 @@ git -C ~/opencrabs rev-parse adolfousier/main   # must equal the sha the port wa
 # 2-pre. ATOMICITY + BASE check BEFORE the PR opens — standing rule
 #     PR-BASE-PRE-OPEN in the Rules list below.
 
-# 2c. CI gate (upstream triad) (v0.4.22 — encodes opencrabs/opencrabs
-#     CONTRIBUTING.md: "You MUST pass all three before submitting a PR").
-#     v0.4.28: the triad runs in CI via pr-checks.yml (cargo is FORBIDDEN on this box — box law);
+# 2c. CI gate (the gate's jobs: fmt / clippy / nextest verdict / --doc)
+#     (v0.4.22 — encodes opencrabs/opencrabs CONTRIBUTING.md's pre-PR gate).
+#     v0.4.28: the gate runs in CI via pr-checks.yml (cargo is FORBIDDEN on this box — box law);
 #     a green run URL IS the citation.
 #     FIRST push the head branch (step 3's command — the workflow checks the branch out from the fork).
 #     MANDATORY FULL-GATE FORM (v0.4.149, owner order 2026-09-12):
@@ -255,8 +255,10 @@ Rules:
   branch off `adolfousier/main` — NEVER a fork-main-based branch; base +
   atomicity check runs BEFORE the PR opens (a post-open atomicity FALSE
   (fork-divergence commits) means the base was wrong before the PR existed).
-- **PR-GATE-STANDING (step 2c):** triad flags VERBATIM from `ci-lane-impl.yml`
-  (the gate body; `pr-checks.yml` is a thin caller) — fmt soft-fail mirrors
+- **PR-GATE-STANDING (step 2c):** flags VERBATIM from `ci-lane-impl.yml`
+  (the gate body; `pr-checks.yml` is a thin caller) — note the two feature
+  selections differ BY DESIGN: clippy is `--all-features`, the nextest verdict
+  is `--features <shipped set>`; never copy one onto the other. fmt soft-fail mirrors
   upstream; clippy `--locked --lib --bins --tests --benches --all-features -D
   warnings`; the test verdict is `pr-gates-nextest` (`cargo nextest run --locked
   --cargo-profile ci --no-default-features --features <shipped set>`) plus a
@@ -286,7 +288,7 @@ Rules:
   fork `main` — and NOT deleted while their PR is still open (GitHub needs the
   head alive).
 
-- **Checkable Completion Formula**: `DONE = the feature behaves correctly on the live binary (4-leg smoke PASS receipted in smoke-verdicts.log) + the fork issue is CLOSED on that receipt (triage.md §Autonomous closure, class (d)).` Filing is a separate, owner-requested act and is never part of DONE.
+- **Checkable Completion Formula — PHASE-SCOPED**: DONE (this phase) = the upstream PR is OPEN with its `gh pr create` output witnessed same-turn and the gate run URL in the body + the tracked fork issue carries the pointer comment + the harvest worktree is removed. The fork finish line (4-leg smoke PASS receipted in `smoke-verdicts.log` + the fork issue CLOSED on that receipt, `triage.md §Autonomous closure` class (d)) is this phase's **TRIGGER**, not its terminal act — it already happened before step 1. **This phase's DONE is never the lane's terminus:** per the PR SHIPMENT LAW (`SKILL.md`), filing is an exception granted by the owner's word for a named group, and the lane's work is finished at the fork finish line whether or not this phase ever runs.
 
 ## Phase 7b — PR lifecycle (monitor & unblock, v0.4.0)
 
@@ -344,7 +346,7 @@ Contract:
      ```
 4. **Ship Execution**: When gate run exits GREEN (SUCCESS) AND 4-leg smoke pass is confirmed in `smoke-verdicts.log` (and ≥24h post-swap soak completed for `feat/*` or dependent fix bundles, counted strictly from the latest live deployment timestamp `deployed.ts` of ANY related node in the relationship graph — parent, sub-issues, and blockers, per 24h Feature Soak Harvest Law), the HARVEST lane verifies upstream baseline state (`git diff origin/main...adolfousier/main`) and files the upstream PR (`gh pr create --repo opencrabs/opencrabs --base main --head leshchenko1979:leshchenko1979/fix/<slug> [--draft]`) citing the gate run ID, quoting the 4-leg smoke receipt, and linking the fork issue. If upstream already resolved it, frame the narrative as extraction / refactor / hardening, not a regression (§UPSTREAM BASELINE & NARRATIVE VERIFICATION). (`--draft` per the Staged Upstream Draft PR Mandate). **A PR number is not FILED until a same-turn `gh pr create` (or `gh pr view <N>`) output names it** — if a guard flags the claim (`phantom_blocked`) or the output was not witnessed, the PR is UNFILED: re-verify and re-dispatch (v0.4.152 §Guard-Flag Escalation Law; worked example: an announced PR #1514 that never existed cost ~3 h).
 5. **Ack & Cleanup**: Remove harvest worktree, stamp completion in ledger, and notify Triage via `session_notify`.
-   - **Checkable Completion Formula**: `DONE = 4-leg smoke pass in smoke-verdicts.log + full oc-gate green on the branch`; filing upstream is an owner-requested follow-on and not a completion condition.
+   - **Checkable Completion Formula — PHASE-SCOPED**: DONE (this phase) = full `oc-gate` GREEN on the branch + the upstream PR is OPEN with its `gh pr create` output witnessed same-turn + the tracked fork issue carries the pointer comment + the harvest worktree is removed. The 4-leg smoke PASS in `smoke-verdicts.log` is this phase's **TRIGGER** (step 4 opens on it), never its terminal act. Same boundary as §Phase 7: this DONE is phase-scoped and never the lane's terminus — the PR SHIPMENT LAW (`SKILL.md`) makes the fork finish line the end of the work, and filing an exception the owner grants for a named group.
 
 ## Phase 7 Reference Rules (Harvest Verification & Qualified Fork Refs)
 
@@ -466,7 +468,7 @@ Same root fact as ledger n=1537's `gh pr create` namespaced-head lesson.
 ## Full-Gate Pre-PR Testing Law (v0.4.149, owner order 2026-09-12) [LANE]
 
 - **Full CI Suite Mandatory for Upstream PRs**: The `--fast` flag (`fast=true`, lint/clippy only) is strictly permitted for internal Daytime Split-Gate merging (`oc-ship`), but is **STRICTLY PROHIBITED** for final pre-PR verification.
-- **Upstream Triad Verification**: Before opening any upstream PR (`harvest.md` Phase 7 / 7c), the HARVEST lane MUST run the full test suite (`cargo nextest run --cargo-profile ci` + `cargo test --doc` + fmt + clippy — the `cargo test --all-features` leg was DELETED 2026-11-20) via `oc-gate` full gate:
+- **Full Gate Verification**: Before opening any upstream PR (`harvest.md` Phase 7 / 7c), the HARVEST lane MUST run the full test suite (`cargo nextest run --cargo-profile ci` + `cargo test --doc` + fmt + clippy — the `cargo test --all-features` leg was DELETED 2026-11-20) via `oc-gate` full gate:
   ```bash
   # Single-invocation blocking full gate:
   tools/harvest/oc-gate wait leshchenko1979/fix/<slug>
