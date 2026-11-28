@@ -167,7 +167,7 @@ What STAYS at this factory, because it is process law about US and not about the
   `~/.opencrabs/profiles/ops/opencrabs-dev/reviews/<cycle-id>/proposals/<uuid>.md`) or record them on
   the ledger via `oc-ledger stamp proposal "ADD|CHANGE <rule> in <file+section> BECAUSE <evidence>" --by "<role> <uuid>"`.
   Workers NEVER edit skill files themselves.
-  **`$OC_DEV_STATE` defaults to `$HOME/.opencrabs/profiles/ops/opencrabs-dev`** (`tools/state/oc-ledger:185`).
+  **`$OC_DEV_STATE` defaults to `$HOME/.opencrabs/profiles/ops/opencrabs-dev`** (`tools/state/oc-ledger`, `STATE_DIR_DEFAULT=` — cite the SYMBOL, never a line number into a 3,000-line script: a line locator here has a shelf life measured in days, and this one had already drifted ten lines off a SIGKILL comment).
   `$OC_REVIEW_DIR` is a DIFFERENT variable owned by `oc-review-persist`, resolving to the FROZEN
   skill-repo root — never cite it for a proposal, and note the old `$REVIEW_DIR` spelling this bullet
   used had **no definition anywhere in the corpus** (c29: `grep -rnE '(^|[^A-Za-z_])REVIEW_DIR='` → 0;

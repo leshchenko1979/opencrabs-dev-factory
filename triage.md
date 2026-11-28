@@ -535,7 +535,7 @@ Fork issues [leshchenko1979/opencrabs#20](https://github.com/leshchenko1979/open
 
 ### F1 — Dispatchability never depends on the carrier feature set
 
-The existing classification bucket governs — `DISPATCHABLE = unclaimed AND vetted AND NOT landed`, stated once and canonically in §Dispatch Eligibility below (the 4-bucket law). The carrier set gates the **binary**, never the **codebase**: a feature-gated module is still compiled and unit-tested by the CI gate, whose flags are `--all-features` (both the clippy and the test step of `pr-checks.yml`). Work on such an issue is therefore verifiable work and MUST NOT be parked, blocked, or skipped for being outside the built set.
+The existing classification bucket governs — `DISPATCHABLE = unclaimed AND vetted AND NOT landed`, stated once and canonically in §Dispatch Eligibility below (the 4-bucket law). The carrier set gates the **binary**, never the **codebase**: a feature-gated module is still compiled and lint-checked by the CI gate, whose clippy arm is `--all-features` (`pr-checks.yml`; the `cargo test --all-features` leg was DELETED 2026-11-20 — the blocking test verdict is now `pr-gates-nextest` on the shipped feature set plus a separate `cargo test --doc`, so **clippy is the arm this ruling rests on**, not the test step). Work on such an issue is therefore verifiable work and MUST NOT be parked, blocked, or skipped for being outside the built set.
 
 ### F2 — The ceiling is `structural N/A`, and the verdict MUST read `UNPROVEN (structural N/A)`
 

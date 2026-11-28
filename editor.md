@@ -181,7 +181,7 @@ Fetch both remotes: `git -C ~/opencrabs fetch origin && git -C ~/opencrabs fetch
      `git -C ~/opencrabs merge-base --is-ancestor <sha> origin/main`. A summary that says OPEN
      beside a tracker that says CLOSED means the SUMMARY is stale and the tracker wins — report the
      closure and stop, do not re-derive the work.
-   - **Checkable Completion Formula**: DONE = all three files re-read THIS turn.
+   - **Checkable Completion Formula**: DONE = **every file in the reload set above** re-read THIS turn — `SKILL.md`, `editor.md`, `editor-ship.md`, `editor-smoke.md` in full and `fleet-directives.md` at thematic-index minimum with every `[LANE]` section in full. The set is NAMED, never counted: a numeral is what left this formula certifying three files under a five-file step (c30 G-1).
    - **Goal mandate**: design → owner confirms → `/goal follow the skill until the smoke test phase` → continuous execution through Phase 6 — MUST NOT halt after Phase 4 or after an intermediate ship leg. Full law (design-gate precondition, design-gated write scope): `§Autonomous Editor Goal & Continuous Phase Execution Law` (this file).
 
 1. **Uniqueness Gate**: Search existing issues first via `tools/issue/oc-issue-sweep '<query>'` (sweeps fork open/closed + upstream closed).

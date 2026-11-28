@@ -164,7 +164,7 @@ When the owner says to go to a stage ("let's go to S3", "go to Sx"), that word I
 
 ## Post-compaction skill reload & context manifest curation (owner 2026-09-04, updated 2026-09-17) [LANE]
 
-After ANY context compaction or spawn, the first action before any opencrabs-dev work is reloading this skill (`/opencrabs-dev`, or SKILL.md + your role file + fleet-directives.md — role files and toolsmith.md: [LANE]-tagged sections IN FULL; RELOAD LAW v0.4.95). Editor spawn briefs must carry this rule; the ops AGENTS.md § "OpenCrabs dev" carries the always-loaded anchor.
+After ANY context compaction or spawn, the first action before any opencrabs-dev work is reloading this skill (`/opencrabs-dev`, or SKILL.md + your role file + fleet-directives.md — role files and toolsmith.md: [LANE]-tagged sections IN FULL; RELOAD LAW v0.4.95). Editor spawn briefs must carry this rule; the always-loaded anchor is **ops `AGENTS.md` § Session rules**, the "After ANY context compaction" bullet — that is the only surface a compacted lane still has, so a pointer naming a section that file does not contain is a dead load path (c30 G-2: the previous pointer named `§ "OpenCrabs dev"`, which was re-homed out on 2026-09-02 and never existed again).
 
 **Context Manifest Curation (Compaction Section 10, owner order 2026-09-17):**
 When context compaction occurs, the compactor generates a context manifest YAML block. The compactor MUST explicitly curate the manifest as follows:

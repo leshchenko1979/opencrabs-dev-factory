@@ -43,7 +43,11 @@
   oc-gate invocations; under it, the newest carrier dispatch is this
   lane's own run.
 - **CI gate** — the `pr-checks.yml` dispatch on a worktree/PR head branch:
-  fmt (soft-fail) + clippy + all-features test. The ONLY code-test locus.
+  fmt (soft-fail) + clippy (`--all-features`) + the blocking verdict `pr-gates-nextest`
+  (`cargo nextest run --cargo-profile ci --features <shipped set>`) plus a SEPARATE
+  `cargo test --doc` step, because nextest never runs doctests. The ONLY code-test locus.
+  **The `cargo test --all-features` leg was DELETED 2026-11-20** — a description of the
+  test leg as "all-features" is stale (`editor-ship.md:30`, `harvest.md:263-266`).
   Legacy synonyms "CI lint gate" / "lint gate" / "UPSTREAM CI TRIAD GATE"
   all mean THIS gate ("the triad" = fmt/clippy/test); the named rule
   UPSTREAM CI GATE (SKILL.md) is this gate run before any upstream PR.
