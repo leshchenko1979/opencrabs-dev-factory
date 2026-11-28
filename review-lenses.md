@@ -298,7 +298,12 @@ change only on census evidence + owner word (ship-time fold, §FAMILY: META).
      retracted) without a release row, (4) CONTRADICTION PAIRS — later rows
      asserting the opposite of earlier rows for the same object without a
      retraction, (5) CADENCE/VERSION SYNC — skill-bump rows vs tags vs
-     CHANGELOG monotonicity. Evidence format unchanged: every finding cites
+     CHANGELOG monotonicity, (6) CHANGELOG CONTENT ACCURACY — an entry's PROSE is
+     checked against the artifact it cites, not only its version ordering (c30 I-6:
+     `CHANGELOG.md:1227`/`:1299` still print a 300 s / 3.9x pair while `:1182` records
+     the carrier at 480 s / 6.25x; the stale entries carry an inline supersession, so a
+     whole-entry reader is safe and a grep-a-number reader is not — that reader is the
+     one this subject protects). Evidence format unchanged: every finding cites
      the ledger row n + the verifiable artifact (git/gh/log) that confirms or
      breaks it — quote-or-no-finding. H reviews the JOURNAL, never edits it;
      corrections land as new rows or law edits via HQ.
@@ -320,6 +325,13 @@ change only on census evidence + owner word (ship-time fold, §FAMILY: META).
      the CORRECTION rows in `events.jsonl` (vocabulary
      `CORRECTION|RETRACT|WITHDRAWN|REVOKED|FALSIFIED` over the `what`/`by`/`kind`
      fields; re-derive the count at read time — the ledger grows every turn).
+     **Write the vocabulary as explicit character classes** (`[Cc][Oo][Rr][Rr][Ee][Cc][Tt][Ii][Oo][Nn]|…`):
+     `case_insensitive` is INERT on this surface — measured c30 I-3, two controlled pairs
+     (`withdrawn` 35/35, the four-token set 71/71) return IDENTICAL counts with the flag on
+     and off, while the ledger writes both cases (`n=1248` "CORRECTION to 1247" vs `n=1272`
+     "Correction to event 1270"). A pattern relying on the flag silently excludes the
+     other case and still returns a plausible integer. Alternatively run one single-token
+     grep per token and sum.
      **`CORRECTION` is the corpus's own primary token and must be in the set** —
      it is the word the rows themselves use (`n=1248` "CORRECTION to 1247: …",
      `n=1272`, `n=11339`, `n=11643`, `n=12758`), and a vocabulary missing it
