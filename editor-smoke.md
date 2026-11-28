@@ -36,7 +36,7 @@ right here (`opencrabs-ops` user unit).
    built — report the mismatch to the sender, do not smoke on a stale unit.
 3. Drive your feature end-to-end against the RUNNING unit on its normal
    surfaces (Telegram, cron, MCP — whatever the feature touches).
-   - **Checkable Completion Formula**: DONE = Mechanical proof demonstrating target feature execution against the running binary (command output, log line with PID/timestamp match, or API receipt); confirmed via `tools/smoke/oc-smoke` (exit 0) and recorded in `smoke-verdicts.log`.
+   - **Checkable Completion Formula** (quoted from `editor.md §Phase 6`, the formula's one home — never paraphrased here): DONE = mechanical proof of the target feature executing against the running binary (command output, log line with PID/timestamp match, or API receipt), confirmed via `tools/smoke/oc-smoke` (exit 0), recorded in `smoke-verdicts.log`, **and the issue CLOSED on that receipt** — `oc-smoke --close` does it by default; a PASS behind an OPEN issue is an UNFINISHED task (`triage.md §Autonomous closure`, class (d)).
    **Receipt surface for a channel-RENDERING defect is the DELIVERED message, never a stored row
    (finding `1a63f103`, cycle `20260919-c21`):** the `pending_followups` row (`host_html` /
    `host_markdown`) is written BEFORE `normalize_rich_markdown_with_media` → `enforce_button_fit`,
