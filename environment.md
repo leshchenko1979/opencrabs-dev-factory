@@ -122,8 +122,8 @@ codegen-units=16 — carrier yml since fork 8994be14)*. Upstream #1186 (missing 
   input `features` (comma-separated). Its **`default:` in the workflow yml on the
   CARRIER branch `ci/quick-build-linux` is the SINGLE SOURCE OF TRUTH** for what we
   ship — these skill files NEVER copy the set (drift killed 2026-08-25). Read it
-  live with `tools/ship/oc-features` (the reader the ship path itself resolves
-  through). Changing the pick later = one-line Editor commit to that yml's `default:` —
+  live with `oc-build features` (the documented verb — `tools/ship/oc-features` is
+  its INTERNAL helper, never a lane entry point). Changing the pick later = one-line Editor commit to that yml's `default:` —
   skills untouched.
 - Dispatch ALWAYS passes the set explicitly: `-f features=<set>` (decision
   2026-08-25), even though a safe default exists. Artifact name carries the set:
