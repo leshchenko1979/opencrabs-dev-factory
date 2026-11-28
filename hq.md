@@ -354,6 +354,13 @@ in that version's own bump commit. This resolves the Duty-1 "every rule
 carries its war story" clause in favor of lens A: rules stay lean, history
 stays in CHANGELOG.
 
+**How to write the rule itself** (this is the canonical home; `SKILL.md` points here rather than
+carrying a second copy). **Unconditional** — "Never X", never "if Y then X": the conditional form
+measured worst of every wording tested. **Concrete** and **negative**. Rule inline, incident
+narrative to `war-stories.md` (brain dir). If a prohibition actually matters, add a VERIFIER —
+refusal rules scored 0% under every wording intervention tested, so the gate is what enforces a
+rule, not the wording of it.
+
 ## Correction rows name what they supersede (c29 H-2)
 
 The ledger is append-only, so a correction is a NEW row — but a reader arriving at the corrected

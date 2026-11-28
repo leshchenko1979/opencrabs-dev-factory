@@ -310,21 +310,9 @@ the **receiver** (`&self` / `&mut self` / none), and **`Drop`-impl move rules**
 
 A post-swap notify means your commits are in the new binary: prove the FEATURE works behaviourally against the RUNNING one — zero cargo. CODE TESTS (fmt/clippy/cargo test) are a different kind, CI-only.
 
-    # Unified 4-leg smoke verification & verdict row logging:
-    ~/.opencrabs/profiles/ops/skills/opencrabs-dev/tools/smoke/oc-smoke <issue-N> --probe "<command-to-verify-behavior>"
-
-**`--close` is ON by default:** a PASS closes the issue with a comment citing BOTH receipts — the verdict row and the `done` row from that same run (class (d) behavioural-smoke-landed; gated on both, so `--no-ledger` is close-free). `--no-close` is for a MULTI-LEG issue whose `done` row covers only one leg (`triage.md §D1 LEG-SCOPE`) or a probe that is not the feature's closing verification. **Select the correct issue board:** `--close-repo` takes precedence, followed by `OC_SMOKE_CLOSE_REPO`; otherwise the tool probes both boards and selects the sole open issue, refusing ambiguous or unreadable results. For a factory issue, explicitly passing `--close-repo leshchenko1979/opencrabs-dev-factory` avoids ambiguity. A skipped close (tracker unreadable, `--no-ledger`, non-numeric ref) leaves the close OWED by hand; the PASS verdict stands.
-
-1. Read run id + built sha from the notify body. **If the daemon bounced, re-surface lazy tool schemas via `tool_search` BEFORE any smoke invocation** — a restart kills activated schemas and intents misfire onto wrong tools.
-2. **IDENTITY RECEIPT:** `oc-smoke` verifies unit exe identity against the deployed sha and writes the canonical row to `smoke-verdicts.log`. MISMATCH -> STOP: never smoke a stale unit — report it to the sender.
-3. **BEHAVIOURAL PROBE:** drive the feature end-to-end against the RUNNING unit on its real surfaces (Telegram, cron, MCP). Lineage, identity and the CI gate are BOOKKEEPING LEGS — **a verdict citing only those three is `UNPROVEN`, never GREEN.** No observable runtime surface → `UNPROVEN (no-runtime-surface)` naming the surface that would have to exist: a documented gap, not a discharged obligation.
-4. PASS -> `session_notify` the sender with one line of evidence plus the IDENTITY-MATCH receipt (`oc-smoke` auto-stamps `oc-ledger stamp done` and closes the ISSUE by default), then hand the port to HARVEST. **A PASS behind an OPEN issue is unfinished: confirm the close landed, or close by hand where the tool skipped it.**
-5. FAIL -> FILE THE ISSUE FIRST (symptom + evidence — you found it, you file it), then send raw evidence + the issue link to the owning editor or Triage. Never attribute, never fix another editor's feature.
-
-**Everything else about Phase 6 is in `editor-smoke.md`** — the verdict rules, the presence-is-not-behaviour history, the UX live-verification stamp, leg-4 probe hygiene, `PARKED-OWNER-EYE` with the L1–L4 law, swap-timing non-coordination, and no-auto-rollback. **Read it before writing any verdict row.**
+**Everything about Phase 6 has ONE home: `editor-smoke.md`.** The `oc-smoke` invocation and its close-on-PASS default (`--close` on, `--no-ledger` close-free, `--close-repo leshchenko1979/opencrabs-dev-factory` for a factory issue, no constant default since #154), the six procedural steps, the verdict rules, presence-is-not-behaviour, the channel-RENDERING receipt surface, the UX live-verification stamp, leg-4 probe hygiene, `PARKED-OWNER-EYE` with the L1–L4 law, swap-timing non-coordination and no-auto-rollback all live there. **Read it before writing any verdict row.** Nothing in this section restates them: a second copy is a defect by definition, and a five-step summary under a six-step procedure is exactly the shape that certifies the wrong file — the formula below is the ONLY thing this section owns.
 
 - **Checkable Completion Formula**: DONE = mechanical proof of the target feature executing against the running binary (command output, log line with PID/timestamp match, or API receipt), confirmed via `tools/smoke/oc-smoke` (exit 0), recorded in `smoke-verdicts.log`, **and the issue CLOSED on that receipt** — `oc-smoke --close` does it by default; a PASS behind an OPEN issue is an UNFINISHED task (`triage.md §Autonomous closure`, class (d)).
-
 
 ## Red-run triage heuristics (shared core, v0.4.10)
 
