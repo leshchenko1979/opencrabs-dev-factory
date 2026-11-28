@@ -83,8 +83,9 @@ answer requiring chat history = the reconstruction leg is not met.
 ## Fan-out legs (re-homed from SKILL.md §Session-notify loop, v0.4.80 — lens B F4)
 
 - After a healthy swap `oc-fanout fanout --run <id>` extracts contributors over
-  the range `oc-fanout` reads as `bsha` (`tools/ship/oc-fanout:288-291`,
-  `range="${prev:-?}..${bsha}"`; right edge = that built sha, never the run
+  the range `oc-fanout` reads as `bsha` (`tools/ship/oc-fanout`, the
+  `range="${prev:-?}..${bsha}"` assignment — cite the symbol, never a line number;
+  right edge = that built sha, never the run
   object's `headSha` and never "current main" — a merge landing mid-build leaves
   main ahead of the binary), notifies each contributing editor's session
   about the new binary, then records `{sha, run_id, contributors}` to the
