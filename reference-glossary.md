@@ -50,7 +50,7 @@
   test leg as "all-features" is stale (`editor-ship.md:30`, `harvest.md:263-266`).
   Legacy synonyms "CI lint gate" / "lint gate" / "UPSTREAM CI TRIAD GATE"
   all mean THIS gate; the named rule UPSTREAM CI GATE (SKILL.md) is this gate run
-  before any upstream PR. **"The triad" is RETIRED (c30 A-5):** the
+  before any upstream PR. **"The triad" is RETIRED:** the
   `cargo test --all-features` leg was deleted 2026-11-20, so the gate is four jobs
   (fmt + clippy + the nextest verdict + a separate `--doc` step), and the old noun
   handed a lane one label over two different feature selections.

@@ -1,6 +1,6 @@
 # reference-backstops — Duty T5 backstop legs, verbatim
 
-> On-demand reference, moved out of `triage.md` §Duty T5 (c30 B-6, 2026-11-28). The
+> On-demand reference, moved verbatim out of `triage.md` §Duty T5. The
 > **table** in `triage.md` is what a sweep reads; this page carries the reasoning
 > behind each leg, the measurements that calibrated its population boundary, and the
 > exact predicate literals. Disclosure, not deletion — the predicates are J-owned and

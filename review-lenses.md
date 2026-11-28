@@ -299,7 +299,7 @@ change only on census evidence + owner word (ship-time fold, §FAMILY: META).
      asserting the opposite of earlier rows for the same object without a
      retraction, (5) CADENCE/VERSION SYNC — skill-bump rows vs tags vs
      CHANGELOG monotonicity, (6) CHANGELOG CONTENT ACCURACY — an entry's PROSE is
-     checked against the artifact it cites, not only its version ordering (c30 I-6:
+     checked against the artifact it cites, not only its version ordering (v0.4.341:
      `CHANGELOG.md:1227`/`:1299` still print a 300 s / 3.9x pair while `:1182` records
      the carrier at 480 s / 6.25x; the stale entries carry an inline supersession, so a
      whole-entry reader is safe and a grep-a-number reader is not — that reader is the
@@ -326,7 +326,7 @@ change only on census evidence + owner word (ship-time fold, §FAMILY: META).
      `CORRECTION|RETRACT|WITHDRAWN|REVOKED|FALSIFIED` over the `what`/`by`/`kind`
      fields; re-derive the count at read time — the ledger grows every turn).
      **Write the vocabulary as explicit character classes** (`[Cc][Oo][Rr][Rr][Ee][Cc][Tt][Ii][Oo][Nn]|…`):
-     `case_insensitive` is INERT on this surface — measured c30 I-3, two controlled pairs
+     `case_insensitive` is INERT on this surface — measured 2026-11-28, two controlled pairs
      (`withdrawn` 35/35, the four-token set 71/71) return IDENTICAL counts with the flag on
      and off, while the ledger writes both cases (`n=1248` "CORRECTION to 1247" vs `n=1272`
      "Correction to event 1270"). A pattern relying on the flag silently excludes the
@@ -335,8 +335,8 @@ change only on census evidence + owner word (ship-time fold, §FAMILY: META).
      **`CORRECTION` is the corpus's own primary token and must be in the set** —
      it is the word the rows themselves use (`n=1248` "CORRECTION to 1247: …",
      `n=1272`, `n=11339`, `n=11643`, `n=12758`), and a vocabulary missing it
-     cannot match its own subject (c30 I-2). **State the count as a FLOOR, never
-     a total:** `grep`'s counter saturates (the c30 measurement returned
+     cannot match its own subject. **State the count as a FLOOR, never
+     a total:** `grep`'s counter saturates (the measurement returned
      "200 matches shown, 201 total" for a pattern whose true count is higher), so
      report "≥N (grep saturated)" or count with `grep -c` on a fixed corpus, never
      a bare "N rows" read off a truncated display.

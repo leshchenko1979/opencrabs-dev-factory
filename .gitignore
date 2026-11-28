@@ -46,5 +46,5 @@ reviews/
 # red. A partial run clobbering it is a known hazard: factory #214.
 # Unanchored: pytest creates its cache wherever it is INVOKED from, so a run
 # from the skill root leaves `.pytest_cache/` beside this file. Anchoring the
-# path ignored one directory and let the next accidental cwd re-arm it (c30 D-9).
+# path ignored one directory and let the next accidental cwd re-arm it.
 .pytest_cache/

@@ -1,6 +1,6 @@
 # reference-upstream-refs — the fork-ref lint: precision requirements, corpus, and the refused remedy
 
-> On-demand reference, moved verbatim out of `fleet-directives.md` §Item 4 (c30 B-1, 2026-11-28).
+> On-demand reference, moved verbatim out of `fleet-directives.md` §Item 4.
 > The LAW is `fleet-directives.md` §Item 4 and stays there; this page carries the INSTRUMENT
 > detail — why the predicate reads as it does, what it measured, and why its original remedy is
 > dead. Load it before changing the lint, quoting a census figure, or proposing a qualifier form.

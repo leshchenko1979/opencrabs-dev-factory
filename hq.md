@@ -278,7 +278,7 @@ What STAYS at this factory:
   write a new cycle there), `evidence/` (8 tracked one-off records, zero readers), and
   `tools/reports/` (4 tracked one-off patrol reports). The trap is that a path written as
   `evidence/…` or `reviews/…` in a tool doc resolves to whichever root the reader is standing in,
-  silently — so a tool-doc citation must be spelled from `$OC_DEV_STATE` (c30 D-5, D-6).
+  silently — so a tool-doc citation must be spelled from `$OC_DEV_STATE`.
 - **The corpus pack is a TRIAL, not this instrument** — it runs by absolute path from its own
   project dir, and its routing into `tools/` is a separate decision.
 - **The reviewer BRIEF is a COMMITTED artifact of the cycle dir, never a `/tmp` file.** Write it
@@ -350,7 +350,7 @@ an `ACCEPTED` boundary is NOT finished, and a cadence figure quoted without its 
 figure without a predicate. Never narrate a cadence reading without confirming the boundary row
 exists.
 
-**A missed boundary is a STATE, not a debt to backfill** (c30 H-2, measured 2026-11-28): no
+**A missed boundary is a STATE, not a debt to backfill**: no
 boundary row existed between `n=15082` (`2026-10-08T16:32:17Z`) and EOF — **31** `skill-bump` rows
 against a threshold of 5 — so `cadence` read FIRE continuously for ~7 weeks and through c29's
 entire close. The trigger a permanently-FIRE counter feeds is indistinguishable from an ignored
