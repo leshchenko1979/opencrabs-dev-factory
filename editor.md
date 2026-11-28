@@ -391,14 +391,14 @@ Your answer is always the SAME sequence:
 1. **DRY GATE (§Phase 3 binds unchanged)**: before editing any file you MUST run
    `memory_search scope="external"` over `/root/opencrabs/src/**/*.rs` to map callers and symbol definitions.
 
-1. `oc-wt add <task> <branch>` — fresh worktree at the relevant sha (§Phase 2 lifecycle).
-2. reproduce → fix → `oc-commit -m "<msg>"` — the gated wrapper takes `Session-Id` from the
+2. `oc-wt add <task> <branch>` — fresh worktree at the relevant sha (§Phase 2 lifecycle).
+3. reproduce → fix → `oc-commit -m "<msg>"` — the gated wrapper takes `Session-Id` from the
    ambient session, derives `Issue-Ref` from your latest ledger claim, and folds the
    implementation comment in (§Phase 4 signing laws).
-3. push the branch, then `oc-ship --sha <NEW-head-sha> --branch <branch> [--issue <n>]`
+4. push the branch, then `oc-ship --sha <NEW-head-sha> --branch <branch> [--issue <n>]`
    — Legs 1–5: CI gate → comment → ff-merge → carrier build → swap. Exact invocation, rc
    register and the eight exit-5 causes: `editor-ship.md`.
-4. exit 0 SWAPPED → `oc-wt remove <task>`, then the §Phase 6 smoke re-test on the swapped binary.
+5. exit 0 SWAPPED → `oc-wt remove <task>`, then the §Phase 6 smoke re-test on the swapped binary.
 
 **Per-commit laws live in their phases:** branch-attached HEAD + signing → §Phase 4; worktree-writer exclusivity → §Phase 2. They bind EVERY commit in ANY phase — read them there.
 - **Checkable Completion Formula**: DONE = Bug reproduced + memory_search caller check performed + fix committed with trailers + `oc-ship` exits 0 (SWAPPED) + **Phase 6 smoke re-test PASSED on the swapped binary** + worktree removed — **UNLESS the unit carries an open `not-upstreamable` row, in which case the worktree is RETAINED (§Phase 2 teardown exemption) and the row's release condition is the remaining gate.**
