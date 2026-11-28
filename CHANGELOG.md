@@ -1,5 +1,63 @@
 # Changelog — opencrabs-dev
 
+## v0.4.341 — c30: twelve review findings landed, all twelve in the law tree
+
+**What changed.** The `20261128-c30` cycle raised 95 findings (24 HIGH / 49 MED / 22 LOW)
+across twelve lens reports. Standing now: 23 LANDED · 35 ROUTED to the lanes that own the
+surface · 1 CLEAN (never live — no sha claimed for it) · 1 NOT ASSESSABLE · 11 OPEN, every
+one of them a `brain-scrub` item behind the owner's `cleanup_intent` gate. This bump carries
+the twelve law-tree fixes from the closing batch. Row-by-row receipts:
+`$OC_DEV_STATE/reviews/20261128-c30/dispositions-table.md`.
+
+**A-6 — provenance sediment stripped from five law sites.** `hq.md` Duty-5 heading,
+`editor-ship.md`, `triage.md`, and `editor.md` twice carried the c29 receipt as narrative.
+Each is now its operative clause. The class-wide half — an `oc-lint-laws` arm that catches
+the pattern mechanically — is Toolsmith's surface and is proposed, not written here.
+
+**A-8 — `triage.md` stopped re-carrying `toolsmith.md`'s escalation body.** `WHAT comes back`
+is a pointer; the mechanics live once.
+
+**A-9 — four `Checkable Completion Formula` clauses destructured.** The DONE sentence was
+wrapped in a code span whose closing backtick fell inside the command's own span, so the
+formula rendered as literal backticks. Fixed at `toolsmith.md:128`, `hq.md:55`, `hq.md:247`,
+`triage.md:483`; verified 0 odd-backtick formula lines across all 19 law files.
+
+**B-6 + B-9 — Duty T5's four backstop essays moved out.** 10,415 B of per-leg predicate prose
+restated one registrant rule four times. The essays moved verbatim to the new on-demand
+`reference-backstops.md` (11,358 B); `triage.md` keeps a 5-row table (legs a/b/c, design-gate
+i/ii, each with its population-boundary instant), one REGISTRANT rule, and a "patrol REPORTS,
+it does not close" bullet. `triage.md`: 86,328 → 78,636 B.
+
+**B-7 — a `--repo` flag that duplicated its producer's default dropped.** `harvest.md` passed
+`--repo ~/opencrabs` to `oc-wt`, whose default is `REPO="${HOME}/opencrabs"`. Contrast
+`oc-attrib` (default `.`), where the same flag is load-bearing and stays.
+
+**B-8 — 724 B left the always-loaded file.** `fleet-directives.md` restated brain-file
+membership facts that `reference-tools.md` can carry on demand. Replaced by a pointer; the
+paragraph moved verbatim to a new §Brain-file load semantics at EOF.
+
+**D-5 + D-6 — `evidence/` and `tools/reports/` registered, not deleted.** Both are tracked
+one-off records with zero readers and no layout row. Each gained a `README.md` row, and
+`hq.md`'s two-roots law widened to **three artifact classes with two roots each**
+(`reviews/`, `evidence/`, `tools/reports/`) with the spell-it-from-`$OC_DEV_STATE` trap stated.
+`tools/docs/RC-CONTRACT.md`'s parity-gate citation is the same trap on Toolsmith's surface —
+proposed to that lane.
+
+**D-9 — `.pytest_cache/` unanchored.** The anchored `tools/tests/pytest/.pytest_cache/` covered
+one depth; the skill root kept a second, untracked cache. Now unanchored with a comment naming
+the finding; `git check-ignore -v` confirms both depths.
+
+**G-4 — Phase 7's own block ran out of execution order.** `2c` (the CI gate) sat before `3`
+(the push), so a lane following the block dispatched the gate against a branch it had not
+pushed. Rebuilt as `0a, 0b, 1, 2, 2a, 2b, 3, [fence] 2c, 4, 5, 6` — `2-fresh`→`2a`,
+`2-pre`→`2b`, the command-less `# Phase 5 gate` announcement deleted, a "Gate and open"
+divider added. Fences balanced; 0 residuals for the old labels.
+
+**I-7 — a frozen census stopped reading as a live measurement.** The META block's own figures
+(15,749 events, 97-of-103, 94.2%, 63-of-248) were un-re-derivable, in a block whose own scope
+requires any measured number to name its verifying report. Now labelled as the c29 census with
+its denominator declared gone: kept as the retirement rationale, no longer readable as current.
+
 ## v0.4.340 — three fixes that landed on main were in no version; this is their record
 
 **What changed.** Three fix commits reached `main` after the `v0.4.339` bump

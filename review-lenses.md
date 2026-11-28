@@ -341,7 +341,9 @@ change only on census evidence + owner word (ship-time fold, §FAMILY: META).
      report "≥N (grep saturated)" or count with `grep -c` on a fixed corpus, never
      a bare "N rows" read off a truncated display.
      **The old `grep -i 'retract\|reject'` query is RETIRED** — measured
-     2026-11-19 over 15,749 events: it MISSED **97 of the 103** correction rows
+     in the c29 census (2026-11-19, over the then-current 15,749 events; kept as
+     the retirement rationale, NOT re-derivable — the ledger has grown since and
+     the denominator is gone): it MISSED **97 of the 103** correction rows
      (**94.2%**), while **63** of its own 248 hits were mechanical
      `LEG1 gate resume rejected` rows. Noisy and lossy in one query; the
      vocabulary above is the predicate that isolates the subject. Owed to

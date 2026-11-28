@@ -52,7 +52,7 @@ stay here. Expected reply shape: "routed to <worker>", not done-work.
 - Provenance = the `## v<v>` CHANGELOG entry, written at ship time in the bump
   commit (this file, §Rule-text provenance — CHANGELOG at ship time, F13 — rule
   text carries NO biography).
-- **Checkable Completion Formula**: `DONE = edit verified on disk + battery `python3 -m pytest` PASS + CHANGELOG.md entry present + git commit in skill repo + oc-ledger sync --version <v> returns rc=0` — and **"entry present" means the entry NAMES every non-sync commit the sync bundles** (v0.4.239), checked against `git log --oneline <prev-sync>..<this-sync>`: a fix that rides a sync unmentioned is unrecoverable from the version record, which is the only place its ship date exists.
+- **Checkable Completion Formula**: DONE = edit verified on disk + battery `python3 -m pytest` PASS + CHANGELOG.md entry present + git commit in skill repo + `oc-ledger sync --version <v>` returns rc=0 — and **"entry present" means the entry NAMES every non-sync commit the sync bundles** (v0.4.239), checked against `git log --oneline <prev-sync>..<this-sync>`: a fix that rides a sync unmentioned is unrecoverable from the version record, which is the only place its ship date exists.
 - **The version bump is the LAST edit and sync runs in the SAME turn (v0.4.217).**
   `oc-drift-check` resolves the live version from the **on-disk** canonical
   `SKILL.md`, never the ledger — so a bumped-but-unsynced frontmatter is already
@@ -244,7 +244,7 @@ HQ issues BINDING rulings, each logged as an event entry in
 overrides retroactively. The standing lesson — never deny from codified text without
 checking the live record — lives in `SKILL.md §Hard rules (CONSENT REGISTER)`; the
 precedents behind it are in `CHANGELOG.md`.
-- **Checkable Completion Formula**: `DONE = ruling reasoning recorded in the ledger (`events.jsonl`) rulings event + notification delivered to involved lanes via session_notify.`
+- **Checkable Completion Formula**: DONE = ruling reasoning recorded in the ledger (`events.jsonl`) rulings event + notification delivered to involved lanes via `session_notify`.
 
 ## Duty 6 — Periodic subagent skill review
 
@@ -271,10 +271,14 @@ What STAYS at this factory:
 - **The verdict table posts to owner topic 30220**; registry notes updated.
 - **The ledger cadence reset stamp is ours and is mandatory** — see the section below. Without
   it the counter never resets and continuously reports overdue cycles.
-- **Two `reviews/` roots exist and only one is live.** The STATE-repo root
-  (`~/.opencrabs/profiles/ops/opencrabs-dev/reviews/`) is canonical and is what `$OC_DEV_STATE`
-  resolves to; the skill-repo root is FROZEN EVIDENCE — keep it, never sweep it, never write a
-  new cycle into it, and always pass `--dir` explicitly.
+- **Three artifact classes have TWO ROOTS each, and only the STATE one is live.** The STATE-repo
+  root (`~/.opencrabs/profiles/ops/opencrabs-dev/<class>/`) is canonical and is what `$OC_DEV_STATE`
+  resolves to; the skill-repo root of each is **FROZEN EVIDENCE — keep it, never sweep it, never
+  write a new file into it, and always pass `--dir` explicitly.** The classes: `reviews/` (never
+  write a new cycle there), `evidence/` (8 tracked one-off records, zero readers), and
+  `tools/reports/` (4 tracked one-off patrol reports). The trap is that a path written as
+  `evidence/…` or `reviews/…` in a tool doc resolves to whichever root the reader is standing in,
+  silently — so a tool-doc citation must be spelled from `$OC_DEV_STATE` (c30 D-5, D-6).
 - **The corpus pack is a TRIAL, not this instrument** — it runs by absolute path from its own
   project dir, and its routing into `tools/` is a separate decision.
 - **The reviewer BRIEF is a COMMITTED artifact of the cycle dir, never a `/tmp` file.** Write it
@@ -375,7 +379,7 @@ narrative to `war-stories.md` (brain dir). If a prohibition actually matters, ad
 refusal rules scored 0% under every wording intervention tested, so the gate is what enforces a
 rule, not the wording of it.
 
-## Correction rows name what they supersede (c29 H-2)
+## Correction rows name what they supersede
 
 The ledger is append-only, so a correction is a NEW row — but a reader arriving at the corrected
 row has no way to learn that a later row withdrew it. That is how `#331`'s withdrawn figures

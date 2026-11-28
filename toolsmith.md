@@ -125,7 +125,7 @@ runs on every tool change and on HQ request; failures route back to
 the offending change, never waived. Battery growth follows the tools it
 covers — new tool = new tests in the same batch.
 
-- **Checkable Completion Formula**: `DONE = `python3 -m pytest` exits 0 (all test cases PASS, zero failed or skipped) + test count recorded in battery-last.json.`
+- **Checkable Completion Formula**: DONE = `python3 -m pytest` exits 0 (all test cases PASS, zero failed or skipped) + test count recorded in `battery-last.json`.
 
 ## Escalation to HQ
 

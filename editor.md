@@ -363,7 +363,7 @@ ONE location: red-run diagnosis reads these (pre-S3: Compiler role RETIRED 2026-
   executed zero tests" reading was withdrawn 2026-11-18 for exactly this
   reason); the stallwatch dump is the first instrument that can answer it.
 - **A `cancelled` run is NOT a RED verdict and carries no information about the code**
-  (2026-11-19, Duty-4 a5b34466 P1). `gh run view <id> --json conclusion` returns
+  (Duty-4 P1). `gh run view <id> --json conclusion` returns
   `cancelled` both when a lane cancelled deliberately and when the 45-min job cap
   expired; neither says anything about the tree under test. Read the run's own
   `conclusion` and require `failure` before triaging it. A `cancelled` run is
@@ -371,7 +371,7 @@ ONE location: red-run diagnosis reads these (pre-S3: Compiler role RETIRED 2026-
   counts. Corollary: two runs on a byte-identical tree that disagree are evidence
   about the RUNNER, not about the code — never open a fix round on the failing arm alone.
 - **Attribute a gate run to its tested sha by the JOB NAME, never by the run's
-  `head_sha`** (2026-11-19, Duty-4 a5b34466 P2). Carrier gate runs all execute on the
+  `head_sha`** (Duty-4 P2). Carrier gate runs all execute on the
   carrier branch, so `head_sha` is identical across every lane's runs and cannot
   discriminate them; the tested sha is embedded in the job name
   (`gate / PR-lane gates (<full-sha>)`). Read it with

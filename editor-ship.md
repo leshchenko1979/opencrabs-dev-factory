@@ -2,7 +2,7 @@
 
 **Owns:** the Phase 5 trap stack — the `oc-ship` failure-mode / rc register, the exit-code lane actions, the conflict-quality gate, the post-landing-lock ancestor re-check, the docs-only LEG1 skip, post-rewrite swap recovery, carrier coalescence and the features-compat gate.
 
-**Load when:** you are about to ship (entering `editor.md` Phase 5), or you are recovering a chain that returned non-zero. It is an APPENDIX to `editor.md`, never a second role file: the role, the phase sequence and every cross-cutting law live there. **On Phase-5 trap content THIS file is the home and wins** — `editor.md §Phase 5` carries a stub and a pointer, never a second copy (c29 A-2). Where the two disagree on anything outside Phase 5, `editor.md` wins and this file is the defect.
+**Load when:** you are about to ship (entering `editor.md` Phase 5), or you are recovering a chain that returned non-zero. It is an APPENDIX to `editor.md`, never a second role file: the role, the phase sequence and every cross-cutting law live there. **On Phase-5 trap content THIS file is the home and wins** — `editor.md §Phase 5` carries a stub and a pointer, never a second copy. Where the two disagree on anything outside Phase 5, `editor.md` wins and this file is the defect.
 
 > **RELOAD LAW:** keep this file in `active_skills` for the whole ship phase and re-read it on compaction (`fleet-directives.md §Post-compaction skill reload & context manifest curation`). At claim time it is read on entering Phase 5 — not before.
 

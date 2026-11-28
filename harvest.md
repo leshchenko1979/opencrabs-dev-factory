@@ -127,9 +127,9 @@ git -C ~/opencrabs log --format='%H%x09%s%x09%(trailers:key=Session-Id,valueonly
 #    (E1, v0.4.80: `oc-wt add --create` IS the sanctioned creation path.
 #     The old "oc-wt never creates" raw `worktree add -b` ritual taught a
 #     false interface fact; use `--create` unless that flag is unavailable.)
-tools/git/oc-wt add up-<feature> leshchenko1979/<feature> --create --from adolfousier/main --repo ~/opencrabs
+tools/git/oc-wt add up-<feature> leshchenko1979/<feature> --create --from adolfousier/main
 git -C ~/opencrabs-wt/up-<feature> cherry-pick <sha1> <sha2> ...
-# 2-fresh. BASE FRESHNESS before the gate dispatch (Duty-4 P4, v0.4.80;
+# 2a. BASE FRESHNESS before the gate dispatch (Duty-4 P4, v0.4.80;
 #         AMENDED v0.4.93 — scope NARROWED to pre-filing only, owner "go all"
 #         2026-09-07 on the Adolfo-protocol amendment):
 git -C ~/opencrabs fetch adolfousier
@@ -143,16 +143,26 @@ git -C ~/opencrabs rev-parse adolfousier/main   # must equal the sha the port wa
 #    locally, fix on top, push, comment). Post-merge, upstream main carries
 #    the fix; fork-side sync stays owner-gated (upstream-merge-runbook.md).
 
-# Phase 5 gate: pr-checks GREEN on the PR branch — zero errors in ported lines
+# 2b. ATOMICITY + BASE check BEFORE the PR opens — standing rule
+#     PR-BASE-PRE-OPEN in the Rules list below. Runs on the BRANCH, so it
+#     sits here rather than after the push.
 
-# 2-pre. ATOMICITY + BASE check BEFORE the PR opens — standing rule
-#     PR-BASE-PRE-OPEN in the Rules list below.
+# 3. push the head branch to the FORK — BEFORE the gate. The CI workflow checks
+#    the branch out FROM the fork, so a gate dispatched against an unpushed head
+#    finds no ref and reports a false red.
+git -C ~/opencrabs-wt/up-<feature> push -u origin leshchenko1979/<feature>
 
-# 2c. CI gate (the gate's jobs: fmt / clippy / nextest verdict / --doc)
+```
+
+**Gate and open.** `2c` runs last because it needs the head pushed by step 3.
+
+```bash
+# 2c. CI gate (the gate's jobs: fmt / clippy / nextest verdict / --doc) —
+#     this IS the Phase 5 pr-checks gate, re-run on the PR head.
 #     (v0.4.22 — encodes opencrabs/opencrabs CONTRIBUTING.md's pre-PR gate).
 #     v0.4.28: the gate runs in CI via pr-checks.yml (cargo is FORBIDDEN on this box — box law);
 #     a green run URL IS the citation.
-#     FIRST push the head branch (step 3's command — the workflow checks the branch out from the fork).
+#     PRECONDITION: step 3's push, above — the workflow checks the branch out from the fork.
 #     MANDATORY FULL-GATE FORM (v0.4.149, owner order 2026-09-12):
 #     Pre-PR testing MUST use the full gate (cargo test + fmt + clippy, NO --fast):
 #       tools/harvest/oc-gate leshchenko1979/<feature>
@@ -162,9 +172,6 @@ git -C ~/opencrabs rev-parse adolfousier/main   # must equal the sha the port wa
 #   Standing rules PR-GATE-STANDING in the Rules list below (flags verbatim
 #   from pr-checks.yml; ANY red = fix cycle + re-dispatch, never a filed PR;
 #   cite the green run URL in the PR body prep next to the smoke/run evidence).
-
-# 3. push the head branch to the FORK (PR heads live there)
-git -C ~/opencrabs-wt/up-<feature> push -u origin leshchenko1979/<feature>
 
 # 4. open the upstream PR — detailed description; body rules are canonical in
 #    the Rules bullet below (fork-issue link at END, `Closes #N` FORBIDDEN).
@@ -202,7 +209,7 @@ Rules:
   changes the head under the maintainer; if he already merged locally the merge
   sha no longer matches and auto-close breaks (2026-09-07: #1426/#1427 heads
   mismatched after he merged locally — manual close required). Base-freshness
-  (2-fresh) applies PRE-filing only. The ONLY valid re-engagement: maintainer
+  (2a) applies PRE-filing only. The ONLY valid re-engagement: maintainer
   explicitly asks for a change — conflict resolution, rebase and fixes-on-top
   after filing are HIS side of the wall: *"Whenever you're the maintainer
   approving changes: merge locally, fix conflicts on top, push, comment what
@@ -298,7 +305,7 @@ harvested commits. When a PR is not mergeable, route by BLOCKER CLASS:
 | Blocker | Who acts | Action |
 |---|---|---|
 | fmt/clippy/test failure in THIS feature's files | Owning editor (notified with log evidence via the mechanical post-swap fan-out — `oc-fanout fanout`) | **PR-freeze check first (v0.4.93):** fixes on a FILED PR only when CI failure exists at push time or maintainer asks. Otherwise frozen. If valid: fresh worktree off the PR head → fix → Phase 5 gate (pr-checks) + conflict-quality gate → signed push to the head |
-| Merge conflicts with new upstream `main` | **Maintainer (v0.4.93)** | **DO NOT rebase/force-push the filed PR** — PR-freeze law. Conflict resolution on a filed PR is the maintainer's side (he merges locally, fixes on top, pushes, comments). HARVEST action: NONE beyond a factual comment ONLY if the maintainer asks; pre-filing, 2-fresh governs |
+| Merge conflicts with new upstream `main` | **Maintainer (v0.4.93)** | **DO NOT rebase/force-push the filed PR** — PR-freeze law. Conflict resolution on a filed PR is the maintainer's side (he merges locally, fixes on top, pushes, comments). HARVEST action: NONE beyond a factual comment ONLY if the maintainer asks; pre-filing, 2a governs |
 | Prerequisite unharvested (feature depends on fork-only changes from another issue) | **HARVEST / Triage (v0.4.174; Harvester RETIRED v0.4.176)** | **Explicit dependency notice permitted (v0.4.174 Dependent Upstream PRs Law)**: Allowed to file PR B while prerequisite PR A is pending, provided PR description states: `Depends on #<PR_A> (do not merge before #<PR_A>)`. Maintainer merges in chronological sequence. Alternatively, automated harvest pipeline holds PR B until PR A merges. |
 | PRE-EXISTING upstream red (base fails in files we never touched) | ❌ NO editor pings — our code is innocent | housekeeping-PR candidate: issue filed + ledger-registered first (v0.3.8), Alexey decides |
 | Maintainer rejects/closes the PR | Owning editor | REOPEN the linked issues with a pointer comment; record the outcome |

@@ -55,3 +55,11 @@
 | `./tools/notify/oc-notify-fanout --title T` | per-lane skill-change brief generator; DB-validated forum-scoped targets, receipts + ledger stamp |
 | `./tools/git/oc-rebase-safety overlap\|audit` | re-gate split rule arithmetic |
 | `./tools/state/oc-roster <live|forum|claims|work|classify>` | the DERIVED in-progress roster; stores nothing; `--role <role>` delegates to `oc-ledger roster`. |
+
+## Brain-file load semantics
+
+Which brain files a session pays for, and why — the argument behind
+`fleet-directives.md` §LOC metric's `MEMORY.md` exemption. Read this when you are
+editing the prompt builder or questioning a brain file's size.
+
+**`MEMORY.md` is exempt for TWO independent reasons, and both are structural:** (1) it is never auto-injected — reached only through `memory_search` — so its size costs no session context (owner ruling above); and (2) it is the DESTINATION this rule pushes dated history INTO, so a cap on it would abolish the archive the rule depends on. It is bounded by relevance and pruning, not by line count. **The exemption is MEASURED, not asserted:** `prompt_builder.rs:26-33` puts it in `CONTEXTUAL_BRAIN_FILES`, whose own comment records the reason (#995): inlining it "put the entire file in the system prompt of every full-mode session, roughly 25k tokens on a mature workspace, whether or not a single line of it was relevant".
