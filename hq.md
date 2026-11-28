@@ -337,9 +337,23 @@ predicate is a `kind=note` row whose text BEGINS `<version> ACCEPTED`** — the 
 **The close form is `oc-ledger stamp note "v<version> ACCEPTED"`, NOT
 `oc-ledger stamp review-battery`.** This section prescribed the `review-battery` form until
 v0.4.243, and following it literally FAILED to reset the counter while the stamp itself returned
-success — a green receipt on a boundary that never moved (found by Duty 4 cycle `20260922-c22`: the prose was stale, the tool was right). Rule: every consolidated review verdict
-ends with the boundary stamp BEFORE reporting the cadence state; never narrate a cadence reading
-without confirming the boundary row exists.
+success — a green receipt on a boundary that never moved (found by Duty 4 cycle `20260922-c22`: the prose was stale, the tool was right).
+
+**The close is TWO receipted steps, in this order, and the second one is printed.** (1)
+`oc-ledger stamp note "v<version> ACCEPTED — cycle <id> closed"`; (2) `oc-ledger cadence`
+immediately after, its output pasted into the close report. A consolidation whose last row is not
+an `ACCEPTED` boundary is NOT finished, and a cadence figure quoted without its boundary row is a
+figure without a predicate. Never narrate a cadence reading without confirming the boundary row
+exists.
+
+**A missed boundary is a STATE, not a debt to backfill** (c30 H-2, measured 2026-11-28): no
+boundary row existed between `n=15082` (`2026-10-08T16:32:17Z`) and EOF — **31** `skill-bump` rows
+against a threshold of 5 — so `cadence` read FIRE continuously for ~7 weeks and through c29's
+entire close. The trigger a permanently-FIRE counter feeds is indistinguishable from an ignored
+one. **Backfilling a boundary for a cycle that already closed is FORBIDDEN** — it writes a row
+claiming a consolidation instant that never happened, and the next reader loses the one datum the
+gap carried. The honest form is the one this cycle uses: stamp the CURRENT boundary, and state in
+its text which prior cycles were unreceipted and that the gap is real.
 
 **The predicate's mechanics are the instrument's** — `tools/state/oc-ledger cadence` (the OPERATIVE
 carrier; `review.py cadence` is NOT resolvable from this tree — see the ⚠ banner in §Duty 4), and
