@@ -45,6 +45,7 @@ import json
 import os
 import shutil
 import subprocess
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -405,6 +406,73 @@ def test_the_fast_path_predicate_rejects_a_one_event_doc_that_moves_a_row(
     assert out, "the predicate REJECTED a pure stamp: the #149 fast path is dead"
     assert json.loads(out)["kind"] == "note", (
         "the predicate returned the wrong event: %r" % (out,))
+
+# -----------------------------------------------------------------------------
+# #188: sync's bump program appends ONE event AND mutates meta — the exact
+# shape the pre-#193 predicate misjudged as a pure append. Measured live
+# 2026-11-25 (n=18161): the bump row landed, the meta half was dropped with
+# rc 0, check-version reported MISMATCH on all three fields, and the next
+# honest sync was forced onto --catch-up, whose audit text then published
+# "skipped 0.4.335" about a version that HAD shipped. #193 (08b9c90ea) fixed
+# the predicate; this leg runs the REAL verb in the REAL mode and asserts the
+# invariant the issue asked for: after every sync, the newest skill-bump row
+# and all three meta fields name the SAME version.
+# -----------------------------------------------------------------------------
+def test_sync_lands_its_meta_with_the_bump_row(jsonl, run_tool):
+    """`sync` = 1 skill-bump event + three meta fields, in ONE atomic act.
+
+    The shell selftest's sync legs seed ``workers-ledger.json`` and never
+    create ``events.jsonl`` — they run the LEGACY path, so this branch had no
+    sync coverage at all when n=18161 was written. Without this leg a
+    regression of the predicate that eats meta lands green in the suite and
+    red only in production, three days later, in someone else's check-version.
+    """
+    skill = jsonl.skill
+    (skill / "SKILL.md").write_text(
+        "name: fixture\nversion: 0.4.2\n---\n# fixture\n", encoding="utf-8")
+    (skill / "CHANGELOG.md").write_text(
+        "# fixture changelog\n## v0.4.2 — bump\nreceipt\n", encoding="utf-8")
+    # The battery gate requires pass/head_sha/run_id all non-empty (factory
+    # #234). No git repo here, so the sha is a stand-in: this leg audits the
+    # LEDGER write path, not receipt provenance.
+    # The battery gate also demands a FRESH receipt (<6h) — a fixed ts is
+    # stale by construction the day after it is written.
+    ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    (skill / "tools" / "tests" / "battery-last.json").write_text(
+        json.dumps({"verdict": "PASS", "fail": 0, "pass": 854,
+                    "ts": ts,
+                    "head_sha": "b" * 40, "run_id": "pytest-188"}),
+        encoding="utf-8")
+
+    res = run_tool([str(TOOL), "sync", "--version", "0.4.2",
+                    "--why", "#188: bump row and meta land together"],
+                   timeout=120)
+    assert res.rc == 0, "sync rc=%s\n%s" % (res.rc, res.combined[-800:])
+
+    bumps = [json.loads(ln) for ln in _event_lines(jsonl.ev)
+             if json.loads(ln).get("kind") == "skill-bump"]
+    assert bumps, "sync appended no skill-bump row at all"
+    what = bumps[-1]["what"]
+    assert what.startswith("v0.4.2 "), (
+        "newest skill-bump row names %r, not the synced version" % what[:40])
+
+    meta = json.loads(jsonl.wf.read_text(encoding="utf-8"))
+    for field in ("current_skill_version",
+                  "meta.current_skill_version", "meta.skill_version"):
+        got = meta
+        for k in field.split("."):
+            got = (got or {}).get(k)
+        assert got == "0.4.2", (
+            "sync appended the bump row but dropped %s=%r (#188, the n=18161 "
+            "class): the durable claim that a version shipped must not lag "
+            "the fields its next sync and every check-version read depend on"
+            % (field, got))
+
+    cv = run_tool([str(TOOL), "check-version"], timeout=60)
+    assert cv.rc == 0, (
+        "check-version reports drift after a SUCCESSFUL sync — the row and "
+        "the fields disagree again:\n%s" % cv.combined[-400:])
+
 
 # =============================================================================
 # the OTHER silent success in the same arm: a failed non-event write must not

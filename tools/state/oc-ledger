@@ -3265,6 +3265,45 @@ PAYLOAD
   bash "$ME" sync --version 0.4.9 --catch-up --why "selftest catch-up jump" >/dev/null 2>&1; chk "sync-catchup-happy" 0 $?
   chk "sync-catchup-event" "true" "$(jq -r '[.events[] | select(.kind == "skill-bump")] | last | .what | contains("catch-up from 0.4.7 (skipped 0.4.8)")' "$OC_LEDGER")"
   chk "sync-catchup-heal" "true" "$(jq '(.current_skill_version == "0.4.9") and (.meta.current_skill_version == "0.4.9") and (.meta.skill_version == "0.4.9")' "$OC_LEDGER")"
+  # ---- #188: the skill-bump row and its meta fields are ONE act --------------
+  # Issue #188 measured (2026-11-25): n=18161 stamped v0.4.335 while the meta
+  # fields said 0.4.334 — check-version reported MISMATCH and the next honest
+  # sync was forced onto --catch-up, whose audit text then published "skipped
+  # 0.4.335" about a version that HAD shipped. Mechanism (found in this lane):
+  # sync's program appends ONE event AND mutates meta, which matched the old
+  # true-append predicate's length/prefix test — cat >> events.jsonl ran and the
+  # meta half was dropped with rc 0. Factory #193 (08b9c90ea, 2026-11-28) fixed
+  # the predicate; these arms pin the INVARIANT so the class cannot come back.
+  # The suite's own sync legs run LEGACY mode (a workers-ledger.json dict), so
+  # the JSONL branch — the one the defect ate — is exercised HERE, in the shape
+  # the live record was in: events.jsonl + workers.json sidecar.
+  local _s188="$T/state188"
+  mkdir -p "$_s188" "$_s188/skill/tools/tests"
+  printf '{"n":1,"t":"2026-01-01T00:00:00Z","by":"seed","kind":"note","what":"seed"}\n' > "$_s188/events.jsonl"
+  printf '{"workers":[],"current_skill_version":"0.4.8","meta":{"current_skill_version":"0.4.8","skill_version":"0.4.8"},"updated_at":"2026-01-01T00:00:00Z"}' > "$_s188/workers.json"
+  printf 'name: fixture\nversion: 0.4.9\n---\n# fixture\n' > "$_s188/skill/SKILL.md"
+  printf '# fixture changelog\n## v0.4.9 — bump\nreceipt\n' > "$_s188/skill/CHANGELOG.md"
+  mkrcpt "$_s188/skill/tools/tests/battery-last.json" "$PWD"
+  OC_LEDGER="$_s188/events.jsonl" OC_DEV_STATE="$_s188" OC_SKILL_DIR="$_s188/skill" \
+    OC_SHIP_AUDIT_CHAIN=0 OC_LEDGER_LOCK_WAIT=2 OC_LEDGER_PUSH_TIMEOUT=1 OC_LEDGER_PUSH_MIN=1 OC_LEDGER_GIT_TAIL_WAIT=5 \
+      bash "$ME" sync --version 0.4.9 --why "#188 invariant: bump row and meta land together" >/dev/null 2>&1
+  local _bumpv _bumpjson
+  _bumpjson="$(jq -s '[.[] | select(.kind == "skill-bump")] | last // empty' "$_s188/events.jsonl" 2>/dev/null)"
+  _bumpv="$(printf '%s' "$_bumpjson" | jq -r 'if . == "" then "" else ((.what // "") | capture("^v(?<v>[0-9]+\\.[0-9]+\\.[0-9]+) ").v // "") end' 2>/dev/null)"
+  # the bump row EXISTS in the JSONL record (the mode the defect ate)…
+  chkeq "sync-jsonl-bump-row-present" "0.4.9" "$_bumpv"
+  # …and ALL THREE meta fields say the SAME version — check-version is the cheap
+  # "is the tree consistent" read, and it must answer ok after every sync.
+  chkeq "sync-jsonl-meta-lands-with-the-bump-row" "0.4.9" "$(jq -r '.current_skill_version // ""' "$_s188/workers.json")"
+  chkeq "sync-jsonl-meta-current-lands" "0.4.9" "$(jq -r '.meta.current_skill_version // ""' "$_s188/workers.json")"
+  chkeq "sync-jsonl-meta-skill-lands" "0.4.9" "$(jq -r '.meta.skill_version // ""' "$_s188/workers.json")"
+  OC_LEDGER="$_s188/events.jsonl" OC_SKILL_DIR="$_s188/skill" bash "$ME" check-version >/dev/null 2>&1
+  chk "sync-jsonl-check-version-agrees" 0 $?
+  # GUARD, static: the shipped true-append predicate must test non-event state.
+  # This is #193's clause; if a later edit drops it, the n=18161 class is back
+  # (bump row appended, meta silently dropped, rc 0). Reading the predicate from
+  # the SHIPPED tool keeps this leg honest when the tool is reformatted.
+  if grep -q 'and ($new_rest == $old_rest)' "$ME"; then ok; else bad "sync-jsonl-append-predicate-proves-non-event-state"; fi
   # 22c (factory #224): the skip note is a DURABLE PROVENANCE CLAIM written into
   # the event, and every later audit reads it as fact. It used to be built by
   # pure arithmetic on meta.skill_version — a MUTABLE scalar carried in
