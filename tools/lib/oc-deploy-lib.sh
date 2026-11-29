@@ -127,7 +127,39 @@ LAUNCH="${OC_SWAP_LAUNCH:-systemd-run --user}"
 # longer exists — the confusion the cut exists to remove.
 OC_DEPLOY_PROG="${OC_DEPLOY_PROG:-$(basename "${0:-oc-deploy}")}"
 
-die() { echo "$OC_DEPLOY_PROG: $2" >&2; exit "$1"; }
+die() { echo "$OC_DEPLOY_PROG: $2" >&2; oc_gate_token "$2"; exit "$1"; }
+
+# oc_gate_token <message> — record the machine-readable gate cause in the tools.log
+# row (factory #256). RC-CONTRACT.md promises every gate refusal carries an
+# `OC_DEPLOY_GATE=<cause>` token, and 25 `die` sites emit one — but NOTHING
+# wrote it to the journal, so every refusal landed as `extra:{}` and was
+# invisible to any census (measured: 41 `oc-build` exit=2 rows, all `extra:{}`).
+#
+# The token's journal is tools.log, not the shadow log. That is the journal the
+# contract names, it is the one that actually carries these rows, and it is the
+# one a census reads. shadow_log() stays the per-ship trail (and is written only
+# on three conditions, which is why the live file can be 0 bytes without any
+# refusal having gone unrecorded — oc-shadow-rotate truncates it into the
+# archive after every bump).
+#
+# Deliberately permissive about which cause it extracts: a `die` message may
+# carry the token anywhere, and a NEW gate site must not need a second edit
+# here. A message with no token writes nothing, so a non-gate `die` (a usage
+# error, an infra failure) keeps its row shape unchanged.
+oc_gate_token() {
+  local msg="${1:-}" cause
+  case "$msg" in *OC_DEPLOY_GATE=*) ;; *) return 0 ;; esac
+  cause="$(printf '%s' "$msg" | sed -nE 's/.*OC_DEPLOY_GATE=([A-Za-z0-9._-]+).*/\1/p' | head -1)"
+  [ -n "$cause" ] || return 0
+  # `oc_log_extra` is defined by lib/oc-log.sh, which the sourcing contract
+  # requires to be initialised BEFORE this file. Guard anyway: a lib sourced by
+  # a caller that skipped the log setup must not turn a gate refusal into a
+  # command-not-found.
+  if command -v oc_log_extra >/dev/null 2>&1; then
+    oc_log_extra "gate" "$cause"
+  fi
+  return 0
+}
 plan() { echo "PLAN: $*"; }
 
 # ----------------------------------------------------------------------------
