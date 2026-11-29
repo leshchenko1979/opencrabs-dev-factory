@@ -302,7 +302,7 @@ EOF
   rc=0
   out="$(OC_DEPLOY_STATE_DIR="$d/state" OC_SMOKE_EVIDENCE_BIN="$d/fake-evidence" \
     OPENCRABS_SESSION_ID="test-session-uuid" OC_TOOLS_NOLOG=1 \
-    "$0" 235 --probe "echo probe-ok" --evidence "tested feature" 2>&1)" || rc=$?
+    "$0" 900101 --probe "echo probe-ok" --evidence "tested feature" 2>&1)" || rc=$?
   if [ "$rc" -eq 0 ] && grep -q "PASS" "$d/state/smoke-verdicts.log" && grep -q "probe-ok" "$d/state/smoke-verdicts.log" && grep -q "sha=" "$d/state/smoke-verdicts.log"; then
     t_ok "happy path PASS with probe -> 0 and verdict row written"
   else
@@ -313,8 +313,8 @@ EOF
   rc=0
   out="$(OC_DEPLOY_STATE_DIR="$d/state" OC_SMOKE_EVIDENCE_BIN="$d/fake-evidence" \
     OPENCRABS_SESSION_ID="test-session-uuid" OC_TOOLS_NOLOG=1 \
-    "$0" 236 --probe "exit 4" --evidence "probe must fail" 2>&1)" || rc=$?
-  if [ "$rc" -eq 1 ] && grep -q "236" "$d/state/smoke-verdicts.log" && grep -q "FAIL" "$d/state/smoke-verdicts.log"; then
+    "$0" 900102 --probe "exit 4" --evidence "probe must fail" 2>&1)" || rc=$?
+  if [ "$rc" -eq 1 ] && grep -q "900102" "$d/state/smoke-verdicts.log" && grep -q "FAIL" "$d/state/smoke-verdicts.log"; then
     t_ok "probe failure -> 1 and FAIL verdict row written"
   else
     t_bad "probe failure (rc=$rc out=$out)"
@@ -324,7 +324,7 @@ EOF
   rc=0
   out="$(FAKE_EVIDENCE_RC=1 OC_DEPLOY_STATE_DIR="$d/state" OC_SMOKE_EVIDENCE_BIN="$d/fake-evidence" \
     OPENCRABS_SESSION_ID="test-session-uuid" OC_TOOLS_NOLOG=1 \
-    "$0" 237 --evidence "identity mismatch test" 2>&1)" || rc=$?
+    "$0" 900103 --evidence "identity mismatch test" 2>&1)" || rc=$?
   if [ "$rc" -eq 1 ] && case "$out" in *"IDENTITY-MISMATCH"*|*"mismatch"*) true ;; *) false ;; esac; then
     t_ok "identity mismatch from evidence tool -> exit 1"
   else
@@ -399,7 +399,7 @@ sys.exit(0 if m.is_addressed(os.environ["OC699_ROW"], 900002) else 1)
   rc=0
   out="$(OC_DEPLOY_STATE_DIR="$d/state" OC_SMOKE_EVIDENCE_BIN="$d/fake-evidence" \
     OC_LEDGER_BIN="$d/fake-ledger" OPENCRABS_SESSION_ID="test-session-uuid" OC_TOOLS_NOLOG=1 \
-    "$0" 239 --probe "echo probe-ok" --no-ledger 2>&1)" || rc=$?
+    "$0" 900104 --probe "echo probe-ok" --no-ledger 2>&1)" || rc=$?
   if [ "$rc" -eq 0 ] && [ ! -f "$d/state/fake-ledger.calls" ]; then
     t_ok "--no-ledger suppresses ledger stamp -> 0"
   else
@@ -411,7 +411,7 @@ sys.exit(0 if m.is_addressed(os.environ["OC699_ROW"], 900002) else 1)
   rc=0
   out="$(OC_DEPLOY_STATE_DIR="$d/state" OC_SMOKE_EVIDENCE_BIN="$d/fake-evidence" \
     OC_LEDGER_BIN="$d/fake-ledger" OPENCRABS_SESSION_ID="test-session-uuid" OC_TOOLS_NOLOG=1 \
-    "$0" 240 --probe "exit 1" 2>&1)" || rc=$?
+    "$0" 900105 --probe "exit 1" 2>&1)" || rc=$?
   if [ "$rc" -eq 1 ] && [ ! -f "$d/state/fake-ledger.calls" ]; then
     t_ok "FAIL verdict does not stamp ledger done -> 1"
   else
@@ -426,12 +426,12 @@ sys.exit(0 if m.is_addressed(os.environ["OC699_ROW"], 900002) else 1)
   rc=0
   out="$(OC_DEPLOY_STATE_DIR="$d/state" OC_SMOKE_EVIDENCE_BIN="$d/fake-evidence" \
     OPENCRABS_SESSION_ID="test-session-uuid" OC_TOOLS_NOLOG=1 \
-    "$0" 241 --probe "echo probe-ok" --evidence "EVIDENCE-MARKER-409" 2>&1)" || rc=$?
-  row241="$(grep 'issue=#241' "$d/state/smoke-verdicts.log" | tail -n 1)"
-  if grep -q "live_behavior=" <<< "$row241" && grep -q "evidence=EVIDENCE-MARKER-409" <<< "$row241" ; then
+    "$0" 900106 --probe "echo probe-ok" --evidence "EVIDENCE-MARKER-409" 2>&1)" || rc=$?
+  row900106="$(grep 'issue=#900106' "$d/state/smoke-verdicts.log" | tail -n 1)"
+  if grep -q "live_behavior=" <<< "$row900106" && grep -q "evidence=EVIDENCE-MARKER-409" <<< "$row900106" ; then
     t_ok "probe AND evidence both land in the row (#409)"
   else
-    t_bad "probe+evidence both land (rc=$rc row=$row241)"
+    t_bad "probe+evidence both land (rc=$rc row=$row900106)"
   fi
 
   # A raw newline in --evidence used to split the verdict row across lines,
@@ -439,13 +439,13 @@ sys.exit(0 if m.is_addressed(os.environ["OC699_ROW"], 900002) else 1)
   rc=0
   out="$(OC_DEPLOY_STATE_DIR="$d/state" OC_SMOKE_EVIDENCE_BIN="$d/fake-evidence" \
     OPENCRABS_SESSION_ID="test-session-uuid" OC_TOOLS_NOLOG=1 \
-    "$0" 242 --probe "echo p" --evidence "line one
+    "$0" 900107 --probe "echo p" --evidence "line one
 line two" 2>&1)" || rc=$?
-  n242="$(grep -c 'issue=#242' "$d/state/smoke-verdicts.log" || true)"
-  if [ "$n242" = "1" ] && grep 'issue=#242' "$d/state/smoke-verdicts.log" | grep -q "line one line two"; then
+  n900107="$(grep -c 'issue=#900107' "$d/state/smoke-verdicts.log" || true)"
+  if [ "$n900107" = "1" ] && grep 'issue=#900107' "$d/state/smoke-verdicts.log" | grep -q "line one line two"; then
     t_ok "multi-line --evidence flattened: row stays ONE line (#409)"
   else
-    t_bad "multi-line evidence (rc=$rc rows_for_242=$n242)"
+    t_bad "multi-line evidence (rc=$rc rows_for_900107=$n900107)"
   fi
 
   # Truncation must be MARKED — a silent cut is indistinguishable from a short
@@ -458,11 +458,11 @@ EOF
   rc=0
   out="$(OC_DEPLOY_STATE_DIR="$d/state" OC_SMOKE_EVIDENCE_BIN="$d/fake-evidence" \
     OPENCRABS_SESSION_ID="test-session-uuid" OC_TOOLS_NOLOG=1 \
-    "$0" 243 --probe "$d/longprobe" 2>&1)" || rc=$?
-  if grep 'issue=#243' "$d/state/smoke-verdicts.log" | grep -q "truncated at 400 of 500 chars"; then
+    "$0" 900108 --probe "$d/longprobe" 2>&1)" || rc=$?
+  if grep 'issue=#900108' "$d/state/smoke-verdicts.log" | grep -q "truncated at 400 of 500 chars"; then
     t_ok "probe truncation is marked with the cap and the true length (#409)"
   else
-    t_bad "probe truncation unmarked (rc=$rc row=$(grep 'issue=#243' "$d/state/smoke-verdicts.log" | tail -n1))"
+    t_bad "probe truncation unmarked (rc=$rc row=$(grep 'issue=#900108' "$d/state/smoke-verdicts.log" | tail -n1))"
   fi
 
   # ---- #588: the clip is CHARACTER-safe, not byte-safe --------------------
@@ -483,7 +483,7 @@ MBEOF
   rc=0
   out="$(OC_DEPLOY_STATE_DIR="$d/state" OC_SMOKE_EVIDENCE_BIN="$d/fake-evidence" \
     OPENCRABS_SESSION_ID="test-session-uuid" OC_TOOLS_NOLOG=1 OC_SMOKE_PROBE_CAP=6 \
-    "$0" 256 --probe "$d/mbprobe" 2>&1)" || rc=$?
+    "$0" 900121 --probe "$d/mbprobe" 2>&1)" || rc=$?
   if python3 -c "import sys; open(sys.argv[1], encoding='utf-8').read()" \
        "$d/state/smoke-verdicts.log" 2>/dev/null; then
     t_ok "a multi-byte probe clipped mid-character leaves the log decodable (#588)"
@@ -493,11 +493,11 @@ MBEOF
 
   # The cut must also be a CHARACTER count, so the marker's two units agree:
   # `${#txt}` reports characters, so `of N chars` must match a character cut.
-  row256="$(grep 'issue=#256' "$d/state/smoke-verdicts.log" | tail -n 1)"
-  if grep -q 'truncated at 6 of 50 chars' <<< "$row256" ; then
+  row900121="$(grep 'issue=#900121' "$d/state/smoke-verdicts.log" | tail -n 1)"
+  if grep -q 'truncated at 6 of 50 chars' <<< "$row900121" ; then
     t_ok "the truncation marker reports the CHARACTER count it actually cut (#588)"
   else
-    t_bad "truncation marker units disagree (row=$row256)"
+    t_bad "truncation marker units disagree (row=$row900121)"
   fi
 
   # A NON-multi-byte clip must still behave exactly as before (no regression on
@@ -506,13 +506,13 @@ MBEOF
   rc=0
   out="$(OC_DEPLOY_STATE_DIR="$d/state" OC_SMOKE_EVIDENCE_BIN="$d/fake-evidence" \
     OPENCRABS_SESSION_ID="test-session-uuid" OC_TOOLS_NOLOG=1 OC_SMOKE_PROBE_CAP=400 \
-    "$0" 257 --probe "$d/mbprobe" 2>&1)" || rc=$?
-  row257="$(grep 'issue=#257' "$d/state/smoke-verdicts.log" | tail -n 1)"
-  if [ "$rc" -eq 0 ] && grep -q '✅✅✅' <<< "$row257" \
-     && ! grep -q 'truncated' <<< "$row257" ; then
+    "$0" 900122 --probe "$d/mbprobe" 2>&1)" || rc=$?
+  row900122="$(grep 'issue=#900122' "$d/state/smoke-verdicts.log" | tail -n 1)"
+  if [ "$rc" -eq 0 ] && grep -q '✅✅✅' <<< "$row900122" \
+     && ! grep -q 'truncated' <<< "$row900122" ; then
     t_ok "an unclipped multi-byte probe lands INTACT — no spurious marker (#588 control)"
   else
-    t_bad "unclipped multi-byte probe (rc=$rc row=$row257)"
+    t_bad "unclipped multi-byte probe (rc=$rc row=$row900122)"
   fi
 
   # ---- #432: target= carries the DEPLOYMENT UNIT, not the subject ---------
@@ -524,27 +524,27 @@ MBEOF
   # in #432 are this tool's own default rather than lane prose. The override
   # must still win. (No leg covered the default before this fixture — which is
   # why the defect lived here unnoticed while oc-smoke-evidence conformed.)
-  local row244 row245
+  local row900109 row900110
   rc=0
   out="$(OC_DEPLOY_STATE_DIR="$d/state" OC_SMOKE_EVIDENCE_BIN="$d/fake-evidence" \
     OPENCRABS_SESSION_ID="test-session-uuid" OC_TOOLS_NOLOG=1 \
-    "$0" 244 --probe "echo probe-ok" 2>&1)" || rc=$?
-  row244="$(grep 'issue=#244' "$d/state/smoke-verdicts.log" | tail -n 1)"
-  if grep -q "target=live-ops" <<< "$row244" ; then
+    "$0" 900109 --probe "echo probe-ok" 2>&1)" || rc=$?
+  row900109="$(grep 'issue=#900109' "$d/state/smoke-verdicts.log" | tail -n 1)"
+  if grep -q "target=live-ops" <<< "$row900109" ; then
     t_ok "no --target writes the deployment unit target=live-ops (#432)"
   else
-    t_bad "default target= (rc=$rc row=$row244)"
+    t_bad "default target= (rc=$rc row=$row900109)"
   fi
 
   rc=0
   out="$(OC_DEPLOY_STATE_DIR="$d/state" OC_SMOKE_EVIDENCE_BIN="$d/fake-evidence" \
     OPENCRABS_SESSION_ID="test-session-uuid" OC_TOOLS_NOLOG=1 \
-    "$0" 245 --probe "echo probe-ok" --target unit-x 2>&1)" || rc=$?
-  row245="$(grep 'issue=#245' "$d/state/smoke-verdicts.log" | tail -n 1)"
-  if grep -q "target=unit-x" <<< "$row245" ; then
+    "$0" 900110 --probe "echo probe-ok" --target unit-x 2>&1)" || rc=$?
+  row900110="$(grep 'issue=#900110' "$d/state/smoke-verdicts.log" | tail -n 1)"
+  if grep -q "target=unit-x" <<< "$row900110" ; then
     t_ok "--target still overrides the deployment-unit default (#432)"
   else
-    t_bad "--target override (rc=$rc row=$row245)"
+    t_bad "--target override (rc=$rc row=$row900110)"
   fi
 
   # ---- #436 + #306 (+#673): the row must not contradict its own verdict ----
@@ -557,18 +557,18 @@ MBEOF
   # CHECKED token (verified in this fixture) and `unverified` survives only as
   # the cannot-run fallback. Both literals lived on ONE line, so they are
   # covered by ONE fixture. Assertions are on the ROW, never on stdout, because
-  # the row is the artifact of record. The PASS-side control is row244, written
+  # the row is the artifact of record. The PASS-side control is row900109, written
   # by the #432 fixture above.
-  local row246 row247 row248 row249 v249 row246b row246c v246b
+  local row900111 row900112 row900113 row900114 v900114 row900138 row900139 v900138
   rc=0
   out="$(OC_DEPLOY_STATE_DIR="$d/state" OC_SMOKE_EVIDENCE_BIN="$d/fake-evidence" \
     OPENCRABS_SESSION_ID="test-session-uuid" OC_TOOLS_NOLOG=1 \
-    "$0" 246 --probe "echo probe-ok" 2>&1)" || rc=$?
-  row246="$(grep 'issue=#246' "$d/state/smoke-verdicts.log" | tail -n 1)"
-  if [ "$rc" -eq 0 ] && grep -q 'evidence="4-leg smoke pass: lineage=verified ' <<< "$row246" ; then
+    "$0" 900111 --probe "echo probe-ok" 2>&1)" || rc=$?
+  row900111="$(grep 'issue=#900111' "$d/state/smoke-verdicts.log" | tail -n 1)"
+  if [ "$rc" -eq 0 ] && grep -q 'evidence="4-leg smoke pass: lineage=verified ' <<< "$row900111" ; then
     t_ok "an undeclared --lineage reads the CHECKED token, not unverified (#673)"
   else
-    t_bad "auto-check verified (rc=$rc row=$row246)"
+    t_bad "auto-check verified (rc=$rc row=$row900111)"
   fi
 
   # #673 NEGATIVE CONTROL: a deployed sha that is NOT an ancestor of
@@ -578,13 +578,13 @@ MBEOF
   rc=0
   out="$(OC_DEPLOY_STATE_DIR="$d/state" OC_SMOKE_EVIDENCE_BIN="$d/fake-evidence" \
     OPENCRABS_SESSION_ID="test-session-uuid" OC_TOOLS_NOLOG=1 \
-    "$0" 2461 --probe "echo probe-ok" 2>&1)" || rc=$?
-  row246b="$(grep 'issue=#2461' "$d/state/smoke-verdicts.log" | tail -n 1)"
-  v246b="$(printf '%s' "$row246b" | awk -F'\t' '{print $2}')"
-  if [ "$rc" -eq 1 ] && [ "$v246b" = "FAIL" ] && grep -q 'lineage=failed' <<< "$row246b" ; then
+    "$0" 900138 --probe "echo probe-ok" 2>&1)" || rc=$?
+  row900138="$(grep 'issue=#900138' "$d/state/smoke-verdicts.log" | tail -n 1)"
+  v900138="$(printf '%s' "$row900138" | awk -F'\t' '{print $2}')"
+  if [ "$rc" -eq 1 ] && [ "$v900138" = "FAIL" ] && grep -q 'lineage=failed' <<< "$row900138" ; then
     t_ok "a deployed sha outside origin/main reads lineage=failed and forces FAIL (#673)"
   else
-    t_bad "auto-check failed leg (rc=$rc verdict=$v246b row=$row246b)"
+    t_bad "auto-check failed leg (rc=$rc verdict=$v900138 row=$row900138)"
   fi
   printf '%s\n' "$FORK_HEAD" > "$d/state/deployed.sha"
 
@@ -594,12 +594,12 @@ MBEOF
   rc=0
   out="$(OC_DEPLOY_STATE_DIR="$d/state" OC_SMOKE_EVIDENCE_BIN="$d/fake-evidence" \
     OPENCRABS_SESSION_ID="test-session-uuid" OC_TOOLS_NOLOG=1 OC_FORK_REPO="$d/no-such-repo" \
-    "$0" 2462 --probe "echo probe-ok" 2>&1)" || rc=$?
-  row246c="$(grep 'issue=#2462' "$d/state/smoke-verdicts.log" | tail -n 1)"
-  if [ "$rc" -eq 0 ] && grep -q 'lineage=unverified ' <<< "$row246c" ; then
+    "$0" 900139 --probe "echo probe-ok" 2>&1)" || rc=$?
+  row900139="$(grep 'issue=#900139' "$d/state/smoke-verdicts.log" | tail -n 1)"
+  if [ "$rc" -eq 0 ] && grep -q 'lineage=unverified ' <<< "$row900139" ; then
     t_ok "no fork checkout -> lineage falls back to unverified (#673/#306)"
   else
-    t_bad "auto-check fallback (rc=$rc row=$row246c)"
+    t_bad "auto-check fallback (rc=$rc row=$row900139)"
   fi
 
   # #70: a LINKED WORKTREE is a git checkout whose `.git` is a FILE, not a
@@ -612,12 +612,12 @@ MBEOF
   rc=0
   out="$(OC_DEPLOY_STATE_DIR="$d/state" OC_SMOKE_EVIDENCE_BIN="$d/fake-evidence" \
     OPENCRABS_SESSION_ID="test-session-uuid" OC_TOOLS_NOLOG=1 OC_FORK_REPO="$d/wt" \
-    "$0" 2463 --probe "echo probe-ok" 2>&1)" || rc=$?
-  row246d="$(grep 'issue=#2463' "$d/state/smoke-verdicts.log" | tail -n 1)"
-  if [ "$rc" -eq 0 ] && grep -q 'lineage=verified ' <<< "$row246d" ; then
+    "$0" 900140 --probe "echo probe-ok" 2>&1)" || rc=$?
+  row900140="$(grep 'issue=#900140' "$d/state/smoke-verdicts.log" | tail -n 1)"
+  if [ "$rc" -eq 0 ] && grep -q 'lineage=verified ' <<< "$row900140" ; then
     t_ok "a LINKED WORKTREE is recognised as a checkout -> lineage verifies (#70)"
   else
-    t_bad "linked-worktree lineage (rc=$rc row=$row246d)"
+    t_bad "linked-worktree lineage (rc=$rc row=$row900140)"
   fi
 
   # #70 NEGATIVE CONTROL: an EXISTING directory that is not a git checkout
@@ -627,57 +627,57 @@ MBEOF
   rc=0
   out="$(OC_DEPLOY_STATE_DIR="$d/state" OC_SMOKE_EVIDENCE_BIN="$d/fake-evidence" \
     OPENCRABS_SESSION_ID="test-session-uuid" OC_TOOLS_NOLOG=1 OC_FORK_REPO="$d/notgit" \
-    "$0" 2464 --probe "echo probe-ok" 2>&1)" || rc=$?
-  row246e="$(grep 'issue=#2464' "$d/state/smoke-verdicts.log" | tail -n 1)"
-  if [ "$rc" -eq 0 ] && grep -q 'lineage=unverified ' <<< "$row246e" ; then
+    "$0" 900141 --probe "echo probe-ok" 2>&1)" || rc=$?
+  row900141="$(grep 'issue=#900141' "$d/state/smoke-verdicts.log" | tail -n 1)"
+  if [ "$rc" -eq 0 ] && grep -q 'lineage=unverified ' <<< "$row900141" ; then
     t_ok "an existing non-git dir still falls back to unverified (#70 control)"
   else
-    t_bad "non-git control (rc=$rc row=$row246e)"
+    t_bad "non-git control (rc=$rc row=$row900141)"
   fi
 
   rc=0
   out="$(OC_DEPLOY_STATE_DIR="$d/state" OC_SMOKE_EVIDENCE_BIN="$d/fake-evidence" \
     OPENCRABS_SESSION_ID="test-session-uuid" OC_TOOLS_NOLOG=1 \
-    "$0" 247 --verdict FAIL --evidence "smoke of a FAIL" 2>&1)" || rc=$?
-  row247="$(grep 'issue=#247' "$d/state/smoke-verdicts.log" | tail -n 1)"
+    "$0" 900112 --verdict FAIL --evidence "smoke of a FAIL" 2>&1)" || rc=$?
+  row900112="$(grep 'issue=#900112' "$d/state/smoke-verdicts.log" | tail -n 1)"
   # #436's property is "the FAIL row NAMES ITS OWN VERDICT and never opens by
   # claiming a pass". The leg count is not that property — #598 made the count
   # vary with whether leg 4 ran — so the assertion is on the verdict token and
   # on the absence of any pass claim, which is what the leg means.
-  if grep -qE 'evidence="[34]-leg smoke FAIL: ' <<< "$row247" \
-     && ! grep -q 'smoke pass' <<< "$row247" ; then
+  if grep -qE 'evidence="[34]-leg smoke FAIL: ' <<< "$row900112" \
+     && ! grep -q 'smoke pass' <<< "$row900112" ; then
     t_ok "a FAIL row names its own verdict and never opens by claiming a pass (#436)"
   else
-    t_bad "FAIL opening clause (rc=$rc row=$row247)"
+    t_bad "FAIL opening clause (rc=$rc row=$row900112)"
   fi
 
   rc=0
   out="$(OC_DEPLOY_STATE_DIR="$d/state" OC_SMOKE_EVIDENCE_BIN="$d/fake-evidence" \
     OPENCRABS_SESSION_ID="test-session-uuid" OC_TOOLS_NOLOG=1 \
-    "$0" 248 --probe "echo probe-ok" --lineage verified 2>&1)" || rc=$?
-  row248="$(grep 'issue=#248' "$d/state/smoke-verdicts.log" | tail -n 1)"
-  if grep -q 'lineage=verified ' <<< "$row248" ; then
+    "$0" 900113 --probe "echo probe-ok" --lineage verified 2>&1)" || rc=$?
+  row900113="$(grep 'issue=#900113' "$d/state/smoke-verdicts.log" | tail -n 1)"
+  if grep -q 'lineage=verified ' <<< "$row900113" ; then
     t_ok "a caller-supplied --lineage verified is what the row records (#306)"
   else
-    t_bad "--lineage verified (rc=$rc row=$row248)"
+    t_bad "--lineage verified (rc=$rc row=$row900113)"
   fi
 
   rc=0
   out="$(OC_DEPLOY_STATE_DIR="$d/state" OC_SMOKE_EVIDENCE_BIN="$d/fake-evidence" \
     OPENCRABS_SESSION_ID="test-session-uuid" OC_TOOLS_NOLOG=1 \
-    "$0" 249 --probe "echo probe-ok" --lineage failed 2>&1)" || rc=$?
-  row249="$(grep 'issue=#249' "$d/state/smoke-verdicts.log" | tail -n 1)"
-  v249="$(printf '%s' "$row249" | awk -F'\t' '{print $2}')"
-  if [ "$rc" -eq 1 ] && [ "$v249" = "FAIL" ] && grep -q 'lineage=failed' <<< "$row249" ; then
+    "$0" 900114 --probe "echo probe-ok" --lineage failed 2>&1)" || rc=$?
+  row900114="$(grep 'issue=#900114' "$d/state/smoke-verdicts.log" | tail -n 1)"
+  v900114="$(printf '%s' "$row900114" | awk -F'\t' '{print $2}')"
+  if [ "$rc" -eq 1 ] && [ "$v900114" = "FAIL" ] && grep -q 'lineage=failed' <<< "$row900114" ; then
     t_ok "a caller-reported lineage FAIL forces the row to FAIL, not PASS (#306)"
   else
-    t_bad "--lineage failed (rc=$rc verdict=$v249 row=$row249)"
+    t_bad "--lineage failed (rc=$rc verdict=$v900114 row=$row900114)"
   fi
 
   rc=0
   out="$(OC_DEPLOY_STATE_DIR="$d/state" OC_SMOKE_EVIDENCE_BIN="$d/fake-evidence" \
     OPENCRABS_SESSION_ID="test-session-uuid" OC_TOOLS_NOLOG=1 \
-    "$0" 250 --lineage bogus 2>&1)" || rc=$?
+    "$0" 900115 --lineage bogus 2>&1)" || rc=$?
   if [ "$rc" -eq 2 ]; then
     t_ok "--lineage rejects a token outside verified|failed|unverified -> 2"
   else
@@ -690,58 +690,58 @@ MBEOF
   # the same class #306 fixed for lineage. The four arms below are the
   # discriminating set: absent (no probe) / verified (probe passed) /
   # failed (probe failed) / na (declared structural N/A).
-  local row251 row252 row253 row254
+  local row900116 row900117 row900118 row900119
   rc=0
   out="$(OC_DEPLOY_STATE_DIR="$d/state" OC_SMOKE_EVIDENCE_BIN="$d/fake-evidence" \
     OPENCRABS_SESSION_ID="test-session-uuid" OC_TOOLS_NOLOG=1 \
-    "$0" 251 --evidence "no probe" 2>&1)" || rc=$?
-  row251="$(grep 'issue=#251' "$d/state/smoke-verdicts.log" | tail -n 1)"
-  if [ "$rc" -eq 0 ] && grep -q '3-leg smoke pass: ' <<< "$row251" \
-     && grep -q 'behavioral=absent' <<< "$row251" \
-     && ! grep -q '4-leg smoke pass' <<< "$row251" ; then
+    "$0" 900116 --evidence "no probe" 2>&1)" || rc=$?
+  row900116="$(grep 'issue=#900116' "$d/state/smoke-verdicts.log" | tail -n 1)"
+  if [ "$rc" -eq 0 ] && grep -q '3-leg smoke pass: ' <<< "$row900116" \
+     && grep -q 'behavioral=absent' <<< "$row900116" \
+     && ! grep -q '4-leg smoke pass' <<< "$row900116" ; then
     t_ok "a probe-less run records 3 legs and behavioral=absent, never a 4-leg claim (#598)"
   else
-    t_bad "probe-less leg count (rc=$rc row=$row251)"
+    t_bad "probe-less leg count (rc=$rc row=$row900116)"
   fi
 
   rc=0
   out="$(OC_DEPLOY_STATE_DIR="$d/state" OC_SMOKE_EVIDENCE_BIN="$d/fake-evidence" \
     OPENCRABS_SESSION_ID="test-session-uuid" OC_TOOLS_NOLOG=1 \
-    "$0" 252 --probe "echo probe-ok" 2>&1)" || rc=$?
-  row252="$(grep 'issue=#252' "$d/state/smoke-verdicts.log" | tail -n 1)"
-  if [ "$rc" -eq 0 ] && grep -q '4-leg smoke pass: ' <<< "$row252" \
-     && grep -q 'behavioral=verified' <<< "$row252" ; then
+    "$0" 900117 --probe "echo probe-ok" 2>&1)" || rc=$?
+  row900117="$(grep 'issue=#900117' "$d/state/smoke-verdicts.log" | tail -n 1)"
+  if [ "$rc" -eq 0 ] && grep -q '4-leg smoke pass: ' <<< "$row900117" \
+     && grep -q 'behavioral=verified' <<< "$row900117" ; then
     t_ok "a probed run keeps 4 legs and records behavioral=verified (#598 control)"
   else
-    t_bad "probed leg count (rc=$rc row=$row252)"
+    t_bad "probed leg count (rc=$rc row=$row900117)"
   fi
 
   rc=0
   out="$(OC_DEPLOY_STATE_DIR="$d/state" OC_SMOKE_EVIDENCE_BIN="$d/fake-evidence" \
     OPENCRABS_SESSION_ID="test-session-uuid" OC_TOOLS_NOLOG=1 \
-    "$0" 253 --probe "exit 4" 2>&1)" || rc=$?
-  row253="$(grep 'issue=#253' "$d/state/smoke-verdicts.log" | tail -n 1)"
-  if [ "$rc" -eq 1 ] && grep -q 'behavioral=failed' <<< "$row253" ; then
+    "$0" 900118 --probe "exit 4" 2>&1)" || rc=$?
+  row900118="$(grep 'issue=#900118' "$d/state/smoke-verdicts.log" | tail -n 1)"
+  if [ "$rc" -eq 1 ] && grep -q 'behavioral=failed' <<< "$row900118" ; then
     t_ok "a FAILED probe records behavioral=failed (#598)"
   else
-    t_bad "failed probe behavioral (rc=$rc row=$row253)"
+    t_bad "failed probe behavioral (rc=$rc row=$row900118)"
   fi
 
   rc=0
   out="$(OC_DEPLOY_STATE_DIR="$d/state" OC_SMOKE_EVIDENCE_BIN="$d/fake-evidence" \
     OPENCRABS_SESSION_ID="test-session-uuid" OC_TOOLS_NOLOG=1 \
-    "$0" 254 --behavioral na --evidence "structural N/A" 2>&1)" || rc=$?
-  row254="$(grep 'issue=#254' "$d/state/smoke-verdicts.log" | tail -n 1)"
-  if [ "$rc" -eq 0 ] && grep -q 'behavioral=na' <<< "$row254" ; then
+    "$0" 900119 --behavioral na --evidence "structural N/A" 2>&1)" || rc=$?
+  row900119="$(grep 'issue=#900119' "$d/state/smoke-verdicts.log" | tail -n 1)"
+  if [ "$rc" -eq 0 ] && grep -q 'behavioral=na' <<< "$row900119" ; then
     t_ok "a declared structural-N/A leg records behavioral=na and keeps 4 legs (#598)"
   else
-    t_bad "behavioral na (rc=$rc row=$row254)"
+    t_bad "behavioral na (rc=$rc row=$row900119)"
   fi
 
   rc=0
   out="$(OC_DEPLOY_STATE_DIR="$d/state" OC_SMOKE_EVIDENCE_BIN="$d/fake-evidence" \
     OPENCRABS_SESSION_ID="test-session-uuid" OC_TOOLS_NOLOG=1 \
-    "$0" 255 --behavioral bogus 2>&1)" || rc=$?
+    "$0" 900120 --behavioral bogus 2>&1)" || rc=$?
   if [ "$rc" -eq 2 ]; then
     t_ok "--behavioral rejects a token outside verified|failed|absent|na -> 2"
   else
@@ -810,12 +810,12 @@ FAKEGHEOF
   out="$(OC_DEPLOY_STATE_DIR="$d/state" OC_SMOKE_EVIDENCE_BIN="$d/fake-evidence" \
     OC_LEDGER_BIN="$d/fake-ledger" OC_GH="$d/fake-gh" FAKE_GH_LOG="$d/gh.calls" \
     OPENCRABS_SESSION_ID="test-session-uuid" OC_TOOLS_NOLOG=1 \
-    "$0" 260 --probe "echo probe-ok" --evidence "close on pass" \
+    "$0" 900123 --probe "echo probe-ok" --evidence "close on pass" \
     --close-repo leshchenko1979/opencrabs-dev-factory 2>&1)" || rc=$?
   if [ "$rc" -eq 0 ] \
-     && grep -q 'issue close 260 -R leshchenko1979/opencrabs-dev-factory' "$d/gh.calls" \
+     && grep -q 'issue close 900123 -R leshchenko1979/opencrabs-dev-factory' "$d/gh.calls" \
      && grep -q 'class (d) behavioural-smoke-landed' "$d/gh.calls" \
-     && grep -q 'done #260 smoke PASS verified' "$d/gh.calls" \
+     && grep -q 'done #900123 smoke PASS verified' "$d/gh.calls" \
      && grep -q 'smoke verdict: PASS' "$d/gh.calls"; then
     t_ok "PASS closes the issue on the selected repo, comment citing BOTH receipts (#68)"
   else
@@ -828,7 +828,7 @@ FAKEGHEOF
   out="$(OC_DEPLOY_STATE_DIR="$d/state" OC_SMOKE_EVIDENCE_BIN="$d/fake-evidence" \
     OC_LEDGER_BIN="$d/fake-ledger" OC_GH="$d/fake-gh" FAKE_GH_LOG="$d/gh.calls" \
     OPENCRABS_SESSION_ID="test-session-uuid" OC_TOOLS_NOLOG=1 \
-    "$0" 261 --probe "exit 1" 2>&1)" || rc=$?
+    "$0" 900124 --probe "exit 1" 2>&1)" || rc=$?
   if [ "$rc" -eq 1 ] && { [ ! -f "$d/gh.calls" ] || ! grep -q 'issue close' "$d/gh.calls"; }; then
     t_ok "a FAIL verdict never closes the issue (#68 guard 1)"
   else
@@ -841,7 +841,7 @@ FAKEGHEOF
   out="$(OC_DEPLOY_STATE_DIR="$d/state" OC_SMOKE_EVIDENCE_BIN="$d/fake-evidence" \
     OC_LEDGER_BIN="$d/fake-ledger" OC_GH="$d/fake-gh" FAKE_GH_LOG="$d/gh.calls" \
     OPENCRABS_SESSION_ID="test-session-uuid" OC_TOOLS_NOLOG=1 \
-    "$0" 262 --probe "echo probe-ok" --no-close 2>&1)" || rc=$?
+    "$0" 900125 --probe "echo probe-ok" --no-close 2>&1)" || rc=$?
   if [ "$rc" -eq 0 ] && { [ ! -f "$d/gh.calls" ] || ! grep -q 'issue close' "$d/gh.calls"; }; then
     t_ok "--no-close suppresses the close and still exits 0 (#68)"
   else
@@ -855,7 +855,7 @@ FAKEGHEOF
   out="$(OC_DEPLOY_STATE_DIR="$d/state" OC_SMOKE_EVIDENCE_BIN="$d/fake-evidence" \
     OC_LEDGER_BIN="$d/fake-ledger" OC_GH="$d/fake-gh" FAKE_GH_LOG="$d/gh.calls" \
     OPENCRABS_SESSION_ID="test-session-uuid" OC_TOOLS_NOLOG=1 \
-    "$0" 263 --probe "echo probe-ok" --no-ledger 2>&1)" || rc=$?
+    "$0" 900126 --probe "echo probe-ok" --no-ledger 2>&1)" || rc=$?
   if [ "$rc" -eq 0 ] && { [ ! -f "$d/gh.calls" ] || ! grep -q 'issue close' "$d/gh.calls"; } \
      && case "$out" in *"--no-ledger means no done row"*) true ;; *) false ;; esac; then
     t_ok "--no-ledger writes no done row, so class (d) cannot close — and says so (#68 guard 3)"
@@ -869,8 +869,8 @@ FAKEGHEOF
   out="$(FAKE_GH_STATE=CLOSED OC_DEPLOY_STATE_DIR="$d/state" OC_SMOKE_EVIDENCE_BIN="$d/fake-evidence" \
     OC_LEDGER_BIN="$d/fake-ledger" OC_GH="$d/fake-gh" FAKE_GH_LOG="$d/gh.calls" \
     OPENCRABS_SESSION_ID="test-session-uuid" OC_TOOLS_NOLOG=1 \
-    "$0" 264 --close-repo leshchenko1979/opencrabs --probe "echo probe-ok" 2>&1)" || rc=$?
-  if [ "$rc" -eq 0 ] && grep -q 'issue view 264' "$d/gh.calls" \
+    "$0" 900127 --close-repo leshchenko1979/opencrabs --probe "echo probe-ok" 2>&1)" || rc=$?
+  if [ "$rc" -eq 0 ] && grep -q 'issue view 900127' "$d/gh.calls" \
      && ! grep -q 'issue close' "$d/gh.calls" \
      && case "$out" in *"already CLOSED"*) true ;; *) false ;; esac; then
     t_ok "an already-CLOSED issue gets no second close and keeps rc 0 (#68 guard 4)"
@@ -886,14 +886,14 @@ FAKEGHEOF
   out="$(FAKE_GH_CLOSE_RC=1 OC_DEPLOY_STATE_DIR="$d/state" OC_SMOKE_EVIDENCE_BIN="$d/fake-evidence" \
     OC_LEDGER_BIN="$d/fake-ledger" OC_GH="$d/fake-gh" FAKE_GH_LOG="$d/gh.calls" \
     OPENCRABS_SESSION_ID="test-session-uuid" OC_TOOLS_NOLOG=1 \
-    "$0" 265 --close-repo leshchenko1979/opencrabs --probe "echo probe-ok" 2>&1)" || rc=$?
-  row265="$(grep 'issue=#265' "$d/state/smoke-verdicts.log" | tail -n 1)"
+    "$0" 900128 --close-repo leshchenko1979/opencrabs --probe "echo probe-ok" 2>&1)" || rc=$?
+  row900128="$(grep 'issue=#900128' "$d/state/smoke-verdicts.log" | tail -n 1)"
   if [ "$rc" -eq 0 ] && case "$out" in *"WARNING: close of"*) true ;; *) false ;; esac \
-     && grep -q 'issue close 265' "$d/gh.calls" \
-     && grep -q 'PASS' <<< "$row265"; then
+     && grep -q 'issue close 900128' "$d/gh.calls" \
+     && grep -q 'PASS' <<< "$row900128"; then
     t_ok "a failed close keeps rc 0, warns, and leaves the PASS row intact (#68 guard 7)"
   else
-    t_bad "close failure must not change the verdict (rc=$rc row=$row265 out=$out)"
+    t_bad "close failure must not change the verdict (rc=$rc row=$row900128 out=$out)"
   fi
 
   # (7) An UNREADABLE state is not a licence to write: skip, warn, never blind
@@ -904,7 +904,7 @@ FAKEGHEOF
   out="$(FAKE_GH_VIEW_RC=1 OC_DEPLOY_STATE_DIR="$d/state" OC_SMOKE_EVIDENCE_BIN="$d/fake-evidence" \
     OC_LEDGER_BIN="$d/fake-ledger" OC_GH="$d/fake-gh" FAKE_GH_LOG="$d/gh.calls" \
     OPENCRABS_SESSION_ID="test-session-uuid" OC_TOOLS_NOLOG=1 \
-    "$0" 266 --close-repo leshchenko1979/opencrabs --probe "echo probe-ok" 2>&1)" || rc=$?
+    "$0" 900129 --close-repo leshchenko1979/opencrabs --probe "echo probe-ok" 2>&1)" || rc=$?
   if [ "$rc" -eq 0 ] && ! grep -q 'issue close' "$d/gh.calls" \
      && case "$out" in *"cannot read state"*) true ;; *) false ;; esac; then
     t_ok "an unreadable tracker state SKIPs the close instead of guessing (#68)"
@@ -916,7 +916,7 @@ FAKEGHEOF
   rc=0
   out="$(OC_DEPLOY_STATE_DIR="$d/state" OC_SMOKE_EVIDENCE_BIN="$d/fake-evidence" \
     OPENCRABS_SESSION_ID="test-session-uuid" OC_TOOLS_NOLOG=1 \
-    "$0" 267 --close-repo not-a-slug 2>&1)" || rc=$?
+    "$0" 900130 --close-repo not-a-slug 2>&1)" || rc=$?
   if [ "$rc" -eq 2 ]; then
     t_ok "--close-repo rejects a non owner/repo value -> 2 (#68 guard 6)"
   else
@@ -933,7 +933,7 @@ FAKEGHEOF
   out="$(OC_DEPLOY_STATE_DIR="$d/state" OC_SMOKE_EVIDENCE_BIN="$d/fake-evidence" \
     OC_LEDGER_BIN="$d/fake-ledger" OC_GH="$d/fake-gh" FAKE_GH_LOG="$d/gh.calls" \
     OPENCRABS_SESSION_ID="test-session-uuid" OC_TOOLS_NOLOG=1 \
-    "$0" 268 --evidence "structural only, no probe" 2>&1)" || rc=$?
+    "$0" 900131 --evidence "structural only, no probe" 2>&1)" || rc=$?
   if [ "$rc" -eq 0 ] && { [ ! -f "$d/gh.calls" ] || ! grep -q 'issue close' "$d/gh.calls"; } \
      && case "$out" in *UNPROVEN*) true ;; *) false ;; esac \
      && case "$out" in *"behavioral=absent"*) true ;; *) false ;; esac; then
@@ -951,8 +951,8 @@ FAKEGHEOF
   out="$(OC_DEPLOY_STATE_DIR="$d/state" OC_SMOKE_EVIDENCE_BIN="$d/fake-evidence" \
     OC_LEDGER_BIN="$d/fake-ledger" OC_GH="$d/fake-gh" FAKE_GH_LOG="$d/gh.calls" \
     OPENCRABS_SESSION_ID="test-session-uuid" OC_TOOLS_NOLOG=1 \
-    "$0" 269 --close-repo leshchenko1979/opencrabs --behavioral na --evidence "declared structural N/A" 2>&1)" || rc=$?
-  if [ "$rc" -eq 0 ] && grep -q 'issue close 269' "$d/gh.calls" \
+    "$0" 900132 --close-repo leshchenko1979/opencrabs --behavioral na --evidence "declared structural N/A" 2>&1)" || rc=$?
+  if [ "$rc" -eq 0 ] && grep -q 'issue close 900132' "$d/gh.calls" \
      && ! case "$out" in *UNPROVEN*) true ;; *) false ;; esac; then
     t_ok "a DECLARED --behavioral na still closes — the escape is not the refusal (T-7 control)"
   else
@@ -970,7 +970,7 @@ FAKEGHEOF
   out="$(OC_DEPLOY_STATE_DIR="$d/state" OC_SMOKE_EVIDENCE_BIN="$d/fake-evidence" \
     OC_LEDGER_BIN="$d/fake-ledger" OC_GH="$d/fake-gh" FAKE_GH_LOG="$d/gh.calls" \
     OPENCRABS_SESSION_ID="test-session-uuid" OC_TOOLS_NOLOG=1 \
-    "$0" 270 --no-ledger --evidence "structural only, no probe" 2>&1)" || rc=$?
+    "$0" 900133 --no-ledger --evidence "structural only, no probe" 2>&1)" || rc=$?
   if [ "$rc" -eq 0 ] && { [ ! -f "$d/gh.calls" ] || ! grep -q 'issue close' "$d/gh.calls"; } \
      && case "$out" in *"--no-ledger means no done row"*) true ;; *) false ;; esac \
      && case "$out" in *"ALSO absent"*) true ;; *) false ;; esac; then
@@ -994,9 +994,9 @@ FAKEGHEOF
     OC_LEDGER_BIN="$d/fake-ledger" OC_GH="$d/fake-gh" FAKE_GH_LOG="$d/gh.calls" \
     FAKE_GH_STATE_BY_REPO="leshchenko1979/opencrabs=CLOSED,leshchenko1979/opencrabs-dev-factory=OPEN" \
     OPENCRABS_SESSION_ID="test-session-uuid" OC_TOOLS_NOLOG=1 \
-    "$0" 271 --probe "echo probe-ok" 2>&1)" || rc=$?
-  if [ "$rc" -eq 0 ] && grep -q 'issue close 271 .*leshchenko1979/opencrabs-dev-factory' "$d/gh.calls" \
-     && ! grep -q 'issue close 271 .*leshchenko1979/opencrabs ' "$d/gh.calls" \
+    "$0" 900134 --probe "echo probe-ok" 2>&1)" || rc=$?
+  if [ "$rc" -eq 0 ] && grep -q 'issue close 900134 .*leshchenko1979/opencrabs-dev-factory' "$d/gh.calls" \
+     && ! grep -q 'issue close 900134 .*leshchenko1979/opencrabs ' "$d/gh.calls" \
      && case "$out" in *"source=probe"*) true ;; *) false ;; esac; then
     t_ok "a CLOSED shadow on one board and an OPEN twin on the other resolves to the LIVE one (#154)"
   else
@@ -1012,7 +1012,7 @@ FAKEGHEOF
     OC_LEDGER_BIN="$d/fake-ledger" OC_GH="$d/fake-gh" FAKE_GH_LOG="$d/gh.calls" \
     FAKE_GH_STATE_BY_REPO="leshchenko1979/opencrabs=OPEN,leshchenko1979/opencrabs-dev-factory=OPEN" \
     OPENCRABS_SESSION_ID="test-session-uuid" OC_TOOLS_NOLOG=1 \
-    "$0" 272 --probe "echo probe-ok" 2>&1)" || rc=$?
+    "$0" 900135 --probe "echo probe-ok" 2>&1)" || rc=$?
   if [ "$rc" -eq 0 ] && { [ ! -f "$d/gh.calls" ] || ! grep -q 'issue close' "$d/gh.calls"; } \
      && case "$out" in *AMBIGUOUS*) true ;; *) false ;; esac \
      && case "$out" in *"--close-repo"*) true ;; *) false ;; esac; then
@@ -1029,7 +1029,7 @@ FAKEGHEOF
     OC_LEDGER_BIN="$d/fake-ledger" OC_GH="$d/fake-gh" FAKE_GH_LOG="$d/gh.calls" \
     FAKE_GH_STATE_BY_REPO="someone/else=OPEN" \
     OPENCRABS_SESSION_ID="test-session-uuid" OC_TOOLS_NOLOG=1 \
-    "$0" 273 --probe "echo probe-ok" 2>&1)" || rc=$?
+    "$0" 900136 --probe "echo probe-ok" 2>&1)" || rc=$?
   if [ "$rc" -eq 0 ] && { [ ! -f "$d/gh.calls" ] || ! grep -q 'issue close' "$d/gh.calls"; } \
      && case "$out" in *ABSENT*) true ;; *) false ;; esac; then
     t_ok "a number no checked board holds is ABSENT: no close, rc 0 (#154)"
@@ -1045,8 +1045,8 @@ FAKEGHEOF
     OC_DEPLOY_STATE_DIR="$d/state" OC_SMOKE_EVIDENCE_BIN="$d/fake-evidence" \
     OC_LEDGER_BIN="$d/fake-ledger" OC_GH="$d/fake-gh" FAKE_GH_LOG="$d/gh.calls" \
     OPENCRABS_SESSION_ID="test-session-uuid" OC_TOOLS_NOLOG=1 \
-    "$0" 274 --probe "echo probe-ok" 2>&1)" || rc=$?
-  if [ "$rc" -eq 0 ] && grep -q 'issue close 274 .*leshchenko1979/opencrabs-dev-factory' "$d/gh.calls" \
+    "$0" 900137 --probe "echo probe-ok" 2>&1)" || rc=$?
+  if [ "$rc" -eq 0 ] && grep -q 'issue close 900137 .*leshchenko1979/opencrabs-dev-factory' "$d/gh.calls" \
      && case "$out" in *"source=env"*) true ;; *) false ;; esac; then
     t_ok "OC_SMOKE_CLOSE_REPO names the board and reports source=env (#154)"
   else
