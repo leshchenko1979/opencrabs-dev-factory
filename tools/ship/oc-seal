@@ -206,15 +206,21 @@ if [ -n "$ADD_ORDER" ] || [ -n "$MARK_ORDER" ] || [ -n "$PURGE_ORDER" ]; then
     if [ -z "$ADD_ORDER_FEAT" ]; then
       # F2 (lens F, v0.4.72): NO hardcoded feature default — the carrier yml is
       # the single source of truth (SKILL.md §Shared environment facts);
-      # resolve via oc-features,
       # abort loudly on read failure (same law as oc-build ship).
-      # #227: announce the sanctioned caller — oc-features refuses a BARE
-      # invocation, and this is an internal call, not a lane reaching past the
-      # verb. (#228 then routes this through `oc-build features` itself, which
-      # makes the second execution site disappear instead of merely declaring it.)
-      ADD_ORDER_FEAT="$(OC_DEPLOY_CARRIER="$OC_TOOLS_DIR/ship/oc-features" "$OC_TOOLS_DIR/ship/oc-features" 2>/dev/null)" \
-        || fail 3 "--order-features unset and oc-features failed — pass --order-features explicitly"
-      [ -n "$ADD_ORDER_FEAT" ] || fail 3 "oc-features returned an empty feature set"
+      #
+      # #228: through the DOCUMENTED VERB, not the helper. `oc-features` is an
+      # internal helper behind `oc-build features` (#227), and calling it
+      # directly here made oc-seal a SECOND EXECUTION SITE for the carrier
+      # value — the exact shape the T-5 one-reader guard exists to forbid. The
+      # guard could not see it (oc-seal was not in its file list, and its
+      # pattern matched only the lib's `"$tool" "${args…"` spelling), so the
+      # guard read GREEN while its own declared invariant was false. Routing
+      # through the verb REMOVES the site rather than teaching the guard to
+      # tolerate it: the value still comes from one reader, and the guard now
+      # watches this file too.
+      ADD_ORDER_FEAT="$("$OC_TOOLS_DIR/ship/oc-build" features 2>/dev/null)" \
+        || fail 3 "--order-features unset and 'oc-build features' failed - pass --order-features explicitly"
+      [ -n "$ADD_ORDER_FEAT" ] || fail 3 "'oc-build features' returned an empty feature set"
     fi
     NEWORDERS="$(jq --arg s "$ADD_ORDER" --arg f "$ADD_ORDER_FEAT" \
       '.orders += [{"sha":$s, "features":$f, "status":"queued"}] | .orders |= unique_by(.sha)' "$ORDERS")" \
