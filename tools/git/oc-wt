@@ -36,8 +36,14 @@
 #   DIFFERENT branch, or a plain directory that is not a worktree at all, is
 #   still refused: adopting is attaching to known state, never an assumption.
 #
+# #259: the repo is NEVER hardcoded. `--repo P` wins; absent it the caller's git
+#   toplevel is used, and a toplevel that is not a tools/ tree (no
+#   tools/lib/oc-root.sh) is REFUSED rc 5 rather than guessed. Before this the
+#   default was $HOME/opencrabs — the BINARY repo — so a run from the skill tree
+#   created branches in a repository the lane was not working in.
+#
 # Exit: 0 ok / 2 usage (slug, verb, args) / 3 add:path-exists · remove:dirty
-#       5 repo/branch not found
+#       5 repo/branch not found (incl. no --repo and no tools/ tree to infer)
 #       6 branch behind gate base (--base, or --from when --create lineage differs — n=1747)
 # =============================================================================
 set -u
@@ -64,7 +70,14 @@ fi
 
 PROG="$(basename "$0")"
 GIT_BIN="${OC_GIT:-git}"
-REPO="${HOME}/opencrabs"
+# #259: NO hardcoded repo. The old default was `${HOME}/opencrabs` — the BINARY
+# repo — while this tool ships in the SKILL tree, so a lane running it from the
+# skill checkout with no `--repo` created branches and worktrees in a repository
+# it was not working in (measured 2026-11-29: `oc-wt list` from a skill worktree
+# printed 25 rows belonging to /root/opencrabs). The repo is now INFERRED from
+# the caller's git toplevel; `--repo` always wins, and a toplevel that is not a
+# tools/ tree is REFUSED rather than guessed.
+REPO=""
 BASE="origin/main"; BASE_EXPLICIT=0
 FORCE=0
 CREATE=0
@@ -78,6 +91,8 @@ Usage: $PROG add <task> <branch> [--base origin/main] [--create [--from REF]] [-
        $PROG remove <task> [--force] [--repo P] [--no-log]
        $PROG list [--repo P] [--no-log]   # TSV: task path branch dirty-n
        $PROG --selftest
+--repo P defaults to the caller's git toplevel (#259); a toplevel that is not a
+tools/ tree is refused rather than guessed.
 Exit: 0 ok / 2 usage / 3 path-exists-or-dirty / 5 repo-or-branch-missing / 6 behind-base
 #429: column 1 of list is the task name remove accepts — every shape list can
 print (bare, oc-wt-prefixed, legacy home-level, foreign base) resolves.
@@ -380,6 +395,47 @@ MUTEOF
   [ "$MRC" -eq 5 ] \
     && t_ok "#518 mutant: foreign task no longer resolves (rc 5, the pre-fix shape)" \
     || t_bad "#518 mutant remove rc=$MRC (want 5)"
+
+  # 18. #259: with NO --repo the tool must read the CALLER's tree, never
+  #     $HOME/opencrabs. The old default was that hardcoded path — the BINARY
+  #     repo — so a run from the skill tree listed/created against a repository
+  #     the lane was not working in (measured live 2026-11-29: 25 rows, all of
+  #     them the binary repo's). A DECOY repo is planted at $HOME/opencrabs
+  #     carrying its own worktree: the leg passes only if the inferred tree wins.
+  mkdir -p "$D/skill/tools/lib" "$D/skillwt" "$D/decoywt"
+  git init -q -b main "$D/skill" 2>/dev/null
+  git -C "$D/skill" config user.email t@t; git -C "$D/skill" config user.name t
+  : > "$D/skill/tools/lib/oc-root.sh"          # the tools/-tree signature
+  echo s > "$D/skill/f"; git -C "$D/skill" add -A >/dev/null 2>&1; git -C "$D/skill" commit -qm s
+  git -C "$D/skill" branch f-skill; git -C "$D/skill" worktree add -q "$D/skillwt/real-task" f-skill 2>/dev/null
+  git init -q -b main "$HOME/opencrabs" 2>/dev/null
+  git -C "$HOME/opencrabs" config user.email t@t; git -C "$HOME/opencrabs" config user.name t
+  echo d > "$HOME/opencrabs/f"; git -C "$HOME/opencrabs" add -A >/dev/null 2>&1; git -C "$HOME/opencrabs" commit -qm d
+  git -C "$HOME/opencrabs" branch f-decoy; git -C "$HOME/opencrabs" worktree add -q "$D/decoywt/decoy-task" f-decoy 2>/dev/null
+  OUT="$(cd "$D/skill" && env OC_TOOLS_NOLOG=1 "$SELF" list 2>&1)"; RC=$?
+  if [ "$RC" -eq 0 ] && printf '%s\n' "$OUT" | awk -F'\t' '$1=="real-task"' | grep -q . \
+     && ! printf '%s\n' "$OUT" | grep -q "decoy-task"; then
+    t_ok "#259 no --repo: the CALLER's toplevel is read, not \$HOME/opencrabs"
+  else t_bad "#259 repo inference (rc=$RC out=$OUT)"; fi
+  # 18b. a toplevel that is NOT a tools/ tree is REFUSED, never guessed.
+  git init -q -b main "$D/notools" 2>/dev/null
+  git -C "$D/notools" config user.email t@t; git -C "$D/notools" config user.name t
+  OUT="$(cd "$D/notools" && env OC_TOOLS_NOLOG=1 "$SELF" list 2>&1)"; RC=$?
+  if [ "$RC" -eq 5 ] && grep -q "not a tools/ tree" <<< "$OUT"; then
+    t_ok "#259 non-tools toplevel -> 5, names the refusal"
+  else t_bad "#259 non-tools toplevel (rc=$RC out=$OUT)"; fi
+  # 18c. outside any git checkout -> refused too: no silent fallback path.
+  mkdir -p "$D/plain"
+  OUT="$(cd "$D/plain" && env OC_TOOLS_NOLOG=1 "$SELF" list 2>&1)"; RC=$?
+  if [ "$RC" -eq 5 ] && grep -q "not inside a git checkout" <<< "$OUT"; then
+    t_ok "#259 no checkout at all -> 5"
+  else t_bad "#259 no-checkout (rc=$RC out=$OUT)"; fi
+  # 18d. an explicit --repo still WINS over the inferred toplevel.
+  OUT="$(cd "$D/skill" && env OC_TOOLS_NOLOG=1 "$SELF" list --repo "$D/repo" 2>&1)"; RC=$?
+  if [ "$RC" -eq 0 ] && ! printf '%s\n' "$OUT" | grep -q "real-task"; then
+    t_ok "#259 --repo wins over the inferred toplevel"
+  else t_bad "#259 --repo precedence (rc=$RC out=$OUT)"; fi
+
   echo "selftest: $pass/$((pass+fail)) passed"
   [ "$fail" -eq 0 ]
 }
@@ -411,6 +467,26 @@ while [ $# -gt 0 ]; do
   shift
 done
 case "$REPO" in "~"|"~/"*) REPO="${HOME}${REPO#\~}" ;; esac
+# #259: the repo is the CALLER'S tree, never a hardcoded one. `--repo` wins;
+# otherwise the caller's git toplevel is used, and a toplevel that is not a
+# tools/ tree is REFUSED — inferring nothing is safe, inferring the wrong
+# repository is how branches landed in the binary repo.
+if [ -z "$REPO" ]; then
+  _top="$("$GIT_BIN" rev-parse --show-toplevel 2>/dev/null)"
+  if [ -z "$_top" ]; then
+    echo "$PROG: no --repo and the caller's cwd is not inside a git checkout." >&2
+    echo "  pass the tree explicitly: oc-wt $VERB ${TASK:+$TASK }… --repo <path>" >&2
+    exit 5
+  fi
+  if [ ! -f "$_top/tools/lib/oc-root.sh" ]; then
+    echo "$PROG: no --repo and the caller's toplevel is not a tools/ tree: $_top" >&2
+    echo "  this tool operates on a skill checkout (a tree with tools/lib/oc-root.sh);" >&2
+    echo "  pass --repo <path> naming one, or run from inside it." >&2
+    exit 5
+  fi
+  REPO="$_top"
+  oc_log_extra "repo_inferred" "$REPO"
+fi
 WT_BASE="$(oc_wt_base)"
 mkdir -p "$WT_BASE" 2>/dev/null || true
 # #429: ONE resolver (lib/oc-wt-resolve.sh) for every verb. `list` prints the task
