@@ -79,12 +79,16 @@ trap cleanup EXIT
 
 # --- #215: the hermetic fixtures every selftest below runs against -----------
 # The dispatch selftest makes ~90 LIVE gh calls with no mocks (24 x `gh pr list
-# --repo opencrabs/opencrabs --limit 1000` at ~11 s each + 65 x `gh issue view`),
-# 6m02s per run, and this guard re-runs whole sections per mutant. Both hooks
-# already exist in the tools -- OC_HARVEST_MOCK_PRS (the PR window the vet path
-# reads) and OC_HARVEST_MOCK_HIERARCHY (the fork-issue hierarchy read) -- so the
-# guard supplies EMPTY fixtures for every selftest it runs: measured 89 -> 29 gh
-# calls and 363 s -> 330 s per dispatch selftest, green both ways (71/71 OK).
+# --repo opencrabs/opencrabs --limit 1000` + 65 x `gh issue view`), and this
+# guard re-runs whole sections per mutant. Both hooks already exist in the
+# tools -- OC_HARVEST_MOCK_PRS (the PR window the vet path reads) and
+# OC_HARVEST_MOCK_HIERARCHY (the fork-issue hierarchy read) -- so the guard
+# supplies EMPTY fixtures for every selftest it runs. MEASURED 2026-11-28 on a
+# 4-core box: 89 -> 29 gh calls and 304 s -> 287 s per dispatch selftest, green
+# both ways (71/71 OK). The CALLS are what the mocks remove (60 of 89, -67 %);
+# the wall saving is small because the 24 real `gh pr list --limit 1000` calls
+# survive -- the vet path's PR window is not mockable through these hooks, and
+# those 24 calls are ~40 % of the guard's total wall.
 # EMPTY, not absent: an empty window cannot read a PR as harvested, so no leg can
 # pass merely because a mock happened to carry a matching row.
 MOCK_PRS_EMPTY="$WORK/mock_prs_empty.json"
@@ -220,7 +224,13 @@ run_st() {  # run_st <label> <tool-path> [outfile] -> echoes rc
 # --- (1) census -------------------------------------------------------------
 echo
 echo "[1] oc-harvest-census --selftest"
-rc_base="$(run_st census "$WORK/baseline/$CENSUS_REL")"
+# #215: the baseline output is captured to base365.out and §4 REUSES it. §1
+# copies $SRC to $WORK/baseline and §4 would otherwise run $SRC itself -- the
+# same byte-identical tool (md5 verified equal) on the same pristine tree, for
+# ~70-100 s of duplicate work. The rc is carried in census_base_rc so §4 reports
+# the SAME verdict rather than assuming success from the file's mere existence.
+rc_base="$(run_st census "$WORK/baseline/$CENSUS_REL" "$WORK/base365.out")"
+census_base_rc="$rc_base"
 if [ "$rc_base" = "0" ]; then ok "baseline census GREEN (rc=0)"; else bad "baseline census rc=$rc_base (expected 0)"; fi
 rc_mut="$(run_st census-mut "$WORK/mutant/$CENSUS_REL")"
 # #759: a mutant invoked at a path that does not RESOLVE exits 126/127 (command
@@ -279,11 +289,15 @@ echo
 echo "[4] #365 gate-4 subject predicate + #375 registry exemption (oc-harvest-census --selftest)"
 
 base365="$WORK/base365.out"
-rc_base="$(run_st base365 "$SRC/$CENSUS_REL" "$base365")"
-if [ "$rc_base" = "0" ]; then
+# #215: REUSED from §1 rather than re-run. §1's `census` leg ran this same tool
+# ($WORK/baseline is a `cp -a` of $SRC, and the two census files are md5-equal)
+# and wrote its output here. The rc is the one §1 measured, carried in
+# census_base_rc -- so a §1 baseline failure still fails §4, it is not masked by
+# the output file existing.
+if [ "${census_base_rc:-}" = "0" ]; then
   ok "baseline census GREEN (rc=0, $(grep -c '^  ok   - ' "$base365") legs)"
 else
-  bad "baseline census rc=$rc_base (expected 0)"
+  bad "baseline census rc=${census_base_rc:-MISSING} (expected 0)"
 fi
 
 for label in case_a_dropped refuse_all_absent parent_number_dropped empty_derivation_unnamed registry_filter_dropped symbol_always_none symbol_always_fire dep_always_none dep_upstream_test_dropped; do

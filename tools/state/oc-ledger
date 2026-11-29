@@ -1270,11 +1270,17 @@ _by_uuid_shaped_unresolvable() { # $1=value; prints a warning to stderr if unres
 }
 
 cmd_stamp() {
-  case "${1:-}" in -h|--help) echo "usage: oc-ledger stamp <kind> \"<what>\" [--by <actor>] [--what <text>|--what-file <path>|--what-stdin] [--allow-unattributed] [--allow-no-ref]"; exit 0 ;; esac
-  local kind="" what="" by="" by_explicit=0 allow_unattr=0 allow_noref=0 what_file="" what_stdin=0
+  case "${1:-}" in -h|--help) echo "usage: oc-ledger stamp <kind> \"<what>\" [--by <actor>] [--factory <key>] [--what <text>|--what-file <path>|--what-stdin] [--allow-unattributed] [--allow-no-ref]"; exit 0 ;; esac
+  local kind="" what="" by="" by_explicit=0 allow_unattr=0 allow_noref=0 what_file="" what_stdin=0 factory=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --by) [ $# -ge 2 ] || { echo "oc-ledger: --by needs a value" >&2; exit 2; }; by=""$2""; by_explicit=1; shift 2 ;;
+      # --factory records WHICH factory minted the row, so `mode --factory <key>`
+      # can scope candidacy. Historical rows carry no such field and can never be
+      # scoped — the mode verb treats them as blockers under a scoped read rather
+      # than guessing (factory #220).
+      --factory) [ $# -ge 2 ] || die 2 "--factory needs a value"; factory="$2"; shift 2 ;;
+      --factory=*) factory="${1#*=}"; shift ;;
       --allow-unattributed) allow_unattr=1; shift ;;
       --allow-no-ref) allow_noref=1; shift ;;
       --what) what="${2:-}"; [ -n "$what" ] || die 2 "--what needs a value"; shift 2 ;;
@@ -1392,16 +1398,18 @@ cmd_stamp() {
       ev="$(_JSONL_EVENTS)"
       [ -f "$ev" ] || : > "$ev"
       line="$(jq -nc --arg n "$n" --arg t "$t" --arg by "$by" --arg kind "$kind" --arg what "$what" \
-        --argjson iss "$issues_json" \
+        --arg fac "$factory" --argjson iss "$issues_json" \
         '{n: ($n|tonumber), t: $t, by: $by, kind: $kind, what: $what}
-         + (if $iss == null then {} else {issues: $iss} end)')" || return 4
+         + (if $iss == null then {} else {issues: $iss} end)
+         + (if $fac == "" then {} else {factory: $fac} end)')" || return 4
       printf '%s\n' "$line" >> "$ev" || return 4
       sync -f "$ev" 2>/dev/null || sync 2>/dev/null || true
     else
       atomic_jq --arg n "$n" --arg t "$t" --arg by "$by" --arg kind "$kind" --arg what "$what" \
-        --argjson iss "$issues_json" \
+        --arg fac "$factory" --argjson iss "$issues_json" \
         '.events += [{n: ($n|tonumber), t: $t, by: $by, kind: $kind, what: $what}
-                      + (if $iss == null then {} else {issues: $iss} end)] | .updated_at = $t' || return $?
+                      + (if $iss == null then {} else {issues: $iss} end)
+                      + (if $fac == "" then {} else {factory: $fac} end)] | .updated_at = $t' || return $?
     fi
     # read-back self-verify (Duty-6 lens C2, 2026-08-31): never trust the write —
     # the n=1361/1372 glitched-argv stamps landed with what:"--what" and no check spoke
@@ -4996,40 +5004,96 @@ EOF
   bash "$ME" events --n >/dev/null 2>&1; chk "events-n-novalue-rc2" 2 $?
   bash "$ME" events -h >/dev/null 2>&1; chk "events-help-rc0" 0 $?
   OC_LEDGER="$T/bad.json" bash "$ME" events >/dev/null 2>&1; chk "events-bad-ledger-rc3" 3 $?
-  # 71-bis. mode (#97): the MODE ruling is the newest DECLARATION — not the
-  # newest row that mentions MODE:, and not the oldest declaration. The fixture
-  # is the live-ledger shape that made the verb necessary: an OLDER declaration,
-  # a NEWER declaration, and a NEWER STILL prose row that only talks about the
-  # gate. A loose predicate answers 400, oldest-wins answers 200, and only the
-  # declaration predicate answers 300 — so this arm cannot pass vacuously.
+  # 71-bis. mode (#97, rescoped by #220): the MODE ruling is the newest
+  # DECLARATION — not the newest row that mentions MODE:, and not the oldest
+  # declaration. The fixture is the live-ledger shape that made the verb
+  # necessary: an OLDER declaration, a NEWER declaration, and a NEWER STILL
+  # prose row that only talks about the gate. A loose predicate answers 400,
+  # oldest-wins answers 200, and only the declaration predicate answers 300 —
+  # so this arm cannot pass vacuously.
+  #
+  # #220: every read is SCOPED. The declarations carry `factory` because a row
+  # that names none cannot be attributed to any scope (see the unattributable
+  # arms below); the unscoped invocation is itself refused.
   cat > "$T/mode.json" <<'MODEJSON'
 {"current_skill_version":"0.4.1","workers":[],"events":[
  {"n":100,"t":"2026-01-01T00:00:00Z","kind":"note","by":"x","what":"held on the MODE: gate pending owner"},
- {"n":200,"t":"2026-02-01T00:00:00Z","kind":"note","by":"x","what":"MODE: UPSTREAM-ON-REQUEST — older declaration"},
- {"n":300,"t":"2026-03-01T00:00:00Z","kind":"note","by":"x","what":"MODE: FORK-STANDING — newer declaration"},
- {"n":400,"t":"2026-04-01T00:00:00Z","kind":"note","by":"x","what":"PHASE 7 MODE: GATE. MODE: resolved live at 12:00"}]}
+ {"n":200,"t":"2026-02-01T00:00:00Z","kind":"note","by":"x","what":"MODE: UPSTREAM-ON-REQUEST — older declaration","factory":"opencrabs-dev"},
+ {"n":300,"t":"2026-03-01T00:00:00Z","kind":"note","by":"x","what":"MODE: FORK-STANDING — newer declaration","factory":"opencrabs-dev"},
+ {"n":400,"t":"2026-04-01T00:00:00Z","kind":"note","by":"x","what":"PHASE 7 MODE: GATE. MODE: resolved live at 12:00","factory":"opencrabs-dev"}]}
 MODEJSON
-  OC_LEDGER="$T/mode.json" bash "$ME" mode > "$T/mode.out" 2>/dev/null; chk "mode-rc0" 0 $?
+  OC_LEDGER="$T/mode.json" bash "$ME" mode --factory opencrabs-dev > "$T/mode.out" 2>/dev/null; chk "mode-rc0" 0 $?
   chkeq "mode-newest-declaration" "300" "$(cut -f1 "$T/mode.out")"
   chkeq "mode-value" "FORK-STANDING" "$(cut -f3 "$T/mode.out")"
   chkeq "mode-not-newest-mention" "true" "$([ "$(cut -f1 "$T/mode.out")" != "400" ] && echo true || echo false)"
   chkeq "mode-not-oldest-declaration" "true" "$([ "$(cut -f1 "$T/mode.out")" != "200" ] && echo true || echo false)"
-  OC_LEDGER="$T/mode.json" bash "$ME" mode --json > "$T/mode-json.out" 2>/dev/null; chk "mode-json-rc0" 0 $?
+  OC_LEDGER="$T/mode.json" bash "$ME" mode --factory opencrabs-dev --json > "$T/mode-json.out" 2>/dev/null; chk "mode-json-rc0" 0 $?
   chkeq "mode-json-n" "300" "$(jq -r '.n' "$T/mode-json.out")"
   chkeq "mode-json-value" "FORK-STANDING" "$(jq -r '.value' "$T/mode-json.out")"
   chkeq "mode-json-ts" "2026-03-01T00:00:00Z" "$(jq -r '.ts' "$T/mode-json.out")"
+  chkeq "mode-json-factory" "opencrabs-dev" "$(jq -r '.factory' "$T/mode-json.out")"
   # prose-only: mentions MODE: but never declares => rc 1, fail closed, says why
   cat > "$T/mode-prose.json" <<'MODEPROSE'
 {"current_skill_version":"0.4.1","workers":[],"events":[
  {"n":10,"t":"2026-01-01T00:00:00Z","kind":"note","by":"x","what":"held on the MODE: gate"},
  {"n":11,"t":"2026-01-02T00:00:00Z","kind":"note","by":"x","what":"PHASE 7 MODE: GATE. MODE: resolved live by HQ"}]}
 MODEPROSE
-  OC_LEDGER="$T/mode-prose.json" bash "$ME" mode >/dev/null 2>"$T/mode-prose.err"; chk "mode-no-declaration-rc1" 1 $?
+  OC_LEDGER="$T/mode-prose.json" bash "$ME" mode --factory opencrabs-dev >/dev/null 2>"$T/mode-prose.err"; chk "mode-no-declaration-rc1" 1 $?
   chkeq "mode-no-declaration-says-prose" "true" "$(grep -q 'prose is not a ruling' "$T/mode-prose.err" && echo true || echo false)"
   chkeq "mode-no-declaration-names-count" "true" "$(grep -q '2 row(s) mention MODE:' "$T/mode-prose.err" && echo true || echo false)"
+  # #220, W2: an UNSCOPED read is the defect — it is how another factory's row
+  # won on recency. Refused, rc 2, and the refusal NAMES the flag (a refusal
+  # that does not say what to type is a dead end).
+  OC_LEDGER="$T/mode.json" bash "$ME" mode >/dev/null 2>"$T/mode-unscoped.err"; chk "mode-unscoped-rc2" 2 $?
+  chkeq "mode-unscoped-names-flag" "true" "$(grep -q -- '--factory' "$T/mode-unscoped.err" && echo true || echo false)"
+  # #220, W1 + scope: a NEWER row from another factory is not a candidate, and
+  # an out-of-grammar token inside the requested scope is REFUSED and NAMED
+  # rather than returned as a ruling (the consumer had no arm for it).
+  cat > "$T/mode-scope.json" <<'MODESCOPE'
+{"current_skill_version":"0.4.1","workers":[],"events":[
+ {"n":500,"t":"2026-05-01T00:00:00Z","kind":"note","by":"x","what":"MODE: FORK-STANDING — mine","factory":"opencrabs-dev"},
+ {"n":600,"t":"2026-06-01T00:00:00Z","kind":"note","by":"x","what":"MODE: FACTORY-PAUSED — theirs","factory":"other-factory"}]}
+MODESCOPE
+  OC_LEDGER="$T/mode-scope.json" bash "$ME" mode --factory opencrabs-dev > "$T/mode-scope.out" 2>/dev/null; chk "mode-foreign-not-a-candidate-rc0" 0 $?
+  chkeq "mode-foreign-not-a-candidate-n" "500" "$(cut -f1 "$T/mode-scope.out")"
+  chkeq "mode-foreign-not-a-candidate-token" "FORK-STANDING" "$(cut -f3 "$T/mode-scope.out")"
+  cat > "$T/mode-bad.json" <<'MODEBAD'
+{"current_skill_version":"0.4.1","workers":[],"events":[
+ {"n":700,"t":"2026-07-01T00:00:00Z","kind":"note","by":"x","what":"MODE: FACTORY-PAUSED — in my scope","factory":"opencrabs-dev"}]}
+MODEBAD
+  OC_LEDGER="$T/mode-bad.json" bash "$ME" mode --factory opencrabs-dev > "$T/mode-bad.out" 2>"$T/mode-bad.err"; chk "mode-out-of-grammar-rc1" 1 $?
+  chkeq "mode-out-of-grammar-prints-nothing" "" "$(cat "$T/mode-bad.out")"
+  chkeq "mode-out-of-grammar-names-row" "true" "$(grep -q 'n=700' "$T/mode-bad.err" && echo true || echo false)"
+  chkeq "mode-out-of-grammar-names-token" "true" "$(grep -q 'FACTORY-PAUSED' "$T/mode-bad.err" && echo true || echo false)"
+  # legacy values read FORWARD: the grammar is enforced, but DEGRADED and
+  # HIGH-TRUST predate it and a live row carries MODE: DEGRADED.
+  for _mv in DEGRADED HIGH-TRUST; do
+    printf '{"current_skill_version":"0.4.1","workers":[],"events":[{"n":800,"t":"2026-08-01T00:00:00Z","kind":"note","by":"x","what":"MODE: %s — legacy","factory":"opencrabs-dev"}]}
+' "$_mv" > "$T/mode-legacy.json"
+    OC_LEDGER="$T/mode-legacy.json" bash "$ME" mode --factory opencrabs-dev > "$T/mode-legacy.out" 2>/dev/null; chk "mode-legacy-$_mv-rc0" 0 $?
+    chkeq "mode-legacy-$_mv-token" "$_mv" "$(cut -f3 "$T/mode-legacy.out")"
+  done
+  # a row naming NO factory cannot be attributed: never returned, never
+  # silently dropped — NAMED on stderr, and the read still fails closed.
+  cat > "$T/mode-unattr.json" <<'MODEUNATTR'
+{"current_skill_version":"0.4.1","workers":[],"events":[
+ {"n":900,"t":"2026-09-01T00:00:00Z","kind":"note","by":"hq","what":"MODE: DEGRADED — historical, no factory column"}]}
+MODEUNATTR
+  OC_LEDGER="$T/mode-unattr.json" bash "$ME" mode --factory opencrabs-dev > "$T/mode-unattr.out" 2>"$T/mode-unattr.err"; chk "mode-unattributable-rc1" 1 $?
+  chkeq "mode-unattributable-prints-nothing" "" "$(cat "$T/mode-unattr.out")"
+  chkeq "mode-unattributable-names-row" "true" "$(grep -q 'n=900' "$T/mode-unattr.err" && echo true || echo false)"
+  # `stamp --factory` is what makes a row scopeable at all; both spellings.
+  for _sf in "--factory=opencrabs-dev" "--factory opencrabs-dev"; do
+    # shellcheck disable=SC2086  # the two spellings are the point
+    OC_LEDGER="$T/mode.json" bash "$ME" stamp note $_sf "STAMP-FACTORY probe" >/dev/null 2>&1
+  done
+  chkeq "stamp-factory-field-written" "2" "$(jq '[.events[] | select(.what == "STAMP-FACTORY probe") | select(.factory == "opencrabs-dev")] | length' "$T/mode.json")"
+  OC_LEDGER="$T/mode.json" bash "$ME" stamp note "STAMP-NOFACTORY probe" >/dev/null 2>&1
+  chkeq "stamp-without-factory-omits-key" "false" "$(jq '[.events[] | select(.what == "STAMP-NOFACTORY probe")][-1] | has("factory")' "$T/mode.json")"
   bash "$ME" mode --bogus >/dev/null 2>&1; chk "mode-unknown-flag-rc2" 2 $?
+  bash "$ME" mode --factory >/dev/null 2>&1; chk "mode-factory-novalue-rc2" 2 $?
   bash "$ME" mode -h >/dev/null 2>&1; chk "mode-help-rc0" 0 $?
-  OC_LEDGER="$T/bad.json" bash "$ME" mode >/dev/null 2>&1; chk "mode-bad-ledger-rc3" 3 $?
+  OC_LEDGER="$T/bad.json" bash "$ME" mode --factory opencrabs-dev >/dev/null 2>&1; chk "mode-bad-ledger-rc3" 3 $?
   chkeq "verbs-flag-contains-mode" "true" "$(bash "$ME" --verbs 2>/dev/null | grep -qw mode && echo true || echo false)"
 
   # 71. grammar / suggestion hints and --verbs discovery
@@ -6805,25 +6869,45 @@ cmd_worker() { # oc-ledger worker --uuid U [--json]
 # --n because it is a TAIL whose default window is ~21 rows. This verb is that
 # predicate, stated once. Newest DECLARATION wins; prose never does.
 cmd_mode() {
-  local json=0
+  local json=0 factory=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --json) json=1; shift ;;
+      --factory)
+        [ $# -ge 2 ] || { echo "oc-ledger: mode: --factory needs a value" >&2; exit 2; }
+        factory="$2"; shift 2 ;;
+      --factory=*) factory="${1#*=}"; shift ;;
       -h|--help)
         printf '%s\n' \
-          'usage: oc-ledger mode [--json]' \
+          'usage: oc-ledger mode [--json] [--factory <key>]' \
           '' \
           'Print the NEWEST row whose what IS a MODE declaration — not the oldest' \
           'match, and not a row that merely talks about the MODE gate.' \
           '' \
-          'Declaration grammar (SKILL.md §CONSENT REGISTER):' \
-          '    MODE: <FORK-STANDING|UPSTREAM-ON-REQUEST> — <provenance>' \
+          'ENFORCED declaration grammar (SKILL.md §CONSENT REGISTER). These four' \
+          'values are ACCEPTED; every other MODE: token is REFUSED:' \
+          '    FORK-STANDING | UPSTREAM-ON-REQUEST      (current)' \
+          '    DEGRADED | HIGH-TRUST                    (legacy, read forward)' \
           '' \
           'Legacy values read forward: DEGRADED => FORK-STANDING;' \
           'HIGH-TRUST => UPSTREAM-ON-REQUEST with no named groups.' \
           '' \
-          'rc 0 declaration printed · 1 no declaration (fail closed: FORK-STANDING)' \
-          '   2 usage · 3 ledger unreadable'
+          'An out-of-grammar MODE: token is NEVER returned as a declaration. When' \
+          'such a row is NEWER than the last readable declaration the verb names' \
+          'the row n and the token on stderr and exits 1 — it does not fall back' \
+          'to the older row, because the unregistered token may be a genuine' \
+          'restriction that nobody wrote into the grammar. Fail closed.' \
+          '' \
+          '--factory <key> scopes candidacy to rows stamped with --factory <key>.' \
+          'The ledger has no factory column on historical rows, so under --factory' \
+          'a declaration-shaped row with NO factory field cannot be attributed and' \
+          'is treated as a blocker (named, rc 1) rather than silently excluded —' \
+          'excluding it could hide a real restriction. Omitted = unscoped read,' \
+          'which can see another factory'"'"'s rows; stamp with --factory to make a' \
+          'row scopeable.' \
+          '' \
+          'rc 0 declaration printed · 1 no declaration or refused (fail closed:' \
+          'FORK-STANDING) · 2 usage · 3 ledger unreadable'
         return 0 ;;
       *) die 2 "mode: unknown arg: $1 (see oc-ledger mode --help)" ;;
     esac
@@ -6843,17 +6927,72 @@ cmd_mode() {
 
   # Projection and render each re-state the defs: jq defs do not cross calls.
   local proj
-  proj=$(ledger_load | jq -c '
+  proj=$(ledger_load | jq -c --arg fac "$factory" '
     def dw: ((.what // .text // .note // .detail // "") | tostring)
             | gsub("^[[:space:]]+|[[:space:]]+$"; "");
-    def is_decl: dw | test("^MODE:[ ]+[A-Z][A-Z0-9_-]*([ ]+(—|--|-)[ ]+.*)?$");
-    def is_prose: (dw | test("MODE:")) and (is_decl | not);
-    { decl: ([.events[]? | select(is_decl)] | sort_by(.n // 0) | last),
-      prose: ([.events[]? | select(is_prose)] | length) }
+    # DECLARATION-SHAPED: the text OPENS with `MODE:` and a token. Anything else
+    # that mentions MODE: is prose and is never a ruling (the 33-vs-1 problem).
+    def is_mode: dw | test("^MODE:[ ]+[A-Za-z]");
+    def tok: dw | capture("^MODE:[ ]+(?<v>[A-Za-z][A-Za-z0-9_-]*)") | .v;
+    # W1: the grammar is ENFORCED here, not merely documented. Before this the
+    # predicate was `[A-Z][A-Z0-9_-]*`, which accepted ANY uppercase token — so a
+    # foreign factory row reading `MODE: FACTORY-PAUSED` was returned as a valid
+    # declaration with rc 0 and the consumer had no arm for it (factory #220).
+    def is_valid: (tok | IN("FORK-STANDING", "UPSTREAM-ON-REQUEST", "DEGRADED", "HIGH-TRUST"));
+    def is_prose: (dw | test("MODE:")) and (is_mode | not);
+    def scoped: ((.factory // "") == $fac);
+    # A scoped read is answerable ONLY by a row that names the factory. Historical
+    # rows carry no factory field and can never be attributed — they are neither
+    # candidates nor blockers. They are COUNTED and NAMED on stderr instead
+    # (silently dropping them would hide a restriction; treating them as blockers
+    # would make --factory permanently unable to answer, which is the same defect
+    # wearing the opposite mask).
+    def unattrib: (($fac != "") and ((.factory // "") == ""));
+    [ .events[]? | select(is_mode) ] as $m
+    | { decl: ([ $m[] | select(scoped) | select(is_valid) ] | sort_by(.n // 0) | last),
+        bad:  ([ $m[] | select(scoped) | select(is_valid | not) ] | sort_by(.n // 0) | last),
+        unattrib: [ $m[] | select(unattrib) | { n: (.n // null), t: (.t // .ts // .at // null), v: tok } ],
+        prose: ([ .events[]? | select(is_prose) ] | length) }
   ' 2>/dev/null) || die 3 "mode: projection failed on $_msrc"
 
-  local decl
+  # W2: an UNSCOPED read is the defect itself — it is how another factory's row
+  # won on recency. Refuse and name the flag rather than answer from every row in
+  # the ledger (factory #220, HQ work order 2026-11-29).
+  if [ -z "$factory" ]; then
+    echo "oc-ledger: mode: REFUSED — an unscoped read spans every factory in this ledger" >&2
+    echo "oc-ledger: mode: another factory's declaration can outrank yours on recency alone (that is the #220 defect)" >&2
+    echo "oc-ledger: mode: pass --factory <key> (e.g. opencrabs-dev). Stamp declarations with --factory to make them scopeable" >&2
+    exit 2
+  fi
+
+  local decl bad
   decl=$(printf '%s' "$proj" | jq -c '.decl')
+  bad=$(printf '%s' "$proj" | jq -c '.bad')
+  # Rows that name no factory cannot be attributed to this scope. They are never
+  # silently dropped — every one is named here, with its token, so an operator can
+  # see exactly what this scoped read could not account for.
+  local un
+  un=$(printf '%s' "$proj" | jq -r '.unattrib[]? | "  n=\(.n // "?")  \(.t // "?")  \(.v)"')
+  if [ -n "$un" ]; then
+    echo "oc-ledger: mode: NOTE — these declaration rows carry no factory field and were NOT counted for '$factory':" >&2
+    printf '%s\n' "$un" >&2
+    echo "oc-ledger: mode: stamp new declarations with --factory <key> to make them scopeable" >&2
+  fi
+  # A scoped row whose token is out of grammar is REFUSED, not returned: the token
+  # may be a real restriction nobody registered, so falling back to an older
+  # readable row would answer a question the ledger did not answer.
+  if [ "$bad" != "null" ] && [ -n "$bad" ]; then
+    local b_n b_ts b_val
+    b_n=$(printf '%s' "$bad" | jq -r '.n // "?"')
+    b_ts=$(printf '%s' "$bad" | jq -r '.t // .ts // .at // "?"')
+    b_val=$(printf '%s' "$bad" | jq -r '((.what // .text // .note // .detail // "") | tostring)
+      | gsub("^[[:space:]]+|[[:space:]]+$"; "") | capture("^MODE:[ ]+(?<v>[A-Za-z][A-Za-z0-9_-]*)") | .v')
+    echo "oc-ledger: mode: REFUSED — row n=$b_n ($b_ts, factory '$factory') declares '$b_val', OUTSIDE the enforced grammar" >&2
+    echo "oc-ledger: mode: accepted values: FORK-STANDING | UPSTREAM-ON-REQUEST | DEGRADED | HIGH-TRUST" >&2
+    echo "oc-ledger: mode: a declaration-shaped token is never returned as a ruling — the row is named above, not dropped" >&2
+    echo "oc-ledger: mode: fail closed — no readable declaration means FORK-STANDING" >&2
+    exit 1
+  fi
   if [ "$decl" = "null" ] || [ -z "$decl" ]; then
     local prose
     prose=$(printf '%s' "$proj" | jq -r '.prose')
@@ -6869,14 +7008,15 @@ cmd_mode() {
               | gsub("^[[:space:]]+|[[:space:]]+$"; "");
       { n: (.n // null),
         ts: (.t // .ts // .at // null),
-        value: (dw | capture("^MODE:[ ]+(?<value>[A-Z][A-Z0-9_-]*)") | .value) }'
+        factory: (.factory // null),
+        value: (dw | capture("^MODE:[ ]+(?<value>[A-Za-z][A-Za-z0-9_-]*)") | .value) }'
   else
     printf '%s' "$decl" | jq -r '
       def dw: ((.what // .text // .note // .detail // "") | tostring)
               | gsub("^[[:space:]]+|[[:space:]]+$"; "");
       [ (.n // "?"),
         (.t // .ts // .at // "?"),
-        (dw | capture("^MODE:[ ]+(?<value>[A-Z][A-Z0-9_-]*)") | .value) ] | @tsv'
+        (dw | capture("^MODE:[ ]+(?<value>[A-Za-z][A-Za-z0-9_-]*)") | .value) ] | @tsv'
   fi
   exit 0
 }
