@@ -1,5 +1,83 @@
 # Changelog — opencrabs-dev
 
+## v0.4.347 — c30 brain-scrub: 10 findings, canon first then reduction
+
+**Bundled commits:** `8c9dc406c` (canon + environment) and this bump.
+
+Owner order **"Fix all"** — the `cleanup_intent` approval for the protected brain
+files. Ordering law honoured throughout: **canon first, reduction second** — no
+cut was made against a pointer that had not been confirmed in the live tree.
+
+The always-loaded surface shrinks and the on-demand canon grows; every deleted
+body stays reachable by pointer.
+
+| File | Bytes | Δ |
+|---|---|---|
+| `AGENTS.md` | 41,982 → 39,109 | **−2,873** |
+| `CODE.md` | 42,178 → 34,429 | **−7,749** |
+| `MEMORY.md` | 791,149 → 787,441 | **−3,708** |
+| `BOOT.md` | 11,346 → 11,315 | **−31** |
+| `fleet-directives.md` | 113,372 → 129,764 | **+16,392** |
+| `environment.md` | 18,825 → 20,817 | **+1,992** |
+
+Brain files net **−14,361 B**; canon net **+18,384 B**. Fences even in all six.
+
+**bs-2** — three duplicated `AGENTS.md` bodies reduced to always-loaded anchor +
+canon pointer: the owner-discussion-digest read, "a notify starts a turn, not a
+queue", "the final reply IS the delivery", "a lane cannot be silent from inside a
+tool-running turn". The rules themselves now live in `fleet-directives.md`
+§Cross-lane message delivery discipline instead of nowhere.
+
+**bs-3** — factory-boundary law given a real home: new `## Factory tree
+boundaries — another factory's repo is its owner's, never yours [LANE]`. The
+citation it used to rest on (`hq.md` "the factory's own repo is its to change")
+returns **0 hits** — dead all along — so the `MEMORY.md` citation was re-pointed
+at the new section.
+
+**bs-4** — rule 27's duplicated `update-alternatives` body removed from the
+always-loaded rule (now 765 chars); the full prohibition is canon in `BASH.md`.
+The rule is kept, only its body is de-duplicated.
+
+**bs-5** — stale rule enumeration replaced with a derivation sentence: "rules
+24–27) plus a Rule 2 foot clause". A hand-maintained list drifts; a derived one
+cannot. The old text ("Rules 24, 25 and 26 continue") is 0 hits.
+
+**bs-6** — nine `CODE.md` items that duplicated canon replaced by one pointer
+block, **plus** the stale CI-gate sentence fixed: it still named
+`cargo test --all-features` as the gate — the exact leg DELETED 2026-11-20. Now
+`pr-gates` fmt + clippy, then the blocking `pr-gates-nextest` verdict, with the
+deletion dated and cited. The displaced bodies (mock/assertion blind spots,
+dynamic invariants, environment-independent tests, the fragment-sweep rule)
+landed as `fleet-directives.md` §Upstream Coding & Testing Standards items
+4b/9/10/11.
+
+**bs-7** — `tools/tests/run.sh` gate reference corrected to the real gate
+`python3 -m pytest tests/` (run.sh is 0 hits in the live tree).
+
+**bs-8** — two procedures that existed only as prose in `MEMORY.md` promoted to
+canon, then reduced to pointers: (a) the **4-step `flock` diagnostic order** with
+its discriminator ("RELEASES when the disk frees; a cycle does not") →
+`environment.md`, plus `timeout`-on-every-scan; (b) the **delivery-verification
+procedure in order** (`tg_get_messages` → read the LAST message for a report-only
+string → only then `channel_messages`) → `fleet-directives.md`.
+
+**bs-9** — seven bare/ambiguous `MEMORY.md` cross-references converted to
+section-name pointers. Numeric line pointers drift on every later edit; this
+session proved it.
+
+**bs-10** — three `AGENTS.md` bodies de-duplicated to canon pointers: the cron
+re-seed text, "a check placed behind the same gate as the thing it watches", and
+the cross-profile-notify-via-that-profile's-gateway body. New `## Cron
+discipline — cadence floor & watchdog placement [LANE]` carries the law.
+
+**bs-11** — `BOOT.md:32` heading citation re-pointed to `AGENTS.md`
+§Memory — routing law; the stale `new-rules` reference is gone (0 hits).
+
+**bs-1 / bs-12** — already landed pre-session, deliberately **not** redone
+(`grep -c "c30 brain-scrub-1" MEMORY.md` == 2, as ordered).
+
+Report: `reviews/20261128-c30/reports/brain-scrub-applied.md`.
+
 ## v0.4.346 — the last four deslop router items: one dangling pointer, one split section, five missing rows, one wrong claim
 
 **Bundled commits:** the four router-refs fixes and this bump.
