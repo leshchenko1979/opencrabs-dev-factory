@@ -54,6 +54,25 @@ def test_oc_log_sh_syntax(run_tool):
     assert res.rc == 0, res.combined
 
 
+def test_oc_log_fixture_marker(demo, run_tool):
+    """#253: OC_LOG_FIXTURE=1 stamps extra.fixture="1" on the row; the hook
+    unset leaves extra without the key (pre-#253 shape). Reverting the
+    oc_log_init hook reddens the first leg — the marker exists nowhere else."""
+    log = demo / "tools.log"
+    env = _log_env(log, OC_LOG_FIXTURE="1")
+    assert run_tool([str(demo / "oc-demo"), "0"], timeout=60, env=env).rc == 0
+    with_hook = [json.loads(x) for x in log.read_text().splitlines() if x.strip()]
+    assert len(with_hook) == 1
+    assert with_hook[0]["extra"].get("fixture") == "1", with_hook[0]
+
+    log.unlink()
+    env2 = _log_env(log)  # no OC_LOG_FIXTURE — pre-#253 shape
+    assert run_tool([str(demo / "oc-demo"), "0"], timeout=60, env=env2).rc == 0
+    without = [json.loads(x) for x in log.read_text().splitlines() if x.strip()]
+    assert len(without) == 1
+    assert "fixture" not in without[0]["extra"], without[0]
+
+
 def test_oc_log_sh_row_shape_and_suppression(demo, run_tool):
     """`exactly 2 lines: exit0 + exit7 (--selftest suppressed)` + the three
     JSONL legs + `OC_TOOLS_NOLOG=1 suppresses`."""
