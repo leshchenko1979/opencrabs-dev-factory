@@ -422,14 +422,89 @@ swap_execute() {
       die 2 "drill anomaly: post-verify matched a deliberately wrong expected sha"
     fi
     sidecar_sync "$EXPECTED" "$DRILL"
-      A2A_RC=1; a2a_notify_retry "[oc-swap PHASE B RECEIPT] DEPLOYED sha=$SHA run=$RUN_ID — post-verify match, markers written, backup $BAK. Journal: $JF" && A2A_RC=0
-    jline receipt "$A2A_RC" "$(jq -cn --argjson a "$A2A_RC" --argjson tp "$RECEIPT_TOPIC" --arg o "${A2A_OUTCOME:-none}" --arg w "${A2A_WHY:-}" '{topics:[$tp], a2a_accepted:($a==0), a2a_outcome:$o, a2a_why:$w, note:"stamp follows fanout (issue #24 wiring)"}')"
+    # --- ATTRIBUTION BEFORE THE RECEIPT (#223) --------------------------------
+    # The receipt is the durable, human-readable announcement of a landed swap;
+    # attribution computes which editors contributed to the shipped range. The
+    # ordering used to be receipt(seq12) -> fanout(seq13), so the receipt was
+    # rendered BEFORE anything knew who contributed and could not name them.
+    # Measured live 2026-11-29 over 80 swap journals: 76 receipt-before-fanout,
+    # 0 the reverse, and 14 of those receipts exited 1 — an announcement that
+    # named nobody, into a topic wrong for 98% of swaps.
+    #
+    # So the range is resolved and the contributors are computed HERE, ahead of
+    # the receipt, and the receipt names them. The range is already available:
+    # PREV_SHA is read before install and deployed.meta.json (prev_sha + sha) is
+    # written at seq 8, both long before this point.
+    #
+    # NOTHING HERE MAY SUPPRESS THE RECEIPT. The receipt is the only record that
+    # the swap landed, so every failure in this block is caught and DEGRADED into
+    # the receipt's own text — never propagated, never allowed to skip the send.
+    local ATTRIB_NAMES="" ATTRIB_COUNT=0 ATTRIB_NOTE=""
+    _attr_range() { printf '%s..%s' "${PREV_SHA:-?}" "$SHA"; }
+    # "none" is oc-swap's own absent marker (PREV_SHA="$(cat ... || echo none)") —
+    # non-empty as a string, so a bare -n test would pass and hand attrib the
+    # range none..<sha> (measured: rc 2 bad range, live selftest run 781).
+    # NEVER toggle errexit here (#223 review): this script's head sets only
+    # `set -uo pipefail`, so `set +e … set -e` would ENABLE errexit and leave it
+    # on for the receipt, fan-out, stamp and cleanup — the exact opposite of the
+    # guarantee this block documents. Capture the rc inline instead; measured
+    # 589/0 with the capture, and reinstating the pair reddens the two static
+    # 23a arms (587/2) while the happy-path receipt legs still pass — which is
+    # exactly why the guard is static: the trigger only fires when mktemp fails.
+    if [ -n "${PREV_SHA:-}" ] && [ "$PREV_SHA" != "none" ]; then
+      _attr_err="$(mktemp 2>/dev/null)" || _attr_err=""
+      if [ -n "$_attr_err" ]; then
+        _attr_rc=0
+        _attr_rows="$(OC_TOOLS_NOLOG=1 "$ATTRIB" --repo "${OC_DEPLOY_REPO:-$HOME/opencrabs}" \
+                        --range "$(_attr_range)" --contributors --first-parent 2>"$_attr_err")" || _attr_rc=$?
+      else
+        _attr_rows=""; _attr_rc=99
+      fi
+      if [ "${_attr_rc:-99}" = "0" ]; then
+        ATTRIB_NAMES="$(printf '%s\n' "${_attr_rows:-}" \
+          | awk -F'\t' '$1 ~ /^[0-9a-fA-F]{8}-[0-9a-fA-F-]{27}$/ {print $1}' \
+          | LC_ALL=C sort -u | paste -sd, -)"
+        ATTRIB_COUNT="$(printf '%s\n' "$ATTRIB_NAMES" | awk -F, 'NF{print NF}')"
+        [ -n "${ATTRIB_COUNT:-}" ] || ATTRIB_COUNT=0
+        ATTRIB_NOTE="contributors=$ATTRIB_COUNT"
+      else
+        # Attribution failed. The receipt still goes out, and SAYS SO — a silent
+        # "contributors unknown" is the state this ordering fix exists to end.
+        ATTRIB_NOTE="attribution-unavailable(rc=${_attr_rc:-99})"
+      fi
+      [ -n "$_attr_err" ] && rm -f "$_attr_err"
+      jline contributors "${_attr_rc:-99}" "$(jq -cn --arg r "$(_attr_range)" \
+        --argjson c "${ATTRIB_COUNT:-0}" --arg n "${ATTRIB_NAMES:-}" --arg note "$ATTRIB_NOTE" \
+        '{range:$r, contributors:$c, sessions:($n|split(",")|map(select(length>0))), note:$note, pre_receipt:true}')"
+    else
+      ATTRIB_NOTE="attribution-unavailable(no-prev-sha)"
+      jline contributors 0 "$(jq -cn '{note:"attribution-unavailable(no-prev-sha)", pre_receipt:true}')"
+    fi
+    # The receipt NAMES its contributors now, which is the point of the ordering:
+    # a receipt rendered after attribution can say who the range touched, so the
+    # reader is not left to infer it from a topic that is wrong for 98% of swaps.
+    _rcpt_text="[oc-swap PHASE B RECEIPT] DEPLOYED sha=$SHA run=$RUN_ID — post-verify match, markers written, backup $BAK."
+    case "$ATTRIB_NOTE" in
+      contributors=0) _rcpt_text="$_rcpt_text Range $(_attr_range) touched no session-attributed commits." ;;
+      contributors=*) _rcpt_text="$_rcpt_text Contributors ($ATTRIB_COUNT): $ATTRIB_NAMES." ;;
+      *)              _rcpt_text="$_rcpt_text $ATTRIB_NOTE." ;;
+    esac
+    _rcpt_text="$_rcpt_text Journal: $JF"
+    A2A_RC=1; a2a_notify_retry "$_rcpt_text" && A2A_RC=0
+    jline receipt "$A2A_RC" "$(jq -cn --argjson a "$A2A_RC" --argjson tp "$RECEIPT_TOPIC" --arg o "${A2A_OUTCOME:-none}" --arg w "${A2A_WHY:-}" --argjson c "${ATTRIB_COUNT:-0}" --arg note "$ATTRIB_NOTE" '{topics:[$tp], a2a_accepted:($a==0), a2a_outcome:$o, a2a_why:$w, contributors:$c, attribution:$note, note:"attribution precedes receipt (#223)"}')"
     # --- GREEN fan-out (issue #24 wiring): notify contributor sessions of the
-    #     live swap. Fires AFTER receipt seal + marker writes (design §5) and
+    #     live swap. Fires AFTER the receipt seal + marker writes (design §5) and
     #     BEFORE the swap-result ledger stamp, so fanout-end is journaled first
     #     and the stamp lands last. Suppressed by OC_DEPLOY_NOFANOUT=1 (--drill
     #     never reaches this branch). Subshell: fanout_run exits on its own
     #     paths — must never leak into the swap's rc or skip the stamp.
+    #
+    #     (#223) It stays AFTER the receipt even though attribution now runs
+    #     BEFORE it, and that is deliberate: the receipt is the record that the
+    #     swap landed, so a fan-out failure must never be able to suppress it.
+    #     The two legs were split — attribution (compute, pre-receipt) and
+    #     delivery (notify, post-receipt) — rather than the whole block being
+    #     moved, which is what keeps the receipt's guarantee intact.
     local FO_RC=0 FO_OUT="" FO_NOTE="skipped"
     if [ "${OC_DEPLOY_NOFANOUT:-0}" != "1" ]; then
       FO_OUT="$( ( fanout_run "$RUN_ID" 0 ) 2>&1 )" || FO_RC=$?
