@@ -40,6 +40,13 @@ _OC_EMBED="$OC_TOOLS_DIR/lib/oc-embed.sh"
 trap 'oc_log_finish $?' EXIT
 
 REPO="${OC_REPO:-leshchenko1979/opencrabs}"
+# Factory #258: honour OC_GH like every sibling does. oc-ship and oc-gate both
+# bind `GH_BIN="${OC_GH:-gh}"`; this tool called a bare `gh` instead, so an
+# environment that pins the GitHub CLI for the whole chain (a stub in the
+# battery, a wrapper on a box with two installs) silently got the OTHER binary
+# here. That is also why no leg could ever drive a REAL invocation of this tool
+# offline: the one seam a test can substitute was not honoured.
+GH="${OC_GH:-gh}"
 WAIT=0            # 0 = no polling; N = poll every 15s up to N seconds
 FEATURES=""
 JSON_OUT=0
@@ -207,7 +214,7 @@ printf '%s' "$RUN_ID" | grep -Eq '^[0-9]+$' || fail 1 "run-id must be numeric, g
 printf '%s' "$REF" | grep -Eq '^[0-9a-fA-F]{40}$' || fail 1 "source_ref must be a FULL 40-char sha (short shas fetch a literal <sha>* branch)"
 
 # ---- 1. RUN EXISTS + initial state -----------------------------------------
-VIEW="$(gh run view "$RUN_ID" -R "$REPO" --json status,conclusion,displayTitle,headSha,name 2>/dev/null)" \
+VIEW="$("$GH" run view "$RUN_ID" -R "$REPO" --json status,conclusion,displayTitle,headSha,name 2>/dev/null)" \
   || fail 5 "run $RUN_ID not found on $REPO"
 STATUS="$(printf '%s' "$VIEW" | jq -r .status)"
 CONCLUSION="$(printf '%s' "$VIEW" | jq -r '.conclusion // "null"')"
@@ -221,7 +228,7 @@ if [ "$STATUS" != "completed" ]; then
     waited=0
     while [ "$STATUS" != "completed" ] && [ "$waited" -lt "$WAIT" ]; do
       sleep 15; waited=$((waited+15))
-      VIEW="$(gh run view "$RUN_ID" -R "$REPO" --json status,conclusion,displayTitle,headSha,name 2>/dev/null)" || fail 5 "run disappeared mid-wait"
+      VIEW="$("$GH" run view "$RUN_ID" -R "$REPO" --json status,conclusion,displayTitle,headSha,name 2>/dev/null)" || fail 5 "run disappeared mid-wait"
       STATUS="$(printf '%s' "$VIEW" | jq -r .status)"
     done
   fi
@@ -234,7 +241,7 @@ else
 fi
 
 # ---- 3. IDENTITY (job-name embed vs expected ref+features) -----------------
-JOB_NAMES="$(gh run view "$RUN_ID" -R "$REPO" --json jobs | jq -r '.jobs[] | .name')" \
+JOB_NAMES="$("$GH" run view "$RUN_ID" -R "$REPO" --json jobs | jq -r '.jobs[] | .name')" \
   || fail 5 "cannot read jobs for run $RUN_ID"
 EMBED=""
 while IFS= read -r jn; do

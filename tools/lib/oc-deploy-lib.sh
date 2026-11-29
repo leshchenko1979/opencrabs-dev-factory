@@ -82,6 +82,12 @@ LEDGER_TOOL="$TOOLS_DIR/state/oc-ledger"   # (156) the ONE ledger writer: stamp 
 VALIDATE="${OC_DEPLOY_VALIDATE:-$TOOLS_DIR/ship/oc-verify-order}"
 # CONSENT tool var retired 2026-08-28 (consent process eliminated by owner order)
 ARTVERIFY="${OC_DEPLOY_ARTVERIFY:-$TOOLS_DIR/ship/oc-verify-artifact}"
+# Factory #258: the RUN-identity gate, sibling of ARTVERIFY above. oc-swap has
+# always consulted ARTVERIFY before installing bytes; nothing consulted the run
+# whose verdict authorised the landing, so a GREEN run for a DIFFERENT sha was
+# accepted as if it had gated this one. Named here for the same reason as
+# ARTVERIFY: one env-overridable seam, so a battery leg can drive it offline.
+JOBVERIFY="${OC_DEPLOY_JOBVERIFY:-$TOOLS_DIR/ship/oc-verify-job}"
 SEAL="${OC_DEPLOY_SEAL:-$TOOLS_DIR/ship/oc-seal}"
 ATTRIB="${OC_DEPLOY_ATTRIB:-$TOOLS_DIR/state/oc-attrib}"   # issue #24 D1: contributors/fanout backend
 REMOTE="${OC_DEPLOY_REMOTE:-https://github.com/leshchenko1979/opencrabs.git}"
