@@ -745,7 +745,7 @@ _OC_PUSH_MIN="${OC_LEDGER_PUSH_MIN:-10}"              # backlog commits that for
 _OC_PUSH_MAX_AGE="${OC_LEDGER_PUSH_MAX_AGE:-1800}"    # seconds; pushes a smaller backlog
 _OC_PUSH_TIMEOUT="${OC_LEDGER_PUSH_TIMEOUT:-30}"      # per-repo bound; the hook holds the lock
 
-push_mirror() { # $1=repo dir, $2=label — off-box durability tail step (v0.4.50)
+push_mirror() { # $1=repo dir, $2=label [$3=durable-branch mode: "default" = never publish the caller's HEAD] — off-box durability tail step (v0.4.50)
   # Push current branch + v0.4.* tags to origin IF one is configured; no
   # origin = silent no-op (state repo activates the moment one is added).
   # Durability, not a gate: failure WARNs, never fails the bump/sweep.
@@ -759,6 +759,52 @@ push_mirror() { # $1=repo dir, $2=label — off-box durability tail step (v0.4.5
   _is_git_repo "$dir" || return 0
   git -C "$dir" remote get-url origin >/dev/null 2>&1 || return 0
   local out rc
+  # factory #260: the SKILL mirror must never publish the CALLER's branch.
+  # `SKILL_DIR` is derived from the script's own location (:205), so in a lane
+  # worktree it resolves to the worktree root and `HEAD` is the lane's scratch
+  # branch — a verb named `commit-pending` then publishes that branch to the
+  # skill repo. Measured: a lane worktree ran it and
+  # `git ls-remote origin refs/heads/fix/b1-ledger-cluster` returned c1b433196.
+  # The STATE leg keeps pushing HEAD (its arm at :5692 pins that on purpose:
+  # state worktrees exist to parallelise ledger work, so the branch IS the
+  # durable object there). Only the skill leg asks for "default".
+  local mode="${3:-}"
+  local refspec="HEAD"
+  local fetchbr=""   # branch to refresh before pushing; "" = the caller's HEAD (legacy)
+  if [ "$mode" = "default" ]; then
+    local gd gc
+    gd="$(git -C "$dir" rev-parse --git-dir 2>/dev/null)"
+    gc="$(git -C "$dir" rev-parse --git-common-dir 2>/dev/null)"
+    if [ -n "$gd" ] && [ -n "$gc" ] && [ "$gd" != "$gc" ]; then
+      # Linked worktree: tags are shared and durable, this branch is not.
+      # Refuse LOUDLY rather than skip silently — a silent no-op is
+      # indistinguishable from a run that never happened (#749b).
+      local wtbr; wtbr="$(git -C "$dir" symbolic-ref -q --short HEAD 2>/dev/null)"
+      echo "mirror: $name is a LINKED WORKTREE — pushed tags only, declined to publish branch '${wtbr:-?}' (#260)"
+      oc_log_extra "mirror_push_${name}_wt_branch_declined" "branch=${wtbr:-?}"
+      refspec=""   # tags go out on the unconditional refspec in the push line below
+      fetchbr="-"  # tags only: nothing to fetch, nothing to fast-forward
+    else
+      # Main tree: publish the repo's DEFAULT branch, never the caller's HEAD.
+      # Resolution is the remote's own answer (ls-remote --symref), then the
+      # cached origin/HEAD, and only then HEAD with a LOUD note — a fixture with
+      # an empty bare remote has no default to ask about, and a real GitHub
+      # origin always answers, so the fallback is the fixture path and it says so
+      # rather than quietly reverting to the behaviour #260 is fixing.
+      local def=""
+      def="$(git -C "$dir" ls-remote --symref origin HEAD 2>/dev/null | awk '/^ref:/ {sub("refs/heads/", "", $2); print $2; exit}')"
+      [ -n "$def" ] || def="$(git -C "$dir" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null | sed 's|^origin/||')"
+      if [ -n "$def" ]; then
+        refspec="refs/heads/$def:refs/heads/$def"
+        fetchbr="$def"
+      else
+        local hb; hb="$(git -C "$dir" symbolic-ref -q --short HEAD 2>/dev/null)"
+        echo "mirror: $name has no resolvable default branch on origin — publishing HEAD ('${hb:-detached}') (#260)"
+        refspec="HEAD"
+        fetchbr=""
+      fi
+    fi
+  fi
   # Timeout-bounded because the backlog hook runs INSIDE the ledger lock: a
   # hung network push must never stall every lane's mutation. Bound lives here
   # so all call sites (sync, commit-pending, the backlog arm) inherit it.
@@ -770,8 +816,18 @@ push_mirror() { # $1=repo dir, $2=label — off-box durability tail step (v0.4.5
   # best-effort: if it fails we still attempt the push, which reports its own
   # reason. Cost is confined to this path, which the backlog arm gates.
   local br; br="$(git -C "$dir" symbolic-ref -q --short HEAD 2>/dev/null)"
-  [ -n "$br" ] && timeout -s KILL "$_OC_PUSH_TIMEOUT" git -C "$dir" fetch -q origin "$br" >/dev/null 2>&1
-  out="$(timeout -s KILL "$_OC_PUSH_TIMEOUT" git -C "$dir" push -q origin HEAD "+refs/tags/v0.4.*:refs/tags/v0.4.*" 2>&1)"; rc=$?
+  # #260: in durable-branch mode the branch we push may NOT be the caller's HEAD
+  # (a main tree on a scratch branch still pushes the default branch), so the
+  # refresh must name the TARGET branch — refreshing HEAD would measure the
+  # wrong @{u} and reintroduce the stale-tracking bug #655 fixed.
+  local _fb="$br"
+  [ "$fetchbr" = "-" ] && _fb=""
+  [ -n "$fetchbr" ] && [ "$fetchbr" != "-" ] && _fb="$fetchbr"
+  [ -n "$_fb" ] && timeout -s KILL "$_OC_PUSH_TIMEOUT" git -C "$dir" fetch -q origin "$_fb" >/dev/null 2>&1
+  local _refargs=()
+  [ -n "$refspec" ] && _refargs+=("$refspec")
+  _refargs+=("+refs/tags/v0.4.*:refs/tags/v0.4.*")
+  out="$(timeout -s KILL "$_OC_PUSH_TIMEOUT" git -C "$dir" push -q origin "${_refargs[@]}" 2>&1)"; rc=$?
   if [ "$rc" -eq 0 ]; then
     echo "mirror: $name pushed to $(git -C "$dir" remote get-url origin)"
   else
@@ -2201,7 +2257,7 @@ cmd_sync() {
 
   # Mirror tail step (v0.4.50): push both repos to origin if configured —
   # off-box durability rides the bump cadence exactly like rotate does.
-  push_mirror "$SKILL_DIR" skill
+  push_mirror "$SKILL_DIR" skill default   # #260: never publish a lane worktree's branch
   push_mirror "$(STATE_DIR)" state
 
   cmd_cadence || true
@@ -2759,7 +2815,7 @@ cmd_commit_pending() {
   # mirror tail step (v0.4.50): push whatever moved (and catch up any earlier
   # commit-lag) — runs regardless of $did, up-to-date pushes are rc 0 no-ops
   push_mirror "$sd" state
-  push_mirror "$SKILL_DIR" skill
+  push_mirror "$SKILL_DIR" skill default   # #260: never publish a lane worktree's branch
   # The verdict is THREE-WAY. "clean" may only be said when nothing was
   # ATTEMPTED; a refused commit is a FAILURE and exits rc 4 (the contract's
   # `write` code — rc 1 is a VERDICT for this tool and would journal a write
@@ -5724,6 +5780,49 @@ EOF
   case "$_bo" in *"runtime artifacts committed"*) ok ;; *) bad "git70-bundle-worktree-skill: $_bo" ;; esac
   # a failing sync must be diagnosable, so its log is shown when it reddens
   [ -s "$W70/wtbump.out" ] || bad "git70-sync-worktree-bump-log-empty"
+
+  # ---- #260: the SKILL mirror must never publish a lane worktree's branch ----
+  # The defect: SKILL_DIR derives from the script's own location (:205), so in a
+  # lane worktree it resolves to the worktree root and the mirror tail pushed
+  # HEAD — the lane's scratch branch — to the skill repo. Measured live:
+  # `git ls-remote origin refs/heads/fix/b1-ledger-cluster` returned c1b433196.
+  # The STATE leg keeps pushing HEAD on purpose (arm git70-push-mirror-worktree
+  # above pins that), so this block also proves the fix is SCOPED, not blanket.
+  git init -q --bare "$W70/skill-origin.git"
+  git -C "$W70/skill" remote add origin "$W70/skill-origin.git" 2>/dev/null
+  _sdef="$(git -C "$W70/skill" symbolic-ref -q --short HEAD)"
+  git -C "$W70/skill" push -q origin "$_sdef" >/dev/null 2>&1
+  # POSITIVE CONTROL: the origin must be genuinely reachable, else "the scratch
+  # branch is absent" is satisfied by a fixture with no remote at all and the
+  # negative arm below passes vacuously.
+  [ -n "$(git -C "$W70/skill-origin.git" rev-parse --verify -q "refs/heads/$_sdef" 2>/dev/null)" ] \
+    && ok || bad "git70-skill-origin-unreachable"
+  _swtbr="$(git -C "$W70/skill-wt" symbolic-ref -q --short HEAD)"
+  chk "git70-skill-wt-on-a-scratch-branch" "wt70skill" "$_swtbr"
+  _m260="$(OC_LEDGER="$W70/state-wt/workers-ledger.json" OC_SKILL_DIR="$W70/skill-wt" \
+    bash "$ME" commit-pending 2>&1)"
+  # the refusal must be LOUD and must name the branch it declined (#749b: a
+  # silent no-op is indistinguishable from a run that never happened).
+  case "$_m260" in
+    *"LINKED WORKTREE"*"$_swtbr"*) ok ;;
+    *) bad "git70-skill-mirror-worktree-declared: $_m260" ;;
+  esac
+  # NEGATIVE CONTROL — the whole point: the lane branch must NOT be on the remote.
+  [ -z "$(git -C "$W70/skill-origin.git" rev-parse --verify -q "refs/heads/$_swtbr" 2>/dev/null)" ] \
+    && ok || bad "git70-skill-mirror-published-lane-branch"
+  # ...while the STATE leg from the same run still pushed its branch (scoped fix,
+  # not a blanket refusal) — arm (c)'s assertion, re-read after this run.
+  case "$_m260" in *"mirror: state pushed"*) ok ;; *) bad "git70-skill-mirror-state-leg-still-pushes: $_m260" ;; esac
+  # and a MAIN tree on a scratch branch still publishes its DEFAULT branch, never
+  # HEAD — the other half of "default" mode, reachable only outside a worktree.
+  git -C "$W70/skill" checkout -q -b scratch260 2>/dev/null
+  _m260b="$(OC_LEDGER="$W70/state-wt/workers-ledger.json" OC_SKILL_DIR="$W70/skill" \
+    bash "$ME" commit-pending 2>&1)"
+  case "$_m260b" in *"mirror: skill pushed"*) ok ;; *) bad "git70-skill-mirror-main-pushes: $_m260b" ;; esac
+  [ -z "$(git -C "$W70/skill-origin.git" rev-parse --verify -q refs/heads/scratch260 2>/dev/null)" ] \
+    && ok || bad "git70-skill-mirror-published-scratch-branch"
+  git -C "$W70/skill" checkout -q "$_sdef" 2>/dev/null
+
   rm -rf "$W70"
 
   # ---- #149: migrate legacy ledger -> JSONL (P2) ---------------------------
