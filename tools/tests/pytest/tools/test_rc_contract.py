@@ -226,6 +226,77 @@ def test_die_code_scan_can_fire():
         "the scanner cannot fire: dropping rc 7 from the cell reported %r, not "
         "[7]" % (undocumented,))
 
+# --- #255: a code the tool EMITS must be in the row, not only a code it `die`s --
+# The #239 guard above reads `die N` only, and only oc-ledger. `oc-log-search`
+# emits rc 3 and rc 4 through plain `exit N`, so both were invisible to it and
+# the row shipped listing 0 and 2 alone. This leg reads BOTH emitter spellings
+# (`die N` and `exit N`) across all three enumerated columns.
+#
+# SCOPE IS DELIBERATELY ONE TOOL. A fleet-wide version was measured and reddens
+# 49 of 54 rows at once (rc 0 and rc 2 are emitted almost everywhere and the
+# rows document the DISTINCTIVE codes), and `oc-branch-sweep`/`oc-gate` exit
+# 129/130/143 from signal arithmetic. That sweep is a separate decision about
+# what a register row must enumerate — it is not this defect's fix, and widening
+# it here would have buried the measured hole under 49 unrelated ones.
+EMITTER_TOOLS = ("oc-log-search",)
+
+def _emitted_codes(src):
+    """Every integer the source can exit with, via `die N` OR `exit N`."""
+    return {int(m) for m in re.findall(r"\b(?:die|exit)\s+(\d+)\b", src)}
+
+def _row_for_path(tool):
+    return next((p for p in (cf.TOOLS_DIR).glob("*/" + tool) if p.is_file()), None)
+
+def _all_documented_codes(row):
+    """Union of the help, usage and verdict columns.
+
+    A code documented in ANY enumerated column is documented: the columns say
+    WHICH surface returns it, and reading only the verdict column is what let
+    rc 3/4 look absent on a row whose usage column already listed 2.
+    """
+    # Every cell is `.strip()`ed first: `_documented_codes` anchors its `0`
+    # head with `^`, and an unstripped cell starts with a space, so an
+    # unstripped column silently reports NO codes at all.
+    parts = [c.strip() for c in row.split("|")]
+    return (_documented_codes(parts[2]) | _documented_codes(parts[3])
+            | _documented_codes(parts[4]))
+
+@pytest.mark.parametrize("tool", EMITTER_TOOLS)
+def test_every_emitted_code_is_in_the_register_row(tool):
+    """#255: `exit N` was invisible to the `die N` scanner."""
+    src_path = _row_for_path(tool)
+    assert src_path is not None, "%s: no executable found under tools/*/" % tool
+    emitted = _emitted_codes(src_path.read_text(encoding="utf-8"))
+    assert {2, 3} <= emitted, (
+        "%s: only %s emitter code(s) found — the scan is not reading the source"
+        % (tool, sorted(emitted)))
+    row = _row_for(tool)
+    assert row, "%s has no register row — see test_every_executable_has_a_row" % tool
+    undocumented = sorted(emitted - _all_documented_codes(row))
+    assert not undocumented, (
+        "%s can exit rc %s but its register row documents only %s (#255) — a "
+        "lane meeting an undocumented code reads a deliberate outcome as a tool "
+        "fault" % (tool, undocumented, sorted(_all_documented_codes(row))))
+
+def test_emitted_code_scan_can_fire():
+    """POSITIVE control: the scanner must FLAG a code the row does not list.
+
+    Removing exactly rc 3 from a COPY of the live row must make the same
+    predicate report 3 and nothing else — otherwise a scanner that reports
+    nothing is indistinguishable from a clean contract.
+    """
+    row = _row_for("oc-log-search")
+    assert 3 in _all_documented_codes(row), \
+        "rc 3 is not in the row — the control would prove nothing"
+    without3 = row.replace("/ 3 log not found", "")
+    assert 3 not in _all_documented_codes(without3), \
+        "the control edit did not remove rc 3 from the enumerated set"
+    src = _row_for_path("oc-log-search").read_text(encoding="utf-8")
+    undocumented = sorted(_emitted_codes(src) - _all_documented_codes(without3))
+    assert undocumented == [3], (
+        "the scanner cannot fire: dropping rc 3 from the row reported %r, not "
+        "[3]" % (undocumented,))
+
 # --- #184/§47: the register row must name every verb the tool DISCOVERS ----
 # Two lanes built this guard independently and BOTH are kept: the
 # PARAMETRIZED leg reads every tool's own `--verbs` (b1-ledger's #184/#237
