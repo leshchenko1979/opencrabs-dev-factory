@@ -1,5 +1,61 @@
 # Changelog — opencrabs-dev
 
+## v0.4.343 — three doc commits that no version carried, and the correction one of them published
+
+**Bundled commits (Completion Formula — every commit this bump publishes is named):**
+`d3a42b502` · `0aa2e48d8` · `d0dc0cdcc`.
+
+These three landed on `main` after the `v0.4.342` bump commit (`6c6657a2d`) and
+before this one, so no tag and no version record covered them. `oc-ledger
+check-version` caught it as `MISMATCH … UNBUMPED-LAW` — the law digest moved
+while the version fields still agreed at 0.4.342, which is exactly the shape
+factory #221 was filed to describe. This entry is the record they were owed.
+
+### `0aa2e48d8` — `RC-CONTRACT.md` published a claim that was false
+
+The `#220` row stated that no live caller of `oc-ledger mode` existed and that
+scoping the verb therefore broke nothing. Both halves were wrong. Two
+production call sites in `deploy-selftest.sh` (the 156g legs) invoked it
+unscoped, and `oc-ledger`'s own selftest carried ten more — and because the
+`deploy-selftest.sh` legs run under `oc-build --selftest` rather than the
+pytest battery, the gate could have gone GREEN with both production legs
+broken. The row now carries a `CORRECTION (2026-11-29 …)` clause in place.
+
+**A law doc that records "this broke nothing" where two callers broke teaches
+the next lane that sweeping for callers is optional**, which is why the
+correction is in the doc and not only in a commit message.
+
+### `d3a42b502` — the v0.4.341 window's sixteen commits get their ship date
+
+`v0.4.341` was a half-landed bump: `SKILL.md` stamped, `CHANGELOG.md` entry
+written, then neither tagged nor synced. Sixteen commits from that window had
+no ship date anywhere, and the sync warning names the version record as the
+only place one can exist. The `v0.4.341` entry now names all sixteen,
+verified against the `afdfe400c..70a1a29f2` range.
+
+### `d0dc0cdcc` — five provenance anchors restored after the deslop over-stripped them
+
+The deslop pass removed the date from four `editor-smoke.md` rules
+(`Duty-4 S23..S26` → bare), leaving anchors that point at nothing, and dropped
+a finding id from `harvest.md` (`lens J / F28` → `lens J`) while its siblings
+`F25`/`F27` survived. Dates and ids restored; cycle ids and session uuids stay
+stripped, per the standing no-uuids-on-law-surfaces order.
+
+**Verification.** `oc-ledger check-version` → all fields agree at 0.4.343;
+`SKILL.md` version, `CHANGELOG.md` entry, tag and ledger stamp move together in
+this one commit. No code changed in this release — the diff is `CHANGELOG.md`,
+`SKILL.md` and the four doc files already on `main` before it.
+
+**Tag carries a retracted claim — stated plainly, not fixed here.**
+`v0.4.342` points at `6c6657a2d`, which predates `0aa2e48d8`, so the tag's copy
+of `RC-CONTRACT.md` still carries the false "no live caller" sentence. The tag
+was not re-pointed: README's discipline is tag-the-bump-commit, and rewriting a
+published tag is a public rewrite. A correction commit after the tag is the
+honest shape, and #221 tracks the systemic gap. **When verifying this, key on a
+token present in exactly one state** — `grep -c 'no live caller'` reads 1 at
+both the tag and `HEAD`, because the phrase survives inside the correction
+clause; `grep -c 'CORRECTION (2026-11-29'` reads 0 at the tag and 1 at `HEAD`.
+
 ## v0.4.342 — `oc-ledger mode` scoped and its grammar enforced (#220), plus the deslop pass
 
 **Bundled commits (Completion Formula — every commit this bump publishes is named):**
