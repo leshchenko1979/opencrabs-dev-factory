@@ -755,6 +755,33 @@ print(m.group(1) if m else "none")
   RC=0; OUT="$(run --json 2>/dev/null)" || RC=$?
   if printf '%s' "$OUT" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert "rotation" in d; assert "findings" in d' 2>/dev/null; then ok; else bad "json-schema-contract: $OUT"; fi
 
+  # 16. (#254) The wave-*.targets class is COUNTED under the skill checkout.
+  #
+  #     It lives beside the wave locks, in $SKILL_CHECK/run/ — NOT in the state
+  #     dir. Both halves matter: the count must appear, and it must come from the
+  #     checkout root the code actually reads. A leg that only asserted the count
+  #     would pass on a check that looked in the wrong root as long as the
+  #     fixture put the file in both.
+  mkdir -p "$T/skilltg/run"
+  printf '%s\n' a b c > "$T/skilltg/run/wave-001.targets"
+  RC=0; OUT="$(SKILL_OVERRIDE="$T/skilltg" run --class filesystem 2>&1)" || RC=$?
+  case "$OUT" in
+    *"targets: 1 wave target list"*) ok ;;
+    *) bad "wave-targets-counted: expected the .targets class to be counted, got: $OUT" ;;
+  esac
+
+  # 17. (#254) …and it is NOT counted when it sits in the STATE dir instead,
+  #     which is the root the DOC used to name. This is the discriminating half:
+  #     a check reading $STATE/run would count THIS file and miss the real one.
+  mkdir -p "$T/state/run"
+  printf '%s\n' x > "$T/state/run/wave-999.targets"
+  RC=0; OUT="$(SKILL_OVERRIDE="$T/skilltg" run --class filesystem 2>&1)" || RC=$?
+  case "$OUT" in
+    *"targets: 1 wave target list"*) ok ;;
+    *"targets: 2 wave target list"*) bad "wave-targets-wrong-root: the check counted the STATE-dir copy too — it is reading the wrong root (#254)" ;;
+    *) bad "wave-targets-wrong-root: unexpected output: $OUT" ;;
+  esac
+
   echo "oc-health selftest: PASS=$P FAIL=$F"
   [ "$F" -eq 0 ]
 }
@@ -945,6 +972,22 @@ if is_class_active "filesystem"; then
     fi
   else
     clean_line "locks: $n_locks present, none stale"
+  fi
+
+  # 1b. The wave-*.targets class (#254): a SECOND wave artifact, in the SAME
+  # directory as the locks above and covered by no glob and no doc sentence.
+  # It is NOT a lock — one uuid per line, no `pid=`, no `ts=` — so it is
+  # COUNTED and reported, never age-reaped on a pid predicate it cannot
+  # satisfy. Counting it is the point: it is written by `oc-poll open` and by
+  # every fanout wave, and an artifact class with no counter is a class whose
+  # growth nothing can see.
+  n_targets=0
+  for f in "$SKILL_CHECK"/run/wave-*.targets; do
+    [ -e "$f" ] || continue
+    n_targets=$((n_targets + 1))
+  done
+  if [ "$n_targets" -gt 0 ]; then
+    clean_line "targets: $n_targets wave target list(s) present (counted, never reaped)"
   fi
 
   # 4. State-dir bloat

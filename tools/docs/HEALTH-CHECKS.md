@@ -22,8 +22,8 @@ silently tidy up after sloppy lanes and hide the pattern.
 
 ## 1. Stale fanout & wave locks — `SAFE` (reap) + `QUIRK` (warn)
 
-- **Where:** `$OC_DEV_STATE/fanout.<runid>.lock` (legacy `fanout.lock.<runid>` still swept), `$OC_DEV_STATE/run/wave-*.lock`
-- **Content:** `pid=<n> ts=<ISO> run=<n>`
+- **Where:** `$OC_DEV_STATE/fanout.<runid>.lock` (legacy `fanout.lock.<runid>` still swept), and the wave locks **under the skill checkout**, not the state dir: `$SKILL_CHECK/run/wave-*.lock`, `$SKILL_CHECK/run/wave-*.sent`, `$SKILL_CHECK/run/wave-*.targets`. The two roots are DIFFERENT on purpose (`oc-health:44` `SKILL_CHECK` vs the state dir) — a doc that roots both at `$OC_DEV_STATE/run` tells a reader to look where nothing is written, so the check can read clean while the real locks sit stale under the checkout (#254).
+- **Content:** `pid=<n> ts=<ISO> run=<n>` — **except `wave-*.targets`**, which is a target list (one uuid per line), NOT a lock: it carries no `pid=` and no `ts=`, so it is counted and reported but never age-reaped on a pid predicate it cannot satisfy.
 - **Invariant:** Lock age >24h **and** associated PID dead (`kill -0`), or recorded run completed.
 - **Remediation (`--reap`):** Remove stale lock; report `reaped N locks`.
 - **Quirk form:** A lock whose PID is active but age >24h $\to$ warn, do not reap.
