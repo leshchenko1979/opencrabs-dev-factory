@@ -83,19 +83,27 @@ usage() { # C-#3: --help/-h answers 0 on STDOUT; a usage error keeps this tool's
 }
 
 selftest() {
-  local passed=0 total=12 rc d perr
+  local passed=0 total=17 rc d perr
   d="$(mktemp -d)"
   # gh is stubbed on PATH, so every gate below is driven with no network and no
   # remote: the stub answers the four call shapes the tool makes, and each
   # answer is chosen per leg through STUB_* environment variables.
   mkdir -p "$d/bin"
+  # The stub dispatches on the --jq EXPRESSION, not just the URL: the merge arm
+  # (#191) calls the SAME compare endpoint as the containment gate, so a URL-only
+  # match would answer both with one value. Order matters — the narrowest
+  # patterns come first.
   printf '%s\n' '#!/bin/sh' \
     'args="$*"' \
     'case "$args" in' \
-    '  *compare*)        printf "%s\n" "${STUB_STATUS:-ahead}"; exit 0 ;;' \
-    '  *commit.message*) printf "%s\n" "${STUB_MSG:-}"; exit 0 ;;' \
-    '  *commits/main*)   printf "%s\n" "${STUB_TIP:-}"; exit 0 ;;' \
-    '  *commits/*)       [ "${STUB_SHA_EXISTS:-1}" = "1" ] || exit 1; printf "%s\n" "${STUB_SHA:-}"; exit 0 ;;' \
+    '  *"total_commits"*)              printf "%s\n" "${STUB_TOTAL:-0}"; exit 0 ;;' \
+    '  *"@base64"*)                    printf "%s" "${STUB_MERGED:-}"; exit 0 ;;' \
+    '  *".parents[0].sha"*)            printf "%s\n" "${STUB_PBASE:-}"; exit 0 ;;' \
+    '  *".parents | length"*)          printf "%s\n" "${STUB_NPAR:-1}"; exit 0 ;;' \
+    '  *".status"*)                    printf "%s\n" "${STUB_STATUS:-ahead}"; exit 0 ;;' \
+    '  *commit.message*)               printf "%s\n" "${STUB_MSG:-}"; exit 0 ;;' \
+    '  *commits/main*)                 printf "%s\n" "${STUB_TIP:-}"; exit 0 ;;' \
+    '  *commits/*)                     [ "${STUB_SHA_EXISTS:-1}" = "1" ] || exit 1; printf "%s\n" "${STUB_SHA:-}"; exit 0 ;;' \
     'esac' \
     'exit 1' > "$d/bin/gh"
   python3 -c 'import os,sys; os.chmod(sys.argv[1],0o755)' "$d/bin/gh" 2>/dev/null \
@@ -178,6 +186,67 @@ Session-Id: $uuid" "$0" "$sha" --repo R --ledger "$d/ledger.json" --tip "$tip" 2
   rc=$?
   [ "$rc" = 3 ] && ! grep -qF 'RETIRED compact view' <<< "$perr" && passed=$((passed+1))
 
+  # (13-16) #191: A MERGE COMMIT IS ATTRIBUTED BY THE COMMITS IT MERGES.
+  #     GitHub authors the merge, so it can never carry a Session-Id and the old
+  #     refusal ("re-sign the commit's trailer") named an impossible act. The
+  #     merged-in set is the compare range from the FIRST parent, and each
+  #     message goes through the SAME oc_session_trailer helper as the
+  #     single-commit arm, so the two cannot disagree about what a trailer is.
+  _b64() { printf '%s' "$1" | base64 | tr -d '\n'; }
+  _signed_msg() { printf 'subject line\n\nSession-Id: %s' "$1"; }
+  MERGE_SHA="aaaaaaaabbbbbbbbccccccccddddddddeeeeeee1"
+  M1="1111111111111111111111111111111111111111"
+  M2="2222222222222222222222222222222222222222"
+  MERGED_OK="$M1 $(_b64 "$(_signed_msg "$uuid")")
+$M2 $(_b64 "$(_signed_msg "$uuid")")"
+  # (13) HAPPY PATH: every merged-in commit signed, the lane enrolled -> VALID,
+  # and the evidence SAYS the attribution came through a merge (a gate that
+  # accepts a merge but reports it as a plain commit would hide the route).
+  jout="$(PATH="$d/bin:$PATH" STUB_STATUS=ahead STUB_MSG='Merge pull request #1036 from x/y' \
+    STUB_NPAR=2 STUB_PBASE="$tip" STUB_MERGED="$MERGED_OK" STUB_TOTAL=2 \
+    "$0" "$MERGE_SHA" --repo R --ledger "$d/ledger.json" --tip "$tip" 2>/dev/null)"
+  rc=$?
+  [ "$rc" = 0 ] && grep -qF '"attribution": "merge"' <<< "$jout" \
+    && grep -qF '"attribution_set"' <<< "$jout" && passed=$((passed+1))
+  # (14) ONE UNTRAILERED COMMIT INSIDE THE MERGE -> still refused rc 3. This is
+  # the leg that keeps the fix from becoming "merge commits are exempt": the
+  # merge is not judged on its own message, it is judged on its CONTENTS.
+  MERGED_MIXED="$M1 $(_b64 "$(_signed_msg "$uuid")")
+$M2 $(_b64 'subject line
+
+no trailer here')"
+  perr="$(PATH="$d/bin:$PATH" STUB_STATUS=ahead STUB_MSG='Merge pull request #1036 from x/y' \
+    STUB_NPAR=2 STUB_PBASE="$tip" STUB_MERGED="$MERGED_MIXED" STUB_TOTAL=2 \
+    "$0" "$MERGE_SHA" --repo R --ledger "$d/ledger.json" --tip "$tip" 2>&1 1>/dev/null)"
+  rc=$?
+  [ "$rc" = 3 ] && grep -qF 'is a MERGE COMMIT' <<< "$perr" \
+    && grep -qF '1 of 2' <<< "$perr" && passed=$((passed+1))
+  # (15) A merge that brings in NOTHING has no attribution at all -> rc 3, and
+  # the message must not claim a trailer is missing from the merge itself.
+  perr="$(PATH="$d/bin:$PATH" STUB_STATUS=ahead STUB_MSG='Merge branch x (empty)' \
+    STUB_NPAR=2 STUB_PBASE="$tip" STUB_MERGED='' STUB_TOTAL=0 \
+    "$0" "$MERGE_SHA" --repo R --ledger "$d/ledger.json" --tip "$tip" 2>&1 1>/dev/null)"
+  rc=$?
+  [ "$rc" = 3 ] && grep -qF 'brings in NO commits of its own' <<< "$perr" && passed=$((passed+1))
+  # (15b) NEGATIVE CONTROL for (15): an empty READ is not an empty MERGE. When
+  # the count says commits exist but the API returned none, that is the
+  # instrument failing, and it must be rc 4 — reporting rc 3 there would blame
+  # the merge for the API's silence.
+  perr="$(PATH="$d/bin:$PATH" STUB_STATUS=ahead STUB_MSG='Merge pull request #1 from x/y' \
+    STUB_NPAR=2 STUB_PBASE="$tip" STUB_MERGED='' STUB_TOTAL=3 \
+    "$0" "$MERGE_SHA" --repo R --ledger "$d/ledger.json" --tip "$tip" 2>&1 1>/dev/null)"
+  rc=$?
+  [ "$rc" = 4 ] && grep -qF 'returned none' <<< "$perr" && passed=$((passed+1))
+  # (16) A TRUNCATED compare read is an INSTRUMENT failure, not a verdict. The
+  # API caps at 250 commits; if the count disagrees, the commits it did not
+  # return went unchecked and accepting would be a silent fail-open. rc 4
+  # (UNKNOWN-REF = could not read) is the honest code, not rc 0 and not rc 3.
+  perr="$(PATH="$d/bin:$PATH" STUB_STATUS=ahead STUB_MSG='Merge pull request #1 from x/y' \
+    STUB_NPAR=2 STUB_PBASE="$tip" STUB_MERGED="$M1 $(_b64 "$(_signed_msg "$uuid")")" STUB_TOTAL=300 \
+    "$0" "$MERGE_SHA" --repo R --ledger "$d/ledger.json" --tip "$tip" 2>&1 1>/dev/null)"
+  rc=$?
+  [ "$rc" = 4 ] && grep -qF 'truncated' <<< "$perr" && passed=$((passed+1))
+
   rm -rf "$d"
   if [ "$passed" = "$total" ]; then
     echo "selftest OK: $passed/$total cases (no network)"
@@ -233,12 +302,99 @@ esac
 MSG="$(gh api "repos/$REPO/commits/$SHA" --jq .commit.message)" || fail 4 "cannot read commit message"
 SID="$(oc_session_trailer "$MSG")"; SID="$(printf '%s' "$SID" | tr -d '[:space:]')"   # one-convention helper (Duty-6 lens F task 2): LAST trailer wins
 case "$SID" in ????????-????-????-????-????????????) : ;; *) SID="" ;; esac  # HOTFIX 20260907 HQ: WIP 4-char-class pattern demanded dash at pos 5, rejected ALL valid UUIDs (d5863180 anomaly, fleet-blocking); TOOLSMITH to own in lens-F batch
+
+# ---- factory #191: a MERGE COMMIT is attributed by the commits it merges ----
+# This gate read ONE commit's trailer, which is right for a branch tip a session
+# authored and STRUCTURALLY IMPOSSIBLE for a GitHub PR merge: the merge commit is
+# authored by GitHub, so it can never carry a Session-Id, and the refusal's
+# remedy ("re-sign the commit's trailer") named an act that cannot be performed
+# on it. Measured 2026-11-26, CHAIN-8526e41e: fork main's tip was
+# `Merge pull request #1036 from …`, its tree byte-identical to a fully GREEN
+# gate (45831467870, 11146/11146), and the only way forward was minting an
+# unrelated commit on main purely to carry attribution.
+#
+# Both landing routes are sanctioned, so both must yield a shippable tip. The
+# semantics (issue #191 remedy 1): the WORK was authored by sessions, the merge
+# is MECHANICAL — so a merge commit is attributable when EVERY merged-in commit
+# carries a shape-valid Session-Id, and the attribution is that SET. An empty
+# merge or one untrailered commit inside it still refuses, so this never becomes
+# "merge commits are exempt".
+#
+# SCOPE: the merged-in set is the compare range from the merge's FIRST parent, so
+# it is exactly the branch the PR landed and never anything already on main.
+SID_SET=()
+if [ -z "$SID" ]; then
+  NPAR="$(gh api "repos/$REPO/commits/$SHA" --jq '.parents | length' 2>/dev/null || true)"
+  case "${NPAR:-}" in ''|*[!0-9]*) NPAR=0 ;; esac
+  if [ "$NPAR" -ge 2 ]; then
+    PBASE="$(gh api "repos/$REPO/commits/$SHA" --jq '.parents[0].sha' 2>/dev/null || true)"
+    [ -n "$PBASE" ] || fail 4 "cannot read the first parent of merge commit $SHA"
+    # The merged-in commits come back as `<sha> <base64 message>` so a message
+    # carrying newlines, quotes or its own trailer block survives the pipe. Each
+    # message is then read through oc_session_trailer — the SAME one-convention
+    # helper the single-commit arm above uses — rather than a second regex. Two
+    # parsers would disagree on exactly the case that matters: prose containing
+    # a `Session-Id:` line that is not a trailer block.
+    MERGED="$(gh api "repos/$REPO/compare/$PBASE...$SHA" \
+      --jq '.commits[] | .sha + " " + (.commit.message | @base64)' 2>/dev/null || true)"
+    TOTAL="$(gh api "repos/$REPO/compare/$PBASE...$SHA" --jq '.total_commits' 2>/dev/null || true)"
+    # The COUNT is the verdict's source, and the two failure directions are
+    # opposite, so they are told apart before either is reported:
+    #   TOTAL=0 with nothing returned  -> a genuinely EMPTY merge, a refusal;
+    #   TOTAL>0 with nothing returned  -> the instrument could not read, rc 4.
+    # Collapsing them would either accept an empty merge or blame the API for a
+    # real attribution fault.
+    case "${TOTAL:-}" in
+      ''|*[!0-9]*) fail 4 "cannot read total_commits for $PBASE...$SHA" ;;
+    esac
+    if [ "$TOTAL" -eq 0 ]; then
+      fail 3 "UNSIGNED: $SHA is a merge commit that brings in NO commits of its own — nothing to attribute. A merge commit cannot carry a Session-Id itself (GitHub authors it), so an empty merge has no attribution at all. Mint a trailer commit on main, or re-ship from the branch."
+    fi
+    [ -n "$MERGED" ] || fail 4 "cannot read the commits merged by $SHA (compare $PBASE...$SHA reported $TOTAL commit(s) but returned none)"
+    _nall=0; _nbad=0
+    while read -r _msha _mb64; do
+      [ -n "${_msha:-}" ] || continue
+      _nall=$((_nall + 1))
+      _mmsg="$(printf '%s' "$_mb64" | base64 -d 2>/dev/null || true)"
+      _msid="$(oc_session_trailer "$_mmsg" | tr -d '[:space:]')"
+      case "$_msid" in ????????-????-????-????-????????????) : ;; *) _msid="" ;; esac
+      if [ -z "$_msid" ]; then _nbad=$((_nbad + 1)); continue; fi
+      _seen=0
+      for _x in ${SID_SET[@]+"${SID_SET[@]}"}; do [ "$_x" = "$_msid" ] && _seen=1 && break; done
+      [ "$_seen" = 1 ] || SID_SET+=("$_msid")
+    done <<EOF_MERGED
+$MERGED
+EOF_MERGED
+    # The compare API truncates at 250 commits. A truncated read would let the
+    # commits it did NOT return go unchecked, which is a silent fail-open — so a
+    # count disagreement is an instrument failure, not a verdict.
+    [ "$_nall" = "$TOTAL" ] || fail 4 "read $_nall of $TOTAL merged-in commit(s) for $SHA — the compare API truncated, so the signature of the rest is UNKNOWN (refusing to guess)"
+    if [ "$_nbad" -gt 0 ]; then
+      fail 3 "UNSIGNED: $SHA is a MERGE COMMIT and cannot carry a Session-Id itself — that trailer belongs on the commits it merges, and $_nbad of $_nall of them carry none. FIX THE MERGE, not the trailer: every commit merged into main must carry a valid Session-Id trailer, because a GitHub PR merge is mechanical and the branch it lands must be attributable end to end. If a commit inside it is genuinely unattributable, mint a trailer commit on top of the merge rather than re-signing it."
+    fi
+    SID="${SID_SET[0]}"
+  fi
+fi
+
 [ -n "$SID" ] || fail 3 "UNSIGNED: no Session-Id trailer on $SHA — attribution mandatory (SKILL.md session-notify loop)"
 # #177: role lookup goes through oc-ledger worker (lock-free). Empty / rc 1
 # is the same miss the previous jq select produced.
-_wjson="$("$OC_TOOLS_DIR/state/oc-ledger" --ledger "$LEDGER" worker --uuid "$SID" --json 2>/dev/null || true)"
+# #191: for a merge the attribution is a SET, so every lane in it is probed. The
+# gate accepts the merge when the shape half proved EVERY merged-in commit signed
+# and at least one of those lanes is enrolled — a live lane behind the
+# attribution, which is what this arm is for. Demanding ALL of them would refuse
+# a legitimate multi-lane PR whose earlier commits came from a since-retired lane,
+# and the repair (re-enrolling) would re-write history's attribution for no gain.
 ROLE=""
-[ -n "$_wjson" ] && ROLE="$(printf '%s' "$_wjson" | jq -r '.role // empty')"
+for _sid in ${SID_SET[@]+"${SID_SET[@]}"}; do
+  _wjson="$("$OC_TOOLS_DIR/state/oc-ledger" --ledger "$LEDGER" worker --uuid "$_sid" --json 2>/dev/null || true)"
+  [ -n "$_wjson" ] && ROLE="$(printf '%s' "$_wjson" | jq -r '.role // empty')"
+  if [ -n "$ROLE" ]; then SID="$_sid"; break; fi
+done
+if [ -z "$ROLE" ] && [ "${#SID_SET[@]}" -eq 0 ]; then
+  _wjson="$("$OC_TOOLS_DIR/state/oc-ledger" --ledger "$LEDGER" worker --uuid "$SID" --json 2>/dev/null || true)"
+  [ -n "$_wjson" ] && ROLE="$(printf '%s' "$_wjson" | jq -r '.role // empty')"
+fi
 [ -n "$ROLE" ] || fail 3 "UNSIGNED: Session-Id $SID is not in the workers ledger ($(_ledger_where))"
 
 # ---- evidence --------------------------------------------------------------
@@ -249,5 +405,7 @@ jq -n \
   --arg sid "$SID" \
   --arg role "$ROLE" \
   --arg feat "$FEATURES" \
-  '{valid:true, repo:$repo, sha:$sha, tip:$tip, contained:true, session_id:$sid, role:$role, features:$feat}'
+  --arg attr "$([ "${#SID_SET[@]}" -gt 0 ] && echo merge || echo commit)" \
+  --argjson set "$(printf '%s\n' ${SID_SET[@]+"${SID_SET[@]}"} | jq -R . | jq -s 'map(select(. != ""))')" \
+  '{valid:true, repo:$repo, sha:$sha, tip:$tip, contained:true, session_id:$sid, role:$role, features:$feat, attribution:$attr, attribution_set:$set}'
 exit 0

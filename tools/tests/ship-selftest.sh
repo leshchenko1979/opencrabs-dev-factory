@@ -779,6 +779,67 @@ FGHEOF
   printf '{"workers":[{"uuid":"%s","role":"editor","state":"ACTIVE"}]}\n' "$FIXTURE_SESSION" \
     > "$T/state/workers.json"
 
+  # 3f-quinquies. (factory #191) A MERGE COMMIT AS THE BRANCH TIP — the shape a
+  #     GitHub PR landing produces. The merge commit is authored by GitHub and
+  #     can NEVER carry a Session-Id, so the pre-signature arm used to refuse a
+  #     perfectly attributable tip and print a remedy ("re-sign the commit's
+  #     trailer") that cannot be performed on it. Measured 2026-11-26,
+  #     CHAIN-8526e41e: fork main's tip was `Merge pull request #1036 from …`,
+  #     tree byte-identical to a GREEN gate at 11146/11146, and the only way
+  #     forward was minting an unrelated commit on main for attribution alone.
+  #     The rule now: the merge is attributable when EVERY merged-in commit
+  #     carries a valid Session-Id.
+  rm -f "$T/journal.log"
+  git -C "$T/clone" checkout -q main
+  git -C "$T/clone" reset -q --hard origin/main
+  git -C "$T/clone" checkout -qb feat-merge-a
+  echo ma > "$T/clone/ma.txt"; git -C "$T/clone" add -A
+  git -C "$T/clone" commit -qm "merge leg A" --trailer "Session-Id: $FIXTURE_SESSION"
+  git -C "$T/clone" checkout -qb feat-merge-b
+  echo mb > "$T/clone/mb.txt"; git -C "$T/clone" add -A
+  git -C "$T/clone" commit -qm "merge leg B" --trailer "Session-Id: $FIXTURE_SESSION"
+  git -C "$T/clone" checkout -q feat-merge-a
+  git -C "$T/clone" merge -q --no-ff feat-merge-b -m "Merge branch feat-merge-b (PR-shaped landing)"
+  MSHA="$(git -C "$T/clone" rev-parse HEAD)"
+  git -C "$T/clone" push -q origin feat-merge-a
+  git -C "$T/clone" checkout -q main
+  MB="$(git -C "$T/clone" rev-parse main)"
+  # The fixture must actually BE a merge whose own message has no trailer, or
+  # this leg would pass against the OLD code for the wrong reason.
+  [ "$(git -C "$T/clone" rev-list --parents -n1 "$MSHA" | wc -w)" -ge 3 ] \
+    && ok "merge-tip-fixture-is-a-merge" || bad "merge-tip-fixture-is-a-merge"
+  [ -z "$(git -C "$T/clone" log -1 --format='%(trailers:key=Session-Id,valueonly)' "$MSHA" | tr -d '[:space:]')" ] \
+    && ok "merge-tip-fixture-merge-itself-unsigned" || bad "merge-tip-fixture-merge-itself-unsigned"
+  RC=0; OUT="$(run_chain --sha "$MSHA" --branch feat-merge-a --issue 42 --wait 5 2>&1)" || RC=$?
+  check_rc "leg3-merge-tip-chain-rc" "$RC" 0
+  grep -q "LEG3 PRE-SIGNATURE OK" "$T/journal.log" && ok "journal-leg3-merge-attributed" || bad "journal-leg3-merge-attributed"
+  grep -q "merged-in commit(s) carry a Session-Id" "$T/journal.log" && ok "journal-leg3-merge-names-the-set" || bad "journal-leg3-merge-names-the-set"
+
+  # 3f-sexies. NEGATIVE CONTROL for the leg above: a merge is NOT exempt. One
+  #     untrailered commit inside it must still refuse rc 3 BEFORE the merge,
+  #     or the fix would trade a stranded main for an unattributable one.
+  rm -f "$T/journal.log"
+  git -C "$T/clone" checkout -q main
+  git -C "$T/clone" reset -q --hard origin/main
+  git -C "$T/clone" checkout -qb feat-merge-c
+  echo mc > "$T/clone/mc.txt"; git -C "$T/clone" add -A
+  git -C "$T/clone" commit -qm "merge leg C" --trailer "Session-Id: $FIXTURE_SESSION"
+  git -C "$T/clone" checkout -qb feat-merge-d
+  echo md > "$T/clone/md.txt"; git -C "$T/clone" add -A
+  git -C "$T/clone" commit -qm "merge leg D with NO trailer"   # deliberately unsigned
+  git -C "$T/clone" checkout -q feat-merge-c
+  git -C "$T/clone" merge -q --no-ff feat-merge-d -m "Merge branch feat-merge-d (one unsigned)"
+  MSHA2="$(git -C "$T/clone" rev-parse HEAD)"
+  git -C "$T/clone" push -q origin feat-merge-c
+  git -C "$T/clone" checkout -q main
+  MB="$(git -C "$T/clone" rev-parse main)"
+  RC=0; OUT="$(run_chain --sha "$MSHA2" --branch feat-merge-c --issue 42 2>&1)" || RC=$?
+  check_rc "leg3-merge-unsigned-inside-rc" "$RC" 3
+  case "$OUT" in *"is a MERGE COMMIT"*) ok "leg3-merge-refusal-names-merge" ;; *) bad "leg3-merge-refusal-names-merge: $OUT" ;; esac
+  case "$OUT" in *"Re-sign the commit"*) bad "leg3-merge-refusal-does-not-prescribe-resign: $OUT" ;; *) ok "leg3-merge-refusal-does-not-prescribe-resign" ;; esac
+  MA="$(git -C "$T/clone" rev-parse main)"
+  [ "$MB" = "$MA" ] && ok "leg3-merge-unsigned-main-not-advanced" || bad "leg3-merge-unsigned-main-not-advanced (main moved $MB -> $MA)"
+
   # 4. STALE-BASE RECOVERY (T10, plan #68) -- POSITIVE CONTROL for the new arm.
   #    The leg here used to be `non-ff` and asserted ONLY rc 5, a code EIGHT
   #    causes share; worse, its fixture never reached NON-FF at all. J-1
