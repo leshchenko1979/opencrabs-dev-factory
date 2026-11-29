@@ -40,14 +40,18 @@ def test_unknown_arg_is_usage_rc2(run_tool):
     assert res.rc == 2, "unknown arg: rc=%s, want 2 (usage)\n%s" % (
         res.rc, res.combined[-400:])
 
-def test_strings_deprecated_alias_parses(run_tool, state_dir):
-    """E2 #6: ``--strings`` is a deprecated alias for ``--markers``, and it must
-    still PARSE — the unit failure below is rc 3, which is the proof it was
-    accepted rather than rejected as an unknown flag (that would be rc 2)."""
+def test_strings_alias_is_retired_with_sunset(run_tool, state_dir):
+    """E2 #6, retired by #252: ``--strings`` no longer parses as an alias. The
+    sunset is EXPLICIT — the tool names the retirement, the replacement flag,
+    and exits 2 (usage), the same vocabulary as any other unknown flag; a
+    silent parse would leave two spellings of one flag drifting apart."""
     res = _run(run_tool, "--unit", MISSING_UNIT, "--strings", "m1")
-    assert res.rc == 3, \
-        "--strings alias: rc=%s, want 3 (unit-fail; rc 2 would mean it did not "\
-        "parse)\n%s" % (res.rc, res.combined[-400:])
+    assert res.rc == 2, \
+        "--strings alias: rc=%s, want 2 (retired)\n%s" % (res.rc, res.combined[-400:])
+    assert "RETIRED 2026-11-29 (#252)" in res.combined, \
+        "sunset line must name the retirement: %s" % res.combined[-400:]
+    assert "--markers" in res.combined, \
+        "sunset line must name the replacement: %s" % res.combined[-400:]
 
 def test_bare_append_log_is_the_canonical_log(run_tool, state_dir):
     """``--append-log`` with no value must NOT diverge.
