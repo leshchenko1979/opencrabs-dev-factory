@@ -11,7 +11,7 @@ Fleet conventions:
 - `--help` / `-h` → **0** (usage text on stdout).
 - Usage/argument error → **2** on every tool EXCEPT the legacy registers
   noted below (usage≠2: `oc-build` 1, `oc-swap` 1, `oc-fanout` 1, `oc-status` 1, `oc-verify-artifact` 1,
-  `oc-verify-lineage` 1, `oc-verify-job` 1, `oc-verify-order` 1, `oc-pr-atomicity` 1, `oc-seal` 1/2/3, `oc-ship` 3/7
+  `oc-verify-lineage` 1, `oc-verify-job` 1, `oc-verify-order` 1, `oc-pr-atomicity` 1, `oc-seal` 1/2/3
   — long-documented, selftest-asserted vocabularies;
   changing them would break every lane keyed on the old codes).
 - Verdict codes are per-tool and documented here + in each tool header.
