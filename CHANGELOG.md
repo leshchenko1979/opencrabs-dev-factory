@@ -1,5 +1,55 @@
 # Changelog — opencrabs-dev
 
+## v0.4.348 — RC-CONTRACT RETIRED & ALIASED table (C-1)
+
+**Bundled commits:** `8f8632fe9` (the section) and this bump.
+
+C-1 of the c30 review, owned by the Toolsmith lane. `tools/docs/RC-CONTRACT.md`
+is the SOLE rc register, and it had no statement about names that used to be
+tools. The unified log is append-only, so it keeps a key for every name ever
+invoked: **18 keys in the live 98,047-line log name no executable on disk**,
+and nothing distinguished a rename from a deletion.
+
+All 18 are now mapped, each from git history (`--diff-filter=R` / `-D`), never
+from prose.
+
+| Disposition | Count | Names |
+|---|---|---|
+| RENAMED (successor live) | 9 | `oc-prchecks`→`oc-gate`, `oc-ship-chain`→`oc-ship`, `oc-artifact-verify`→`oc-verify-artifact`, `oc-carrier-features`→`oc-features`, `oc-seal-state`→`oc-seal`, `oc-order-validate`→`oc-verify-order`, `oc-ship-audit`→`oc-audit-ship`, `oc-job-verify`→`oc-verify-job` |
+| RETIRED (nothing now) | 8 | `oc-waiter`, `oc-index-worktree`, `oc-skew-scan`, `oc-ping-proof`, `oc-toolaccum`, `oc-ci-parity`, `oc-watchdog-check`, `oc-post-receipts` (archived, still invoked by hand) |
+| SPLIT then shim DELETED | 1 | `oc-deploy` — monolith → 176-line shim + `oc-build`/`oc-swap`/`oc-fanout`/`oc-status` (#139), shim removed by `3ec197585` (#168 cut 5); **no single successor** |
+
+**The table's rows do not start with a bare `| oc-`.** Two battery scanners key
+on exactly that prefix — §44's six-pipe check and §45's phantom-row check — and
+a retired name is by definition not a register row. Each name is backtick-
+wrapped instead, which keeps both scanners blind to the section while leaving it
+greppable. **Verified by neutering, not by assertion:** unwrapping one row into
+the bare shape reddened `test_no_phantom_rows` and nothing else; the file was
+then restored byte-identically (md5 `346b3c76f8995972195f656ff05e7ea7`), and the
+8-case contract suite is green before and after.
+
+**Two zero-row facts recorded, because a zero is worth only what the instrument
+can see:**
+
+- **`questions` (968 rows, still writing today) is NOT a retired tool.** It is a
+  log-key leak from a stale copy of the questions register. The live code pins
+  the key as a constant, `LOG_TOOL = "oc-questions"` (`tools/state/oc-questions:41`),
+  whose own comment states the reason: the `tool` field is a KEY, so a copy
+  invoked through a symlink named `questions` writes a row no register can
+  attribute. The leaking rows are identifiable without guessing — they carry **no
+  `pid` field at all**, while the current writer always emits `pid` (`:1152`).
+  Live `oc-questions` rows number 3,665 under the correct key. Remediation is to
+  find the stale copy, not to document the leak as a tool.
+- **`oc-base-red` / `oc-fmt` / `oc-mutate` / `oc-poll` have register rows and
+  zero log rows** because none of the four calls `oc_log` at all — the absence is
+  a property of the instrument. Two are library-resident by declaration
+  (`oc-base-red`, `oc-mutate`); `oc-fmt` and `oc-poll` are live, enumerated,
+  registered executables that simply carry no log instrumentation. Reading
+  "0 log rows" as "retired" would delete a live tool.
+
+The **kind-directory enumeration keeps its single home in `SKILL.md`** and is not
+restated in the new section — a second copy drifts the moment a group is added.
+
 ## v0.4.347 — c30 brain-scrub: 10 findings, canon first then reduction
 
 **Bundled commits:** `8c9dc406c` (canon + environment) and this bump.
