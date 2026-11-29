@@ -1,0 +1,294 @@
+#!/usr/bin/env bash
+# =============================================================================
+# oc-issue-close — close a factory issue on a BATTERY receipt (class (e))
+# =============================================================================
+# triage.md §Autonomous closure class (e) battery-verified-landed. Until this
+# tool existed, class (e) had NO closer: tools/lib/oc-gh-close.sh advertised it
+# in its own header and took a `class-label`, but its only caller
+# (tools/smoke/oc-smoke:1519) is the class (d) behavioural path and requires
+# --probe. A class (e) verdict therefore needed a human to read the receipt and
+# type `gh issue close` — exactly the manual step the closure tooling exists to
+# remove (factory #262).
+#
+# WHAT MAKES THIS DIFFERENT FROM class (d). A behavioural smoke names a live
+# sha and a run id and is verified by DRIVING the feature. A battery receipt is
+# a claim about a TREE: "N tests passed on the tree at <head_sha>". Three
+# things must hold before that claim may close an issue, and each is a distinct
+# refusal here, because a single "receipt looks wrong" code sends an operator
+# to the wrong remedy:
+#
+#   * the receipt must be a PASS           (rc 4)
+#   * the tree it graded must be the tree
+#     that CARRIES the fix — head_sha
+#     must be an ANCESTOR of HEAD          (rc 5)
+#   * the tree must have been CLEAN. A
+#     battery that ran on a dirty tree
+#     graded bytes no commit owns, so
+#     `head_sha` names a tree the tests
+#     never saw                          (rc 6)
+#
+# and the issue must be NAMED by a commit reachable from that receipt sha
+# (rc 7) — a passing battery proves the tree compiles and tests green; it does
+# NOT prove it contains this fix. Without that leg, "the battery is green"
+# would close every open issue at once.
+#
+# THE BOARD IS NEVER GUESSED (#154). A number is not a board: 121 issue numbers
+# are held by BOTH live trackers. --repo is REQUIRED here, deliberately — the
+# fork/factory split is a decision the caller has already made, and this tool
+# must not re-derive it from a probe.
+#
+# Usage: oc-issue-close --issue N --repo <owner/repo> [--receipt <path>]
+#                       [--repo-path <dir>] [--depth N] [--dry-run] | --selftest
+# Exit:  0 closed by THIS call
+#        2 usage
+#        3 receipt absent or unparseable — nothing attempted
+#        4 receipt verdict is not PASS — nothing attempted
+#        5 receipt head_sha is not an ancestor of HEAD (the fix is not in this
+#          tree) — nothing attempted
+#        6 receipt graded a DIRTY tree — nothing attempted
+#        7 no commit within --depth of head_sha names this issue
+#        8 already CLOSED — idempotent no-op, nothing written (delegate rc 1)
+#        9 close attempted and FAILED — nothing closed (delegate rc 3)
+#       10 tracker state unreadable — nothing attempted (delegate rc 2)
+#       11 --issue is not numeric — nothing attempted (delegate rc 4)
+#
+# --dry-run runs EVERY guard and prints the verdict, then stops before the
+# close. It is the only way to check a receipt without writing to a tracker.
+set -uo pipefail
+
+SELF="$(readlink -f "${BASH_SOURCE[0]}")"
+TOOLS_DIR="$(cd "$(dirname "$SELF")/.." && pwd)"
+PROG="oc-issue-close"
+LIB="$TOOLS_DIR/lib/oc-gh-close.sh"
+
+usage() {
+  sed -n '2,58p' "$SELF" | sed 's/^# \{0,1\}//'
+  exit 2
+}
+
+die() { local rc="$1"; shift; printf '%s: %s\n' "$PROG" "$*" >&2; exit "$rc"; }
+
+# --- selftest ---------------------------------------------------------------
+# Every leg drives the REAL tool through the REAL guards against a throwaway
+# git repo and a stub `gh`. The gh stub is the only fake: the predicate under
+# test is "may this receipt close this issue", and the close itself is the
+# lib's job, already pinned by its own callers.
+selftest() {
+  local T P=0 F=0
+  T="$(mktemp -d)" || exit 1
+  # Single quotes defer expansion to trap time, but `set -u` is on and T is a
+  # LOCAL of this function — by the time EXIT fires it is out of scope, so the
+  # expansion itself errors. Bind the path now, expand the bound name later.
+  # GLOBAL on purpose (no `local`): the EXIT trap fires after this function's
+  # scope is gone, and `set -u` turns the dead local into an unbound-variable
+  # error at the very moment it should be deleting the fixture.
+  OC_IC_TMPDIR="$T"
+  trap 'rm -rf "$OC_IC_TMPDIR"' EXIT
+  ok()  { P=$((P+1)); printf '  ok   %s\n' "$1"; }
+  bad() { F=$((F+1)); printf '  FAIL %s\n' "$1"; }
+  chk() { [ "$2" = "$3" ] && ok "$1 ($3)" || bad "$1: expected rc $3, got $2"; }
+
+  # --- the stub tracker -----------------------------------------------------
+  # STATE_FILE drives what `gh issue view` answers; CLOSE_LOG records closes.
+  cat > "$T/gh" <<'STUB'
+#!/usr/bin/env bash
+# args: issue view N -R repo --json state --jq .state | issue close N -R repo --comment X
+case "$1 $2" in
+  "issue view")  cat "$GH_STATE_FILE" ;;
+  "issue close") printf '%s\n' "$*" >> "$GH_CLOSE_LOG"; echo "closed" ;;
+  *) echo "stub: unexpected gh invocation: $*" >&2; exit 99 ;;
+esac
+STUB
+  chmod +x "$T/gh"
+  export GH_STATE_FILE="$T/state" GH_CLOSE_LOG="$T/closes"
+
+  # --- the fixture repo -----------------------------------------------------
+  # c1 names #900, c2 does not. That pair is the discriminator for the naming
+  # leg: a tool that grepped the WHOLE log would pass on c2 too, and one that
+  # grepped only the tip would fail on a legitimate two-commit fix.
+  local R="$T/repo"
+  mkdir -p "$R"
+  git -C "$R" init -q
+  git -C "$R" config user.email t@t; git -C "$R" config user.name t
+  printf 'a\n' > "$R/f"; git -C "$R" add f
+  git -C "$R" commit -qm "fix(tools): the thing (#900)" 
+  local C1; C1="$(git -C "$R" rev-parse HEAD)"
+  printf 'b\n' >> "$R/f"; git -C "$R" add f
+  git -C "$R" commit -qm "chore: unrelated follow-up"
+  local C2; C2="$(git -C "$R" rev-parse HEAD)"
+
+  receipt() { # <verdict> <head_sha> <tree_dirty>
+    printf '{"verdict":"%s","pass":10,"fail":0,"head_sha":"%s","run_id":"t-1","tree_dirty":%s}\n' \
+      "$1" "$2" "$3" > "$T/r.json"
+  }
+  echo OPEN > "$GH_STATE_FILE"
+
+  run() { # every leg goes through the real entrypoint
+    "$SELF" --issue 900 --repo o/r --receipt "$T/r.json" --repo-path "$R" \
+            --gh "$T/gh" "${@}" 2>/dev/null
+  }
+
+  # 1. The happy path: a PASS receipt whose sha is an ancestor, clean tree,
+  #    and a commit within depth that names the issue.
+  : > "$GH_CLOSE_LOG"; receipt PASS "$C2" false
+  run >/dev/null; chk "pass-receipt-closes" $? 0
+  [ -s "$GH_CLOSE_LOG" ] && ok "the stub tracker saw the close" \
+    || bad "no close reached the tracker"
+
+  # 2. A second close is a no-op, never a second comment.
+  echo CLOSED > "$GH_STATE_FILE"
+  run >/dev/null; chk "already-closed-is-noop" $? 8
+
+  echo OPEN > "$GH_STATE_FILE"
+  : > "$GH_CLOSE_LOG"
+
+  # 3-7. One mutation per leg, each removing exactly ONE binding.
+  receipt FAIL "$C2" false
+  run >/dev/null; chk "verdict-not-pass" $? 4
+
+  receipt PASS "$C2" true
+  run >/dev/null; chk "dirty-tree-graded" $? 6
+
+  # An ANCESTOR passes; a sha the repo does not contain must not.
+  receipt PASS "$C1" false
+  run >/dev/null; chk "ancestor-sha-accepted" $? 0
+  : > "$GH_CLOSE_LOG"
+
+  receipt PASS 0000000000000000000000000000000000000000 false
+  run >/dev/null; chk "sha-not-in-tree-refused" $? 5
+
+  # A receipt that is not there, and one that is not JSON.
+  rm -f "$T/r.json"
+  run >/dev/null; chk "absent-receipt" $? 3
+  printf 'not json\n' > "$T/r.json"
+  run >/dev/null; chk "unparseable-receipt" $? 3
+
+  # The naming leg, both directions: #901 is named by NO commit, #900 by c1.
+  receipt PASS "$C2" false
+  "$SELF" --issue 901 --repo o/r --receipt "$T/r.json" --repo-path "$R" \
+          --gh "$T/gh" >/dev/null 2>&1
+  chk "issue-not-named-refused" $? 7
+
+  # --depth 1 must NOT reach c1 (the tip is c2), which proves the leg actually
+  # reads a bounded range rather than the whole log.
+  receipt PASS "$C2" false
+  "$SELF" --issue 900 --repo o/r --receipt "$T/r.json" --repo-path "$R" \
+          --gh "$T/gh" --depth 1 >/dev/null 2>&1
+  chk "depth-bounds-the-naming-scan" $? 7
+
+  # 8. --dry-run runs every guard and writes NOTHING.
+  : > "$GH_CLOSE_LOG"; receipt PASS "$C2" false
+  run --dry-run >/dev/null; chk "dry-run-rc0" $? 0
+  [ -s "$GH_CLOSE_LOG" ] && bad "dry-run WROTE to the tracker" \
+    || ok "dry-run wrote nothing"
+
+  # 9. Usage: --repo is mandatory, --issue must be numeric.
+  "$SELF" --issue 900 --receipt "$T/r.json" >/dev/null 2>&1
+  chk "repo-is-mandatory" $? 2
+  "$SELF" --issue abc --repo o/r --receipt "$T/r.json" --repo-path "$R" \
+          --gh "$T/gh" >/dev/null 2>&1
+  chk "non-numeric-issue" $? 11
+
+  echo "$PROG selftest: PASS=$P FAIL=$F"
+  [ "$F" -eq 0 ]
+}
+
+# --- argument parsing -------------------------------------------------------
+ISSUE="" REPO="" RECEIPT="$TOOLS_DIR/tests/battery-last.json"
+REPO_PATH="" DEPTH=20 DRY=0 GH_BIN="${OC_GH:-gh}"
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --selftest) selftest; exit $? ;;
+    --issue)    shift; ISSUE="${1:-}"; [ -n "$ISSUE" ] || die 2 "--issue needs a value" ;;
+    --repo)     shift; REPO="${1:-}";  [ -n "$REPO" ]  || die 2 "--repo needs a value" ;;
+    --receipt)  shift; RECEIPT="${1:-}"; [ -n "$RECEIPT" ] || die 2 "--receipt needs a value" ;;
+    --repo-path) shift; REPO_PATH="${1:-}"; [ -n "$REPO_PATH" ] || die 2 "--repo-path needs a value" ;;
+    --depth)    shift; DEPTH="${1:-}"
+                case "$DEPTH" in ''|*[!0-9]*) die 2 "--depth needs a positive integer" ;; esac ;;
+    --gh)       shift; GH_BIN="${1:-}"; [ -n "$GH_BIN" ] || die 2 "--gh needs a value" ;;
+    --dry-run)  DRY=1 ;;
+    --help|-h)  usage ;;
+    *)          die 2 "unknown argument '$1'" ;;
+  esac
+  shift
+done
+
+[ -n "$ISSUE" ] || usage
+[ -n "$REPO" ]  || die 2 "--repo <owner/repo> is REQUIRED: a number is not a board (#154), and this tool never guesses which tracker holds it"
+
+case "$ISSUE" in *[!0-9]*) die 11 "--issue must be numeric (got '$ISSUE')" ;; esac
+[ -f "$RECEIPT" ] || die 3 "receipt not found: $RECEIPT — no close attempted"
+
+REPO_PATH="${REPO_PATH:-$PWD}"
+git -C "$REPO_PATH" rev-parse --git-dir >/dev/null 2>&1 \
+  || die 2 "--repo-path is not a git checkout: $REPO_PATH"
+
+# --- guard 1: the receipt is a PASS ----------------------------------------
+read -r VERDICT HEAD_SHA DIRTY < <(
+  python3 - "$RECEIPT" <<'PY'
+import json, sys
+try:
+    d = json.load(open(sys.argv[1]))
+except Exception:
+    sys.exit(1)
+dirty = d.get("tree_dirty")
+# `None` is NOT "clean". A receipt written before the field existed cannot
+# answer the question this guard asks, so it must not pass it.
+print(d.get("verdict", "?"), d.get("head_sha", "?"),
+      "true" if dirty is True else ("false" if dirty is False else "unknown"))
+PY
+) || die 3 "receipt is not valid JSON: $RECEIPT — no close attempted"
+
+[ "$VERDICT" = "PASS" ] \
+  || die 4 "receipt verdict is '$VERDICT', not PASS — no close attempted"
+case "$HEAD_SHA" in
+  ''|'?'|*[!0-9a-f]*) die 3 "receipt carries no usable head_sha ('$HEAD_SHA') — no close attempted" ;;
+esac
+
+# --- guard 2: the graded tree is in THIS tree ------------------------------
+git -C "$REPO_PATH" merge-base --is-ancestor "$HEAD_SHA" HEAD 2>/dev/null \
+  || die 5 "receipt head_sha $HEAD_SHA is NOT an ancestor of HEAD in $REPO_PATH — the battery graded a tree this checkout does not contain, so it cannot vouch for the fix — no close attempted"
+
+# --- guard 3: the graded tree was CLEAN ------------------------------------
+# A battery run on a dirty tree graded bytes no commit owns: head_sha names a
+# tree the tests never saw. Accepting it would attach a passing receipt to work
+# that was never tested.
+[ "$DIRTY" = "false" ] \
+  || die 6 "receipt graded a tree with tree_dirty=$DIRTY — the passing run does not describe commit $HEAD_SHA — no close attempted"
+
+# --- guard 4: a commit in range NAMES this issue ---------------------------
+# A green battery proves the tree builds and its tests pass. It does NOT prove
+# the tree contains THIS fix; without this leg a green run would close every
+# open issue at once. Bounded by --depth so the scan is a range, not a corpus.
+if ! git -C "$REPO_PATH" log --format='%B' -n "$DEPTH" "$HEAD_SHA" 2>/dev/null \
+     | grep -qE "(^|[^0-9])#${ISSUE}([^0-9]|$)"; then
+  die 7 "no commit within $DEPTH of $HEAD_SHA names #$ISSUE — a passing battery does not prove it contains this fix (widen with --depth if the fix landed earlier) — no close attempted"
+fi
+
+# --- the guards all held: hand the close to the ONE implementation ---------
+# shellcheck source=/dev/null
+. "$LIB" || die 2 "cannot source $LIB — no close attempted"
+
+if [ "$DRY" -eq 1 ]; then
+  printf '%s: DRY RUN — every guard held for %s#%s (receipt %s, head_sha %s, verdict %s, clean)\n' \
+    "$PROG" "$REPO" "$ISSUE" "$(basename "$RECEIPT")" "${HEAD_SHA:0:12}" "$VERDICT"
+  exit 0
+fi
+
+RC=0
+oc_close_on_receipt "$PROG" "$GH_BIN" "$REPO" "$ISSUE" \
+  "battery receipt: PASS ${HEAD_SHA:0:12} — $(python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));print("%s passed / %s failed, run %s"%(d.get("pass"),d.get("fail"),d.get("run_id")))' "$RECEIPT")" \
+  "class (e) battery-verified-landed; graded tree is an ancestor of HEAD and was clean" \
+  "class (e) battery-verified-landed" || RC=$?
+
+# Map the lib's contract onto this tool's own, so a caller reads ONE register:
+# 1 -> 8 (already closed), 2 -> 10 (tracker unreadable), 3 -> 9 (close failed),
+# 4 -> 11 (non-numeric; unreachable — the arg check above is stricter).
+case "$RC" in
+  0) exit 0 ;;
+  1) exit 8 ;;
+  2) exit 10 ;;
+  3) exit 9 ;;
+  *) exit 11 ;;
+esac
