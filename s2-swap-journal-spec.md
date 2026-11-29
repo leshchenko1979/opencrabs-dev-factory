@@ -1,15 +1,5 @@
 # S2 swap-leg journal spec — for the swap-leg wiring (live since v0.4.62; title "(proposal)" retired lens A13 v0.4.89)
 
-Author: compiler lane e756b84b · 2026-08-28
-Answers: owner tool-logging law 2026-08-28 (fleet-directives.md §Tool logging rule) + HQ ledger-1264 gap list
-(no Aug-28 backup entry; deployed.sha never written during the 03:11Z swap).
-
-> **AMENDED 2026-08-28 18:50Z (owner order — consent eliminated):** the
-> `consent` journal line type below is superseded by the `auto-swap` line
-> (`reason=green-run`, `consent:"eliminated-owner-2026-08-28"`); `deployed.meta.json`
-> carries `auth:"auto-swap"` instead of `consent_msgid`. Everything else in this
-> spec (journal vocabulary, markers, reconstructability law) stands unchanged.
-
 ## Law being satisfied
 
 Canonical: `fleet-directives.md §Tool logging rule` — every state-changing step writes a
@@ -39,16 +29,29 @@ last present line = last completed step.
 | # | step | fields | when |
 |---|------|--------|------|
 | 1 | `dispatch` | (existing) order sha, run_id | dispatch lands |
-| 2 | `consent` | sha, kind=deploy, msgid, topic, quote | **RETIRED 2026-08-28 18:50Z** (superseded by `auto-swap` — see amendment above; kept for historical journal parsing) |
+| 2 | `auto-swap` | sha, run_id, reason=green-run, consent=eliminated-owner-2026-08-28 | first line after journal init — GREEN run + artifact verify IS the authorization. (`consent` is RETIRED 2026-08-28 18:50Z; older journals may carry it) |
 | 3 | `backup` | backup_path, backup_sha256, bytes | immediately after backup created. Skip → exit≠0 + skipped_reason; prod swap MUST NOT proceed |
 | 4 | `verify` | run_id, source_ref, artifact_sha256, features, verify_exit, provenance | after oc-verify-artifact; verify_exit≠0 HALTS |
 | 5 | `install` | old_sha256, new_sha256, bytes, method=install+mv | after atomic mv |
 | 6 | `seal` | baseline_path, cycle, seal_exit | after oc-seal; seal_exit≠0 HALTS before restart |
 | 7 | `restart` | unit, systemd_run_exit | chained unit accepted |
-| 8 | `post-verify` | is_active, disk_sha256, expected_sha256, match | post-bounce leg, from the chained unit's output |
+| 8 | `post-verify` | is_active, disk_sha256, expected_sha256, marker_sha, marker_meta, meta_expect, match | post-bounce leg, from the chained unit's output; any mismatch → exit=1 |
 | 9 | `marker-write` | deployed_sha_path, deployed_sha, wrote | after marker write (below) |
-| 10 | `receipt` | topics[], message_ids/session_notify ids | after receipts posted |
-| 11 | `rollback` | restored_backup, restored_sha256, reason | conditional; restart+post-verify lines repeat after it |
+| 10 | `receipt` | topics[], a2a_accepted, a2a_outcome, a2a_why, note (rollback legs add `result:"rolled-back"`) | after receipts posted |
+| 11 | `rollback` | restored_backup, restored_sha256, reason, also_restored | conditional; restart+post-verify lines repeat after it |
+
+The same journal also carries these step types, emitted by `oc-swap` but outside the
+eleven-step minimum above (they are why a reader should never assume the vocabulary is
+exhaustive):
+
+| step | fields | when |
+|---|---|---|
+| `priority` | class, nice, ioprio, applied | immediately after journal init — the scheduling class the swap ran under |
+| `guard` | reason + per-reason fields (`deployed_sha`/`deployed_features`/`requested_features`, `current_deployed`/`incoming_sha`/`rewritten_twin`, `justification`/`actor`) | same-sha / already-deployed / lineage guards; exit=2 rows are refusals |
+| `sidecar-unit` | unit, action, old_sha256, new_sha256 (or restart_exit) | per-sidecar bounce, only when sidecar sync is opted in |
+| `sidecar-sync` | restarted, in_sync, failed, detail[] | after the sidecar pass (or `{"skipped":…}` when disabled) |
+| `fanout` | run | after the notify fan-out fires |
+| `publish` | rc, issue, nonfatal, rolling_tag | rolling-tag publish; non-fatal by design |
 
 ## Marker writes (the 03:11Z gap — HQ had to hand-restore)
 
@@ -105,7 +108,7 @@ answer requiring chat history = the reconstruction leg is not met.
   `/root/.opencrabs/profiles/ops/opencrabs-dev/oc-deploy/journal/fanout-<run>-*.jsonl` (state dir since v0.4.60), steps `fanout-start /
   contributors / attributed / notified / skip / unowned / fanout-end`.
 
-**The notified sha may not be the RUNNING sha — resolve by IDENTITY, then smoke the running binary (v0.4.218, filed by lane c10cd97b; its `target=` clause amended per the HQ ruling below).** A fan-out names the sha whose range attributed your commits, and the box swaps on its own cadence — so by the time a lane reaches its smoke phase the notified sha is frequently superseded. The filing lane's own measurement: the notice for run `35441550360` named `b2823127`, itself lagging the 12:14:45Z swap by 22m33s, and six distinct shas were swapped across the 12:14:45Z–15:14:40Z window (span 2h59m55s, mean gap 36.0 min), 17 across the day. A mean gap shorter than a typical lane's design→ship→smoke cycle makes "the notified sha is no longer live" the NORMAL case, not an edge. Resolve the collision from LIVE STATE, never from the notice:
+**The notified sha may not be the RUNNING sha — resolve by IDENTITY, then smoke the running binary (v0.4.218, filed by lane c10cd97b; its `target=` clause amended per the HQ ruling below).** A fan-out names the sha whose range attributed your commits, and the box swaps on its own cadence — so by the time a lane reaches its smoke phase the notified sha is frequently superseded. The swap interval is shorter than a typical lane's design→ship→smoke cycle, which makes "the notified sha is no longer live" the NORMAL case, not an edge. Resolve the collision from LIVE STATE, never from the notice:
 
 1. Read the running identity (`oc-smoke-evidence`, bare) and the notified sha.
 2. **Still live** — smoke it; row `PASS`, `sha=` = that sha.
@@ -113,8 +116,6 @@ answer requiring chat history = the reconstruction leg is not met.
 4. **Never cite a sha you did not drive.** A row whose `sha=` names the notified sha while the probe ran against a newer binary is a FALSE receipt.
 
 **`target=` in such a row is NOT the discharged sha — it is the unit, and the discharge goes in `evidence=`.** `target=` carries the DEPLOYMENT UNIT (`live-ops` by default) — definition lives in `upstream-merge-runbook.md §Ledger hygiene laws`, the `target=` bullet; do not restate it here. A lane that writes the notified sha into `target=` while `sha=` names the live binary splits one key into two meanings, and a consumer reading by key cannot tell which convention a row follows. Write `sha=` = the LIVE binary driven, `target=` = the unit, and carry the link the fan-out exists to create in `evidence=discharged-notified-sha=<sha>`.
-
-**Cost of the gap (why this is codified).** Lane `c10cd97b` resolved it by hand — lineage-checked its commits against the live sha, then stamped a `CORRECTION` row — because both neighbouring outcomes survived review: citing the NOTIFIED sha in `sha=` while driving a newer binary names a build the probe never touched, and citing the LIVE sha with no discharge link loses the attribution the fan-out exists to create. Neither was prohibited — the case was unstated.
 
 ## Post-swap notify (LIVE — mechanical fan-out since 2026-08-29)
 

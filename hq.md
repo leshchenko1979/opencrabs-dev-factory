@@ -140,7 +140,7 @@ formula — now lives at `docs/instruments/review-rotation.md` **in the meta-fac
 Rotation instrument lane (owner order 2026-09-27). Do not restate the contract here — a second
 copy is the drift this carve removed.
 
-> **⚠ NOT OPERATIVE FOR THIS FACTORY (Duty-6 c27 I-1, measured 2026-10-01).** The carve above
+> **⚠ NOT OPERATIVE FOR THIS FACTORY (Duty-6 I-1, measured 2026-10-01).** The carve above
 > names `tools/review.py` as THE executable. **That file does not exist in this skill tree**, and
 > the real engine (`/root/agent-factories/tools/review.py`) hardcodes its cycle root to its own
 > repo (`REPO_ROOT = Path(__file__).resolve().parent.parent`), so it answers *"Cycle … not
@@ -170,32 +170,32 @@ What STAYS at this factory, because it is process law about US and not about the
   **`$OC_DEV_STATE` defaults to `$HOME/.opencrabs/profiles/ops/opencrabs-dev`** (`tools/state/oc-ledger`, `STATE_DIR_DEFAULT=` — cite the SYMBOL, never a line number into a 3,000-line script: a line locator here has a shelf life measured in days, and this one had already drifted ten lines off a SIGKILL comment).
   `$OC_REVIEW_DIR` is a DIFFERENT variable owned by `oc-review-persist`, resolving to the FROZEN
   skill-repo root — never cite it for a proposal, and note the old `$REVIEW_DIR` spelling this bullet
-  used had **no definition anywhere in the corpus** (c29: `grep -rnE '(^|[^A-Za-z_])REVIEW_DIR='` → 0;
+  used had **no definition anywhere in the corpus** (measured: `grep -rnE '(^|[^A-Za-z_])REVIEW_DIR='` → 0;
   its path template also lacked the `<cycle-id>` segment, so the literal path did not exist while
   20 cycle directories did).
   **The skill repo carries a second, historical `reviews/` tree** (`skills/opencrabs-dev/reviews/`,
   where `oc-review-persist` writes its reports): proposals exist in BOTH for cycles up to c25 and
   only in the state tree since, so **an intake read must cover BOTH trees and say which it read** —
   `DONE = every worker proposal for the cycle is read` cannot be satisfied by one directory while
-  the corpus is split (c25: 83 state vs 9 skill-repo proposals).
+  the corpus is split (measured: 83 state vs 9 skill-repo proposals).
 - **The channels are DECLARED, not inferred.** The cycle declares the proposal directory and the
   ledger kind it reads; the instrument REFUSES on an undeclared or absent channel rather than
   reading nothing and reporting clean.
-  **(Tool half, c29 2026-11-19.)** `oc-review-persist` carries NO channel/proposal concept —
+  **(Tool half, 2026-11-19.)** `oc-review-persist` carries NO channel/proposal concept —
   `grep -cniE 'proposal|channel|declared' tools/state/oc-review-persist` returns **0** over 311
   lines, and `check-cycle` emits a lens census only. The "instrument REFUSES" wording describes
   `review.py`, which the ⚠ banner above already declares non-operative here. Until a carrier closes
   it, **the declared-channel refusal is a MANUAL duty of the HQ lane**, discharged by the
   cycle-manifest's hand-run intake read. Stated because a carve must not delete a live rule that has
   no mechanical carrier — the same precedent as §Duty 5 KEY-SET CLOSURE.
-- **The authoritative intake read is armed with a RE-ARM, never a single fire** (c29 2026-11-19). A
+- **The authoritative intake read is armed with a RE-ARM, never a single fire** (2026-11-19). A
   cycle's close read is scheduled at or after the window close AND carries a backstop: either a
   recurring expression whose `trigger_cmd` is a no-op once the cycle's read row exists, or a second
   one-shot at least one day later that reports an unwritten read as a defect. A close row must not
   record the read as "OWED" and stop there — it records the **job id, its expression, and what
   re-arms it**. A one-shot with a literal day-of-month AND month is not a carrier: it cannot recur,
-  so a single missed fire parks the cycle silently (measured c29: `oc-c29-duty4-read` = `10 21 20 11 *`,
-  `run_once=1`, `last_run_at NULL` — one fire per year, and exactly one c29 cron job on the box).
+  so a single missed fire parks the cycle silently (measured: `oc-c29-duty4-read` = `10 21 20 11 *`,
+  `run_once=1`, `last_run_at NULL` — one fire per year, and exactly one cron job on the box).
 - **The FILE channel is primary; the ledger channel is best-effort** (2026-11-19). A poll wakes
   every bound lane at one instant, and `oc-ledger` serialises every write under one global `flock`
   — so `stamp proposal` returns **rc 4 (lock timeout)** and writes NOTHING, silently. A proposal
@@ -224,7 +224,7 @@ What STAYS at this factory, because it is process law about US and not about the
   under-reports the intake by construction. But no heading predicate is the census either. Lanes
   write at least four shapes — `## P1 —`, `## P-1 CHANGE`, `## 1. CHANGE —`, `## Proposal 1` — and
   a numeric predicate ALSO matches section headings that are not proposals
-  (`## 3. The re-runnable measurement`). Measured on c29's 32 files: `^## P[0-9]+` → **42**,
+  (`## 3. The re-runnable measurement`). Measured on the cycle's 32 files: `^## P[0-9]+` → **42**,
   `^## (P-?[0-9]+|[0-9]+[.)])` → **62**, `*.md` files → **32**, resolved subject census → **47**.
   So: run the widest predicate as a FLOOR, RESOLVE the census by reading, and record BOTH figures
   with the delta. A floor presented alone reads as the census; a broad predicate presented alone
@@ -283,7 +283,7 @@ What STAYS at this factory:
   project dir, and its routing into `tools/` is a separate decision.
 - **The reviewer BRIEF is a COMMITTED artifact of the cycle dir, never a `/tmp` file.** Write it
   to `$OC_DEV_STATE/reviews/<cycle>/BRIEF.md` and commit it in the same turn it is handed to the
-  reviewers. Measured c29 (2026-11-19): the brief that 11 reviewers worked from existed ONLY at
+  reviewers. Measured (2026-11-19): the brief that 11 reviewers worked from existed ONLY at
   `/tmp/c29/BRIEF.md`, so the cycle's own terms were unrecoverable from the repository, and its
   central claim — *"a faithful `rsync -a` snapshot, findings against it are findings against the
   live tree"* — was false in its SCOPE half (175 corpus files against 234 mirror blobs,
@@ -294,11 +294,11 @@ What STAYS at this factory:
 - **KEY-SET CLOSURE STAYS HERE.** No instrument at THIS factory carries the "every key ⊆ the
   ruled set" closure: the meta-factory engine's `review.py schema` (which would emit it) is NOT
   operative here (see the ⚠ banner in §Duty 4), and `tools/state/oc-review-persist` emits no
-  cycle-state schema — so an unknown top-level key such as c25's `corpus_hash` is accepted
+  cycle-state schema — so an unknown top-level key such as the cycle's `corpus_hash` is accepted
   silently. Until a carrier closes it, a cycle open/close must assert key-set closure by hand.
   Stated because a carve must not delete a live rule that has no mechanical carrier. (Tool half
   — a `validate` verb emitting `additionalProperties: false` on the cycle schema — ROUTED to
-  Toolsmith, c27 J-1.)
+  Toolsmith, J-1.)
 - **Checkable Completion Formula**: `DONE = every catalog lens in the set derived by oc-review-persist check-cycle (the set is never enumerated here) has a persisted report under $OC_DEV_STATE/reviews/<cycle>/reports/ or a waivers.log row + check-cycle returns rc 0 + every load-bearing finding re-verified first-hand + accepted findings landed as ONE version batch + verdict table posted to owner topic 30220 + cadence reset stamped (oc-ledger stamp note "v<version> ACCEPTED").`
 ## Duty 7 — RETIRED (owner order 2026-09-14, v0.4.176)
 
@@ -341,7 +341,7 @@ predicate is a `kind=note` row whose text BEGINS `<version> ACCEPTED`** — the 
 **The close form is `oc-ledger stamp note "v<version> ACCEPTED"`, NOT
 `oc-ledger stamp review-battery`.** This section prescribed the `review-battery` form until
 v0.4.243, and following it literally FAILED to reset the counter while the stamp itself returned
-success — a green receipt on a boundary that never moved (found by Duty 4 cycle `20260922-c22`: the prose was stale, the tool was right).
+success — a green receipt on a boundary that never moved (found by Duty 4, 2026-09-22: the prose was stale, the tool was right).
 
 **The close is TWO receipted steps, in this order, and the second one is printed.** (1)
 `oc-ledger stamp note "v<version> ACCEPTED — cycle <id> closed"`; (2) `oc-ledger cadence`
@@ -352,7 +352,7 @@ exists.
 
 **A missed boundary is a STATE, not a debt to backfill**: no
 boundary row existed between `n=15082` (`2026-10-08T16:32:17Z`) and EOF — **31** `skill-bump` rows
-against a threshold of 5 — so `cadence` read FIRE continuously for ~7 weeks and through c29's
+against a threshold of 5 — so `cadence` read FIRE continuously for ~7 weeks and through the cycle's
 entire close. The trigger a permanently-FIRE counter feeds is indistinguishable from an ignored
 one. **Backfilling a boundary for a cycle that already closed is FORBIDDEN** — it writes a row
 claiming a consolidation instant that never happened, and the next reader loses the one datum the

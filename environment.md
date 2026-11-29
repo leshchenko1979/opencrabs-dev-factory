@@ -23,12 +23,8 @@ build/carrier surface, and the daemon facts.
   `Session-Id` trailer, which `oc-verify-order` gate 4 reads as UNSIGNED
   (measured 2026-09-26: ship rc 2, main stranded undeployed).
 - **A tool whose import path is derived from `__file__` cannot be run from a copy outside its tree.**
-  Copying `tools/registry_attest.py` (or any sibling that computes its own module root
-  relative to its own location) to `/tmp` and running it there resolves the import to
-  `/tmp/...` and fails with no hint that the location is the problem. Run it from a
-  checkout — `python3 tools/registry_attest.py` with the skill dir as cwd. (c29
-  brain-scrub-11, promoted from the superseded `factory-registry-attest` entry; the cron
-  trigger itself was rewritten under #574 and is disabled.)
+  Copy one to `/tmp` and the import resolves under `/tmp/...` and fails with no hint that the
+  location is the problem. Run it from a checkout — with the skill dir as cwd.
 - Checkout `~/opencrabs`: remote **`origin`** = fork `leshchenko1979/opencrabs`
   (push target) · remote **`adolfousier`** = sync source (upstream).
 - **`gh` in `~/opencrabs` defaults to UPSTREAM — `-R` is MANDATORY (2026-09-22).**
@@ -146,10 +142,10 @@ codegen-units=16 — carrier yml since fork 8994be14)*. Upstream #1186 (missing 
   <source_ref> refs/remotes/origin/main` and FAILS the run otherwise (`:160-164`). So the
   carrier CAN gate `main` content (a full sha is a valid `source_ref`), but it can never
   build a feature-branch sha before that sha lands on `main`. Gates in dispatch order:
-  SHAPE (40-hex, `:145-148`) · EXISTENCE (`rev-parse --verify`, `:157-158`) · CONTAINMENT
-  (`:160-164`) · SIGNATURE (`^Session-Id:` trailer, `:166-169`). All three carrier jobs run
-  `runs-on: ubuntu-latest` (`:142` `:175` `:245`) — the carrier is green-capable on hosted
-  runners, unlike `main`'s `ci.yml` (see below).
+  SHAPE (40-hex) · EXISTENCE (`rev-parse --verify`) · CONTAINMENT
+  (`git merge-base --is-ancestor … refs/remotes/origin/main`) · SIGNATURE (`^Session-Id:`
+  trailer). The carrier is green-capable on hosted runners, unlike `main`'s `ci.yml`
+  (see below).
 - The workflow lives ONLY on the carrier branch `ci/quick-build-linux` (moved off
   fork `main` 2026-08-26, Alexey's call — mirrors upstream dropping it from theirs).
   Dispatch adds `--ref ci/quick-build-linux`; the run object's `headSha` reports the
@@ -158,15 +154,18 @@ codegen-units=16 — carrier yml since fork 8994be14)*. Upstream #1186 (missing 
   discipline as `leshchenko1979/*`).
 - **ALL fork CI lives on the carrier branch — `main` carries UPSTREAM's workflows, not ours**
   (owner correction 2026-10-01T01:11Z: *"the forks ci files live on a special branch"*).
-  Measured 2026-11-17: `origin/main` carries exactly `auto-assign.yml` `ci.yml` `prerelease.yml`
-  `release.yml` — **all four `disabled_manually`**; the fork's OWN CI — `pr-checks.yml` (the
-  PR-lane gate), `ci-lane-impl.yml` (the shared body) and `quick-build-linux.yml` (the carrier
-  build) — exists ONLY on `ci/quick-build-linux`, which after `926ba669e` carries **exactly those
-  three** (the four inherited copies were deleted there; 1103 lines removed).
+  Measured 2026-11-29: `origin/main` carries **five** workflow files — `auto-assign.yml` `ci.yml`
+  `prerelease.yml` `release.yml` (all four `disabled_manually`) **plus `fork-fmt-net.yml`, which
+  declares `on: push: branches: [main]`** (added 2026-11-21, one fmt-check job, seconds of runner
+  time). The fork's OWN CI — `pr-checks.yml` (the PR-lane gate), `ci-lane-impl.yml` (the shared
+  body) and `quick-build-linux.yml` (the carrier build) — exists ONLY on `ci/quick-build-linux`,
+  which after `926ba669e` carries **exactly those three** (the four inherited copies were deleted
+  there; 1103 lines removed).
   **DISABLE, never EDIT, a main-resident workflow:** disabling leaves the blob untouched and adds
   no divergence to absorb on every upstream sync; editing one does. Workflow IDs: `ci.yml`
   279870630 · `auto-assign.yml` 279870629 · `release.yml` 279870631 · `prerelease.yml` 340793217 ·
-  `lock-regen.yml` 344261038 · `verify-anchor.yml` 406520527.
+  `lock-regen.yml` 344261038 · `verify-anchor.yml` 406520527 · `fork-fmt-net.yml` 425715839 (ACTIVE —
+  the only one on `main` that is not `disabled_manually`).
   `main`'s `ci.yml` is **no longer upstream's blob**: fork blob `628b6957e` (upstream's was
   `66213a97` at upstream `878c4af5c`), fork-edited at `2cc9f9123` (2026-11-02) to run
   lint/test/audit on `ubuntu-latest` because the fork has **0 registered self-hosted runners** and
@@ -177,13 +176,17 @@ codegen-units=16 — carrier yml since fork 8994be14)*. Upstream #1186 (missing 
   **0 success · 233 cancelled · 67 failed**, 292 of the 300 firing on `main` pushes (~5 merges/day,
   each run cancelling the previous via `concurrency`). The red is Cargo Audit, not a compile
   failure.
-  **CONSEQUENCE — fork `main` has NO post-merge CI net**, by design: the PRE-merge PR-lane gate
-  (`oc-ship` LEG1) is the ONLY gate, and the only thing between a red commit and the carrier
-  build. **Never read `main`'s workflow files as evidence about the fork's CI.**
-  **AND `ci.yml` was never that gate:** `ci-lane-impl.yml` has exactly three jobs —
-  `order-gates` `build` `pr-gates` — and **no audit job at all** (the only `audit` strings in it
-  name the `oc-audit-ship` TOOL). So a red Cargo Audit in `ci.yml` never blocked a lane's merge;
-  asserting otherwise is a measured error (ledger n=16514, corrected at n=16518).
+  **CONSEQUENCE — fork `main`'s post-merge net is ONE fmt check, nothing more:** `fork-fmt-net.yml`
+  is the only workflow on `main` that fires on a push (every other one there is
+  `disabled_manually`), and it runs a single `cargo fmt --check` job. There is no compile, test or
+  audit net on `main`. The PRE-merge PR-lane gate (`oc-ship` LEG1) remains the ONLY substantive
+  gate, and the only thing between a red commit and the carrier build. **Never read `main`'s
+  workflow files as evidence about the fork's CI** — and never read `fork-fmt-net.yml` green as
+  "main is healthy"; it proves `main` is fmt-clean and nothing else.
+  **AND `ci.yml` was never that gate:** `ci-lane-impl.yml` has four jobs — `order-gates`,
+  `linux-amd64`, `lint`, `pr-gates-nextest` — and **no audit job at all** (the only `audit`
+  strings in it name the `oc-audit-ship` TOOL). So a red Cargo Audit in `ci.yml` never blocked a
+  lane's merge; asserting otherwise is a measured error.
 
 - **`EAGAIN` / `Errno 11` / `can't start new thread` in a gate is BOX SATURATION, never a gate
   defect (c29 brain-scrub-2, from the 2026-10-30 incident).** A failure where the INSTRUMENT
@@ -201,14 +204,11 @@ codegen-units=16 — carrier yml since fork 8994be14)*. Upstream #1186 (missing 
   per-session folklore.
 
 - **`tool_executions` is a 1.1 GB table, and an index is not something you may assume.**
-  **As of 2026-11-20 it carries `session_id` and `created_at` indexes** — created from the tool
-  poll's own finding (986,267 rows, 70 s to build, both confirmed `COVERING` by
-  `EXPLAIN QUERY PLAN`, a 48 h count dropping to 0.035 s). Two limits: `tool_name` still has
-  NONE, and the index is OPERATIONAL only — a rebuilt or replaced store starts bare, and the
-  durable migration is still owed (fork issue #916). Check the plan before trusting the speed.
-  **Without a matching index, `WHERE session_id = …`, `WHERE tool_name = …` and
-  `WHERE created_at > …` are full scans
-  (measured 2026-11-20, tool poll, 5 lanes independently).** `EXPLAIN QUERY PLAN` on
+  `session_id` and `created_at` are indexed; **`tool_name` has NONE**. The index is
+  OPERATIONAL only — a rebuilt or replaced store starts bare, and a hand-built index is not a
+  migration. **Check the plan before trusting the speed:** without a matching index,
+  `WHERE session_id = …`, `WHERE tool_name = …` and `WHERE created_at > …` are full scans.
+  `EXPLAIN QUERY PLAN` on
   `SELECT count(*) FROM tool_executions WHERE tool_name='bash'` returns `SCAN tool_executions`;
   unguarded that ran 1 m 40 s and a `timeout 45` guard turned it into `rc=124` with **empty
   stdout** (sqlite3 buffers its whole result, so a kill yields nothing). Use a **rowid-bounded
@@ -220,15 +220,15 @@ codegen-units=16 — carrier yml since fork 8994be14)*. Upstream #1186 (missing 
   the numeric test silently fails — use `sqlite3 -cmd ".timeout 30000" … | tail -1` instead; and
   a wrong column name (`no such column: success`) returns exit 1 as ordinary output, so read the
   shell's own `$?` rather than assuming a printed line means the query worked.
-  **And a rate off this table is worth only its denominator** (measured 2026-11-20 over all
-  168,238 rows): `duration_ms` is NULL on **42,207 (25.09 %)**, `exit_code` on **23,301
-  (13.85 %)** — so a latency percentile describes three quarters of the table and an exit-code
-  census describes 86 % of it, never all of it. State the denominator's completeness beside every
+  **And a rate off this table is worth only its denominator**: `duration_ms` and `exit_code` are
+  NULL on a substantial share of rows, so a latency percentile or an exit-code census describes
+  a subset of the table, never all of it. State the denominator's completeness beside every
   rate, or the figure is a claim about an unstated subset.
-  **The ROOT store is two months stale** (`~/.opencrabs/opencrabs.db`, 562 MB, rows ending
-  2026-09-05); the live one is `~/.opencrabs/profiles/<profile>/opencrabs.db`. A query that
-  parses, resolves and returns plausible counts from the wrong file is the failure this bullet
-  exists to prevent.
+  **Read the PROFILE store, not the root one** — `~/.opencrabs/profiles/<profile>/opencrabs.db`
+  is the daemon's live database; `~/.opencrabs/opencrabs.db` is the DEFAULT-profile store, a
+  different database with a different row population. A
+  query that parses, resolves and returns plausible counts from the wrong file is the failure
+  this bullet exists to prevent.
 - **A second `--include` on `grep -r` VOIDS the filter — the patterns are OR-additive.** Measured
   2026-11-20 (tool poll, lane `a38499fc`): `grep -rn "X" . --include=*.md --include=*` scans
   **every** file in the tree, because `--include=*` matches everything and ORs with the first, at

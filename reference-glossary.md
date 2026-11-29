@@ -6,9 +6,8 @@
 
 - **FIRE** — the release window between version bump and prod swap. The
   Duties-4+6 cadence threshold verdict (≥5 bumps/5 days) is a DISTINCT concept
-  and must not carry this token: it is emitted as `CADENCE-FIRE`. The tool-side
-  rename is a Toolsmith follow-up — until it lands, a bare `FIRE` in cadence
-  output means the threshold verdict, never a release window.
+  and must not carry this token: tool output prints `cadence: N/5 FIRE`, which is the
+  threshold verdict, never a release window.
 - **carrier** — the single build lane: branch `ci/quick-build-linux` + its
   `quick-build-linux.yml` + dispatches from it. workflow_dispatch runs record
   the CARRIER ref/head, never the `-f ref` input; the carrier yml is the
@@ -21,11 +20,13 @@
   resolve next to the invoking script.
   Its content is declared in TWO classes (v0.4.238, a RECOVERABILITY rule: a
   tracked file's only durable record is git):
-  - **TRACKED** — `events.jsonl` · `workers.json` · `journal/` · `oc-deploy/journal/`
-    (the deploy audit trail `oc-status recover-receipt` reads) · the lane
-    `*-state.md` records · `reviews/` · `evidence/` · `tools.log` ·
-    `smoke-verdicts.log` · `deployed.sha`/`.meta.json` · `baseline.json` ·
-    `fanout.state` · `base-red.json` (the BASE-RED marker store, #630) ·
+  - **TRACKED** — `events.jsonl` · `workers.json` (the ledger record, carried by the
+    ledger-tracked-names helper) · `journal/` · `oc-deploy/` incl. its `journal/` (the deploy
+    audit trail the recover-receipt verb reads) · the lane `*-state.md` records (the glob
+    variable) · `reviews/` · `evidence/` · `runs/` · `reports/` · `questions/` ·
+    `harvest-registry.json` · `orders.json` · `health-rotation.json` · `smoke-verdicts.log` ·
+    `deployed.sha`/`.meta.json` · `baseline.json` · `fanout.state` · `base-red.json` (the
+    BASE-RED marker store, #630) · `oc-deploy-shadow.log` · `oc-deploy-shadow.archive.log` ·
     markers (`pacemakers-off`).
   - **GENERATED-IGNORED** — the generated class: `.bak`/`.bak-*` sidecars ·
     `.ledger.*` temps · `__pycache__/` · `*.pyc` · `*.lock`. Never committed,
@@ -38,7 +39,9 @@
   sweep the SAME namespace — the auto-commit tail and `commit-pending --bundle`.
   Consequence for authorship: a class named TRACKED above is only actually swept if it is in
   `STATE_TRACKED_PATHS` — naming it here without adding it there leaves it
-  accumulating while the law reads as covered.
+  accumulating while the law reads as covered. `tools.log` is exactly that gap today: it is
+  written continuously and carried by neither list variable, so it is NOT recoverable until
+  one of them names it.
 - **single-flight** — the one dispatch/adoption lock serializing concurrent
   oc-gate invocations; under it, the newest carrier dispatch is this
   lane's own run.
@@ -46,14 +49,10 @@
   fmt (soft-fail) + clippy (`--all-features`) + the blocking verdict `pr-gates-nextest`
   (`cargo nextest run --cargo-profile ci --features <shipped set>`) plus a SEPARATE
   `cargo test --doc` step, because nextest never runs doctests. The ONLY code-test locus.
-  **The `cargo test --all-features` leg was DELETED 2026-11-20** — a description of the
-  test leg as "all-features" is stale (`editor-ship.md:30`, `harvest.md:263-266`).
-  Legacy synonyms "CI lint gate" / "lint gate" / "UPSTREAM CI TRIAD GATE"
-  all mean THIS gate; the named rule UPSTREAM CI GATE (SKILL.md) is this gate run
-  before any upstream PR. **"The triad" is RETIRED:** the
-  `cargo test --all-features` leg was deleted 2026-11-20, so the gate is four jobs
-  (fmt + clippy + the nextest verdict + a separate `--doc` step), and the old noun
-  handed a lane one label over two different feature selections.
+  The gate is four jobs — `fmt` + `clippy --all-features` + the nextest verdict
+  (`--features <shipped set>`) + a separate `cargo test --doc` step — and legacy synonyms
+  "CI lint gate" / "lint gate" / "UPSTREAM CI TRIAD GATE" all mean THIS gate; the named rule
+  UPSTREAM CI GATE (SKILL.md) is this gate run before any upstream PR.
 - **ORDER gates** — the 4 pure-git pre-dispatch checks inside
   `oc-build ship` (SHAPE / EXISTENCE / CONTAINMENT / SIGNATURE); no cargo.
 - **S2 / S3** — deploy pipeline stages: S2 = sha-bound poll + auto-swap on
@@ -71,8 +70,6 @@
 - **Toolsmith lane** — the CLI tool lane carved out at v0.4.87 (owner "Go toolsmith" 2026-09-06): owns
   `tools/` code — makes + fixes the CLI tools every other role uses (`toolsmith.md`); never edits skill
   markdown. (Discover EITHER session via `session_search`, never uuid-from-memory.)
-- **Roster** — the worker registry in `workers.json` (enroll / claim /
-  ack rows); `oc-attrib` joins Session-Id trailers against it.
 - **Lens (Reviewer A–J)** — one Duty-6 read-only review perspective
   (catalog + full briefs: `review-lenses.md`; factory-side summary: `hq.md §Duty 6`).
 - **HQ** — the skill-owning lane. The former name *Supervisor* is RETIRED

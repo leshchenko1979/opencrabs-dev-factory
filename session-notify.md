@@ -5,11 +5,7 @@ cannot do, and how to read its verdict. The delivery LAW (which mode, what ack, 
 escalation tier) is canonical at `fleet-directives.md` §Cross-lane message delivery
 discipline — **not restated here.**
 
-Re-homed from `SKILL.md §session_notify mechanics` by cycle `20260925-c24` lens B (B-H2):
-the always-loaded router carried the notify procedure while its own mode-table bullet said
-*"pointer only, no second copy"* — and carried a second copy.
-
-## Tool mechanics (upstream #1203, commit 13a24f25)
+## Tool mechanics
 
 - Same-process only: pushes into a LIVE session's queue on THIS box. Target must
   have messaged since boot; dead/cross-instance targets error → fall back to
@@ -39,27 +35,9 @@ the always-loaded router carried the notify procedure while its own mode-table b
   send `turn-end` (the default) and do nothing else. `interrupt: true` is a
   legacy alias for the urgent tier (precedence framing, never deferred — but still
   not pre-emption); `now` fails the delivery outright.
-  A `no wake observed` confirm verdict MEANS the target is mid-turn — never
-  re-send on it. Do NOT generalise this to "there is no refusal path": the
-  `Delivery::RefusedInFlight` variant is still constructed and reachable from
-  other callers that pass `interrupt=false` (`quiet_delivery.rs:199`,
-  `a2a/handler/notify.rs:266`, `cron/scheduler.rs:1174`).
+  A `no wake observed` confirm verdict MEANS the target is mid-turn — never re-send on it. Do NOT generalise this to "there is no refusal path": `Delivery::RefusedInFlight` still exists and `session_routes.rs` still constructs it, but every current caller passes `interrupt = true`, so the arm is unreachable today and stays as an exhaustiveness arm.
 - CLI form carries `--sender "<lane label>" --title "<topic>"` where supported
   (oc-fanout fanout precedent) — the mechanical `from=<uuid>` header is added
   on top and cannot be forged or stripped.
-- **`from` is a RETURN ADDRESS only when the sender is a LIVE SESSION (v0.4.243,
-  cycle `20260922-c22`).** The identity bullet above holds for a lane-to-lane notify
-  and NOT for a notify whose sender is not a session at all — a cron job, a
-  fan-out generator, or a tool. There `from` is a SYNTHETIC label naming the
-  component that sent it, not a mailbox: a reply addressed to it reaches nothing,
-  and a synthetic `from` is WRITE-ONLY. Measured 2026-09-22 (lanes 4b4463d5 and
-  a5b34466, converged independently): a lane replying to a cron-originated notify
-  was writing into a label. A reply that matters must name the PROCESS OWNER
-  session, resolved live, not the `from`.
+- **`from` is a RETURN ADDRESS only when the sender is a LIVE SESSION.** For a notify whose sender is not a session at all — a cron job, a fan-out generator, or a tool — `from` is a SYNTHETIC label naming the component that sent it, not a mailbox: a reply addressed to it reaches nothing, and a synthetic `from` is WRITE-ONLY. A reply that matters must name the PROCESS OWNER session, resolved live, not the `from`.
 
-## Delivery modes
-
-Canonical, with no second copy: **`fleet-directives.md` §Cross-lane message delivery
-discipline** — `turn-end` is the default, `quiet` is a deliberate choice, `now` is
-RETIRED and hard-errors, and `interrupt` is the URGENT tier (same boundary, precedence
-framing, never pre-emption).

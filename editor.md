@@ -40,7 +40,7 @@ CODE TESTS = the CI gate (`pr-checks.yml`, Phase 5 via `oc-ship`; `harvest.md §
 
 **A ratchet is measured with `memory.events`, never with `memory.peak`** (c29 2026-11-19). `memory.peak` records how high demand REACHED; it cannot distinguish demand that was MET from demand that was REFUSED. `memory.events high` counts the times the kernel was forced to reclaim, which is the symptom a "memory grows until it is killed" report actually describes. Read all four together — `memory.current`, `memory.peak`, `memory.high`/`max`, `memory.events` — and treat `high > 0` as the finding. Corollary: a `memory.peak` at the wall with `high 0` is a ceiling that was touched and met, not a leak. Measured: pre-reduction `memory.peak` 2.751 GiB with `memory.events high` **5,813** (63.9/min over 91 min) vs post-reduction 2.036 GiB with **0** (58 min); `memory.max` and `oom_kill` 0 in both arms.
 
-**The structural closure is FILED, not assumed:** fork [#776](https://github.com/leshchenko1979/opencrabs/issues/776) — launch every detached job in its own transient scope at the harness's own spawn point. Until it lands, a lane spawning heavy work spends the daemon's memory budget; #504 (8 h of jobs starved, silent) is the measured cost. Per-path patching will not converge — #720 (battery runner, the ONLY isolation today), #727 (`oc-gate`), #504 (cron child), #403 (`OOMPolicy`) each covered one path.
+**The structural closure is FILED, not assumed:** fork [#776](https://github.com/leshchenko1979/opencrabs/issues/776) — launch every detached job in its own transient scope at the harness's own spawn point. Until it lands, a lane spawning heavy work spends the daemon's memory budget; #504 (8 h of jobs starved, silent) is the measured cost.
 
 ## Telegram surface — editor duties (delta of SKILL.md §Telegram surface law)
 
@@ -95,10 +95,7 @@ files read on demand — nothing is cached in-session — so "reload" = re-read:
    `tools/state/oc-drift-check <your-uuid> [--ack]` (canonical, omit-arg — it reads your OWN
    `last_acked` from the roster; the legacy `<claimed-ver>` form still works. mechanical:
    version-shape validated; `--ack` stamps the adoption record directly).
-2. Drift → re-read the **FIVE-file reload set** in full from disk — `SKILL.md`, `editor.md`,
-   `fleet-directives.md`, and (since the 2026-11-15 split) **`editor-ship.md` + `editor-smoke.md`**,
-   which hold the Phase-5 and Phase-6 bodies; a reload that reads the router without the appendices
-   has satisfied the list and lost the procedure — then stamp
+2. Drift → re-run the **Fresh Re-read** in §Phase 1 step 0 (the five-file set, named there) — then stamp
    `oc-ledger ack <your-roster-uuid> <new-version>` (shape `0.N.N`, `v` prefix
    tolerated — the regex validates that shape only) — **ONLY when step 1 ran WITHOUT `--ack`**. With
    `--ack`, step 1 already wrote the adoption row (`oc-drift-check`'s `--ack` arm
@@ -159,7 +156,7 @@ Canonical descriptions + selftest contracts: `tools/docs/RC-CONTRACT.md` (full i
 
 *Plumbing (`oc-wt`, `oc-build`, `oc-gate`, `oc-issue-log`, `oc-attrib`, `oc-pr-fault-scope`) is orchestrated internally by `oc-start`, `oc-ship` and `oc-smoke`.*
 
-Rules that outlive any table: journal read-back after every `oc-ledger` claim/stamp (Phase 1 step 4); terminal truth = `gh run view --json conclusion`, never a tool's exit code alone; the ≥30s detached-poll floor (`fleet-directives.md §CI-wait discipline & actor attribution`).
+Rules that outlive any table: journal read-back after every `oc-ledger` claim/stamp; terminal truth = `gh run view --json conclusion`, never a tool's exit code alone; the ≥30s detached-poll floor (`fleet-directives.md §CI-wait discipline & actor attribution`).
 
 ## Phase 0 — Fresh base
 
@@ -217,24 +214,12 @@ Fetch both remotes: `git -C ~/opencrabs fetch origin && git -C ~/opencrabs fetch
 
 ## Phase 3 — Explore before writing (Imperative `memory_search` & DRY Gate)
 
-**Using `memory_search scope="external"` is STRICTLY IMPERATIVE before writing or editing any code.**
-
-1. **Symbol Graph & Call Sites (Structural Mandate)**:
-   - `memory_search scope="external"` routes directly to the code symbol graph for `/root/opencrabs/src/**/*.rs`.
-   - Run queries like `"who calls <Function>"`, `"where is <Symbol> defined"`, or `"who implements <Trait>"` before touching any file.
-   - Enumerate all callers, callees, and consumers to avoid breaking upstream callers or introducing unhandled match arms.
-2. **DRY & Shared Abstraction Verification (Mandatory Reuse)**:
-   - Always assume a helper, parser, or abstraction already exists in `/root/opencrabs/src/**/*.rs`.
-   - Search with `memory_search scope="external"` before writing any new helper function or struct.
-   - Copy-pasting, reimplementing, or creating redundant parallel abstractions is a direct violation of the DRY mandate.
-3. **Prohibition on Blind Grep**:
-   - Plain text `grep` is for literal text matching only.
-   - Editing code based solely on literal `grep` without first mapping structural symbol connections via `memory_search scope="external"` is strictly prohibited.
-4. **Library APIs & Traits**:
+**Using `memory_search scope="external"` is STRICTLY IMPERATIVE before writing or editing any code.** Three obligations: (1) **map the symbol graph** — `"who calls <Fn>"`, `"where is <Symbol> defined"`, `"who implements <Trait>"` — and enumerate all callers, callees and consumers before touching a file; (2) **DRY** — assume a helper/parser/abstraction already exists, so search before writing any new one; copy-pasting or a redundant parallel abstraction is a direct violation; (3) **no blind grep** — plain `grep` is for literal text only, and editing code from literal `grep` alone without the structural map is strictly prohibited.
+- **Library APIs & Traits**:
    - Verify external/crate traits and version-specific methods with `grep_docs` (Context7) before calling them.
-5. **Module Sizing**:
+- **Module Sizing**:
    - Prefer extracting a clean, modular submodule over growing any existing file past ~1000 lines.
-6. **Issue provenance — blame it, then believe it (owner order 2026-09-30)**:
+- **Issue provenance — blame it, then believe it (owner order 2026-09-30)**:
    - `git log -L` / `git blame` the line to the commit that INTRODUCED it, and read that commit's body, not just its diff.
    - Read the connected issues and PRs that commit cites (`Issue-Ref:` / `Closes #` / `Original issue:`), and search the tracker for the defect class.
    - **Scope every `gh` call `-R leshchenko1979/opencrabs`**: inside this repo `gh` defaults to UPSTREAM, where the same number is a DIFFERENT issue.
@@ -276,14 +261,9 @@ touches the trailer area** (v0.4.71, Duty-4 P2). `tools/state/oc-attrib --repo <
 --trailers-only --range <A..B>` must show every expected trailer before the sha enters
 any gate or push (a hand-rolled `git interpret-trailers --parse` is agent-memory-as-gate-input; c27 J-5).
 
-**Test placement & upstream coding standards (CONTRIBUTING.md policy, Adolfo DM 2026-09-13):**
-- Tests live under `src/tests/*_test.rs` registered in `src/tests/mod.rs`, never inline `#[cfg(test)] mod tests { ... }` blocks.
-- `mod.rs` is for module declarations and re-exports ONLY — zero function definitions (`fn`) in any `mod.rs` (fork discipline, not a CI gate — see `fleet-directives.md §Upstream Coding & Testing Standards`).
-- Commit trailers must never include `Co-Authored-By`.
-- No `#[allow(dead_code)]` / `#[allow(unused)]` suppression; unused code must be deleted.
-- If introducing, renaming, or retiring concepts, update `src/docs/reference/ONTOLOGY.md`. This is fork discipline, not a CI gate — do not cite it as a CI obligation (v0.4.211/v0.4.213).
+**Test placement & upstream coding standards** — the register is `fleet-directives.md §Upstream Coding & Testing Standards` (items 1–3, 5–6: no inline `#[cfg(test)]` in `src/`, `mod.rs` declarations-only, zero `Co-Authored-By`, zero `#[allow(dead_code)]`/`#[allow(unused)]`, `ONTOLOGY.md` sync). Two fork-discipline nuances are NOT CI gates and must not be cited as one: the `mod.rs` zero-`fn` rule, and the `ONTOLOGY.md` sync (v0.4.211/v0.4.213).
 
-**Local fmt EXISTS and is pinned (v0.4.315) — use `oc-fmt --check` before you chain.** The formatter matches the gate's release byte-for-byte (§Box law), so a clean local check IS the verdict the gate will print — one 45-minute dispatch saved per formatting slip. **A green fmt leg is NOT evidence of a formatted tree:** `pr-checks.yml` runs fmt with `continue-on-error: true`, and its step reads `success` while the log prints the diffs (measured 2026-11-19: run `44526159805`, step green, log line 3128 `Diff in …/src/a2a/handler/notify.rs:31`). So never cite that leg as proof, and never read its greenness as "nothing to fix". What is still absent is a local **compile** path: the first real COMPILE check of a change remains the CI gate. A formatting-only diff on code that was already green stays **KEEP AS-IS; fix only what you introduced yourself**.
+**Local fmt EXISTS and is pinned (v0.4.315) — use `oc-fmt --check` before you chain.** The formatter matches the gate's release byte-for-byte (§Box law), so a clean local check IS the verdict the gate will print — one 45-minute dispatch saved per formatting slip. **A green fmt leg is NOT evidence of a formatted tree:** `pr-checks.yml` runs fmt with `continue-on-error: true`, and its step reads `success` while the log prints the diffs. So never cite that leg as proof, and never read its greenness as "nothing to fix". What is still absent is a local **compile** path: the first real COMPILE check of a change remains the CI gate. A formatting-only diff on code that was already green stays **KEEP AS-IS; fix only what you introduced yourself**.
 
 **A `pre-commit` hook formats what you stage (v0.4.316, owner order 2026-11-19: "auto fix").** Installed at `/root/opencrabs/.git/hooks/pre-commit`, which **every worktree resolves to** (`git rev-parse --git-path hooks`), so one file covers all lanes. Source of record: `hooks/pre-commit` in this skill dir; restore with `install -m 0755 hooks/pre-commit /root/opencrabs/.git/hooks/pre-commit`. It formats only the `*.rs` files the commit stages (`--diff-filter=ACMR`) with the pinned formatter and restages them, so the commit carries the bytes rustfmt produced. **The one blocking path is partial staging:** a file carrying BOTH staged and unstaged hunks is refused and named — format-then-`git add` would pull the unstaged hunks into the commit. Stage the whole file or stash the rest. Everything else **fails open**: missing or mismatched formatter, no `Cargo.toml`, a rebase/merge/cherry-pick in progress → warn on stderr and allow the commit. Bypass: `git commit --no-verify` or `OC_PRECOMMIT_SKIP=1`. **It sees only what you stage** — an unstaged or generated file is still your own `oc-fmt` call before a chain.
 
@@ -316,8 +296,7 @@ A post-swap notify means your commits are in the new binary: prove the FEATURE w
 
 ## Red-run triage heuristics (shared core, v0.4.10)
 
-ONE location: red-run diagnosis reads these (pre-S3: Compiler role RETIRED 2026-08-28; now
-`oc-build` RED reports + HQ triage); the Editor applies the same ones in its fix round
+ONE location: red-run diagnosis reads these (`oc-build` RED reports + HQ triage); the Editor applies the same ones in its fix round
 (§Phase 6-Fix). No lane uses them as a licence to fix outside its scope.
 
 - **An EMPTY read is not a NEGATIVE read** (c29 2026-11-19). A verdict is a *value*; `""`, `null` and a failed call are the *absence* of a value, and absence must fail toward RETRY or UNKNOWN — never toward RED, never toward GREEN. Any code or lane that compares a freshly-read conclusion against `success` and treats everything else as failure has converted a network blip into a verdict. The correct shape is the one `oc-ship`'s LEG5 read already uses — distinguish "read and it was not success" from "could not read", and say which. Neither marker present ⇒ UNKNOWN ⇒ stop, never health. Measured: the pre-split monolith's LEG5 wait was UNGUARDED (empty conclusion ⇒ `ship-wait-red` + `die 6`) while `oc-ship`'s LEG5 wait is guarded — a chain stopped `rc=4 CARRIER-RED` naming run `44332662723`, which had concluded `success` at 15:20:20Z and was logged at 15:20:22Z.
@@ -347,10 +326,7 @@ ONE location: red-run diagnosis reads these (pre-S3: Compiler role RETIRED 2026-
     healthy compile gap; do NOT derive the 780 s progress figure from silence.
   - the LINT job (fmt + clippy) — **TWO predicates only**: flat CPU **480 s** and
     log silence **900 s**. Predicate B is absent by design: that job compiles and
-    never executes a test binary, so it has no completion to count. Silence
-    calibration there is **152.9 s** worst healthy gap (six cold/failing runs, 283
-    intra-step gaps; p99 128 s, p50 0 s — always the `Checking whatsapp-rust`
-    dependency compile), so 900 s is 5.9×.
+    never executes a test binary, so it has no completion to count.
   A fire from either leg names `predicate=flat_cpu|progress|silence`, so the
   verdict says which clock ran out.
   **Calibration on the green side only:** the green log is the only COMPLETE one,
@@ -359,9 +335,7 @@ ONE location: red-run diagnosis reads these (pre-S3: Compiler role RETIRED 2026-
   read/io_schedule) is the #781-deadlock vs I/O-thrash discriminator and
   `syscall` names the blocking call. **Do not read a "test hang" off the log:**
   a cancelled run delivers only ~9 min of its 45, so the phase — compile, test,
-  deadlock or I/O — is UNMEASURED from logs alone (the earlier "12/12 cap-hits
-  executed zero tests" reading was withdrawn 2026-11-18 for exactly this
-  reason); the stallwatch dump is the first instrument that can answer it.
+  deadlock or I/O — is UNMEASURED from logs alone; the stallwatch dump is the first instrument that can answer it.
 - **A `cancelled` run is NOT a RED verdict and carries no information about the code**
   (Duty-4 P1). `gh run view <id> --json conclusion` returns
   `cancelled` both when a lane cancelled deliberately and when the 45-min job cap
@@ -418,10 +392,10 @@ part ends at smoke evidence — post it and hand the feature over.
   **MAY** write fleet-process surfaces (the ledger, `reviews/**` including its own
   proposal file, the state dir, journals, and run artifacts) and **MAY NOT** write
   project/source files or open the autonomous checklist. `grep -rln "plan mode|plan-mode"`
-  over the whole skill returned **ZERO files** (measured 2026-09-22): a parked lane's only
+  over the whole skill returned **ZERO files** (measured 2026-09-22, and no longer reproducible — this paragraph itself now contains the pattern): a parked lane's only
   visible constraint was a harness-injected block, so "no project file edits" could not be
   resolved against its fleet-process write obligations.
-- **An UNATTENDED session MUST NOT open a plan (v0.4.246, HQ ruling 2026-09-24; origin #510).** A session with no channel binding (a cron worker, an A2A-origin session) has **no approval surface at all**, so a plan sits `Editing` with `approved_at: null` forever — measured on `ops` 2026-09-24: **6** such plans, **every one with 0 `plan_cards` rows and 0 `session_bindings`**. The class is **not cron-only** and **self-repeats**: a cron reuses its worker session, so every fire re-reads the stranded plan and re-reports a blocker no surface can clear. A cron/A2A prompt that could reach `plan init` must forbid it **explicitly**; `init mode=checklist` ALSO returns to `Editing`, so it is **not** a mitigation. Tool-side fix is **#510**; this clause is the law-side stop. A blocker claim is a status claim — the same-turn read applies (`AGENTS.md` §Execution Discipline).
+- **An UNATTENDED session MUST NOT open a plan (v0.4.246, HQ ruling 2026-09-24; origin #510).** A session with no channel binding (a cron worker, an A2A-origin session) has **no approval surface at all**, so a plan sits `Editing` with `approved_at: null` forever — measured on `ops` 2026-09-24: **6** such plans, **every one with 0 `plan_cards` rows and 0 `session_bindings`**. The class is **not cron-only** and **self-repeats**: a cron reuses its worker session, so every fire re-reads the stranded plan and re-reports a blocker no surface can clear. A cron/A2A prompt that could reach `plan init` must forbid it **explicitly**; `init mode=checklist` ALSO returns to `Editing`, so it is **not** a mitigation. Tool-side fix is **#510**; this clause is the law-side stop. A blocker claim is a status claim — the same-turn read applies.
 
 - **No Early Halts**: Editors MUST NOT stop, ask for confirmation, or stall after writing code (Phase 4), after pushing, or after intermediate ship legs. Work continues uninterrupted through Phase 5 (`oc-ship`) to live host deployment and Phase 6 behavioral smoke testing.
 - **Completion Definition** (owner order 2026-11-15): A task is complete ONLY when the live behavioral smoke test on the swapped binary has executed, its 4-leg receipt is recorded in `smoke-verdicts.log`, **and the fork issue is CLOSED on that receipt in the same turn**. Closing is not a separate errand and not a wait for anything: `oc-smoke` stamps the `done` row on PASS, and that row plus the PASS row IS the closure authority (`triage.md §Autonomous closure`, class (d)). An issue left OPEN behind a recorded PASS is an unfinished task, not a handoff.

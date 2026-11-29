@@ -1,7 +1,5 @@
 # HARVEST — owner-requested upstream PR lane: port → gate → file → follow
 
-> Filing is never the finish line. A fork-side behavioural PASS is.
-
 **Load only after SKILL.md confirmed the role is HARVEST.**
 
 **RELOAD LAW & MANIFEST CURATION (Section 10):** Canonical procedure lives in `fleet-directives.md §Post-compaction skill reload & context manifest curation` (keep `opencrabs-dev`, `harvest.md`, `fleet-directives.md` in `active_skills`; re-read on compaction/spawn).
@@ -22,15 +20,22 @@ this PR is the ONE sanctioned exception (owner-named groups only).
 
 ```bash
 # 0a. FILING GATE (v0.4.226) — resolve the current state LIVE, never from memory:
-#       tools/state/oc-ledger events --n 2000 --kind note | grep -o 'MODE: [A-Z-]*' | head -1
-#     NO `MODE:` row => FORK-STANDING (fail closed: nothing is filed).
-#     Resolution law + fail-closed default: SKILL.md §Hard rules — UPSTREAM FILING REGISTER.
-#       FORK-STANDING        -> upstream filing is NOT a goal. Do NOT file. The work is
-#                               FINISHED at a behavioural (smoke) PASS on the fork; stop here.
-#       UPSTREAM-ON-REQUEST  -> only the groups the OWNER NAMED are filed; proceed to step
-#                               0b for those, under the existing 4-leg smoke + CI gate rules.
-#     A legacy `MODE: DEGRADED` row means FORK-STANDING; `MODE: HIGH-TRUST` means
-#     UPSTREAM-ON-REQUEST with NO named groups — still nothing filed.
+#       tools/state/oc-ledger mode --factory opencrabs-dev
+#     rc 0 = a declaration was printed. rc 1 = NO readable declaration (fail closed).
+#     rc 2 = usage error (the verb REFUSES an unscoped read, because one shared ledger
+#     lets another factory's row outrank yours on recency alone).
+#     ANY value outside {FORK-STANDING, UPSTREAM-ON-REQUEST, DEGRADED, HIGH-TRUST}, or
+#     any non-zero rc, means FORK-STANDING — nothing is filed. Say so explicitly:
+#       harvest: unknown MODE value '<v>' (row n=<n>) — failing closed to FORK-STANDING
+#     Fail closed because a `MODE:` token outside the registered grammar is never
+#     permission to file: `MODE: FACTORY-PAUSED` (a real owner order, 2026-11-17) sat
+#     unregistered for months and was returned as a valid declaration. The ledger is
+#     append-only, so such a row is NAMED and never deleted.
+#     Resolution law + fail-closed default: SKILL.md §CONSENT REGISTER.
+#       FORK-STANDING        -> do NOT file; the work is FINISHED at a smoke PASS on the fork.
+#       UPSTREAM-ON-REQUEST  -> proceed to step 0b for the OWNER-NAMED groups only.
+#     State semantics, the legacy-token mapping and the CURRENT STATE are LAW and live in
+#     SKILL.md §CONSENT REGISTER — this step supplies only the READ FORM.
 #
 #     AN APPROVAL IS STAMPED, THEN READ — it does not live in the chat scroll
 #     (owner order 2026-09-26T23:50:45Z, landed 2026-09-27). A Telegram reply or
@@ -45,7 +50,7 @@ this PR is the ONE sanctioned exception (owner-named groups only).
 #     a member never needs its own tap. Prefix is canonical FOR STAMPING: `FILING APPROVED: group ` — but the READ must NOT depend on it (see the PREFIX clause below).
 #
 #     --n IS LOAD-BEARING ON THIS READ TOO, for the tail-window reason stated in
-#     SKILL.md §Hard rules — UPSTREAM FILING REGISTER: a bare `events --kind note` returns ZERO
+#     SKILL.md §CONSENT REGISTER: a bare `events --kind note` returns ZERO
 #     FILING APPROVED rows even when they exist, and an empty read is INDISTINGUISHABLE
 #     from "no approval exists" — which makes a lane re-ask the owner, the exact defect
 #     this clause exists to remove.
@@ -143,35 +148,18 @@ git -C ~/opencrabs rev-parse adolfousier/main   # must equal the sha the port wa
 #    locally, fix on top, push, comment). Post-merge, upstream main carries
 #    the fix; fork-side sync stays owner-gated (upstream-merge-runbook.md).
 
-# 2b. ATOMICITY + BASE check BEFORE the PR opens — standing rule
-#     PR-BASE-PRE-OPEN in the Rules list below. Runs on the BRANCH, so it
-#     sits here rather than after the push.
-
-# 3. push the head branch to the FORK — BEFORE the gate. The CI workflow checks
-#    the branch out FROM the fork, so a gate dispatched against an unpushed head
-#    finds no ref and reports a false red.
+- **PR-FREEZE LAW (v0.4.93, owner "go all" on the Adolfo-protocol amendment
+  2026-09-07):** an upstream PR is FROZEN the moment it is filed with CI green
+  at push. NO re-port, NO force-push, NO head changes, NO body updates — even
 git -C ~/opencrabs-wt/up-<feature> push -u origin leshchenko1979/<feature>
 
 ```
 
-**Gate and open.** `2c` runs last because it needs the head pushed by step 3.
-
 ```bash
-# 2c. CI gate (the gate's jobs: fmt / clippy / nextest verdict / --doc) —
-#     this IS the Phase 5 pr-checks gate, re-run on the PR head.
-#     (v0.4.22 — encodes opencrabs/opencrabs CONTRIBUTING.md's pre-PR gate).
-#     v0.4.28: the gate runs in CI via pr-checks.yml (cargo is FORBIDDEN on this box — box law);
-#     a green run URL IS the citation.
-#     PRECONDITION: step 3's push, above — the workflow checks the branch out from the fork.
-#     MANDATORY FULL-GATE FORM (v0.4.149, owner order 2026-09-12):
-#     Pre-PR testing MUST use the full gate (cargo test + fmt + clippy, NO --fast):
-#       tools/harvest/oc-gate leshchenko1979/<feature>
-#     or blocking wait form:
-#       tools/harvest/oc-gate wait leshchenko1979/<feature>
-#     (Do NOT pass --fast for final pre-PR verification. Full gate ensures 100% upstream test parity.)
-#   Standing rules PR-GATE-STANDING in the Rules list below (flags verbatim
-#   from pr-checks.yml; ANY red = fix cycle + re-dispatch, never a filed PR;
-#   cite the green run URL in the PR body prep next to the smoke/run evidence).
+# 2c. CI gate on the PR head — the Phase 5 pr-checks gate, re-run.
+#     CI is the ONLY executor: NEVER run cargo locally (box law). A green run URL IS the citation.
+#     Pre-PR testing MUST use the FULL gate (no --fast) — flags and rationale: PR-GATE-STANDING below.
+#       tools/harvest/oc-gate leshchenko1979/<feature>   |   tools/harvest/oc-gate wait leshchenko1979/<feature>
 
 # 4. open the upstream PR — detailed description; body rules are canonical in
 #    the Rules bullet below (fork-issue link at END, `Closes #N` FORBIDDEN).
@@ -185,9 +173,7 @@ git -C ~/opencrabs-wt/up-<feature> push -u origin leshchenko1979/<feature>
 #    `leshchenko1979:<branch>`, literal branch name kept whole. The bare
 #    `--head leshchenko1979/<branch>` form fails cross-repo with
 #    "No commits between" (2026-09-01, opencrabs/opencrabs#1277 filing).
-#    STAGED DRAFT PR MANDATE (owner order 2026-09-16):
-#    When an upstream PR depends on another in-flight upstream PR or is part of a
-#    multi-part staged wave, add `--draft` so upstream maintainers cannot merge out of order.
+#    STAGED DRAFT PR MANDATE (owner order 2026-09-16): a multi-part staged wave adds `--draft` so upstream maintainers cannot merge out of order.
 gh pr create -R opencrabs/opencrabs --base main --head leshchenko1979:leshchenko1979/<feature> \
   --title "<fix:|feat:|chore:> <concise feature title>" \
   --body "<detailed what/why, implementation notes, green run link, smoke-test evidence. Original issue: https://github.com/leshchenko1979/opencrabs/issues/N (exactly one)>" \
@@ -214,48 +200,27 @@ Rules:
   after filing are HIS side of the wall: *"Whenever you're the maintainer
   approving changes: merge locally, fix conflicts on top, push, comment what
   you did."* Contributor = push final work once.
-- **FINAL-PR STANDARD (v0.4.93):** file a PR only when it is genuinely final —
-  tests green at push, no known gaps, no planned follow-ups. Force-pushes on
-  filed PRs are the rare exception (~1-in-10), never procedure. All iteration
-  happens fork-side BEFORE filing (the fork is the product; an upstream PR is an
-  optional one-way handoff the owner may request, never the destination of the work).
+- **FINAL-PR STANDARD (v0.4.93):** file only when genuinely final — tests green at push, no known gaps, no planned follow-ups. All iteration happens fork-side BEFORE filing (the fork is the product; an upstream PR is an optional one-way handoff the owner may request, never the destination of the work).
 - Fork-only commits means EXACTLY that: no adolfousier sync merges, no other
   feature's commits, no bare CI-config churn unless it IS the feature.
 - Cherry-pick conflicts → resolve, re-run the Phase 5 gate (pr-checks), continue. NEVER merge fork
   `main` into the PR branch — upstream gets clean commits only.
 - **HARVEST VERIFICATION SWEEP (Duty-4, v0.4.71):** Full 4-leg sweep checklist (symbols, attributes, foreign hunks, patch-ids) lives in §Phase 7 Reference Rules below.
-- **BASE-FRESHNESS AT FILING TIME (Triage lesson n=2083, v0.4.111):** the
-  sweep and every gate run are valid against a NAMED upstream base — record
-  the `adolfousier/main` sha the verification was tested against; a census/
-  gate CLEAN result that does not name its base sha is not a CLEAN receipt
-  (stale-base CLEANs masked #1451's CONFLICTING for hours).
+- **BASE-FRESHNESS AT FILING TIME (v0.4.111):** the sweep and every gate run are valid against a NAMED upstream base — record the `adolfousier/main` sha the verification was tested against. A census/gate CLEAN result that does not name its base sha is not a CLEAN receipt.
 - The PR body MUST reference THE issue as a FULL FORK URL at the END of the
   description (`Original issue: https://github.com/leshchenko1979/opencrabs/issues/N`
   — EXACTLY one, atomicity rule). `Closes #N` is FORBIDDEN on upstream PR bodies:
   it resolves against adolfousier's issue space, not ours (issues live on the
   fork). WE close the fork issue (step 5) right
   after the PR is up — do not wait for the maintainer merge.
-- **NO FORK ISSUE NUMBER ON AN UPSTREAM SURFACE, BARE **OR** QUALIFIED (fork [#54](https://github.com/leshchenko1979/opencrabs/issues/54)):** canon in §Phase 7 Reference Rules below — a fork number must not appear on any upstream-visible surface (`src/**`, `src/tests/**` comments and the `(#N)` commit suffix included); the 2026-10-17 "write the qualifier" remedy is DEAD (maintainer refused it 2026-10-19, PR [#2126](https://github.com/opencrabs/opencrabs/pull/2126) closed unmerged); `Issue-Ref: leshchenko1979/opencrabs#N` is the ONLY legal place for a fork ticket — never where we filed it in prose, never a source comment. The comment must stand alone WHEN YOU WRITE IT (fork-only refs reach upstream by a PULL, with no port check in the loop).
-- One feature = one PR; never bundle two features to save a PR.
-- **DEEP CORE ADVANCE HEADS-UP GATE (owner order 2026-09-17; scope, paths and executor: `harvest.md §Deep Core Advance Heads-Up Gate` below):** a PR touching **Deep Core** carries a 1-liner heads-up ONLY as a comment on the upstream PR itself, posted by the filing lane before or with opening it: `Core heads-up: <symptom> → proposed fix in <subsystem> (PR #<N>)`. The `OC Dev` / `Opencrabs Dev Factory` group-post venues are WITHDRAWN (2026-09-27) — the maintainer asked for feedback on GitHub only.
-- **ATOMICITY & ZERO BUNDLING:** the LAW — **1 Intent = 1 Unit**, never mix features and bug fixes in
-  one issue/branch/PR, and file a defect found mid-feature on the tracker that OWNS it (routing table:
-  `SKILL.md` §Hard rules) — is owned by `fleet-directives.md §Strict Atomicity & Zero Bundling`. **Read it
-  there; do not restate it here.** Harvest-local PROCEDURE only: every harvested commit carries an
-  `Issue-Ref: #N` trailer matching EXACTLY the single issue the PR claims; no commit without one, no PR
-  claiming more than one. A PR whose diff mixes fixed and unfixed concerns forces a binary status on a mixed
-  bag and mislabels both. Gate with `./tools/harvest/oc-gate <branch>` and the atomicity check BEFORE closing the issue.
+- **NO FORK ISSUE NUMBER ON AN UPSTREAM SURFACE, BARE **OR** QUALIFIED:** owner order, canonical at `fleet-directives.md` §Item 4 (six surfaces, the code-span exemption, THE REFUSAL, authoring-is-the-binding-point). `Issue-Ref: leshchenko1979/opencrabs#N` in the trailer is the ONLY legal place for a fork ticket; a `src/**` comment must stand alone WHEN IT IS WRITTEN, because the maintainer pulls fork code directly.
+- **DEEP CORE ADVANCE HEADS-UP GATE:** a PR touching **Deep Core** carries a 1-liner `Core heads-up: <symptom> → proposed fix in <subsystem> (PR #<N>)` as a comment on the upstream PR itself. Scope, paths, executor and venue history: §Deep Core Advance Heads-Up Gate below.
+- **ATOMICITY & ZERO BUNDLING — harvest-local procedure only** (the law is `fleet-directives.md §Strict Atomicity & Zero Bundling`; read it there): every harvested commit carries an `Issue-Ref: #N` trailer matching EXACTLY the single issue the PR claims — no commit without one, no PR claiming more than one. Gate with `./tools/harvest/oc-gate <branch>` and the atomicity check BEFORE closing the issue.
 - **PR LIFECYCLE:** One PR = one atomic change; a bug found in review is fixed
   FORWARD on the same PR or the PR is closed — no draft limbo. A MERGED PR is
   closed forever: follow-up work = new branch + new PR, NEVER extend a merged
   branch.
-- **UPSTREAM CODING & TEST STANDARDS (CONTRIBUTING.md & Adolfo DM 2026-09-13):**
-  - **Test isolation:** ALL tests MUST live under `src/tests/*_test.rs` registered in `src/tests/mod.rs`. Absolutely **NO inline `#[cfg(test)] mod tests`** blocks inside source files in `src/`. If an existing inline test block is found while editing a file, move it to `src/tests/` as part of the change.
-  - **`mod.rs` declarations only:** Zero function definitions (`fn`) inside any `mod.rs`. Only doc comments, `mod`/`pub mod` statements, and `pub use` re-exports. Functions belong in cohesive child modules.
-  - **No `Co-Authored-By`:** Never add `Co-Authored-By` trailers to commit messages.
-  - **Real tests over mocks:** Hit real structs and SQLite; tests must fail without the fix and pass with it.
-  - **Zero error / warning suppression:** No `#[allow(dead_code)]` or `#[allow(unused)]` duct tape. Unused code must be deleted.
-  - **`ONTOLOGY.md` synchronization:** If a change introduces, renames, or retires a concept, update `src/docs/reference/ONTOLOGY.md` in the same PR.
+- **UPSTREAM CODING & TEST STANDARDS:** owned by `fleet-directives.md §Upstream Coding & Testing Standards` (items 1-8: test isolation, `mod.rs` declarations-only, no `Co-Authored-By`, real tests over mocks, zero warning suppression, `ONTOLOGY.md` sync, no clock-bomb fixtures, cross-boundary unit tests). **Read it there** — the `mod.rs` rule there carries the fork-discipline caveat this copy drops.
 
 - **BUILD TRIGGERS = exactly TWO, no exceptions:** Canonical law lives in `SKILL.md §Hard rules` (`oc-build ship` or owner word; CI gate = `oc-gate`).
 - **PR-BASE-PRE-OPEN (v0.4.71, Duty-4 P6):** an upstream PR head is a harvest
@@ -278,24 +243,14 @@ Rules:
 - Pre-flight gate (step 2c) is MANDATORY (v0.4.0): read the fmt STEP outcome,
   not just the run conclusion — soft-fail hides failures from the run.
 - **Harvest census pre-flight gate (Cycle 5 / Duty 4, v0.4.143):** before opening an upstream PR or creating a harvest branch, run `tools/harvest/oc-harvest-census check <issue-number-or-slug>`. Refuse to file if rc=1 (finding: already MERGED or IN_FLIGHT upstream, or blocked).
-- **Read the ADVISORY drop-list before branching (v0.4.218, finding `63d775f9`, cycle `20260919-c21`):**
-  rc=0 `ELIGIBLE` means the target is **unharvested**, NOT that its feature can travel alone — Gate 4
-  (`#365`) passes when **at least one** derived subject symbol resolves upstream, so an ELIGIBLE unit may
-  still have its whole **substance** inside a fork-only symbol. Read every `ADVISORY: hunk inside
-  fork-only symbol — dropped at packaging (<file> :: <sym>)` line (emitted on the rc=0 path; the ONLY
-  substance-portability signal) and judge whether the dropped symbols are the unit's substance or merely
-  incidental. **If the substance is dropped, the unit is a CHILD of the fork issue that introduced that
-  symbol:** parent-link it (`gh issue edit <child> --parent <parent>`) and do **not** branch until the
-  parent is merged upstream. The v0.4.71 symbol sweep at §Phase 7 Reference Rules is a **POST-branch**
-  check and does **not** substitute for this one. (Incident: `#250` read as "branchable alone" off
-  `ELIGIBLE … clean to branch and gate` with four ADVISORY lines in the same output.)
+- **Read the ADVISORY drop-list before branching (v0.4.218):** rc=0 `ELIGIBLE` means the target is **unharvested**, NOT that its feature can travel alone — Gate 4 (`#365`) passes when **at least one** derived subject symbol resolves upstream, so an ELIGIBLE unit may still have its whole **substance** inside a fork-only symbol. Read every `ADVISORY: hunk inside fork-only symbol — dropped at packaging (<file> :: <sym>)` line (emitted on the rc=0 path; the ONLY substance-portability signal) and judge whether the dropped symbols are the substance or merely incidental. **If the substance is dropped, the unit is a CHILD of the fork issue that introduced that symbol:** parent-link it (`gh issue edit <child> --parent <parent>`) and do **not** branch until the parent is merged upstream. The v0.4.71 symbol sweep at §Phase 7 Reference Rules is a **POST-branch** check and does **not** substitute for this one.
 - `leshchenko1979/<slug>` is the RESERVED PR-head namespace (`leshchenko1979/…`
   branch names stand out in the upstream branch list): branches with that
   prefix are created ONLY in this phase, never developed on, never merged into
   fork `main` — and NOT deleted while their PR is still open (GitHub needs the
   head alive).
 
-- **Checkable Completion Formula — PHASE-SCOPED**: DONE (this phase) = the upstream PR is OPEN with its `gh pr create` output witnessed same-turn and the gate run URL in the body + the tracked fork issue carries the pointer comment + the harvest worktree is removed. The fork finish line (4-leg smoke PASS receipted in `smoke-verdicts.log` + the fork issue CLOSED on that receipt, `triage.md §Autonomous closure` class (d)) is this phase's **TRIGGER**, not its terminal act — it already happened before step 1. **This phase's DONE is never the lane's terminus:** per the PR SHIPMENT LAW (`SKILL.md`), filing is an exception granted by the owner's word for a named group, and the lane's work is finished at the fork finish line whether or not this phase ever runs.
+- **Checkable Completion Formula — PHASE-SCOPED**: DONE (this phase) = the upstream PR is OPEN with its `gh pr create` output witnessed same-turn + the gate run URL in the body + the tracked fork issue carries the pointer comment + the harvest worktree is removed. The fork finish line is this phase's **TRIGGER**, not its terminal act, and no phase DONE is the lane's terminus (PR SHIPMENT LAW, `SKILL.md`).
 
 ## Phase 7b — PR lifecycle (monitor & unblock, v0.4.0)
 
@@ -310,12 +265,7 @@ harvested commits. When a PR is not mergeable, route by BLOCKER CLASS:
 | PRE-EXISTING upstream red (base fails in files we never touched) | ❌ NO editor pings — our code is innocent | housekeeping-PR candidate: issue filed + ledger-registered first (v0.3.8), Alexey decides |
 | Maintainer rejects/closes the PR | Owning editor | REOPEN the linked issues with a pointer comment; record the outcome |
 
-Hard rules: run `tools/harvest/oc-pr-fault-scope <pr#> --run <run-id>` — rc 0
-IN-SCOPE (the PR owns it) / rc 1 BASE-FAULT (pre-existing; do NOT ping) — BEFORE
-pinging anyone (identical clippy walls on every PR can live on the upstream base). Soft-fail fmt diffs are
-cosmetic — NEVER ping for fmt alone. Absorption ends the lifecycle: if the
-maintainer merges/reimplements the feature, the PR story closes with a SHIPPED
-UPSTREAM notice (Phase 6 item 6), not more fork-side work.
+Hard rules: `oc-pr-fault-scope` decides IN-SCOPE vs BASE-FAULT — see §Upstream PR filing — base CI gate pre-claim below. Soft-fail fmt diffs are cosmetic — NEVER ping for fmt alone. Absorption ends the lifecycle: if the maintainer merges/reimplements the feature, the PR story closes with a SHIPPED UPSTREAM notice (Phase 6 item 6), not more fork-side work.
 Two same-turn checks (v0.4.5): (1) BEFORE any push to a gated/frozen head branch,
 RE-READ live gate state — latest issue comments + HQ notifies — session-start
 knowledge structurally cannot know what changed mid-turn. (2) Before preparing ANY follow-up
@@ -338,20 +288,14 @@ Contract:
    - **Atomic Subsystem Bundling & Fix Squashing (Owner Order 2026-09-17, v0.4.200)**: A harvest unit is not a loose series of patch commits — it is a single, cohesive, self-contained atomic commit. Squash all follow-up bugfixes, clippy cleanups, test updates, and dependent child issue commits directly into the coherent parent feature commit before CI gating and filing upstream (`git reset --soft` / `git commit --amend` to consolidate into one clean commit). Maintainer Adolfo squashes multi-commit PRs on upstream `main` anyway.
    - **Dependency & Soak Inheritance:** canonical at `upstream-merge-runbook.md` §Upstream-merge cadence.
    - **Native Sub-Issue / Child Pre-Flight Gate (Issue #188 / v0.4.198)**: A child issue, cleanup, or derivative task (such as deleting a script that exists only on fork or referencing unmerged docs/subsystems) must NEVER be harvested in isolation from its parent subsystem. If the parent subsystem is unharvested or unmerged upstream, refuse harvest staging until the parent lands upstream.
-   - **In-Flight Lane Fence — REMOVED (owner ruling 2026-10-02: q46 → option D, q51 → option B).** Both enforcement points go: `oc-harvest-dispatch` Gate 2d (`HELD_IN_FLIGHT_LANE`), and its compound twin `oc-harvest-census` gate 3 (#307 anchored footprint, #375 registry exemption, #404 phantom skip, #459/#653 row dedup, #536 blocker re-validation) — both read *"Every still-OPEN claim"* (`tools/lib/oc_claims.py:777`), so a quiet lane's unclosed claim held a harvest indefinitely. Eligibility now rests on the **PORTABILITY predicate** (the parent / blocker / provenance gates above: does upstream carry the surface the fix repairs?). The `oc-harvest-census` half is dispatched to the Toolsmith lane; until it lands the tool still refuses and the law leads the tool by one dispatch. The shared footprint resolver and `filter_substantive_overlap` STAY, and the tool half must name what it keeps and why; a reader must not take this as declaring that no in-flight fence exists anywhere — once the tool half lands, none does. Disclosed residual — the two guard different axes, so a harvest may now run against a subsystem an active lane is still changing (owner accepted the trade; the predicate's own defect is #633 / #758, fixed by [#761](https://github.com/leshchenko1979/opencrabs/issues/761) step 2). **Re-introduction requires a fresh owner ruling, never a lane's judgment.**
+   - **In-Flight Lane Fence — REMOVED (owner ruling 2026-10-02, q46 → option D, q51 → option B).** Harvest eligibility rests on the **PORTABILITY predicate** — the parent / blocker / provenance gates above: does upstream carry the surface the fix repairs? **Re-introduction requires a fresh owner ruling, never a lane's judgment.**
 3. **Smoke & Gate Verification (Hard Gate, v0.4.146 / v0.4.149 / v0.4.152)**:
    - **4-Leg Smoke Pass**: Verify full 4-leg smoke pass (Lineage, Identity, CI Gate, Behavioral probe) is recorded with live receipts in `smoke-verdicts.log`. NEVER file an unsmoked PR.
-   - **Cross-Boundary Unit Test Standards (v0.4.198)**: canon: §CROSS-BOUNDARY UNIT TEST INTEGRITY below.
+   - **Cross-Boundary Unit Test Standards (v0.4.198)**: canon: `fleet-directives.md` §Upstream Coding & Testing Standards item 8.
    - **Packaging-sha stamps (v0.4.152)**: the row's `sha=` MUST be the packaging tip being filed (the branch head), never an ancestor. A row citing an ancestor does not cover the candidate — append a fresh row after the full gate; never edit the superseded one.
    - **Owner-dependent leg → PARK, don't chase (v0.4.152, owner order 2026-09-12)**: if the remaining behavioral evidence needs the OWNER (visual pass, tap, eye-confirm), it is NOT a blocking gate. Stamp the provable legs, append `PARKED-OWNER-EYE` (owner action + packaging sha), RELEASE the lane, and let the candidate roll to the next owner-present window. Never idle on an owner leg — the owner being away is exactly when this binds. Full law: `editor-smoke.md §Owner-Dependent Smoke Legs — Park, Don't Chase`.
-   - **Mandatory Full PR Gate**: push the branch to origin (`leshchenko1979/opencrabs`) and dispatch the gate — canon: §Full-Gate Pre-PR Testing Law below:
-     ```bash
-     # Single-command blocking full PR gate:
-     tools/harvest/oc-gate wait leshchenko1979/fix/<slug>
-     # Or standard dispatch:
-     tools/harvest/oc-gate leshchenko1979/fix/<slug>
-     ```
-4. **Ship Execution**: When gate run exits GREEN (SUCCESS) AND 4-leg smoke pass is confirmed in `smoke-verdicts.log` (and ≥24h post-swap soak completed for `feat/*` or dependent fix bundles, counted strictly from the latest live deployment timestamp `deployed.ts` of ANY related node in the relationship graph — parent, sub-issues, and blockers, per 24h Feature Soak Harvest Law), the HARVEST lane verifies upstream baseline state (`git diff origin/main...adolfousier/main`) and files the upstream PR (`gh pr create --repo opencrabs/opencrabs --base main --head leshchenko1979:leshchenko1979/fix/<slug> [--draft]`) citing the gate run ID, quoting the 4-leg smoke receipt, and linking the fork issue. If upstream already resolved it, frame the narrative as extraction / refactor / hardening, not a regression (§UPSTREAM BASELINE & NARRATIVE VERIFICATION). (`--draft` per the Staged Upstream Draft PR Mandate). **A PR number is not FILED until a same-turn `gh pr create` (or `gh pr view <N>`) output names it** — if a guard flags the claim (`phantom_blocked`) or the output was not witnessed, the PR is UNFILED: re-verify and re-dispatch (v0.4.152 §Guard-Flag Escalation Law; worked example: an announced PR #1514 that never existed cost ~3 h).
+   - **Mandatory Full PR Gate**: push the branch to origin (`leshchenko1979/opencrabs`), then `tools/harvest/oc-gate [wait] leshchenko1979/fix/<slug>` — canon: §Full-Gate Pre-PR Testing Law below.
+4. **Ship Execution**: when the gate exits GREEN AND the 4-leg smoke pass is confirmed in `smoke-verdicts.log` (plus the ≥24h post-swap soak for `feat/*` and dependent fix bundles — anchor and inheritance: `upstream-merge-runbook.md` §Upstream-merge cadence), verify the upstream baseline (`git diff origin/main...adolfousier/main`) and file the PR: `gh pr create --repo opencrabs/opencrabs --base main --head leshchenko1979:leshchenko1979/fix/<slug> [--draft]`, citing the gate run ID, quoting the smoke receipt and linking the fork issue. If upstream already resolved it, frame the narrative as extraction / refactor / hardening (`upstream-merge-runbook.md` §Upstream PR Harvest Baseline & Narrative Verification). **A PR number is not FILED until a same-turn `gh pr create` (or `gh pr view <N>`) output names it** — an unwitnessed or guard-flagged claim means UNFILED: re-verify and re-dispatch (§Guard-Flag Escalation Law).
 5. **Ack & Cleanup**: Remove harvest worktree, stamp completion in ledger, and notify Triage via `session_notify`.
    - **Checkable Completion Formula — PHASE-SCOPED**: DONE (this phase) = full `oc-gate` GREEN on the branch + the upstream PR is OPEN with its `gh pr create` output witnessed same-turn + the tracked fork issue carries the pointer comment + the harvest worktree is removed. The 4-leg smoke PASS in `smoke-verdicts.log` is this phase's **TRIGGER** (step 4 opens on it), never its terminal act. Same boundary as §Phase 7: this DONE is phase-scoped and never the lane's terminus — the PR SHIPMENT LAW (`SKILL.md`) makes the fork finish line the end of the work, and filing an exception the owner grants for a named group.
 
@@ -374,12 +318,6 @@ Reference detail behind upstream PR harvesting and surfaces:
   fork-side pick;
   (d) verify a rebase-ported commit by `git patch-id` before cherry-pick —
   post-port shas differ from lane records while content is identical.
-
-- **UPSTREAM BASELINE & NARRATIVE VERIFICATION (Owner Order 2026-09-17, findings from PR #1615 review, v0.4.198):**
-  When staging a fork bugfix or feature for upstream PR harvest, verify against live `adolfousier/main` whether upstream has already resolved the underlying issue or restructured the code path. If already addressed or clean upstream, frame the PR narrative accurately as a clean helper extraction, refactor, or hardening improvement rather than claiming an active upstream bug/regression.
-
-- **CROSS-BOUNDARY UNIT TEST INTEGRITY (v0.4.198):**
-  Unit tests in upstream PRs that assert file paths, contracts, or serialized formats must test real cross-boundary interaction (e.g. real file writer -> reader round-trip in a `tempfile` directory) rather than testing a helper function against its own internal delegate. Tautological unit tests provide zero regression protection across module boundaries and are rejected.
 
 - **NO FORK ISSUE NUMBER ON AN UPSTREAM SURFACE, BARE **OR** QUALIFIED (fork [#54](https://github.com/leshchenko1979/opencrabs/issues/54)):**
   a fork issue number must not appear at all on an upstream surface — PR body,
@@ -416,13 +354,11 @@ Reference detail behind upstream PR harvesting and surfaces:
 Maintainer coordination protocol between Alexey (`@leshchenko1979`) and Adolfo (`@adolfodev`):
 1. **Scope Classification**:
    - **Deep Core:** Runtime scheduler, context compaction algorithms, provider routing/fallbacks, subagent orchestration, tool execution loop, and **configuration** (loading, profile resolution, write guards, migrations). **The prose scope is OPERATIVE; the path list is a reading aid, never the definition.**
-     - **Real paths (corrected v0.4.204, HQ ruling 2026-09-18; config added by owner order 2026-09-19):** runtime scheduler `src/cron/` (`scheduler.rs`, `pipeline.rs`, `trigger.rs`, `send_scope.rs`) · tool execution loop `src/brain/agent/service/tool_loop.rs` · context compaction `src/brain/agent/context.rs` · provider routing/fallbacks `src/brain/provider/` · subagent orchestration `src/brain/tools/subagent/` · **configuration `src/config/`** (`sections.rs`, `profile.rs`, `secrets.rs`, `guard.rs`, `live_home_guard.rs`, `repair.rs`, `registry_client.rs`).
-     - **Defect this fixes:** the former list named `src/agent/` and `src/scheduler/`, neither of which exists (`find src -type d -name 'scheduler*'` → empty) — reading paths as exhaustive gets the #317 shape, the wrong direction of error.
+     - **Real paths (v0.4.204; config added 2026-09-19):** runtime scheduler `src/cron/` (`scheduler.rs`, `pipeline.rs`, `trigger.rs`, `send_scope.rs`) · tool execution loop `src/brain/agent/service/tool_loop.rs` · context compaction `src/brain/agent/context.rs` · provider routing/fallbacks `src/brain/provider/` · subagent orchestration `src/brain/tools/subagent/` · **configuration `src/config/`** (`sections.rs`, `profile.rs`, `secrets.rs`, `guard.rs`, `live_home_guard.rs`, `repair.rs`, `registry_client.rs`). Read them as a READING AID, never as the definition — the prose scope above is operative, and treating a path list as exhaustive is the wrong direction of error.
    - **Surface Integrations:** Telegram channel handler, rich cards, MTProto/MCP bridge (`src/channels/telegram/`).
-2. **The Advance Heads-Up Protocol (Venues RETIRED 2026-09-27 — group posts withdrawn: `OC Dev` is member-visible and the maintainer asked for GitHub-only; the heads-up is a comment on the upstream PR itself):**
-   - For any architectural change, behavior shift, or non-trivial fix touching **Deep Core**, post a concise technical 1-liner heads-up **as a comment on the upstream PR itself, by the filing lane** (*before* or *simultaneously with* opening the upstream PR**):
-     > `Core heads-up: <observed symptom/issue> → proposed fix in <subsystem> (PR #<N>)`
-   - **WHO POSTS — the FILING LANE posts it, as a comment on its own upstream PR (amended 2026-09-27, same commit that retired the group venues).** SKILL.md §Telegram surface law bars an editor from invoking telegram send/edit tools, and a GitHub PR comment invokes none — so the filing lane discharges this gate itself, in the same turn it opens the PR. The obligation is on the CHAIN: a lane that has posted the comment has discharged it. HQ is out of this loop (the v0.4.204 HQ-executor assignment retired with the Telegram venue).
+2. **The Advance Heads-Up Protocol** — for any architectural change, behavior shift, or non-trivial fix touching **Deep Core**, post a concise technical 1-liner **as a comment on the upstream PR itself, by the filing lane**, before or simultaneously with opening it:
+   > `Core heads-up: <observed symptom/issue> → proposed fix in <subsystem> (PR #<N>)`
+   **The FILING LANE posts it** (SKILL.md §Telegram surface law bars an editor from invoking telegram send/edit tools; a GitHub PR comment invokes none), in the same turn it opens the PR. The obligation is on the CHAIN: a lane that has posted the comment has discharged it.
 3. **Surface Integrations Autonomy:**
    - Changes to Telegram, rich card rendering, formatting, and local developer tooling remain under our autonomous maintainer authority; they ship directly to upstream PRs with verified 4-leg smoke receipts without requiring advance group chat discussion.
 
@@ -433,11 +369,11 @@ When PR B depends on PR A (which is not yet merged upstream):
    `Depends on #<PR_A> (do not merge before #<PR_A>)`
 2. **Staged Upstream Draft PR Mandate (owner order 2026-09-16):** When an upstream PR depends on another in-flight upstream PR or is part of a multi-part staged wave, it MUST be filed with `gh pr create --draft` so upstream maintainers cannot merge out of order before prerequisites land. Once PR A merges upstream, the draft status on PR B is converted to ready for review.
 3. **Maintainer Order of Processing:** Upstream maintainer tackles dependent PRs in commit/chronological sequence (PR A merged before PR B).
-4. **Deferred Automated Publishing:** Alternatively, automated harvest pipelines may hold PR B until PR A merges via harvest watch / cron triggers.
+4. **Deferred Automated Publishing:** alternatively, the automated harvest pipeline may hold PR B until PR A merges — patrol `oc-harvest-dispatch-4h` (§Upstream-merge cadence · HARVEST LAW · NO-HOLD).
 
 ### Rejected-upstream — a TYPED state decided by a CONTENT DIFF (v0.4.250, owner order 2026-09-24)
 
-**PR state is not a rejection signal.** Measured 2026-09-24 over every upstream PR with `mergedAt == null` (**48 examined**): **18 (37.5 %)** carry content that is **already present on `adolfousier/main`** — the maintainer squashes, re-applies or reimplements, then closes our PR. Worked specimen: PR **#1611** reads "closed unmerged" while upstream `5d326aa12` cites `(#1611)` and carries the same content under a different sha. So a closed-unmerged PR is an **UNKNOWN**, never a rejection.
+**PR state is not a rejection signal.** Across every upstream PR with `mergedAt == null`, roughly a third (37.5 %) carry content that is **already present on `adolfousier/main`** — the maintainer squashes, re-applies or reimplements, then closes our PR. So a closed-unmerged PR is an **UNKNOWN**, never a rejection.
 
 **The predicate is a content diff, and it has three outcomes.** For each cluster, compare the PR's added lines against `adolfousier/main`:
 
@@ -455,13 +391,13 @@ When PR B depends on PR A (which is not yet merged upstream):
 - **`salvageable`** — the dependency can be split out or rewritten; the cluster is re-workable without it.
 - **`needs-owner-ruling`** — the semantic dependency is unclear, so the owner decides.
 
-**`manual_records` IS this field — formalise it, do not fork it.** `oc-harvest-census` already carries a not-upstreamable marker, and it is **right in effect and wrong in wording**: specimen #209's record reads *"manually recorded as filed in PR #1510"* while PR 1510 **does not exist** — 1510 is an upstream **issue**, closed by direct upstream work with no PR (control: 11 sibling records name real PRs; only this one does not). The typed status above is the field that record was reaching for, so **extend the existing marker; do not add a parallel registry.**
+**`manual_records` IS this field — extend it, do not add a parallel registry.** `oc-harvest-census` already carries a not-upstreamable marker; the typed status above is the field those records were reaching for.
 
-**REMOVAL IS FORBIDDEN — there is deliberately no verb, flag or procedure that deletes a `manual_records` entry.** These records are load-bearing in the direction that PREVENTS work: #209's effect is correct even though its wording misdescribes it, and deleting it would open the way to filing a PR that is **not owed**.
+**REMOVAL IS FORBIDDEN — there is deliberately no verb, flag or procedure that deletes a `manual_records` entry.** These records are load-bearing in the direction that PREVENTS work: deleting one would open the way to filing a PR that is **not owed**.
 
 ### Upstream issue filings — report-only (owner 2026-08-28 15:17Z)
 
-**Offload order — ISSUES NEVER GO UPSTREAM (owner order 2026-10-09; restores the 2026-09-01 correction after the 2026-10-03 two-stream order):** upstream `opencrabs/opencrabs` receives PULL REQUESTS ONLY — binary issues go to the FORK `leshchenko1979/opencrabs` ONLY, factory issues to `leshchenko1979/opencrabs-dev-factory`, and a binary issue never goes upstream. The `FORK_ONLY_SURFACE` discriminator ([#761](https://github.com/leshchenko1979/opencrabs/issues/761)) is RETIRED; the 2026-09-01 migration (#1279–#1286) was misread and withdrawn the same day, and #66 stays not-upstream-eligible (upstream #1260 closed pointing back to the fork).
+**ISSUES NEVER GO UPSTREAM (owner order 2026-10-09).** Upstream `opencrabs/opencrabs` receives PULL REQUESTS ONLY — binary issues go to the FORK `leshchenko1979/opencrabs` ONLY, factory issues to `leshchenko1979/opencrabs-dev-factory`, and a binary issue never goes upstream. Canon: `fleet-directives.md §Fork as the binary issue home`.
 
 Reporting-only ownership is canon elsewhere — `fleet-directives.md §Contributor ownership — defects in others' features/fixes` (owner 2026-10-04), dispatch gate `triage.md §D4 — AUTHORSHIP`: the editor does not fix a filed binary issue, and no lane opens a fix PR for an issue it did not author — the ONLY exception is an owner-ordered **urgent fork-only fix** (`opencrabs/opencrabs#1255` exception, owner 2026-08-28 13:59Z).
 
@@ -470,7 +406,6 @@ Reporting-only ownership is canon elsewhere — `fleet-directives.md §Contribut
 Inspecting a cross-fork PR (`gh pr view N -R upstream`): fetch the head branch
 from the FORK remote (`git fetch origin <head>`), never from upstream — a
 fork-namespaced head does not exist there (2026-09-05 #1392 404 incident).
-Same root fact as ledger n=1537's `gh pr create` namespaced-head lesson.
 
 ## Full-Gate Pre-PR Testing Law (v0.4.149, owner order 2026-09-12) [LANE]
 
@@ -489,12 +424,10 @@ Same root fact as ledger n=1537's `gh pr create` namespaced-head lesson.
 ## Upstream PR filing — base CI gate pre-claim (Duty-4 proposal, theme-1 lane, owner-approved 2026-09-06) [LANE]
 
 Before filing an upstream PR, read base-main CI gate state with the owning
-tool rather than polling by hand (lens J / F28): `tools/harvest/oc-pr-fault-scope
+tool rather than polling by hand (lens J): `tools/harvest/oc-pr-fault-scope
 <pr#> --run <id>` returns **IN-SCOPE** (the PR owns the failure) or
 **BASE-FAULT** (zero intersection — do NOT chase), and `tools/harvest/oc-harvest-sweep`
 runs the mechanical pre-gate legs. Pre-claim any OWNERLESS red files by
 carrying a sweep commit in the PR itself (Session-Id-only trailer, no
-Issue-Ref). Do NOT rely on sequencing comments or separate base-repair PRs
-landing first — the 2026-09-05 #1394/#1393/#1395 out-of-order merge (fork #103
-incident) proved sequencing comments don't protect merge order.
+Issue-Ref). Do NOT rely on sequencing comments or separate base-repair PRs landing first — they do not protect merge order.
 
