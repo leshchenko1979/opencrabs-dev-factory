@@ -26,6 +26,25 @@
 # reads carrier workflow files this way. ANY read failure is rc 3: loud, never a
 # silent fallback to a local mirror.
 # Test seam: OC_CARRIER_GH overrides the `gh` binary (see the selftest).
+#
+# #227 — THIS IS AN INTERNAL HELPER, AND IT NOW BEHAVES LIKE ONE.
+# `reference-tools.md` has called oc-features an INTERNAL helper behind
+# `oc-build features` since T-5, but nothing enforced it: the post-c29 journal
+# measured 110 direct `oc-features` rows against 2 `oc-build features` rows —
+# 55:1 against the interface the law names. A convention that is only written
+# down is not a structure. Two things were wrong and both are fixed here:
+#
+#   1. NO REFUSAL. A bare invocation is now refused (rc 2) with a message
+#      naming `oc-build features`. The sanctioned caller announces itself:
+#      `oc-build features` exports OC_DEPLOY_CARRIER before invoking (the same
+#      variable that already names the carrier helper), and an explicit --repo
+#      is honoured as a deliberate, parameterised call. Everything else is a
+#      lane asking the helper directly — the thing this tool exists to stop.
+#   2. `--fetch` DIED SILENTLY. Its usage line dropped the flag, its selftest
+#      asserts the refusal, and the live tool answered `unknown flag: --fetch`
+#      — indistinguishable from a typo. It now says the flag was DELETED
+#      (#168 cut 2) and names the verb that replaced it, because 76 of the
+#      measured rows were still passing it.
 # =============================================================================
 set -u
 set -o pipefail   # F7 (lens F, v0.4.72): pipeline failures are never masked
@@ -38,8 +57,8 @@ if [ -f "$_OC_LIB" ]; then source "$_OC_LIB"; oc_log_init "oc-features" "$@"; el
 trap 'oc_log_finish $?' EXIT
 
 PROG="$(basename "$0")"
-usage() { [ -n "${1:-}" ] && echo "oc-features: $1" >&2; echo "usage: $0 [--repo <path>] [--ref <branch>] | --selftest" >&2; exit 2; }   # lens C MED-2 (v0.4.79)
-help()   { echo "usage: $0 [--repo <path>] [--ref <branch>] | --selftest"; echo "Exit: 0 set printed / 2 usage / 3 carrier yml unreadable / 4 no-features-input"; }  # C-#3: help=0
+usage() { [ -n "${1:-}" ] && echo "oc-features: $1" >&2; echo "usage: oc-build features [--repo <path>] [--ref <branch>]   # INTERNAL helper — lanes call the verb" >&2; exit 2; }   # lens C MED-2 (v0.4.79)
+help()   { echo "usage: oc-build features [--repo <path>] [--ref <branch>]"; echo "       $0 --selftest        (internal helper; lanes call oc-build features)"; echo "Exit: 0 set printed / 2 usage (incl. a bare lane invocation, #227) / 3 carrier yml unreadable / 4 no-features-input"; }  # C-#3: help=0
 
 # #166 hermeticity: the defaults are ENV-PINNABLE. A production caller passes
 # nothing and keeps $HOME/opencrabs; a test harness pins OC_CARRIER_REPO to a
@@ -47,17 +66,41 @@ help()   { echo "usage: $0 [--repo <path>] [--ref <branch>] | --selftest"; echo 
 # the live repo or the network. Explicit --repo/--ref flags still win over both
 # env and default.
 REPO="${OC_CARRIER_REPO:-$HOME/opencrabs}"; REF="${OC_CARRIER_REF:-ci/quick-build-linux}"; SELFTEST=0
+REPO_EXPLICIT=0
 while [ $# -gt 0 ]; do
   case "$1" in
-    --repo) REPO="${2:-}"; shift ;;
+    --repo) REPO="${2:-}"; REPO_EXPLICIT=1; shift ;;
     --ref) REF="${2:-}"; shift ;;
     --selftest) SELFTEST=1 ;;
+    # #227: the flag was DELETED, not mistyped. Saying so is the whole point:
+    # 76 measured rows still passed --fetch, and `unknown flag` reads as a typo
+    # to every one of those callers, so they retried instead of switching verbs.
+    --fetch|--no-fetch)
+      echo "oc-features: $1 was DELETED (#168 cut 2) — it is not a typo." >&2
+      echo "  The carrier yml is read REMOTELY now, so there is nothing to fetch;" >&2
+      echo "  a local fetch measured 767.9 s and aborted ships with no carrier dispatched." >&2
+      echo "  call the verb:  oc-build features [--repo <path>] [--ref <branch>]" >&2
+      exit 2 ;;
     -h|--help) help; exit 0 ;;  # C-#3
     *) usage "unknown flag: $1" ;;
   esac
   shift
 done
 [ -n "$REPO" ] && [ -n "$REF" ] || usage "--ref is required"
+
+# #227: the lane-invocation refusal. Two sanctioned shapes, and they are the
+# only two: the `oc-build features` wrapper (which exports OC_DEPLOY_CARRIER —
+# the variable that already names this helper) and an explicit --repo (a
+# deliberate, parameterised call). A bare invocation is a lane reaching past the
+# verb, and it is refused BY NAME so the caller learns the verb, not a syntax.
+if [ "$SELFTEST" -eq 0 ] && [ "$REPO_EXPLICIT" -eq 0 ] && [ -z "${OC_DEPLOY_CARRIER:-}" ]; then
+  echo "oc-features: this is an INTERNAL helper — lanes call the verb:  oc-build features" >&2
+  echo "  (refused a bare invocation: the post-c29 journal measured 110 direct" >&2
+  echo "   oc-features rows against 2 oc-build features rows — 55:1 against the" >&2
+  echo "   interface the law names. Same value, one entry: ask the verb.)" >&2
+  echo "  an explicit --repo is honoured when you really do mean this helper." >&2
+  exit 2
+fi
 
 # extract <yml-text> — features: input default on stdout; empty if absent
 extract_features_default() {
@@ -198,6 +241,51 @@ SHIM
 
   # The deleted flag is REFUSED, never silently accepted.
   "$0" --repo "$d/good" --fetch >/dev/null 2>&1; chk $? 2 "--fetch is refused (flag deleted)"
+
+  # ---- #227: the refusal must be a STRUCTURE, not a convention --------------
+  # Two halves, and the second is the one that matters: a refusal that is only
+  # written down is a convention. Measured post-c29: 110 direct `oc-features`
+  # rows against 2 `oc-build features` rows — 55:1 against the interface the
+  # law names, with 76 rows still passing the DELETED --fetch flag.
+
+  # (a) `--fetch` / `--no-fetch` say the flag was DELETED and name the verb. A
+  #     bare "unknown flag" is indistinguishable from a typo, which is exactly
+  #     why those 76 rows retried instead of switching verbs.
+  ERR="$("$0" --repo "$d/good" --fetch 2>&1 >/dev/null)"; chk $? 2 "#227 --fetch refused (flag deleted)"
+  grep -q 'DELETED' <<< "$ERR" \
+    && { pass=$((pass+1)); echo "selftest: #227 --fetch says DELETED, not 'unknown flag' OK"; } \
+    || { fail=$((fail+1)); echo "selftest: #227 --fetch reason absent (got: $ERR)"; }
+  grep -q 'oc-build features' <<< "$ERR" \
+    && { pass=$((pass+1)); echo "selftest: #227 --fetch names the replacement verb OK"; } \
+    || { fail=$((fail+1)); echo "selftest: #227 --fetch does not name the verb (got: $ERR)"; }
+  "$0" --repo "$d/good" --no-fetch >/dev/null 2>&1; chk $? 2 "#227 --no-fetch refused too (same deleted pair)"
+
+  # (b) A BARE invocation — the shape those 110 rows took — is refused, and the
+  #     refusal says WHAT the tool is and WHICH verb to call.
+  ERR="$(env -u OC_DEPLOY_CARRIER "$0" 2>&1 >/dev/null)"; rc=$?
+  chk $rc 2 "#227 bare lane invocation -> 2"
+  grep -q 'INTERNAL helper' <<< "$ERR" \
+    && { pass=$((pass+1)); echo "selftest: #227 the refusal says what the tool is OK"; } \
+    || { fail=$((fail+1)); echo "selftest: #227 refusal does not say INTERNAL helper (got: $ERR)"; }
+  grep -q 'oc-build features' <<< "$ERR" \
+    && { pass=$((pass+1)); echo "selftest: #227 the refusal names oc-build features OK"; } \
+    || { fail=$((fail+1)); echo "selftest: #227 refusal does not name the verb (got: $ERR)"; }
+
+  # (c) The two SANCTIONED shapes must NOT be refused — otherwise this fix
+  #     protects the helper by breaking its only real callers, which is worse
+  #     than the defect. `oc-build features` announces itself with
+  #     OC_DEPLOY_CARRIER; an explicit --repo is a deliberate call.
+  OUT="$(OC_DEPLOY_CARRIER="$0" "$0" 2>&1)"
+  [ "$OUT" = "telegram" ] \
+    && { pass=$((pass+1)); echo "selftest: #227 the sanctioned caller (OC_DEPLOY_CARRIER) is NOT refused OK"; } \
+    || { fail=$((fail+1)); echo "selftest: #227 sanctioned caller refused/broke (got: $OUT)"; }
+  OUT="$(env -u OC_DEPLOY_CARRIER "$0" --repo "$d/good" 2>&1)"
+  [ "$OUT" = "telegram" ] \
+    && { pass=$((pass+1)); echo "selftest: #227 explicit --repo is honoured OK"; } \
+    || { fail=$((fail+1)); echo "selftest: #227 explicit --repo refused (got: $OUT)"; }
+
+  # (d) the refusal must not swallow --help, or the tool could not explain itself
+  env -u OC_DEPLOY_CARRIER "$0" --help >/dev/null 2>&1; chk $? 0 "#227 --help still answers 0"
 
   git init -q "$d/nogit"
   "$0" --repo "$d/nogit" >/dev/null 2>&1; chk $? 3 "no origin remote -> 3"
