@@ -87,7 +87,13 @@ if [ "${1:-}" = "check-cycle" ]; then
     case "$1" in
       --catalog) [ $# -ge 2 ] || { echo "oc-review-persist: --catalog needs a value" >&2; exit 2; };        ROOT=""$2""; shift 2 ;;
       --strict-receipt) STRICT=1; shift ;;
-      *)                shift ;;
+      # #250: an unknown argument is REFUSED, never swallowed. The old bare
+      # `*) shift ;;` ate a typo'd --dirr AND --dir itself (check-cycle takes a
+      # POSITIONAL cycle dir, so a caller who reached for the documented --dir
+      # spelling saw "cycle dir not found: --dir"), and a silent swallow here
+      # can silently change WHICH DIRECTORY the verb reads -- the one outcome
+      # a census gate must not be able to produce by accident.
+      *)                die 2 "unknown argument: '$1' (check-cycle takes a positional cycle-dir; flags: --catalog DIR, --strict-receipt)" ;;
     esac
   done
   [ -n "$CY" ] || die 2 "usage: oc-review-persist check-cycle <cycle-dir> [--catalog DIR] [--strict-receipt]"
@@ -204,7 +210,9 @@ if [ "${1:-}" = "validate" ]; then
     case "$1" in
       --schema)  [ $# -ge 2 ] || die 2 "validate: --schema needs a value"; VSCHEMA="$2"; shift 2 ;;
       --json)    VJSON=1; shift ;;
-      *)         shift ;;
+      # #250: same refusal as check-cycle -- a typo'd flag must die naming
+      # itself, not vanish and change what the verb validates.
+      *)         die 2 "unknown argument: '$1' (validate takes a positional cycle-dir|state.json; flags: --schema FILE, --json)" ;;
     esac
   done
   [ -n "$VCY" ] || die 2 "usage: oc-review-persist validate <cycle-dir|state.json> [--schema FILE] [--json]"
@@ -335,6 +343,37 @@ if [ "${1:-}" = "--selftest" ] || [ "${1:-}" = "selftest" ]; then
   okf "grep -q '|G2|$T/skill-review-G2-$day.md|' '$T/skill-review-index.log'" "multipass-index"
   bash "$ME" Z9 "x" --dir "$T" >/dev/null 2>&1; chk "bad-lens-out-of-range" 2 $?
   bash "$ME" A "" --dir "$T" >/dev/null 2>&1; chk "empty-input" 2 $?
+  # ---- #250: --dir honoured + unknown-flag refusal (both arg loops) ----------
+  # The defect had two halves, and both are asserted. (1) The advertised --dir
+  # worked on the LENS path but check-cycle (positional cycle-dir) rejected the
+  # spelling with "cycle dir not found: --dir" -- the live tools.log:97592 row.
+  # check-cycle's contract is POSITIONAL, so the flag must never be advertised
+  # on its usage line (the --dirr below is refused before that matters).
+  # (2) The old bare `*) shift ;;` silently swallowed ANY unknown token:
+  # measured live, `--dirr <path>` persisted to the DEFAULT dir with rc 0 --
+  # indistinguishable from a successful --dir while writing SOMEWHERE ELSE,
+  # which is the one outcome a persistence tool must not produce by accident.
+  V250="$T/v250.out"
+  bash "$ME" --dirr "$T" B "typo probe" >"$V250" 2>&1; chk "lens-typo-flag-refused" 2 $?
+  # rc 2 alone does not discriminate the leading-flag shape: with the old
+  # swallow, --dirr lands in the LENS slot and the whitelist refuses it with
+  # the same rc ("unknown lens '--dirr'"). The fixed arg loops consume the
+  # first two tokens as lens/src and refuse the NEXT one, so the message must
+  # be the arg-loop refusal ("unknown argument") -- wording the whitelist
+  # path can never produce.
+  grep -qF "unknown argument: 'B'" "$V250" && P=$((P+1)) || { F=$((F+1)); echo "  FAIL rp - lens-typo-flag-refusal-is-arg-loops" >&2; }
+  bash "$ME" B "x" --dirr "$T" >/dev/null 2>&1; chk "lens-typo-flag-after-lens-refused" 2 $?
+  # The refusal must NAME the token: a bare usage line is not a diagnosis.
+  bash "$ME" B "x" --dirr "$T" >"$V250" 2>&1; grep -qF "'--dirr'" "$V250" && P=$((P+1)) || { F=$((F+1)); echo "  FAIL rp - refusal-names-the-token" >&2; }
+  # And the swallowed-swallow regression: with the typo present, NOTHING may be
+  # persisted anywhere -- the old behaviour wrote SOMEWHERE with rc 0, and the
+  # leg asserts the refusal by its own rc, not by output absence (a live-dir
+  # grep would be the WRONG instrument here: the swallow writes the DEFAULT
+  # reviews dir, not $T, so absence in $T is true even for the defect).
+  bash "$ME" B "typo swallowed nothing" --dirr "$T" >/dev/null 2>&1; chk "typo-flag-persists-nothing" 2 $?
+  # --dir itself keeps working on the lens path (the advertised contract).
+  bash "$ME" C "dir honoured" --dir "$T/d250" >/dev/null 2>&1; chk "dir-honoured" 0 $?
+  okf "[ -f '$T/d250/skill-review-C-$day.md' ]" "dir-honoured-writes-there"
   # lens J (v0.4.161, HQ order d72bd52d; owner order: "make it a separate
   # lens"). This case asserted J REJECTED until v0.4.161 -- it is INVERTED, not
   # deleted. J alone proves only the whitelist; J1 proves the case-globs widened
@@ -489,6 +528,14 @@ JSON
   # A FILE argument is taken as the state itself, not as a dir.
   printf '{"schema_version":1,"cycle_id":"x","status":"IN_PROGRESS"}\n' > "$VC/state.json"
   bash "$ME" validate "$VC/state.json" >/dev/null 2>&1; chk "validate-state-file-arg" 0 $?
+  # ---- #250: verb-loop refusal legs on EXISTING fixtures ----------------------
+  # A typo'd flag after a valid positional must be refused for the REFUSAL, not
+  # for a not-found that any missing path would also produce (the earlier
+  # $T/nc spelling of these legs was masked on revert -- rc 2 either way).
+  # $CC and $VC/state.json both exist at this point, so rc 2 can only be the
+  # refusal itself.
+  bash "$ME" check-cycle "$CC" --dirr "$CC" >/dev/null 2>&1; chk "check-cycle-typo-flag-refused" 2 $?
+  bash "$ME" validate "$VC/state.json" --dirr "$CC" >/dev/null 2>&1; chk "validate-typo-flag-refused" 2 $?
   rm -rf "$VCR"
   rm -rf "$CR" "$ER"
   rm -rf "$T"
@@ -503,7 +550,17 @@ lens="${1:-}"; src="${2:-}"; # I-5.1 CORPUS default (v0.4.127): unset OC_REVIEW_
 _SKILL_ROOT="$(cd "$_OC_DIR/.." && pwd)"
 DEFAULT_DIR="$_SKILL_ROOT/reviews/$(date -u +%Y%m%d)-cycle/reports"
 DIR="${OC_REVIEW_DIR:-$DEFAULT_DIR}"; shift 2 2>/dev/null || true
-while [ $# -gt 0 ]; do case "$1" in --dir) DIR="${2:-}"; shift 2 ;; *) shift ;; esac; done
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dir) [ $# -ge 2 ] || die 2 "--dir needs a value"; DIR="${2:-}"; shift 2 ;;
+    # #250: the old `*) shift ;;` silently swallowed ANY unknown token —
+    # measured live: `--dirr <path>` (typo) persisted the report to the DEFAULT
+    # directory with rc 0, which reads exactly like a successful --dir and
+    # silently changes where the report lands. A swallow that cannot be
+    # distinguished from an honoured flag is the accepted-but-misread class.
+    *)     die 2 "unknown argument: '$1' (flags: --dir DIR; usage: oc-review-persist <lens> <text | @file | -> [--dir DIR])" ;;
+  esac
+done
 
 [ -n "$lens" ] || die 2 "usage: oc-review-persist <lens> <text | @file | -> [--dir DIR]"
 # F-6 (v0.4.119): single letters route through the LENSES whitelist too —
