@@ -2003,8 +2003,31 @@ cmd_sync() {
         if [ "$c2" != "$v2" ]; then
           skipped="cross-minor jump"
         elif [ "$v3" -gt $(( c3 + 1 )) ]; then
-          local s=$(( c3 + 1 )); skipped="skipped 0.$c2.$s"
-          while [ "$s" -lt $(( v3 - 1 )) ]; do s=$(( s + 1 )); skipped="$skipped, 0.$c2.$s"; done
+          # factory #224: this note is a DURABLE provenance claim — it lands in the
+          # event and every later audit reads it as fact. So the skip set comes from
+          # the append-only record (events.jsonl), NOT from arithmetic on
+          # meta.skill_version: that is a mutable scalar carried in workers.json, a
+          # sidecar merged in by ledger_load(), and it can lag the event stream.
+          # Arithmetic on a stale scalar named versions that HAD shipped (n=20444
+          # claimed 0.4.338 skipped; n=20385 is its skill-bump, hours earlier).
+          # A version is skipped ONLY IF no skill-bump event names it.
+          local s synced
+          synced="$(jq_ledger -r '[.events[]? | select(.kind == "skill-bump")
+                                   | (.what // "")
+                                   | select(test("^v[0-9]+\\.[0-9]+\\.[0-9]+ "))
+                                   | capture("^v(?<v>[0-9]+\\.[0-9]+\\.[0-9]+) ").v]
+                                  | unique | .[]')"
+          s=$(( c3 + 1 ))
+          while [ "$s" -le $(( v3 - 1 )) ]; do
+            # membership test against the event stream (here-string, not a pipe:
+            # no SIGPIPE/pipefail interaction); an empty `synced` matches nothing,
+            # so a genuine gap is still named — the note is never suppressed.
+            if ! grep -Fxq "0.$c2.$s" <<< "$synced"; then
+              if [ -z "$skipped" ]; then skipped="skipped 0.$c2.$s"
+              else skipped="$skipped, 0.$c2.$s"; fi
+            fi
+            s=$(( s + 1 ))
+          done
         fi
       else
         die 6 "sync: catch-up refused — requested $v is behind current $cur (no downgrades)"
@@ -3100,6 +3123,83 @@ PAYLOAD
   bash "$ME" sync --version 0.4.9 --catch-up --why selftest-catchup >/dev/null 2>&1; chk "sync-catchup-happy" 0 $?
   chk "sync-catchup-event" "true" "$(jq -r '[.events[] | select(.kind == "skill-bump")] | last | .what | contains("catch-up from 0.4.7 (skipped 0.4.8)")' "$OC_LEDGER")"
   chk "sync-catchup-heal" "true" "$(jq '(.current_skill_version == "0.4.9") and (.meta.current_skill_version == "0.4.9") and (.meta.skill_version == "0.4.9")' "$OC_LEDGER")"
+  # 22c (factory #224): the skip note is a DURABLE PROVENANCE CLAIM written into
+  # the event, and every later audit reads it as fact. It used to be built by
+  # pure arithmetic on meta.skill_version — a MUTABLE scalar carried in
+  # workers.json and merged in by ledger_load() — so when the scalar lagged the
+  # append-only record it named versions that HAD shipped (n=20444 claimed
+  # "skipped 0.4.338"; n=20385 is 0.4.338's own skill-bump). The fix derives
+  # membership from the event stream. These legs pin BOTH directions plus the
+  # no-note contract, each on its own fixture so the main fixture is untouched.
+  # Leg (1) is the regression: 0.4.8 HAS an event, so naming it is a false claim.
+  # Arms, each on its own fixture:
+  #   (1a) events 0.4.7+0.4.8, scalar 0.4.7 → the note must name 0.4.9 (the one
+  #        REAL gap) and must NOT name 0.4.8 (which shipped). This is the
+  #        measured defect shape: 0.4.8 has an event, so naming it is a false
+  #        claim. Pre-fix arithmetic yields "skipped 0.4.8, 0.4.9" → red.
+  #   (1b) events 0.4.7+0.4.8+0.4.9, scalar 0.4.7 → no note at all: the
+  #        contract holds THROUGH the loop, not merely via the +1 fast path.
+  #   (2)  events 0.4.7 only, scalar 0.4.7 → BOTH 0.4.8 and 0.4.9 named: a
+  #        genuine gap is never suppressed (the anti-vacuity direction).
+  #   (3)  scalar 0.4.9, all three shipped → +1 step, never a note.
+  catchup224() { # $1=dir $2=scalar version, rest = versions that DO have a bump event
+    local d="$1" sv="$2"; shift 2
+    mkdir -p "$d/state" "$d/skill/tools/tests"
+    : > "$d/skill/tools/tests/.keep"
+    printf 'name: fixture\nversion: 0.4.10\n---\n# fixture\n' > "$d/skill/SKILL.md"
+    printf '# fixture changelog\n\n## v0.4.10\ncatch-up receipt\n' > "$d/skill/CHANGELOG.md"
+    printf '{"verdict":"PASS","fail":0,"ts":"%s"}\n' "$(now_iso)" > "$d/skill/tools/tests/battery-last.json"
+    printf '{"current_skill_version":"%s","meta":{"skill_version":"%s","current_skill_version":"%s"},"updated_at":"2026-01-01T00:00:00Z","workers":[],"events":[]}\n' \
+      "$sv" "$sv" "$sv" > "$d/state/workers-ledger.json"
+    : > "$d/seed.jsonl"
+    local i=0 v
+    for v in "$@"; do
+      i=$(( i + 1 ))
+      jq -nc --arg v "0.4.$v" --argjson n "$i" \
+        '{n:$n, t:("2026-01-01T0" + ($n|tostring) + ":00:00Z"), by:"oc-ledger sync",
+          kind:"skill-bump", what:("v" + $v + " — fixture bump")}' >> "$d/seed.jsonl"
+    done
+    [ -s "$d/seed.jsonl" ] && {
+      jq --slurpfile s "$d/seed.jsonl" '.events += ($s // [])' "$d/state/workers-ledger.json" > "$d/d.json" \
+        && mv "$d/d.json" "$d/state/workers-ledger.json"; }
+    local r
+    for r in "$d/state" "$d/skill"; do
+      git -C "$r" init -q 2>/dev/null; git -C "$r" config user.email t@t; git -C "$r" config user.name t
+      git -C "$r" config commit.gpgsign false; git -C "$r" add -A; git -C "$r" commit -q -m base >/dev/null 2>&1
+    done
+    OC_LEDGER="$d/state/workers-ledger.json" OC_SKILL_DIR="$d/skill" OC_DEPLOY_STATE_DIR="$d/state" \
+      bash "$ME" sync --version 0.4.10 --catch-up --why fixture-224 >/dev/null 2>&1
+    local rc=$?
+    jq -r '[.events[] | select(.kind == "skill-bump")] | last | .what // ""' \
+      "$d/state/workers-ledger.json" > "$d/what"
+    return $rc
+  }
+  # (1a) FALSE-SKIP REGRESSION — the measured defect shape. 0.4.7 and 0.4.8
+  #      both shipped (0.4.8 has a skill-bump event); the scalar lags at 0.4.7.
+  #      The ONLY real gap is 0.4.9, so the note must name 0.4.9 and must NOT
+  #      name 0.4.8. Pre-fix arithmetic yields "skipped 0.4.8, 0.4.9" → both the
+  #      "names the gap" and the "no false claim" arm are exercised, and the
+  #      second goes RED on the old code.
+  catchup224 "$T/c224a" 0.4.7 7 8 >/dev/null 2>&1; chk "sync-catchup-224-falseskip-rc" 0 $?
+  C224A="$(cat "$T/c224a/what" 2>/dev/null)"
+  case "$C224A" in *"(skipped 0.4.9)"*) ok ;; *) bad "sync-catchup-224-names-real-gap" ;; esac
+  case "$C224A" in *"0.4.8"*) bad "sync-catchup-224-false-skip-named" ;; *) ok ;; esac
+  # (1b) NOTHING genuinely skipped: all three shipped, scalar lags at 0.4.7.
+  #      The note must be absent entirely — the old code emitted "skipped
+  #      0.4.8, 0.4.9" here, so this arm is red before the fix.
+  catchup224 "$T/c224b" 0.4.7 7 8 9 >/dev/null 2>&1; chk "sync-catchup-224-allshipped-rc" 0 $?
+  C224B="$(cat "$T/c224b/what" 2>/dev/null)"
+  case "$C224B" in *"skipped"*) bad "sync-catchup-224-allshipped-no-note" ;; *) ok ;; esac
+  # (2) TRUE SKIP PRESERVED (anti-vacuity): only 0.4.7 shipped, so BOTH 0.4.8
+  #     and 0.4.9 are genuine gaps and both must still be named. A "fix" that
+  #     simply suppressed the note would pass (1a)/(1b) and fail here.
+  catchup224 "$T/c224c" 0.4.7 7 >/dev/null 2>&1; chk "sync-catchup-224-trueskip-rc" 0 $?
+  C224C="$(cat "$T/c224c/what" 2>/dev/null)"
+  case "$C224C" in *"(skipped 0.4.8, 0.4.9)"*) ok ;; *) bad "sync-catchup-224-true-skips-both-named" ;; esac
+  # (3) the +1 fast path: scalar 0.4.9, every version shipped → never a note.
+  catchup224 "$T/c224d" 0.4.9 7 8 9 >/dev/null 2>&1; chk "sync-catchup-224-step-rc" 0 $?
+  C224D="$(cat "$T/c224d/what" 2>/dev/null)"
+  case "$C224D" in *"skipped"*) bad "sync-catchup-224-step-no-note" ;; *) ok ;; esac
   # C8 naming WARN (v0.4.242 law, HQ item 1). The v0.4.65 EXISTENCE gate above
   # stays HARD (die 6); this second leg only LISTS the commits the entry does
   # not name, because the range is other lanes' work and carries untrailered law
