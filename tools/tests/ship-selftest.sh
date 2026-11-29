@@ -779,6 +779,67 @@ FGHEOF
   printf '{"workers":[{"uuid":"%s","role":"editor","state":"ACTIVE"}]}\n' "$FIXTURE_SESSION" \
     > "$T/state/workers.json"
 
+  # 3f-quinquies. (factory #191) A MERGE COMMIT AS THE BRANCH TIP — the shape a
+  #     GitHub PR landing produces. The merge commit is authored by GitHub and
+  #     can NEVER carry a Session-Id, so the pre-signature arm used to refuse a
+  #     perfectly attributable tip and print a remedy ("re-sign the commit's
+  #     trailer") that cannot be performed on it. Measured 2026-11-26,
+  #     CHAIN-8526e41e: fork main's tip was `Merge pull request #1036 from …`,
+  #     tree byte-identical to a GREEN gate at 11146/11146, and the only way
+  #     forward was minting an unrelated commit on main for attribution alone.
+  #     The rule now: the merge is attributable when EVERY merged-in commit
+  #     carries a valid Session-Id.
+  rm -f "$T/journal.log"
+  git -C "$T/clone" checkout -q main
+  git -C "$T/clone" reset -q --hard origin/main
+  git -C "$T/clone" checkout -qb feat-merge-a
+  echo ma > "$T/clone/ma.txt"; git -C "$T/clone" add -A
+  git -C "$T/clone" commit -qm "merge leg A" --trailer "Session-Id: $FIXTURE_SESSION"
+  git -C "$T/clone" checkout -qb feat-merge-b
+  echo mb > "$T/clone/mb.txt"; git -C "$T/clone" add -A
+  git -C "$T/clone" commit -qm "merge leg B" --trailer "Session-Id: $FIXTURE_SESSION"
+  git -C "$T/clone" checkout -q feat-merge-a
+  git -C "$T/clone" merge -q --no-ff feat-merge-b -m "Merge branch feat-merge-b (PR-shaped landing)"
+  MSHA="$(git -C "$T/clone" rev-parse HEAD)"
+  git -C "$T/clone" push -q origin feat-merge-a
+  git -C "$T/clone" checkout -q main
+  MB="$(git -C "$T/clone" rev-parse main)"
+  # The fixture must actually BE a merge whose own message has no trailer, or
+  # this leg would pass against the OLD code for the wrong reason.
+  [ "$(git -C "$T/clone" rev-list --parents -n1 "$MSHA" | wc -w)" -ge 3 ] \
+    && ok "merge-tip-fixture-is-a-merge" || bad "merge-tip-fixture-is-a-merge"
+  [ -z "$(git -C "$T/clone" log -1 --format='%(trailers:key=Session-Id,valueonly)' "$MSHA" | tr -d '[:space:]')" ] \
+    && ok "merge-tip-fixture-merge-itself-unsigned" || bad "merge-tip-fixture-merge-itself-unsigned"
+  RC=0; OUT="$(run_chain --sha "$MSHA" --branch feat-merge-a --issue 42 --wait 5 2>&1)" || RC=$?
+  check_rc "leg3-merge-tip-chain-rc" "$RC" 0
+  grep -q "LEG3 PRE-SIGNATURE OK" "$T/journal.log" && ok "journal-leg3-merge-attributed" || bad "journal-leg3-merge-attributed"
+  grep -q "merged-in commit(s) carry a Session-Id" "$T/journal.log" && ok "journal-leg3-merge-names-the-set" || bad "journal-leg3-merge-names-the-set"
+
+  # 3f-sexies. NEGATIVE CONTROL for the leg above: a merge is NOT exempt. One
+  #     untrailered commit inside it must still refuse rc 3 BEFORE the merge,
+  #     or the fix would trade a stranded main for an unattributable one.
+  rm -f "$T/journal.log"
+  git -C "$T/clone" checkout -q main
+  git -C "$T/clone" reset -q --hard origin/main
+  git -C "$T/clone" checkout -qb feat-merge-c
+  echo mc > "$T/clone/mc.txt"; git -C "$T/clone" add -A
+  git -C "$T/clone" commit -qm "merge leg C" --trailer "Session-Id: $FIXTURE_SESSION"
+  git -C "$T/clone" checkout -qb feat-merge-d
+  echo md > "$T/clone/md.txt"; git -C "$T/clone" add -A
+  git -C "$T/clone" commit -qm "merge leg D with NO trailer"   # deliberately unsigned
+  git -C "$T/clone" checkout -q feat-merge-c
+  git -C "$T/clone" merge -q --no-ff feat-merge-d -m "Merge branch feat-merge-d (one unsigned)"
+  MSHA2="$(git -C "$T/clone" rev-parse HEAD)"
+  git -C "$T/clone" push -q origin feat-merge-c
+  git -C "$T/clone" checkout -q main
+  MB="$(git -C "$T/clone" rev-parse main)"
+  RC=0; OUT="$(run_chain --sha "$MSHA2" --branch feat-merge-c --issue 42 2>&1)" || RC=$?
+  check_rc "leg3-merge-unsigned-inside-rc" "$RC" 3
+  case "$OUT" in *"is a MERGE COMMIT"*) ok "leg3-merge-refusal-names-merge" ;; *) bad "leg3-merge-refusal-names-merge: $OUT" ;; esac
+  case "$OUT" in *"Re-sign the commit"*) bad "leg3-merge-refusal-does-not-prescribe-resign: $OUT" ;; *) ok "leg3-merge-refusal-does-not-prescribe-resign" ;; esac
+  MA="$(git -C "$T/clone" rev-parse main)"
+  [ "$MB" = "$MA" ] && ok "leg3-merge-unsigned-main-not-advanced" || bad "leg3-merge-unsigned-main-not-advanced (main moved $MB -> $MA)"
+
   # 4. STALE-BASE RECOVERY (T10, plan #68) -- POSITIVE CONTROL for the new arm.
   #    The leg here used to be `non-ff` and asserted ONLY rc 5, a code EIGHT
   #    causes share; worse, its fixture never reached NON-FF at all. J-1
@@ -1051,6 +1112,85 @@ FGHEOF
   check_rc "pre-ancestry-already-landed-rc5" "$RC" 5
   case "$OUT" in *"ALREADY-LANDED"*) ok "pre-ancestry-already-landed-message" ;; *) bad "pre-ancestry-already-landed-message: $OUT" ;; esac
   case "$OUT" in *"Do NOT re-gate"*) ok "pre-ancestry-already-landed-forbids-regate" ;; *) bad "pre-ancestry-already-landed-forbids-regate: $OUT" ;; esac
+
+  # ---- factory #161: the refusal as a STRUCTURED KEY, not prose ------------
+  # The corpus measured in #161 holds 3 structured refusal markers and 37
+  # prose ones, and every consumer hand-writes the same substring match
+  # against CHAIN_DIE_MSG. The chain now stamps extra.refusal_class on its
+  # own tools.log row (exit trap), so a reader filters on a key. The legs
+  # below read the row the ALREADY-LANDED chain above just wrote — but
+  # run_chain suppresses logging, so this leg re-runs the same fixture with
+  # the log ENABLED and a dedicated OC_TOOLS_LOG.
+  #
+  # THE INVARIANT UNDER TEST, and why the message is asserted too: the key
+  # must equal the class the prose names (the #161 corpus-level demand), so
+  # the prose leg above and the key leg below are pinned TOGETHER — a fix
+  # that changes one without the other reddens here.
+  _rl="$T/tools-refusal.log"; : > "$_rl"
+  RC=0; OUT="$(OC_SHIPCHAIN_IMPL=0 OC_PRCHECKS_BIN="$T/fake-prchecks" OC_DEPLOY_BIN="$T/fake-deploy" \
+    OC_ISSUELOG_BIN="$T/fake-issuelog" OC_FORK_REPO="$T/clone" \
+    OC_TOOLS_NOLOG=0 OC_TOOLS_LOG="$_rl" OC_SHIPCHAIN_NO_ISSUE_PROBE=1 OC_SHIPCHAIN_LEDGER="$T/journal.log" \
+    OC_SHIPCHAIN_FREEZE_OVERRIDE=1 OC_DEPLOY_STATE_DIR="$T/state" OC_SHIPCHAIN_IN_UNIT_CGROUP=0 \
+      bash "$SELF" --sha "$LANDED_TIP" --branch landed-feat 2>&1)" || RC=$?
+  check_rc "refusal-class-chain-rc5" "$RC" 5
+  _rl_row="$(grep '"exit":5' "$_rl" 2>/dev/null | tail -1)"
+  if [ -n "$_rl_row" ] && jq -e '.extra.refusal_class == "ALREADY-LANDED"' >/dev/null 2>&1 <<<"$_rl_row"; then
+    ok "refusal-class-key-on-row"
+  else bad "refusal-class-key-on-row: row=$(printf '%s' "$_rl_row" | cut -c1-200)"; fi
+  # ... and the key must AGREE with the prose the same run printed
+  case "$OUT" in *"ALREADY-LANDED"*) ok "refusal-class-matches-prose" ;; *) bad "refusal-class-matches-prose: $OUT" ;; esac
+  # SUPPRESSION ARM: a SUCCESS row must carry NO refusal_class — a field
+  # present-but-empty lies about being present.
+  _rl2="$T/tools-refusal-ok.log"; : > "$_rl2"
+  # The fixture cannot reuse $FSHA: the ALREADY-LANDED leg above advanced
+  # origin/main and a re-ship of it is a TRUE rc 5 about the FIXTURE, not about
+  # this leg. Same shape as the START-row leg: a fresh branch off the CURRENT
+  # origin/main, pushed, then shipped.
+  git -C "$T/clone" checkout -q main
+  git -C "$T/clone" reset -q --hard origin/main
+  git -C "$T/clone" checkout -qb refusal-ok
+  echo refusalclean > "$T/clone/refusal-ok.txt"
+  git -C "$T/clone" add -A && git -C "$T/clone" commit -qm 'refusal-ok fixture' --trailer "Session-Id: $FIXTURE_SESSION"
+  _ROSHA="$(git -C "$T/clone" rev-parse HEAD)"
+  git -C "$T/clone" push -q origin refusal-ok
+  git -C "$T/clone" checkout -q main
+  RC=0; OUT="$(OC_SHIPCHAIN_IMPL=0 OC_PRCHECKS_BIN="$T/fake-prchecks" OC_DEPLOY_BIN="$T/fake-deploy" \
+    OC_ISSUELOG_BIN="$T/fake-issuelog" OC_FORK_REPO="$T/clone" \
+    OC_TOOLS_NOLOG=0 OC_TOOLS_LOG="$_rl2" OC_SHIPCHAIN_NO_ISSUE_PROBE=1 OC_SHIPCHAIN_LEDGER="$T/journal.log" \
+    OC_SHIPCHAIN_FREEZE_OVERRIDE=1 OC_DEPLOY_STATE_DIR="$T/state" OC_SHIPCHAIN_IN_UNIT_CGROUP=0 \
+      bash "$SELF" --sha "$_ROSHA" --branch refusal-ok --wait 5 2>&1)" || RC=$?
+  check_rc "refusal-class-success-rc" "$RC" 0
+  if grep '"exit":0' "$_rl2" 2>/dev/null | tail -1 | jq -e '.extra.refusal_class == null' >/dev/null 2>&1; then
+    ok "refusal-class-absent-on-success"
+  else bad "refusal-class-absent-on-success: $(grep '"exit":0' "$_rl2" 2>/dev/null | tail -1 | cut -c1-200)"; fi
+  # UNIT PINS on the register itself: every rc-5 vocabulary word the header
+  # promises, one message-shape each, read off the die sites (not invented).
+  _crc() { # $1=rc $2=msg — awk-EXTRACT chain_refusal_class from $SELF and eval it
+    local _body; _body="$(awk '/^chain_refusal_class\(\) \{/{f=1} f{print} f && /^\}$/{exit}' "$SELF")"
+    [ -n "$_body" ] || { echo "NO-FUNCTION"; return; }
+    ( eval "$_body"; chain_refusal_class "$1" "$2" )
+  }
+  [ "$(_crc 5 "ALREADY-LANDED (rc 5): contained")" = "ALREADY-LANDED" ] && ok "refusal-class-already-landed" || bad "refusal-class-already-landed"
+  [ "$(_crc 5 "NON-FF: rebase")" = "NON-FF" ] && ok "refusal-class-non-ff" || bad "refusal-class-non-ff"
+  [ "$(_crc 5 "STALE-BASE (rc 5, caught BEFORE the merge attempt): ...")" = "STALE-BASE" ] && ok "refusal-class-stale-base" || bad "refusal-class-stale-base"
+  [ "$(_crc 5 "LOCAL-MAIN-AHEAD (rc 5, NOT a rebase problem): ...")" = "LOCAL-MAIN-AHEAD" ] && ok "refusal-class-local-main-ahead" || bad "refusal-class-local-main-ahead"
+  [ "$(_crc 5 "LOCAL-MAIN-DIVERGED (rc 5, NOT a rebase problem): ...")" = "LOCAL-MAIN-DIVERGED" ] && ok "refusal-class-local-main-diverged" || bad "refusal-class-local-main-diverged"
+  [ "$(_crc 5 "STALE-LOCAL-MAIN (rc 5, NOT a rebase problem): ...")" = "STALE-LOCAL-MAIN" ] && ok "refusal-class-stale-local-main" || bad "refusal-class-stale-local-main"
+  [ "$(_crc 5 "branch tip moved under the chain: ...")" = "TIP-MOVED" ] && ok "refusal-class-tip-moved" || bad "refusal-class-tip-moved"
+  [ "$(_crc 5 "REBASE-GATE (something): ...")" = "REBASE-GATE" ] && ok "refusal-class-rebase-gate" || bad "refusal-class-rebase-gate"
+  # the fallback: an rc-5 message the register does not know is NAMED as
+  # unclassified, never guessed
+  [ "$(_crc 5 "some future message")" = "RC5-UNCLASSIFIED" ] && ok "refusal-class-rc5-fallback-names-itself" || bad "refusal-class-rc5-fallback-names-itself"
+  # rc 3/4/6/7/8/9 map to their code classes
+  [ "$(_crc 3 "fork checkout dirty")" = "PRECONDITION" ] && ok "refusal-class-precondition" || bad "refusal-class-precondition"
+  [ "$(_crc 4 "GATE-RED")" = "GATE-RED" ] && ok "refusal-class-gate-red" || bad "refusal-class-gate-red"
+  [ "$(_crc 6 "gate infra rc=6")" = "INFRA" ] && ok "refusal-class-infra" || bad "refusal-class-infra"
+  [ "$(_crc 7 "gate still in flight")" = "GATE-IN-FLIGHT" ] && ok "refusal-class-gate-in-flight" || bad "refusal-class-gate-in-flight"
+  [ "$(_crc 8 "SHIP-WAIT-TIMEOUT")" = "SHIP-WAIT-TIMEOUT" ] && ok "refusal-class-ship-wait-timeout" || bad "refusal-class-ship-wait-timeout"
+  [ "$(_crc 9 "SHIP-LOCK-TIMEOUT")" = "SHIP-LOCK-TIMEOUT" ] && ok "refusal-class-ship-lock-timeout" || bad "refusal-class-ship-lock-timeout"
+  # rc 0 and rc 2 carry NO class: success and usage are not refusals
+  [ -z "$(_crc 0 "")" ] && ok "refusal-class-none-on-success" || bad "refusal-class-none-on-success"
+  [ -z "$(_crc 2 "unknown arg")" ] && ok "refusal-class-none-on-usage" || bad "refusal-class-none-on-usage"
   # restore for the tests that follow
   rm -f "$T/journal.log"
   git -C "$T/clone" checkout -q main
@@ -3192,6 +3332,53 @@ EOF
   check_rc "detach-outside-cgroup-rc" "$RC" 0
   [ -s "$T/detach-c.log" ] && bad "detach-not-taken-outside-cgroup" || ok "detach-not-taken-outside-cgroup"
 
+  # 21c-1..21c-4 (#211). THE PREDICATE MUST SEE EVERY CGROUP THAT CAN COLLECT US.
+  #     It used to answer 0 for the daemon's unit ALONE, so a chain launched from
+  #     a tool call's own `run-<uuid>.scope` — the common case for an agent-driven
+  #     ship — declined to detach, stayed in the launcher's group, and was
+  #     SIGTERMed rc=143 with its commit already on main (CHAIN-07b4649f,
+  #     2026-11-28). The fixture writes real cgroup LINES through the
+  #     OC_SHIPCHAIN_CGROUP_FILE seam and asserts the verdict of
+  #     shipchain_in_bounce_cgroup, with a positive control (21a) already proving
+  #     the detach itself fires.
+  #
+  #     Under OC_SHIPCHAIN_SELFTEST=1 `auto` short-circuits to 0, so each leg
+  #     passes the explicit verdict through the hook it is testing by using
+  #     `auto` PLUS a cgroup file: the hook has to be UNSET for the file to be
+  #     read, which is why these run with OC_SHIPCHAIN_IN_UNIT_CGROUP removed.
+  # The predicate is a FUNCTION inside oc-ship, so extract and evaluate it in
+  # isolation instead of invoking the tool: a chain invocation would need a whole
+  # fixture repo per leg and would answer a different question (whether the chain
+  # RUNS, not what the predicate SAW). awk pulls the function body out of the
+  # script UNDER TEST, so these legs cannot drift from the shipped predicate.
+  _cg_verdict() { # $1 = cgroup-file content -> "detach" | "stay"
+    printf '%s\n' "$1" > "$T/cg-probe.txt"
+    local _body
+    _body="$(awk '/^shipchain_in_bounce_cgroup\(\)/,/^}/' "$SELF")"
+    [ -n "$_body" ] || { echo "NO-FUNCTION"; return 0; }
+    env -u OC_SHIPCHAIN_IN_UNIT_CGROUP -u OC_SHIPCHAIN_SELFTEST \
+        OC_SHIPCHAIN_CGROUP_FILE="$T/cg-probe.txt" \
+        bash -c "$_body"'
+shipchain_in_bounce_cgroup && echo detach || echo stay' 2>/dev/null
+  }
+  _cg_case() { # $1=name $2=content $3=want
+    local _got; _got="$(_cg_verdict "$2")"
+    [ "$_got" = "$3" ] && ok "detach-predicate-$1" \
+      || bad "detach-predicate-$1 (want $3, got '$_got' for cgroup '$2')"
+  }
+  # the daemon's own unit — the case the predicate already covered
+  _cg_case "daemon-unit" "0::/user.slice/user-1000.slice/user@1000.service/app.slice/opencrabs-ops.service" detach
+  # THE #211 CASE: a tool call's transient scope. Pre-fix this answered "stay".
+  _cg_case "transient-run-scope" "0::/user.slice/user-1000.slice/user@1000.service/app.slice/run-r4224bed401344e19b5307b92f27a5272.scope" detach
+  # negative control: an ordinary interactive session slice is NOT a launcher
+  # cgroup. Without this leg the predicate could be "detach always" and pass both
+  # arms above — and every plain chain would pay a scope creation it does not need.
+  _cg_case "plain-session-slice-stays" "0::/user.slice/user-1000.slice/session-3.scope" stay
+  # negative control 2: a unit whose NAME merely ends in `-run-foo.scope` inside
+  # another slice must not be read as a transient run scope (the match is on the
+  # path segment, not a substring).
+  _cg_case "lookalike-name-stays" "0::/user.slice/user-1000.slice/user@1000.service/app.slice/my-run-foo.scope" stay
+
   # 21d/21e. SURVIVAL + its NEGATIVE CONTROL, both in-selftest. The driver
   #     launches the chain in its OWN session, waits for it to be inside the
   #     gate, then SIGTERMs that session's process group — the closest a
@@ -3341,6 +3528,16 @@ DRIVER
   # the annotation can be dropped by any future trap reordering and every other
   # #79 arm still passes -- the exit code is right, the label is gone.
   grep -q '"signal":"TERM"' "$T/tools-sig.log" 2>/dev/null && ok "signal-term-labelled-in-log" || bad "signal-term-labelled-in-log: $(tail -2 "$T/tools-sig.log" 2>/dev/null | tr '\n' ' ')"
+  # factory #161: the SAME row must carry the structured cancel_class beside
+  # the prose (this file exists HERE, not earlier — the leg first lived ~2300
+  # lines up and read the log before the signal fixture wrote it).
+  if jq -e 'select(.extra.cancel_class != null) | .extra.cancel_class == "CANCELLED"' "$T/tools-sig.log" >/dev/null 2>&1; then
+    ok "cancel-class-on-signaled-row"
+  else bad "cancel-class-on-signaled-row: $(tail -1 "$T/tools-sig.log" 2>/dev/null | cut -c1-200)"; fi
+  # ... and the signal NAME beside it, so the class is actionable without the prose
+  if jq -e 'select(.extra.cancel_signal != null) | .extra.cancel_signal == "TERM"' "$T/tools-sig.log" >/dev/null 2>&1; then
+    ok "cancel-signal-on-signaled-row"
+  else bad "cancel-signal-on-signaled-row: $(tail -1 "$T/tools-sig.log" 2>/dev/null | cut -c1-200)"; fi
 
   # ---- #78: the re-arm classifier.
   #

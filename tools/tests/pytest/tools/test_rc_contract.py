@@ -281,3 +281,36 @@ def test_verb_scan_can_fire():
     assert "roster-repair" in missing, (
         "the verb scanner cannot fire: dropping `roster repair` from the cell "
         "did not report it (got %r)" % (missing,))
+
+# --- §47: the usage≠2 legacy list must agree with the tool's own row --------
+
+# #248: the fleet convention paragraph listed `oc-ship` among the tools whose
+# usage error is NOT 2 (`oc-ship` 3/7), while oc-ship's own register row says
+# usage 2 and the tool exits 2 on both a bare invocation and an unknown arg.
+# The paragraph and the row are two statements about one contract, so the
+# paragraph is checked against the TOOL, not against the row: a paragraph that
+# agrees with a wrong row is still wrong.
+def _usage_ne_2_tools(text=None):
+    """Tool names the fleet paragraph lists as NOT exiting 2 on usage."""
+    text = CONTRACT.read_text(encoding="utf-8") if text is None else text
+    m = re.search(r"usage≠2:(.*?)—", text, re.S)
+    assert m, "the usage≠2 paragraph is gone — this leg has nothing to read"
+    return set(re.findall(r"`(oc-[a-z0-9-]+)`", m.group(1)))
+
+def test_usage_ne_2_list_agrees_with_oc_ship():
+    """#248: oc-ship exits 2 on usage, so the paragraph must not claim 3/7."""
+    assert "oc-ship" not in _usage_ne_2_tools(), (
+        "the fleet paragraph still lists oc-ship as usage≠2 — its row says "
+        "usage 2 and `oc-ship` with no args exits 2 (#248)")
+
+def test_usage_ne_2_paragraph_is_still_reading_a_list():
+    """POSITIVE control: the scanner must FIND a known member and be able to
+    report a violation it is shown."""
+    listed = _usage_ne_2_tools()
+    assert "oc-seal" in listed, (
+        "the scanner read %r — it is not seeing the list it claims to check"
+        % (sorted(listed),))
+    poisoned = CONTRACT.read_text(encoding="utf-8").replace(
+        "`oc-seal` 1/2/3", "`oc-seal` 1/2/3, `oc-ship` 3/7", 1)
+    assert "oc-ship" in _usage_ne_2_tools(poisoned), (
+        "the scanner cannot fire: a re-added `oc-ship` went unseen (#248)")

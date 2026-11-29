@@ -1156,6 +1156,47 @@ do_selftest() {
   if [ -f "$D/tools.log" ] && jq -e 'select(.tool=="oc-gate" and .exit==0 and .extra.verdict=="GREEN")' "$D/tools.log" >/dev/null 2>&1; then
     t_ok "journal line with extra.verdict=GREEN"
   else t_bad "journal line missing/wrong"; fi
+  # factory #161: the cancel class as a STRUCTURED KEY beside the prose. The
+  # GREEN leg above proves the writer path works at all; these legs prove the
+  # CANCELLED row carries extra.cancel_class AND that it EQUALS the class the
+  # prose names — the corpus invariant (the key must not drift from the words
+  # the human reads), not a second vocabulary.
+  # run_t CANNOT be reused here: it leaves OC_TOOLS_NOLOG=1 (the selftest
+  # parent's own silence) inherited, and the child then writes NO row — the
+  # legs came back against an empty log on the first run. Same env as the
+  # GREEN leg above, which is the proven pattern.
+  cc161() { # $1=shim scenario, $2..=tool args
+    local sc="$1"; shift
+    : > "$D/tools.log"
+    mk_shim "$D/gh" "$sc"
+    OC_GH="$D/gh" OC_DEPLOY_STATE_DIR="$D/state" OC_PRCHECKS_LOCK_WAIT=5 \
+      OC_PRCHECKS_RESOLVE_WAIT=2 OC_PRCHECKS_RESOLVE_POLL=1 OC_PRCHECKS_POLL=1 \
+      OC_TOOLS_NOLOG=0 OC_TOOLS_LOG="$D/tools.log" "$SELF" "$@" >/dev/null 2>&1 || true
+  }
+  # TIMEOUT must be reached via RESUME 900004, not a dispatch: the fixtures
+  # answer run-222 with a FOREIGN pin in this scenario BY DESIGN (the supersede
+  # probe's decoy), so a dispatch leg is refused at adoption before the
+  # cancel-class handler is ever reached. run_t's own TIMEOUT leg resumes 900004.
+  cc161 cancelled_timeout resume 900004
+  if [ -f "$D/tools.log" ] && jq -e 'select(.extra.cancel_class != null) | .extra.cancel_class == "TIMEOUT"' "$D/tools.log" >/dev/null 2>&1; then
+    t_ok "#161: a TIMEOUT cancel stamps extra.cancel_class=TIMEOUT"
+  else t_bad "#161: TIMEOUT cancel_class missing/wrong ($(tail -1 "$D/tools.log" 2>/dev/null | cut -c1-160))"; fi
+  # A DISPATCH leg here, not resume: this scenario's run-222 IS the pinned run,
+  # so the same gate that blocked TIMEOUT is the path that reaches the supersede
+  # handler — and a dispatch needs the sha argument to pass adoption.
+  cc161 cancelled "$SHA"
+  if [ -f "$D/tools.log" ] && jq -e 'select(.extra.cancel_class != null) | .extra.cancel_class == "SUPERSEDED"' "$D/tools.log" >/dev/null 2>&1; then
+    t_ok "#161: a PROVEN supersede stamps extra.cancel_class=SUPERSEDED"
+  else t_bad "#161: SUPERSEDED cancel_class missing/wrong ($(tail -1 "$D/tools.log" 2>/dev/null | cut -c1-160))"; fi
+  cc161 cancelled_annfail resume 900006
+  if [ -f "$D/tools.log" ] && jq -e 'select(.extra.cancel_class != null) | .extra.cancel_class == "NOT-ESTABLISHED"' "$D/tools.log" >/dev/null 2>&1; then
+    t_ok "#161: cause NOT ESTABLISHED is named HONESTLY in the key, not guessed"
+  else t_bad "#161: NOT-ESTABLISHED cancel_class missing/wrong ($(tail -1 "$D/tools.log" 2>/dev/null | cut -c1-160))"; fi
+  # and a GREEN row carries NO cancel_class — a field present-but-empty lies
+  cc161 green "$SHA"
+  if [ -f "$D/tools.log" ] && jq -e 'select(.exit==0) | .extra.cancel_class == null' "$D/tools.log" >/dev/null 2>&1; then
+    t_ok "#161: a GREEN row carries no cancel_class (suppression)"
+  else t_bad "#161: GREEN row leaked a cancel_class ($(tail -1 "$D/tools.log" 2>/dev/null | cut -c1-160))"; fi
 
   # ---- GATE RECEIPT: the identity, written to disk for `ship` to bind --------
   # POSITIVE CONTROL FIRST. Every "wrote no receipt" arm below is vacuous
@@ -2964,6 +3005,13 @@ $_wf_raw2"
       esac
     fi
     oc_log_extra "verdict" "CANCELLED"
+    # factory #161: the class as a STRUCTURED key beside the prose. The words
+    # already existed only as a `cancel-class=…` substring inside
+    # verdict_reason, so every consumer hand-wrote the same string match;
+    # 61 rows carried the prefix and 121 said bare `superseded` for the same
+    # event (measured in #161). The key carries the SAME value the prose
+    # names — an invariant, not a second vocabulary — and prose stays.
+    oc_log_extra "cancel_class" "$CANCEL_CLASS"
     oc_log_extra "verdict_reason" "cancel-class=$CANCEL_CLASS${CANCEL_ELAPSED:+; elapsed=${CANCEL_ELAPSED}s}${CANCEL_BUDGET:+; budget=${CANCEL_BUDGET}m}${SUP:+; superseding=$SUP}"
     case "$CANCEL_CLASS" in
       TIMEOUT)

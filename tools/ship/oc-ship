@@ -609,6 +609,24 @@ _chain_exit_handler() {
   if command -v _chain_wake_arming_lane >/dev/null 2>&1; then
     _chain_wake_arming_lane "$rc"
   fi
+  # factory #161: the row's structured class keys, written BESIDE the prose.
+  # oc_log_extra keys are strings, so an empty class is simply omitted — and
+  # must be: a `refusal_class: ""` on a SUCCESS row would be a field lying
+  # about being present. Both guards mirror the ERR-EXIT SAFETY of everything
+  # else in this trap.
+  if command -v chain_refusal_class >/dev/null 2>&1; then
+    _rclass="$(chain_refusal_class "$rc" "${CHAIN_DIE_MSG:-}")" && : || _rclass=""
+    if [ -n "$_rclass" ]; then
+      oc_log_extra "refusal_class" "$_rclass" 2>/dev/null || true
+    fi
+  fi
+  if [ "${CHAIN_SIGNALLED:-0}" = "1" ] && command -v chain_cancel_class >/dev/null 2>&1; then
+    _cclass="$(chain_cancel_class "${CHAIN_SIGNALLED:-0}" "${CHAIN_SIGNAL_NAME:-}")" && : || _cclass=""
+    if [ -n "$_cclass" ]; then
+      oc_log_extra "cancel_class" "$_cclass" 2>/dev/null || true
+      oc_log_extra "cancel_signal" "${CHAIN_SIGNAL_NAME:-unknown}" 2>/dev/null || true
+    fi
+  fi
   if command -v oc_log_finish >/dev/null 2>&1; then
     oc_log_finish $rc
   fi
@@ -707,6 +725,52 @@ usage() { awk 'NR==1{next} /^#/{sub(/^# ?/,""); print; next} {exit}' "$SELF" || 
 # rc and corrupt the very audit surface the code is.
 CHAIN_DIE_MSG=""
 die() { CHAIN_DIE_MSG="$1"; printf 'oc-ship: %s\n' "$1" >&2; exit "${2:-2}"; }
+
+# ---- factory #161: the chain's refusal is a STRUCTURED key, not prose -------
+# A reader that classifies chain endings today must substring-match
+# CHAIN_DIE_MSG, and every classification is a hand-written string match
+# against prose that is free to be reworded. The register below is DERIVED
+# from the die sites this file actually carries (the same discipline as
+# chain_remedy's arms: read off the tool's own vocabulary, never invented),
+# so an unlisted message falls back to the CODE the rc already names rather
+# than to a confident guess. Kept as a function so the EXIT trap can call it
+# and a selftest can pin it directly.
+chain_refusal_class() { # $1 = exit code, $2 = die message -> prints the class, "" if none
+  local _rc="${1:-}" _msg="${2:-}"
+  case "$_rc" in
+    3) printf '%s' "PRECONDITION" ;;
+    4) printf '%s' "GATE-RED" ;;
+    5) case "$_msg" in
+         "ALREADY-LANDED"*)    printf '%s' "ALREADY-LANDED" ;;
+         "STALE-BASE"*)        printf '%s' "STALE-BASE" ;;
+         "REBASE-GATE"*)       printf '%s' "REBASE-GATE" ;;
+         "LOCAL-MAIN-AHEAD"*)  printf '%s' "LOCAL-MAIN-AHEAD" ;;
+         "LOCAL-MAIN-DIVERGED"*) printf '%s' "LOCAL-MAIN-DIVERGED" ;;
+         "STALE-LOCAL-MAIN"*)  printf '%s' "STALE-LOCAL-MAIN" ;;
+         "branch tip moved under the chain"*) printf '%s' "TIP-MOVED" ;;
+         "NON-FF"*)            printf '%s' "NON-FF" ;;
+         *) printf '%s' "RC5-UNCLASSIFIED" ;;
+       esac ;;
+    6) printf '%s' "INFRA" ;;
+    7) printf '%s' "GATE-IN-FLIGHT" ;;
+    8) printf '%s' "SHIP-WAIT-TIMEOUT" ;;
+    9) printf '%s' "SHIP-LOCK-TIMEOUT" ;;
+    *) : ;;
+  esac
+}
+
+# ---- factory #161: the signal/cancel class, beside the prose ----------------
+# The chain's own cancel class is the SIGNAL one: _chain_exit_handler already
+# journals "CANCELLED … terminated by a signal", but only as prose, so every
+# consumer hand-writes the same matcher. (The TIMEOUT/SUPERSEDED classes are
+# oc-gate's dispatch-world vocabulary; this is the chain's.) Prose stays for
+# humans; the key is what a reader filters on.
+chain_cancel_class() { # $1 = CHAIN_SIGNALLED, $2 = signal name
+  case "${1:-0}" in
+    1) printf '%s' "CANCELLED" ;;
+    *) printf '%s' "" ;;
+  esac
+}
 
 # #69: "is this a git checkout?" must be asked with GIT's predicate, never with a
 # proxy for it. `[ -d "$repo/.git" ]` is false in a LINKED WORKTREE, where `.git`
@@ -1354,6 +1418,8 @@ fi
 # across LEG3/LEG4 and a queued chain can wait minutes.
 # Overrides: OC_SHIPCHAIN_UNIT (default opencrabs-ops.service) ·
 # OC_SHIPCHAIN_IN_UNIT_CGROUP (auto|1|0 — test hook; auto inspects /proc/self/cgroup) ·
+# OC_SHIPCHAIN_CGROUP_FILE (default /proc/self/cgroup — test seam, so the
+# predicate can be exercised against a real cgroup line without building one) ·
 # OC_SHIPCHAIN_SELFTEST (1 = the selftest exports it, so `auto` resolves to 0 and
 # the selftest never depends on the host's cgroup; detach tests set =1 explicitly)
 # OC_SHIPCHAIN_DETACH_CMD (default `systemd-run --user --scope --collect`; MUST
@@ -1362,7 +1428,7 @@ fi
 # OC_SHIPCHAIN_DETACHED (loop guard) ·
 # OC_SHIPCHAIN_LOG (where the detached re-exec binds stdout+stderr; default
 # /tmp/oc-ship-detached-<pid>.log).
-shipchain_in_bounce_cgroup() { # rc 0 = this process IS inside the unit's cgroup
+shipchain_in_bounce_cgroup() { # rc 0 = this process sits in a cgroup a launcher may collect
   local unit="${OC_SHIPCHAIN_UNIT:-opencrabs-ops.service}" cg dflt=auto
   # SELFTEST HERMETICITY (2026-09-12): under `auto` this reads the HOST's
   # /proc/self/cgroup, so the selftest's result depended on WHERE it ran.
@@ -1377,9 +1443,30 @@ shipchain_in_bounce_cgroup() { # rc 0 = this process IS inside the unit's cgroup
     1) return 0 ;;
     0) return 1 ;;
   esac
-  [ -r /proc/self/cgroup ] || return 1
-  cg="$(cat /proc/self/cgroup 2>/dev/null || true)"
+  # factory #211: the predicate knew exactly ONE cgroup. It answered 0 only for
+  # the daemon's unit, so a chain launched from ANY OTHER transient scope — a
+  # tool call's `run-<uuid>.scope`, which is the COMMON case for an agent-driven
+  # ship — declined to detach and stayed in the launcher's cgroup. When that
+  # scope was collected the whole group took SIGTERM and the chain exited rc=143
+  # with its commit already ff-merged onto main: a landed-but-unshipped tip and
+  # nothing announcing it (CHAIN-07b4649f, 2026-11-28). The mechanism below was
+  # never the problem — `shipchain_ensure_detached` already re-execs under
+  # `systemd-run --user --scope --collect` and binds stdio to a file; only the
+  # TRIGGER was too narrow, which is the same failure class one launcher over.
+  #
+  # The rule is now "a cgroup I do not own", expressed as the two shapes that can
+  # collect us: the daemon's unit (a swap restart tears it down) and any
+  # transient `run-*.scope` (the launcher's own teardown). Matching is anchored
+  # on the PATH SEGMENT, so a unit merely named `...-run-foo.scope` in another
+  # slice cannot be mistaken for one, and a user's own session slice
+  # (`user@1000.service`, `session-3.scope`) is deliberately NOT matched: that
+  # is where an ordinary interactive chain legitimately lives, and detaching
+  # from it would buy a scope creation per ship for no protection.
+  local cgfile="${OC_SHIPCHAIN_CGROUP_FILE:-/proc/self/cgroup}"
+  [ -r "$cgfile" ] || return 1
+  cg="$(cat "$cgfile" 2>/dev/null || true)"
   case "$cg" in *"/$unit"|*"/$unit/"*) return 0 ;; esac
+  case "$cg" in */run-*.scope|*/run-*.scope/*) return 0 ;; esac
   return 1
 }
 
@@ -1387,7 +1474,7 @@ shipchain_ensure_detached() { # re-exec outside the bounce cgroup (argv from ORI
   [ "${OC_SHIPCHAIN_DETACHED:-0}" = "1" ] && return 0   # already detached (loop guard)
   shipchain_in_bounce_cgroup || return 0
   local cmd="${OC_SHIPCHAIN_DETACH_CMD:-systemd-run --user --scope --collect}"
-  echo "oc-ship: chain is INSIDE ${OC_SHIPCHAIN_UNIT:-opencrabs-ops.service}'s cgroup — a swap's restart would SIGKILL it mid-leg, truncating the run with NO failure report (LAW 17, defect #21). Re-executing outside the unit via: $cmd" >&2
+  echo "oc-ship: chain is INSIDE a cgroup its launcher owns (${OC_SHIPCHAIN_UNIT:-opencrabs-ops.service}, or a transient run-*.scope) — that cgroup's teardown SIGKILLs the chain mid-leg, truncating the run with NO failure report (LAW 17, defects #21/#211). Re-executing outside it via: $cmd" >&2
   # Bind stdio to a FILE. The scope is what survives the cgroup teardown; the
   # launching tool call still owns the pipes, so an unredirected re-exec dies
   # EPIPE on its first stderr write (see the block comment above).
@@ -2571,10 +2658,67 @@ fi
 _SID="$(git -C "$FORK_REPO" log -1 --format='%(trailers:key=Session-Id,valueonly)' "$TIP" 2>/dev/null | grep -v '^[[:space:]]*$' | tail -1 || true)"
 _SID="$(printf '%s' "$_SID" | tr -d '[:space:]')"
 case "$_SID" in ????????-????-????-????-????????????) : ;; *) _SID="" ;; esac
+
+# ---- factory #191: a MERGE COMMIT is attributed by the commits it merges ----
+# The rule above reads ONE commit's trailer. That is right for a branch tip a
+# session authored, and STRUCTURALLY IMPOSSIBLE for a GitHub PR merge: the merge
+# commit is authored by GitHub, so it can never carry a Session-Id, and the
+# remedy the refusal used to print ("re-sign the commit's trailer") names an act
+# that cannot be performed. Measured 2026-11-26, CHAIN-8526e41e: main's tip was
+# `Merge pull request #1036 from …`, the tree was byte-identical to a GREEN gate
+# at 11146/11146, and the only way forward was minting an unrelated commit on
+# main purely to carry attribution.
+#
+# Both landing routes are sanctioned, so both must produce a shippable tip. The
+# correct semantics is the issue's remedy 1: the WORK was authored by sessions,
+# the merge is mechanical — so a merge commit is attributable when EVERY
+# merged-in commit carries a valid Session-Id, and the attribution is that SET.
+# Anything else (an empty merge, one untrailered commit inside it) still refuses,
+# which keeps this from becoming "merge commits are exempt".
+#
+# SCOPE: the merged-in set is `rev-list --no-merges $TIP ^$P1` — reachable from
+# the merge but not from its FIRST parent. For a GitHub merge that is exactly the
+# PR's own commits; the first parent is the main tip it landed onto, so nothing
+# already on main can launder a bad tip through it.
+_SID_SET=()
+_MERGE_NOTE=""
+_npar=0
+_merge_bad=""
 if [ -z "$_SID" ]; then
-  journal "LEG3 PRE-SIGNATURE FAIL tip=$(printf '%s' "$TIP" | cut -c1-8) — no valid Session-Id trailer"
+  _par="$(git -C "$FORK_REPO" rev-list --parents -n1 "$TIP" 2>/dev/null || true)"
+  _npar=$(($(printf '%s' "$_par" | wc -w) - 1))
+  if [ "$_npar" -ge 2 ]; then
+    _p1="${_par#* }"; _p1="${_p1%% *}"
+    _merged="$(git -C "$FORK_REPO" rev-list --no-merges "$TIP" "^$_p1" 2>/dev/null || true)"
+    if [ -z "$_merged" ]; then
+      _merge_bad="the merge brings in NO commits of its own (nothing to attribute)"
+    else
+      for _mc in $_merged; do
+        _ms="$(git -C "$FORK_REPO" log -1 --format='%(trailers:key=Session-Id,valueonly)' "$_mc" 2>/dev/null | grep -v '^[[:space:]]*$' | tail -1 || true)"
+        _ms="$(printf '%s' "$_ms" | tr -d '[:space:]')"
+        case "$_ms" in ????????-????-????-????-????????????) : ;; *) _ms="" ;; esac
+        if [ -z "$_ms" ]; then
+          _merge_bad="merged-in commit $(printf '%s' "$_mc" | cut -c1-8) carries no valid Session-Id"
+          break
+        fi
+        case " ${_SID_SET[*]-} " in *" $_ms "*) : ;; *) _SID_SET+=("$_ms") ;; esac
+      done
+    fi
+    if [ -z "$_merge_bad" ]; then
+      _SID="${_SID_SET[0]}"
+      _MERGE_NOTE="attributed through $_npar-way merge $(printf '%s' "$TIP" | cut -c1-8): all $(printf '%s\n' "$_merged" | wc -l | tr -d ' ') merged-in commit(s) carry a Session-Id (${#_SID_SET[@]} distinct lane(s))"
+    fi
+  fi
+fi
+
+if [ -z "$_SID" ]; then
+  journal "LEG3 PRE-SIGNATURE FAIL tip=$(printf '%s' "$TIP" | cut -c1-8) — no valid Session-Id trailer${_merge_bad:+ (merge: $_merge_bad)}"
+  if [ "$_npar" -ge 2 ]; then
+    die "UNSIGNED (rc 3, caught BEFORE the merge): $SHA is a MERGE COMMIT and cannot carry a Session-Id itself — that trailer is on the commits it merges. This one is refused because $_merge_bad. gate 4 would wipe it and refuse the ship at LEG4, AFTER the ff-merge — stranding main at an unattributable tip. FIX THE MERGE, not the trailer: every commit merged into main must carry a valid Session-Id trailer (a GitHub PR merge is mechanical, so the branch it lands must be attributable end to end). If a commit inside it is genuinely unattributable, mint a trailer commit on top of the merge rather than re-signing it." 3
+  fi
   die "UNSIGNED (rc 3, caught BEFORE the merge): $SHA carries no valid Session-Id trailer (the BARE 36-char session uuid). gate 4 would wipe it and refuse the ship at LEG4, AFTER the ff-merge — stranding main at an unattributable tip. Re-sign the commit's trailer and re-run: oc-ship --sha <re-signed-sha> --branch $BRANCH" 3
 fi
+if [ -n "$_MERGE_NOTE" ]; then journal "LEG3 PRE-SIGNATURE OK — $_MERGE_NOTE"; fi
 
 # ---- factory #218: ROSTER MEMBERSHIP pre-check (BEFORE the ff-merge) -------
 # The arm above pins gate 4's SHAPE half. Its SECOND half — the Session-Id uuid
@@ -2603,9 +2747,22 @@ fi
 _roster_largs=()
 _roster_ledger="$(_ship_probe_ledger_resolver "$TOOLS_DIR/lib/oc-deploy-lib.sh" deploy 0)"
 [ -n "$_roster_ledger" ] && _roster_largs=(--ledger "$_roster_ledger")
+# #191: a merge commit's attribution is a SET, so EVERY lane in it must be
+# enrolled — probing only the first would let a merge of one enrolled lane and
+# one unenrolled lane through, which is the #218 defect with extra steps.
+_roster_set=("${_SID_SET[@]+"${_SID_SET[@]}"}")
+[ "${#_roster_set[@]}" -eq 0 ] && _roster_set=("$_SID")
 _roster_rc=0
-_roster_json="$("$TOOLS_DIR/state/oc-ledger" "${_roster_largs[@]+"${_roster_largs[@]}"}" \
-  worker --uuid "$_SID" --json 2>/dev/null)" || _roster_rc=$?
+_roster_json=""
+for _rsid in "${_roster_set[@]}"; do
+  _rj="$("$TOOLS_DIR/state/oc-ledger" "${_roster_largs[@]+"${_roster_largs[@]}"}" \
+    worker --uuid "$_rsid" --json 2>/dev/null)" || { _roster_rc=$?; _SID="$_rsid"; break; }
+  _rrole=""
+  [ -n "$_rj" ] && _rrole="$(printf '%s' "$_rj" | jq -r '.role // empty' 2>/dev/null || true)"
+  if [ -z "$_rj" ]; then _roster_rc=3; _SID="$_rsid"; break; fi
+  if [ -z "$_rrole" ]; then _roster_json="$_rj"; _roster_rc=0; _SID="$_rsid"; break; fi
+  _roster_json="$_rj"; _roster_rc=0
+done
 _roster_role=""
 [ -n "$_roster_json" ] && _roster_role="$(printf '%s' "$_roster_json" | jq -r '.role // empty' 2>/dev/null || true)"
 # rc 0 with NO output is NOT a positive miss: `oc-ledger worker` answers rc 1
