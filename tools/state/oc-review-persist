@@ -275,7 +275,11 @@ lens="${1:-}"; src="${2:-}"; # I-5.1 CORPUS default (v0.4.127): unset OC_REVIEW_
 _SKILL_ROOT="$(cd "$_OC_DIR/.." && pwd)"
 DEFAULT_DIR="$_SKILL_ROOT/reviews/$(date -u +%Y%m%d)-cycle/reports"
 DIR="${OC_REVIEW_DIR:-$DEFAULT_DIR}"; shift 2 2>/dev/null || true
-while [ $# -gt 0 ]; do case "$1" in --dir) DIR="${2:-}"; shift 2 ;; *) shift ;; esac; done
+# #209: `shift 2` with ONE argument left fails (rc 1) and consumes NOTHING, so a
+# `while [ $# -gt 0 ]` around it spins forever — `--dir` with no value hung with
+# no output until the caller's timeout killed it. Guarded like every sibling
+# parser; a valueless `--dir` is now a usage error naming the flag.
+while [ $# -gt 0 ]; do case "$1" in --dir) [ $# -ge 2 ] || die 2 "--dir needs a value"; DIR="$2"; shift 2 ;; *) shift ;; esac; done
 
 [ -n "$lens" ] || die 2 "usage: oc-review-persist <lens> <text | @file | -> [--dir DIR]"
 # F-6 (v0.4.119): single letters route through the LENSES whitelist too —

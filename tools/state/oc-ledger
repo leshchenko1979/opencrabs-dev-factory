@@ -2347,7 +2347,12 @@ _self_uuid() { # $1 = verb name, $2 = supplied uuid (may be empty)
 cmd_ack() {
   case "${1:-}" in -h|--help) echo "usage: oc-ledger ack [<uuid>] <0.N.N version> [--at <ts>]"; exit 0 ;; esac
   local uuid="${1:-}" version="${2:-}" at=""; shift 2 2>/dev/null || true
-  while [ $# -gt 0 ]; do case "$1" in --at) at="${2:-}"; shift 2 ;; *) shift ;; esac; done
+  # #209: `shift 2` with ONE argument left FAILS (rc 1) and consumes nothing, so a
+  # `while [ $# -gt 0 ]` around it spins forever — `ack --at` with no value hung
+  # with no output until the caller's timeout killed it. Every sibling parser in
+  # this file guards with `[ $# -ge 2 ] || die 2`; this one did not. A valueless
+  # `--at` is now a usage error naming the flag, matching them.
+  while [ $# -gt 0 ]; do case "$1" in --at) [ $# -ge 2 ] || die 2 "ack: --at needs a value (ISO-8601 UTC stamp)"; at="$2"; shift 2 ;; *) shift ;; esac; done
   # A1b: `ack` is SELF, so the uuid is optional. A single non-uuid argument is
   # the VERSION (`oc-ledger ack 0.4.268`), which is the form the owner asked for.
   if [ -n "$uuid" ] && [ -z "$version" ] && ! _is_uuid "$uuid"; then
@@ -5457,6 +5462,24 @@ MODEUNATTR
   bash "$ME" ack "$H2_U" 0.9.9 --at "2026-01-02T03:04:05Z" >/dev/null 2>&1
   chk "h2 ack --at accepts a well-formed stamp" 0 $?
 
+  # ---- #209: a flag with NO value must not hang ----------------------------
+  # `shift 2` with one argument left FAILS (rc 1) and consumes nothing, so a
+  # `while [ $# -gt 0 ]` around it spins forever. `ack --at` with no value hung
+  # with zero output until the caller's timeout killed it — a gate-killer,
+  # because a hang is indistinguishable from slow work to every caller.
+  # The bound is the assertion: `timeout 5` turning into rc 124 IS the failure,
+  # so these legs cannot pass on a tool that merely answers eventually.
+  timeout 5 bash "$ME" ack --at >/dev/null 2>&1
+  _a209=$?
+  [ "$_a209" -ne 124 ] && ok || bad "ack-valueless-at-does-not-hang"
+  chk "ack-valueless-at-is-usage" 2 "$_a209"
+  timeout 5 bash "$ME" ack --at 2>"$T/a209.err" >/dev/null
+  grep -q -- '--at needs a value' "$T/a209.err" && ok || bad "ack-valueless-at-names-flag"
+  # The control: prove `timeout` can actually catch a hang in this harness, so a
+  # green above is not a timeout that never fired.
+  timeout 1 bash -c 'sleep 30' >/dev/null 2>&1
+  chk "timeout-control-can-detect-a-hang" 124 $?
+
   # --- D2/#507: the atomic_jq temp leak --------------------------------------
   # A corpse left by a SIGKILL must be collected by the NEXT mutation — no trap
   # can catch SIGKILL, so this sweep is the only cover — while a FRESH temp must
@@ -6091,9 +6114,13 @@ cmd_claim() { # oc-ledger claim [<uuid>] <issue-number|#N> [text...] | oc-ledger
   local by="" issue="" what=""
   while [ $# -gt 0 ]; do
     case "$1" in
-      --by|--session|--actor) by="${2:-}"; shift 2 ;;
-      --issue|--ref) issue="${2:-}"; shift 2 ;;
-      --what|--note|--task|--title) what="${2:-}"; shift 2 ;;
+      # #209: an UNGUARDED `shift 2` with one argument left fails rc 1 and consumes
+      # nothing, so the enclosing `while [ $# -gt 0 ]` spins forever. All three of
+      # these hung; `claim --what`, `claim --issue` and `claim --by` each needed a
+      # caller-side `timeout` to escape. Guarded like every sibling parser.
+      --by|--session|--actor) [ $# -ge 2 ] || die 2 "claim: --by needs a value (uuid or 8-char prefix)"; by="$2"; shift 2 ;;
+      --issue|--ref) [ $# -ge 2 ] || die 2 "claim: --issue needs a value (numeric issue ref)"; issue="$2"; shift 2 ;;
+      --what|--note|--task|--title) [ $# -ge 2 ] || die 2 "claim: --what needs a value (the claim text)"; what="$2"; shift 2 ;;
       -h|--help) echo "usage: oc-ledger claim [<uuid>] <issue-number|#N> [text...] | oc-ledger claim --issue <N> [--what <text>]"; exit 0 ;;
       *)
         if [ -z "$issue" ] && [[ "$1" =~ ^[0-9a-fA-F-]{36}$ ]]; then
