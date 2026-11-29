@@ -572,6 +572,30 @@ print(m.group(1) if m else "none")
   chk "vt-dirty-bytes-rc1" 1 "$RC"
   case "$OUT" in *"tools-live-drifted"*) ok ;; *) bad "vt-dirty-bytes-finding: $OUT" ;; esac
   case "$OUT" in *"DRIFTED"*) ok ;; *) bad "vt-dirty-bytes-names-verdict: $OUT" ;; esac
+  # 9f-iib. THIS SCRIPT MUST NEVER ENABLE ERREXIT. The first draft of this
+  #         block wrapped the verifier call in `set +e ... set -e`, which does
+  #         not RESTORE the previous state -- it ENABLES errexit for the rest of
+  #         the run. Every later leg here guards its own failure with
+  #         `cmd || RC=$?`, which is safe, but the live script also runs
+  #         `oc-ledger check-version` and reports its rc as a finding: under
+  #         errexit that non-zero killed the script BEFORE the output section,
+  #         so `--class git_vcs --json` printed 0 BYTES with rc 1. The rc was
+  #         right and the body was missing, so every JSON consumer read a crash.
+  #         The guard is static because the mechanism IS the file: a dynamic leg
+  #         cannot fire here -- the selftest skips the version leg
+  #         (OC_HEALTH_SKIP_VERSION=1), which is the very command that died.
+  #         Measured: reinstating `set -e` in the source reddens this arm.
+  chk "no-errexit-in-this-script" "0" "$(grep -cE '^[[:space:]]*set -e([[:space:]]|$)' "$SELF" || true)"
+  # and a finding must never cost the document: parse it in the drifted state.
+  RC=0; JOUT="$(runvt --class git_vcs --json 2>/dev/null)" || RC=$?
+  chk "vt-finding-json-rc1" 1 "$RC"
+  chk "vt-finding-json-not-empty" "1" "$( [ -n "$JOUT" ] && echo 1 || echo 0 )"
+  case "$JOUT" in
+    *'"slug":"tools-live-drifted"'*) ok ;;
+    *) bad "vt-finding-json-carries-the-finding: ${JOUT:-<EMPTY>}" ;;
+  esac
+  if printf '%s' "$JOUT" | python3 -c 'import json,sys; json.load(sys.stdin)' 2>/dev/null; then ok; else bad "vt-finding-json-parses: ${JOUT:-<EMPTY>}"; fi
+
   # 9f-iii. Restored -> clean again. Without this the finding could be sticky and
   #         the leg above would pass for the wrong reason.
   git -C "$T/skillvt" checkout -- tools/audit/oc-one 2>/dev/null
@@ -1331,10 +1355,16 @@ EOF_WT
     if [ -d "$SKILL_CHECK/tools" ]; then
       _vtl="$TOOLS_DIR/audit/oc-verify-tools-live"
       if [ -x "$_vtl" ]; then
-        set +e
-        _vtl_out="$(OC_TOOLS_NOLOG=1 "$_vtl" --repo "$SKILL_CHECK" --quiet 2>&1)"
-        _vtl_rc=$?
-        set -e
+        # #222 follow-up: NEVER toggle `set -e` here. This script runs with
+        # `set -u` + `pipefail` and NO errexit; the first draft wrapped this call
+        # in `set +e ... set -e`, which did not restore the previous state but
+        # ENABLED errexit for the rest of the run. Every later leg that guards
+        # its own failure with `cmd; rc=$?` then died on the first non-zero —
+        # `--class git_vcs --json` printed 0 bytes and exited 1 before the
+        # output section, and the same happened to a full `--json` sweep.
+        # The `RC=0; cmd || RC=$?` idiom keeps the failure local.
+        _vtl_rc=0
+        _vtl_out="$(OC_TOOLS_NOLOG=1 "$_vtl" --repo "$SKILL_CHECK" --quiet 2>&1)" || _vtl_rc=$?
         case "$_vtl_rc" in
           0) clean_line "tools live bytes: match origin/main" ;;
           1) add_finding 6 QUIRK tools-live-drifted "$(printf '%s' "$_vtl_out" | tail -1)" ;;
