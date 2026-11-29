@@ -1967,6 +1967,23 @@ cmd_sync() {
   local rts rs now
   rts="$(jq -r '.ts // ""' "$rcpt")"; rs="$(date -u -d "$rts" +%s 2>/dev/null || echo 0)"; now="$(date -u +%s)"
   [ "$rs" -gt 0 ] && [ $(( now - rs )) -lt 21600 ] || die 5 "sync: battery gate — receipt stale (>6h: $rts)"
+  # factory #234: the count must travel WITH the tree it graded. The receipt is a
+  # 20-field record (tools/tests/pytest/lib/receipt.py) whose `head_sha` + `run_id`
+  # are written by the run that produced the numbers, so quoting them binds the
+  # pass count to a commit and a run instead of leaving a later reader to infer the
+  # tree from the row's position in time. The four skill-bump rows of 2026-11-28
+  # (n=20366/20385/20444/20445) each carried `gate <n> passed <m> failed` and no
+  # sha at all. A receipt that cannot name its tree is REFUSED, not quoted as
+  # "sha ABSENT": a count without a tree is the #214 defect one level up (a scoped
+  # run stamping {"pass": 9} over the canonical receipt), and the polarity of
+  # every gate in this family is fail-CLOSED.
+  local gpass gsha grid gsum
+  gpass="$(jq -r 'if has("pass") then (.pass | tostring) else "" end' "$rcpt" 2>/dev/null)"
+  gsha="$(jq -r '.head_sha // ""' "$rcpt" 2>/dev/null)"
+  grid="$(jq -r '.run_id // ""' "$rcpt" 2>/dev/null)"
+  [ -n "$gpass" ] && [ -n "$gsha" ] && [ -n "$grid" ] \
+    || die 5 "sync: battery gate — receipt names no tree (pass='${gpass}' head_sha='${gsha}' run_id='${grid}'): a pass count bound to no commit cannot be audited (#234). Re-run the battery from the skill checkout so battery-last.json carries its head_sha + run_id: cd tools/tests/pytest && python3 -m pytest"
+  gsum="gate ${gpass} passed @ sha ${gsha:0:12} run ${grid}"
   # SKILL.md must already carry the version (tool never writes it first)
   grep -Eq "^version: $v\$" "$SKILL_DIR/SKILL.md" \
     || die 6 "sync: SKILL.md frontmatter does not say version: $v — bump the doc first"
@@ -2061,7 +2078,7 @@ cmd_sync() {
       git_state_commit "ledger: skill-bump v$v re-sync via oc-ledger"
       return 0
     fi
-    atomic_jq --arg v "$v" --arg n "$n" --arg t "$t" --arg why "$why" --arg rts "$rts" \
+    atomic_jq --arg v "$v" --arg n "$n" --arg t "$t" --arg why "$why" --arg rts "$rts" --arg gsum "$gsum" \
       --arg cur "$cur" --arg skipped "$skipped" --argjson catchup "$catchup" --arg ldg "$ldg" \
       '.current_skill_version = $v
        | .meta.current_skill_version = $v
@@ -2072,7 +2089,7 @@ cmd_sync() {
                               then ("v" + $v + " — catch-up from " + $cur
                                     + (if $skipped != "" then " (" + $skipped + ")" else "" end) + ": ")
                               else ("v" + $v + " — ") end)
-                             + $why + "; battery receipt ts " + $rts),
+                             + $why + "; " + $gsum + "; battery receipt ts " + $rts),
                       law_digest: $ldg}]' || return $?
     echo "synced version=$v (event n=$n)"
     git_state_commit "ledger n=$n: skill-bump v$v via oc-ledger sync"
@@ -2855,6 +2872,18 @@ cmd_selftest() {
   chk() { # $1 desc, $2 want_rc, $3 got_rc
     if [ "$2" = "$3" ]; then ok; else bad "$1 (want rc=$2 got rc=$3)"; fi
   }
+  # factory #234: `sync` now REFUSES (rc 5) a battery receipt that names no
+  # tree, so every fixture receipt in this suite goes through ONE writer. A
+  # literal at each site would drift the day a fourth field is required — which
+  # is exactly how the four 2026-11-28 bump rows came to quote pass counts bound
+  # to no commit. $1 = receipt path, $2 = repo whose HEAD is the graded tree,
+  # $3 = optional extra JSON members (leading comma, e.g. ',"probe":"bundle"').
+  mkrcpt() {
+    local p="$1" repo="$2" extra="${3:-}" sha
+    sha="$(git -C "$repo" rev-parse HEAD 2>/dev/null)"
+    printf '{"verdict":"PASS","fail":0,"pass":499,"ts":"%s","head_sha":"%s","run_id":"selftest-run"%s}\n' \
+      "$(now_iso)" "$sha" "$extra" > "$p"
+  }
   # fixture ledger + repos
   cat > "$T/state/workers-ledger.json" <<EOF
 {"current_skill_version":"0.4.1","meta":{"skill_version":"0.4.1","current_skill_version":"0.4.1"},
@@ -2984,9 +3013,20 @@ PAYLOAD
   chk "fixture-refusals-wrote-nothing" "4" "$(wc -l < "$FX/events.jsonl" | tr -d ' ')"
   # 9-13: sync gates
   bash "$ME" sync --version 0.4.2 >/dev/null 2>&1; chk "sync-no-receipt" 5 $?
-  echo '{"verdict":"FAIL","fail":2,"ts":"'"$(now_iso)"'"}' > "$T/skill/tools/tests/battery-last.json"
+  mkrcpt "$T/skill/tools/tests/battery-last.json" "$T/skill"
+  jq '.verdict = "FAIL" | .fail = 2' "$T/skill/tools/tests/battery-last.json" > "$T/red.json" \
+    && mv "$T/red.json" "$T/skill/tools/tests/battery-last.json"
   bash "$ME" sync --version 0.4.2 >/dev/null 2>&1; chk "sync-red-receipt" 5 $?
-  echo '{"verdict":"PASS","fail":0,"ts":"'"$(now_iso)"'"}' > "$T/skill/tools/tests/battery-last.json"
+  mkrcpt "$T/skill/tools/tests/battery-last.json" "$T/skill"
+  # factory #234: a receipt that names no tree is REFUSED (rc 5), not quoted as
+  # "sha ABSENT". Every other gate is satisfied (PASS, fail=0, fresh), so the
+  # missing head_sha/run_id is the ONLY thing that can refuse here — a mutant
+  # that drops the `die 5` writes the bump row and exits 0.
+  printf '{"verdict":"PASS","fail":0,"pass":499,"ts":"%s"}\n' "$(now_iso)" \
+    > "$T/skill/tools/tests/battery-last.json"
+  bash "$ME" sync --version 0.4.2 >/dev/null 2>"$T/notree.err"; chk "sync-receipt-no-tree-refused" 5 $?
+  grep -q 'names no tree' "$T/notree.err" && ok || bad "sync-receipt-no-tree-names-the-defect"
+  mkrcpt "$T/skill/tools/tests/battery-last.json" "$T/skill"
   bash "$ME" sync --version banana >/dev/null 2>&1; chk "sync-bad-shape" 6 $?
   sed -i 's/version: 0.4.2/version: 0.4.9/' "$T/skill/SKILL.md"
   bash "$ME" sync --version 0.4.2 >/dev/null 2>&1; chk "sync-skillmd-mismatch" 6 $?
@@ -3010,6 +3050,17 @@ PAYLOAD
   case "$SYNC_OUT" in *"shadow-rotate:"*) ok ;; *) bad "sync-tail-rotate-line" ;; esac
   chk "sync-three-fields" "true" "$(jq '(.current_skill_version == "0.4.2") and (.meta.current_skill_version == "0.4.2") and (.meta.skill_version == "0.4.2")' "$OC_LEDGER")"
   chk "sync-event" "skill-bump" "$(jq -r '[.events[] | select(.kind == "skill-bump")] | last | .kind // ""' "$OC_LEDGER")"
+  # factory #234: the row must quote the count WITH the tree and run it came
+  # from — `gate <pass> passed @ sha <12hex> run <id>` — instead of the bare
+  # `gate <n> passed` that four 2026-11-28 rows shipped bound to no commit.
+  _grow="$(jq -r '[.events[] | select(.kind == "skill-bump")] | last | .what // ""' "$OC_LEDGER")"
+  _gsha="$(jq -r '.head_sha // ""' "$T/skill/tools/tests/battery-last.json" | cut -c1-12)"
+  grep -Eq 'gate 499 passed @ sha [0-9a-f]{12} run selftest-run' <<< "$_grow" \
+    && ok || bad "sync-row-quotes-tree: $_grow"
+  case "$_grow" in
+    *"@ sha $_gsha run selftest-run"*) ok ;;
+    *) bad "sync-row-quotes-the-graded-tree (want sha $_gsha): $_grow" ;;
+  esac
   git -C "$T/state" log --oneline | grep "skill-bump v0.4.2" >/dev/null && ok || bad "sync-state-commit"   # no -q: pipefail v0.4.72 — grep -q early-close can SIGPIPE git log (141)
   git -C "$T/skill" tag | grep -q '^v0\.4\.2$' && ok || bad "sync-skill-tag"
   bash "$ME" sync --version 0.4.2 --why resync >"$T/resync.out" 2>"$T/resync.err"; chk "sync-resync-equal" 0 $?
@@ -3148,7 +3199,6 @@ PAYLOAD
     : > "$d/skill/tools/tests/.keep"
     printf 'name: fixture\nversion: 0.4.10\n---\n# fixture\n' > "$d/skill/SKILL.md"
     printf '# fixture changelog\n\n## v0.4.10\ncatch-up receipt\n' > "$d/skill/CHANGELOG.md"
-    printf '{"verdict":"PASS","fail":0,"ts":"%s"}\n' "$(now_iso)" > "$d/skill/tools/tests/battery-last.json"
     printf '{"current_skill_version":"%s","meta":{"skill_version":"%s","current_skill_version":"%s"},"updated_at":"2026-01-01T00:00:00Z","workers":[],"events":[]}\n' \
       "$sv" "$sv" "$sv" > "$d/state/workers-ledger.json"
     : > "$d/seed.jsonl"
@@ -3167,6 +3217,8 @@ PAYLOAD
       git -C "$r" init -q 2>/dev/null; git -C "$r" config user.email t@t; git -C "$r" config user.name t
       git -C "$r" config commit.gpgsign false; git -C "$r" add -A; git -C "$r" commit -q -m base >/dev/null 2>&1
     done
+    # #234: written AFTER the commit so head_sha names the fixture tree.
+    mkrcpt "$d/skill/tools/tests/battery-last.json" "$d/skill"
     OC_LEDGER="$d/state/workers-ledger.json" OC_SKILL_DIR="$d/skill" OC_DEPLOY_STATE_DIR="$d/state" \
       bash "$ME" sync --version 0.4.10 --catch-up --why fixture-224 >/dev/null 2>&1
     local rc=$?
@@ -3210,13 +3262,14 @@ PAYLOAD
   printf 'name: fixture\nversion: 0.4.2\n---\n' > "$C8S/SKILL.md"
   printf '# fixture changelog\n' > "$C8S/CHANGELOG.md"
   : > "$C8S/tools/tests/.keep"
-  printf '{"verdict":"PASS","fail":0,"ts":"%s"}\n' "$(now_iso)" > "$C8S/tools/tests/battery-last.json"
   printf '{"current_skill_version":"0.4.1","meta":{"skill_version":"0.4.1","current_skill_version":"0.4.1"},"updated_at":"2026-01-01T00:00:00Z","workers":[],"events":[]}\n' > "$C8D/workers-ledger.json"
   for r in "$C8S" "$C8D"; do
     git -C "$r" init -q; git -C "$r" config user.email t@t; git -C "$r" config user.name t
     git -C "$r" config commit.gpgsign false
     git -C "$r" add -A; git -C "$r" commit -q -m base
   done
+  # #234: after the commit, so head_sha names the fixture tree.
+  mkrcpt "$C8S/tools/tests/battery-last.json" "$C8S"
   c8sync() { # $1 = version
     OC_LEDGER="$C8D/workers-ledger.json" OC_SKILL_DIR="$C8S" OC_DEPLOY_STATE_DIR="$C8D" \
       OPENCRABS_SESSION_ID="${OC_ACTOR:-}" \
@@ -3347,13 +3400,14 @@ PAYLOAD
     mkdir -p "$x/skill/tools/tests" "$x/state"
     printf 'name: fixture\nversion: 0.4.1\n---\n' > "$x/skill/SKILL.md"
     printf '# fixture changelog\n' > "$x/skill/CHANGELOG.md"
-    printf '{"verdict":"PASS","fail":0,"ts":"%s"}\n' "$(now_iso)" > "$x/skill/tools/tests/battery-last.json"
     printf '{"current_skill_version":"0.4.1","meta":{"skill_version":"0.4.1","current_skill_version":"0.4.1"},"updated_at":"2026-01-01T00:00:00Z","workers":[],"events":[]}\n' > "$x/state/workers-ledger.json"
     for r in "$x/skill" "$x/state"; do
       git -C "$r" init -q; git -C "$r" config user.email t@t; git -C "$r" config user.name t
       git -C "$r" config commit.gpgsign false
       git -C "$r" add -A; git -C "$r" commit -q -m base
     done
+    # #234: after the commit, so head_sha names the fixture tree.
+    mkrcpt "$x/skill/tools/tests/battery-last.json" "$x/skill"
     printf '%s' "$x"
   }
   c8commit() { # $1 = dir  $2 = subject  $3 = iso date ("" = now)
@@ -3768,7 +3822,7 @@ ACKEOF
   # v0.4.63: sync now sweeps untracked files (payload root-fix), so the bundle
   # needs a freshly dirty runtime artifact — pre-root-fix the test leaked the
   # battery receipt's untracked dirt from the sync-gate block above
-  echo '{"verdict":"PASS","fail":0,"ts":"'"$(now_iso)"'","probe":"bundle"}' > "$T/skill/tools/tests/battery-last.json"
+  mkrcpt "$T/skill/tools/tests/battery-last.json" "$T/skill" ',"probe":"bundle"'
   bash "$ME" commit-pending --bundle | grep -q "runtime artifacts" && ok || bad "commit-pending-bundle"
   echo '{"sha":"fixture"}' > "$T/state/baseline.json"
   bash "$ME" commit-pending --bundle | grep -q "baseline.json" && ok || bad "commit-pending-baseline-sweep"
@@ -3938,7 +3992,7 @@ FIXTURE
   # bare fixture remote stands in for GitHub (offline selftest rule)
   git init -q --bare "$T/mirror.git"
   git -C "$T/skill" remote add origin "$T/mirror.git"
-  echo '{"verdict":"PASS","fail":0,"mirror":"probe"}' > "$T/skill/tools/tests/battery-last.json"
+  mkrcpt "$T/skill/tools/tests/battery-last.json" "$T/skill" ',"mirror":"probe"'
   bash "$ME" commit-pending --bundle | grep -q "mirror: skill pushed" && ok || bad "commit-pending-mirror-push"
   git -C "$T/mirror.git" rev-parse --verify HEAD >/dev/null 2>&1 && ok || bad "commit-pending-mirror-received"
   # #508: the AUTO-COMMIT tail covers the TRACKED namespace, not the ledger
@@ -5471,13 +5525,14 @@ SHIMEOF
 EOF
   printf 'name: fixture\nversion: 0.4.2\n---\n# fixture\n' > "$W70/skill/SKILL.md"
   printf '# fixture changelog\n' > "$W70/skill/CHANGELOG.md"
-  printf '{"verdict":"PASS","fail":0,"ts":"%s"}\n' "$(now_iso)" > "$W70/skill/tools/tests/battery-last.json"
   for _r in "$W70/state" "$W70/skill"; do
     git -C "$_r" init -q 2>/dev/null
     git -C "$_r" config user.email t@t; git -C "$_r" config user.name t
     git -C "$_r" config commit.gpgsign false
     git -C "$_r" add -A; git -C "$_r" commit -q -m base
   done
+  # #234: after the commit, so head_sha names the fixture tree.
+  mkrcpt "$W70/skill/tools/tests/battery-last.json" "$W70/skill"
   export OC_LEDGER="$W70/state/workers-ledger.json" OC_SKILL_DIR="$W70/skill" OC_DEPLOY_STATE_DIR="$W70/state"
   # The scope harness sources ONE extracted function, and that function calls
   # _is_git_repo — so the snippet must carry the helper. Without it every call
@@ -5536,7 +5591,7 @@ EOF
   _cur="$(jq -r '.current_skill_version // "0.4.0"' "$OC_LEDGER")"
   _nxt="$(printf '%s' "$_cur" | awk -F. '{printf "%s.%s.%s", $1, $2, $3+1}')"
   printf '\n## v%s\nworktree receipt\n' "$_nxt" >> "$W70/skill-wt/CHANGELOG.md"
-  printf '{"verdict":"PASS","fail":0,"ts":"%s"}\n' "$(now_iso)" > "$W70/skill-wt/tools/tests/battery-last.json"
+  mkrcpt "$W70/skill-wt/tools/tests/battery-last.json" "$W70/skill-wt"
   echo "wt-stray" > "$W70/skill-wt/tools/wt-stray-probe.sh"
   _wts_out="$(OC_SKILL_DIR="$W70/skill-wt" bash "$ME" sync --version "$_nxt" --why git70-stray 2>&1)"; _wts_rc=$?
   chk "git70-sync-worktree-stray-refused" 7 "$_wts_rc"
@@ -5548,7 +5603,7 @@ EOF
   [ "$(git -C "$W70/skill-wt" rev-parse HEAD)" != "$_wth0" ] && ok || bad "git70-sync-worktree-bump-committed"
   git -C "$W70/skill-wt" log -1 --format=%s | grep -q "skill v$_nxt" && ok || bad "git70-sync-worktree-bump-subject"
   # (f) the SKILL half of commit-pending --bundle — same predicate, second home.
-  printf '{"verdict":"PASS","fail":0,"ts":"%s","probe":"bundle70"}\n' "$(now_iso)" > "$W70/skill-wt/tools/tests/battery-last.json"
+  mkrcpt "$W70/skill-wt/tools/tests/battery-last.json" "$W70/skill-wt" ',"probe":"bundle70"'
   _bo="$(OC_LEDGER="$W70/state-wt/workers-ledger.json" OC_SKILL_DIR="$W70/skill-wt" bash "$ME" commit-pending --bundle 2>&1)"
   case "$_bo" in *"runtime artifacts committed"*) ok ;; *) bad "git70-bundle-worktree-skill: $_bo" ;; esac
   # a failing sync must be diagnosable, so its log is shown when it reddens

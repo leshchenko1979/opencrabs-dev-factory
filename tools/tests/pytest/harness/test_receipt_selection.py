@@ -318,7 +318,7 @@ def test_the_selection_boundary():
 
     scoped = [
         {"file_or_dir": ["harness/test_receipt.py"]},
-        {"file_or_dir": ["harness/test_receipt.py::test_receipt_has_eighteen_fields"]},
+        {"file_or_dir": ["harness/test_receipt.py::test_receipt_has_twenty_fields"]},
         {"file_or_dir": ["harness/"]},                   # a subject folder
         {"file_or_dir": ["tools/"]},
         {"file_or_dir": [".", "harness/test_receipt.py"]},

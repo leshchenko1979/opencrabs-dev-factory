@@ -1,4 +1,4 @@
-"""The battery receipt — the SAME 18 fields the shell harness wrote.
+"""The battery receipt — the shell harness's 18 fields plus the graded tree.
 
 **The canonical path is ``tools/tests/battery-last.json``, and it is deliberate.**
 That file is the fleet's version-bump gate: ``oc-ledger sync`` reads it, refuses
@@ -11,7 +11,7 @@ would leave the bump gate reading a stale verdict forever, and reading green
 while the suite is red is the
 one failure mode this file exists to prevent.
 
-Three rules this module enforces:
+Four rules this module enforces:
 
 * **Full-selection only (#214).** pytest is designed to be run SCOPED, so once
   the canonical path became a tracked file, ANY invocation became the gate's
@@ -25,6 +25,12 @@ Three rules this module enforces:
   ``if not hasattr(config, "workerinput")`` — that attribute is set by xdist on
   worker processes only, so it is the cheapest and most reliable test for
   "am I the controller".
+* **The graded tree is IN the record (#234).** ``head_sha`` and ``run_id`` are
+  read once, at configure time, so the pass count travels with the commit it
+  graded. ``oc-ledger sync`` refuses (rc 5) a receipt that names neither, because
+  a count bound to no tree is the #214 defect one level up: four ``skill-bump``
+  rows of 2026-11-28 (n=20366/20385/20444/20445) quoted pass counts and no sha,
+  so the graded tree had to be inferred from the row's position in time.
 * **Fail rows are per-worker files, concatenated by the controller.** The shell
   harness's single ``$FAIL_LOG`` was truncated by whoever started a run and
   removed on green; with N workers, one green worker removing the shared file
@@ -42,7 +48,7 @@ import subprocess
 import time
 from pathlib import Path
 
-# The 18 fields, in emit_summary's order. Asserted by test_receipt_parity.
+# The 20 fields, in emit_summary's order. Asserted by test_receipt_parity.
 FIELDS = (
     "path",
     "ts",
@@ -61,6 +67,8 @@ FIELDS = (
     "nice",
     "ioprio",
     "wall_ms",
+    "head_sha",
+    "run_id",
     "timing",
 )
 
@@ -164,6 +172,49 @@ def read_ioprio() -> str:
         return ""
     return out.stdout.strip()
 
+
+def read_head_sha() -> str:
+    """The commit the battery graded: ``git rev-parse HEAD`` of the skill tree.
+
+    factory #234: ``oc-ledger sync`` quotes this into the bump row, so the pass
+    count travels WITH its tree instead of leaving a later reader to infer the
+    graded commit from the row's position in time. The four ``skill-bump`` rows
+    of 2026-11-28 (n=20366/20385/20444/20445) each carried a pass count and no
+    sha, and the counts were consistent only by inference.
+
+    ``""`` when the tree is not a git checkout — NEVER a placeholder like
+    ``"unknown"``, because a placeholder would satisfy a "does the field exist"
+    check while naming no commit. ``oc-ledger sync`` refuses an empty value
+    (rc 5) rather than quoting one.
+    """
+    try:
+        out = subprocess.run(
+            ["git", "-C", str(REPO_ROOT), "rev-parse", "HEAD"],
+            capture_output=True, text=True, timeout=10,
+            env=dict(os.environ, GIT_OPTIONAL_LOCKS="0"),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    sha = out.stdout.strip()
+    if out.returncode != 0 or len(sha) != 40 or any(c not in "0123456789abcdef" for c in sha):
+        return ""
+    return sha
+
+def read_run_id() -> str:
+    """This run's identity — CI's run id when there is one, else a local stamp.
+
+    ``OC_RUN_ID`` wins so a CI invocation can bind the receipt to its own run;
+    ``GITHUB_RUN_ID`` is honoured next because that is the identity every other
+    artifact in this fleet already cites. Locally there is no run id to be had,
+    so one is DERIVED from the run's own start time and pid — honest (it names
+    THIS run, not a fabricated CI id) and unique enough to tell two runs apart.
+    """
+    for var in ("OC_RUN_ID", "GITHUB_RUN_ID"):
+        val = (os.environ.get(var) or "").strip()
+        if val:
+            return val
+    return "local-%s-%d" % (
+        time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()), os.getpid())
 
 def tree_fingerprint() -> str:
     """md5 over the tools tree: the fingerprint a bump receipt pins.
@@ -352,6 +403,11 @@ class Run:
         self.n_pass = 0
         self.n_fail = 0
         self.fp_start = tree_fingerprint()
+        # Read ONCE, at configure time: the tree being graded is the tree as the
+        # run found it. Re-reading at sessionfinish would report a sha the run
+        # never tested if a concurrent lane committed mid-run (#234).
+        self.head_sha = read_head_sha()
+        self.run_id = read_run_id()
         self.cgroup = read_cgroup()
         self.cgroup_isolated = (
             os.environ.get("BATTERY_CGROUP_ISOLATED", "") == "1"
@@ -462,6 +518,11 @@ class Run:
             "nice": read_nice(),
             "ioprio": read_ioprio(),
             "wall_ms": self.wall_ms(),
+            # #234: the tree these numbers grade. `oc-ledger sync` refuses (rc 5)
+            # a receipt whose `head_sha`/`run_id` are empty, so a count can never
+            # ship bound to no commit — the #214 defect one level up.
+            "head_sha": self.head_sha,
+            "run_id": self.run_id,
             "timing": self.timing(),
         }
         # The cgroup session-finish hook may have improved on the configure-time
@@ -476,8 +537,8 @@ class Run:
         extra = [k for k in receipt if k not in FIELDS]
         if missing or extra:
             raise AssertionError(
-                "receipt field drift: missing=%s extra=%s (emit_summary has 18)"
-                % (missing, extra))
+                "receipt field drift: missing=%s extra=%s (FIELDS has %d)"
+                % (missing, extra, len(FIELDS)))
         self.receipt_path.parent.mkdir(parents=True, exist_ok=True)
         self.receipt_path.write_text(json.dumps(receipt, indent=2) + "\n",
                                      encoding="utf-8")
