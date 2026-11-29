@@ -101,7 +101,7 @@ leaving it greppable.
 
 | retired name | log rows | first seen | last seen | successor / disposition |
 |---|---|---|---|---|
-| `oc-prchecks` | 5891 | 2026-08-29T22:05:26Z | 2026-11-22T01:59:36Z | **RENAMED → `oc-gate`** (`tools/harvest/oc-prchecks` → `tools/harvest/oc-gate`) |
+| `oc-prchecks` | 5891 | 2026-08-29T22:05:26Z | 2026-11-22T01:59:36Z | **RENAMED → `oc-gate`** (renamed in place under `tools/harvest/`) |
 | `oc-deploy` | 3049 | 2026-08-28T21:54:04Z | 2026-11-24T10:43:02Z | **SPLIT, then the shim DELETED** — the 2,768-line monolith became a 176-line routing shim plus `oc-build` / `oc-swap` / `oc-fanout` / `oc-status` over `tools/lib/oc-deploy-lib.sh` (#139); the shim itself was removed by `3ec197585` (#168 cut 5). **No single successor** |
 | `oc-ship-chain` | 1565 | 2026-09-10T14:49:10Z | 2026-11-22T05:41:35Z | **RENAMED → `oc-ship`** |
 | `oc-waiter` | 939 | 2026-09-02T01:18:08Z | 2026-09-11T07:53:05Z | **RETIRED — nothing now** (stub deleted, `fbc9b6789`, #737) |
