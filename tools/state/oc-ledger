@@ -251,7 +251,7 @@ die() { echo "oc-ledger: $2" >&2; exit "$1"; }
 parse_global() { # fills LEDGER, strips global flags, leaves subcommand args
   while [ $# -gt 0 ]; do
     case "$1" in
-      --ledger) LEDGER="${2:-}"; [ -n "$LEDGER" ] || die 2 "--ledger needs a path"; shift 2 ;;
+      --ledger) [ $# -ge 2 ] || die 2 "--ledger needs a path"; LEDGER="$2"; [ -n "$LEDGER" ] || die 2 "--ledger needs a path"; shift 2 ;;
       selftest|--selftest) SELFTEST=1; shift ;;
       *) break ;;
     esac
@@ -2347,7 +2347,14 @@ _self_uuid() { # $1 = verb name, $2 = supplied uuid (may be empty)
 cmd_ack() {
   case "${1:-}" in -h|--help) echo "usage: oc-ledger ack [<uuid>] <0.N.N version> [--at <ts>]"; exit 0 ;; esac
   local uuid="${1:-}" version="${2:-}" at=""; shift 2 2>/dev/null || true
-  while [ $# -gt 0 ]; do case "$1" in --at) at="${2:-}"; shift 2 ;; *) shift ;; esac; done
+  # #209: `shift 2` fails ATOMICALLY when fewer than two positional parameters
+  # remain — it returns 1 and shifts NOTHING, so a flag as the LAST arg left $1
+  # unchanged and `while [ $# -gt 0 ]` re-read it forever (measured: `ack --at`
+  # hung with EXIT=124 under `timeout 8`). Guard the arity BEFORE the read.
+  while [ $# -gt 0 ]; do case "$1" in
+    --at) [ $# -ge 2 ] || die 2 "ack: --at needs a value (ISO-8601 UTC stamp)"; at="$2"; shift 2 ;;
+    *) shift ;;
+  esac; done
   # A1b: `ack` is SELF, so the uuid is optional. A single non-uuid argument is
   # the VERSION (`oc-ledger ack 0.4.268`), which is the form the owner asked for.
   if [ -n "$uuid" ] && [ -z "$version" ] && ! _is_uuid "$uuid"; then
@@ -3675,6 +3682,55 @@ PAYLOAD
   bash "$ME" promote not-a-uuid editor >/dev/null 2>&1; chk "is-uuid-promote-shape-rc2" 2 $?
   bash "$ME" retire not-a-uuid >/dev/null 2>&1; chk "is-uuid-retire-shape-rc2" 2 $?
   chk "ack-vprefix-normalized" "0.4.3" "$(jq -r '.workers[0].last_acked.version' "$OC_LEDGER")"
+  # ---- #209: a flag as the LAST argument DIES, never HANGS -------------------
+  # `shift 2` is ATOMIC in bash: with fewer than two positional parameters left
+  # it returns non-zero and shifts NOTHING, so `while [ $# -gt 0 ]` re-reads the
+  # same flag forever. Measured before this fix: `oc-ledger ack --at` (flag last)
+  # exited 124 under `timeout 8`, printed nothing, and left the ledger untouched;
+  # `claim --what` / `claim --by` / `claim --issue` hung the same way. The arm is
+  # BEHAVIOURAL — it asserts each verb RETURNS rather than matching a guard's
+  # spelling — so a future parser written in another shape is still covered.
+  local _hang="" _pair _hv _hf _hrc
+  for _pair in ack:--at claim:--by claim:--issue claim:--what claim:--ref \
+               stamp:--by stamp:--what stamp:--what-file stamp:--factory \
+               fixture:--n fixture:--t fixture:--kind fixture:--by \
+               sync:--version sync:--why enroll:--topic enroll:--feature \
+               promote:--topic promote:--feature retire:--why retire:--topic \
+               migrate:--to migrate:--source claim-ref:--max-age-d confirm:--gh \
+               lessons:--kind lessons:--class roster:--role duplicates:--kind \
+               events:--n events:--kind events:--actor events:--since \
+               workers:--uuid worker:--uuid mode:--factory; do
+    _hv="${_pair%%:*}"; _hf="${_pair#*:}"
+    timeout 5 bash "$ME" "$_hv" "$_hf" >/dev/null 2>&1; _hrc=$?
+    [ "$_hrc" -ne 124 ] || _hang="$_hang $_hv $_hf"
+  done
+  timeout 5 bash "$ME" --ledger >/dev/null 2>&1; _hrc=$?
+  [ "$_hrc" -ne 124 ] || _hang="$_hang --ledger"
+  chkeq "flag-without-value-never-hangs" "" "$_hang"
+  # the rc and the message, not just "it returned": a valueless flag is a USAGE
+  # error that NAMES the flag, so a scripted caller sees the cause in one line.
+  _ack_at_out="$(timeout 5 bash "$ME" ack --at 2>&1 >/dev/null)"; _hrc=$?
+  chk "ack-at-novalue-rc2" 2 "$_hrc"
+  case "$_ack_at_out" in *"--at needs a value"*) ok ;; *) bad "ack-at-novalue-names-flag ($_ack_at_out)" ;; esac
+  _claim_by_out="$(timeout 5 bash "$ME" claim --issue 12 --by 2>&1 >/dev/null)"; _hrc=$?
+  chk "claim-by-novalue-rc2" 2 "$_hrc"
+  case "$_claim_by_out" in *"--by needs a value"*) ok ;; *) bad "claim-by-novalue-names-flag ($_claim_by_out)" ;; esac
+  # The STATIC half, so the next parser cannot reintroduce the shape outside the
+  # verb list above: every `--flag)` arm that does `shift 2` must carry its arity
+  # guard on the SAME line (`[ $# -ge 2 ]` or a `[ -n "${2..."` non-empty test
+  # before the shift). One unguarded arm is a hang for whoever types the flag
+  # last, and a hang is the worst failure shape: no output, no rc, no record.
+  local _unguarded
+  _unguarded="$(awk '
+      /^[[:space:]]*--[a-z-]+[)|]/ && /shift 2/ {
+        # guarded forms: the arity test `[ $# -ge 2 ]`, or a non-empty test on
+        # the value that was just read (`[ -n "$x" ]`) — both refuse BEFORE the
+        # shift, so neither can spin the enclosing `while [ $# -gt 0 ]`.
+        if (index($0, "[ $# -ge 2 ]") == 0 && index($0, "[ -n \"$") == 0) {
+          printf "%s:%d ", FILENAME, FNR
+        }
+      }' "$ME")"
+  chkeq "every-shift-2-flag-arm-has-an-arity-guard" "" "$_unguarded"
   # M2-4 (2026-09-12): ack is IDEMPOTENT per (uuid, version), mirroring sync's
   # dup guard. `oc-drift-check --ack` DELEGATES here, so one adoption that both
   # drift-checked and acked wrote two byte-identical rows seconds apart (lane
@@ -6091,9 +6147,12 @@ cmd_claim() { # oc-ledger claim [<uuid>] <issue-number|#N> [text...] | oc-ledger
   local by="" issue="" what=""
   while [ $# -gt 0 ]; do
     case "$1" in
-      --by|--session|--actor) by="${2:-}"; shift 2 ;;
-      --issue|--ref) issue="${2:-}"; shift 2 ;;
-      --what|--note|--task|--title) what="${2:-}"; shift 2 ;;
+      # #209: the same atomic-`shift 2` trap as `ack --at`. Each of these was
+      # `${2:-}` + `shift 2` with no arity guard, so `claim --what` (flag last)
+      # hung forever instead of dying rc 2. Guard the arity before the read.
+      --by|--session|--actor) [ $# -ge 2 ] || die 2 "claim: $1 needs a value"; by="$2"; shift 2 ;;
+      --issue|--ref) [ $# -ge 2 ] || die 2 "claim: $1 needs an issue number"; issue="$2"; shift 2 ;;
+      --what|--note|--task|--title) [ $# -ge 2 ] || die 2 "claim: $1 needs a value"; what="$2"; shift 2 ;;
       -h|--help) echo "usage: oc-ledger claim [<uuid>] <issue-number|#N> [text...] | oc-ledger claim --issue <N> [--what <text>]"; exit 0 ;;
       *)
         if [ -z "$issue" ] && [[ "$1" =~ ^[0-9a-fA-F-]{36}$ ]]; then
