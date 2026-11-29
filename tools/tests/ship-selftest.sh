@@ -2103,6 +2103,28 @@ EOF
     bash "$SELF" --help 2>&1)" || RC=$?
   check_rc "help-no-wake-rc0" "$RC" 0
   [ -s "$T/wake.log" ] && bad "help-no-wake" || ok "help-no-wake"
+  # 14b-bis. #246: `--in-flight` was implemented and selftested while appearing
+  #     in NEITHER `--help` nor the RC-CONTRACT row. A flag nobody can discover
+  #     does not exist for its users, so the help block is a TESTED SURFACE, not
+  #     prose. Two legs: the synopsis line AND the flag's own block -- a tool can
+  #     grow a bare synopsis mention while the flag stays undocumented, and that
+  #     is exactly the half-measure this pins.
+  HELPTXT="$(OC_SHIPCHAIN_IMPL=0 bash "$SELF" --help 2>/dev/null)"
+  case "$HELPTXT" in *"oc-ship --in-flight"*) ok "help-lists-in-flight-synopsis" ;;
+                   *) bad "help-lists-in-flight-synopsis" ;; esac
+  case "$HELPTXT" in *"--in-flight [--n <rows>] Report what is shipping RIGHT NOW"*)
+                     ok "help-documents-in-flight-flag" ;;
+                   *) bad "help-documents-in-flight-flag" ;; esac
+  # And the rc surface the help promises must match the implementation: the verb
+  # is READ-ONLY, so it must never reach a chain leg. A fixture ledger that is
+  # absent exercises the rc-2 arm -- which must NOT be dressed as "nothing is
+  # shipping" (the conflation the verb exists to kill).
+  RC=0; INFL_OUT="$(OC_SHIPCHAIN_IMPL=0 OC_SHIP_LEDGER="$T/nonexistent-ledger" \
+    bash "$SELF" --in-flight 2>&1)" || RC=$?
+  check_rc "in-flight-no-ledger-rc2" "$RC" 2
+  case "$INFL_OUT" in *"nothing shipping"*) bad "in-flight-missing-ledger-not-an-answer" ;;
+                     *) ok "in-flight-missing-ledger-not-an-answer" ;; esac
+
   # 14c. THE DISCRIMINATING LEG: rc 1 -- non-zero, so the pre-#14 predicate WOULD
   #      wake -- yet no chain was attempted. Fixture feat.txt is code, so
   #      --eval-docs-skip answers GATE-REQUIRED rc 1.

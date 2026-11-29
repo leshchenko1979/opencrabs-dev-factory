@@ -20,6 +20,7 @@
 #                 [--dry-run] [--no-ledger] [--no-rearm] [--selftest] [--help]
 #                 [--priority low|normal] [--resolve-priority]
 #   oc-ship --eval-docs-skip [<sha>]
+#   oc-ship --in-flight [--n <rows>]
 #
 #   --priority low|normal  Scheduling class for the chain and every child it
 #                    forks (default: low = nice 19 + I/O class idle). A chain is
@@ -30,6 +31,26 @@
 #                    probe; used by --selftest.
 #
 # Flags:
+#   --in-flight [--n <rows>] Report what is shipping RIGHT NOW, read from the fleet
+#                    ledger's own shipchain rows — no new state file, and no
+#                    `systemctl list-units` guess. A chain is a transient unit (or
+#                    a bare process tree) that is garbage-collected on exit, so
+#                    the unit list returns ZERO rows even for a chain that
+#                    finished an hour ago, and that zero was read as "nothing is
+#                    shipping" (measured: of 571 shipchain ledger rows, 0 carried
+#                    a pid, so a killed chain's last row was byte-identical to a
+#                    running one's — #1064 was reported chainless 29 minutes into
+#                    a ship). LIVENESS is `kill -0` on the stamped pid; a row with
+#                    NO pid reports UNKNOWN, never "running", because "no
+#                    evidence of death" is not evidence of life. `--n` bounds the
+#                    ledger tail (default 400 rows; env OC_SHIPCHAIN_INFLIGHT_N) —
+#                    a tail is mandatory because a bare `events --kind shipchain`
+#                    returns an empty result indistinguishable from "no rows".
+#                    Read-only: it dispatches nothing and stamps nothing.
+#                    Exit: 0 an answer was printed (INCLUDING "nothing is
+#                    shipping" — that is an answer, not a failure) · 2 the fleet
+#                    ledger tool could not be found/read, which is NOT "nothing
+#                    is shipping" and says so.
 #   --eval-docs-skip [<sha>] Evaluate whether a commit qualifies for the docs-only
 #                    LEG1 gate skip (rc 0 = docs-only / gate skippable; rc 1 = gate
 #                    required; rc 2 = missing sha; rc 3 = bad commit or git error).

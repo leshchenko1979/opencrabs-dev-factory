@@ -225,3 +225,59 @@ def test_die_code_scan_can_fire():
     assert undocumented == [7], (
         "the scanner cannot fire: dropping rc 7 from the cell reported %r, not "
         "[7]" % (undocumented,))
+
+# --- §47: a flag the source dispatches must be discoverable ----------------
+#
+# #246: `oc-ship --in-flight` was implemented (`ship_in_flight`, dispatch arm
+# `--in-flight)`) and selftested, while appearing in NEITHER `--help` nor this
+# register — and the two absences reinforced each other: `--help` is what a
+# caller reads, the register is what a SIBLING LANE reads, and a flag in
+# neither does not exist for its users. The row is prose, so the predicate is
+# the flag TOKEN: a dispatchable flag the row never names is undiscoverable
+# from the contract, whatever the prose says about it.
+
+def _dispatched_flags(src):
+    """Flags the arg loop actually dispatches: ``    --flag)`` / ``--flag|-f)``."""
+    flags = set()
+    for m in re.finditer(r"^\s{2,}((?:--[a-z0-9-]+)(?:\|--?[a-z0-9-]+)*)\)", src, re.M):
+        for tok in m.group(1).split("|"):
+            if tok.startswith("--"):
+                flags.add(tok)
+    return flags
+
+def test_in_flight_is_in_help_and_register():
+    """#246: implemented + selftested but absent from `--help` and the row."""
+    import subprocess
+    tool = cf.TOOLS_DIR / "ship" / "oc-ship"
+    src = tool.read_text(encoding="utf-8")
+    assert "--in-flight" in _dispatched_flags(src), (
+        "the arg loop no longer dispatches --in-flight — if it was retired, "
+        "retire this leg with it, do not delete the leg to make it green")
+    help_out = subprocess.run([str(tool), "--help"], capture_output=True,
+                              text=True, env={**os.environ, "OC_SHIPCHAIN_IMPL": "0"},
+                              timeout=60)
+    assert "--in-flight" in help_out.stdout, (
+        "--in-flight is dispatchable but --help never names it: a flag nobody "
+        "can discover does not exist for its users (#246)")
+    row = _row_for("oc-ship")
+    assert row, "oc-ship has no register row"
+    assert "--in-flight" in row, (
+        "the oc-ship register row never names --in-flight, so a sibling lane "
+        "reading the contract cannot know the verb exists (#246)")
+
+def test_flag_discovery_scan_can_fire():
+    """POSITIVE control: the same predicate must FLAG an undiscoverable flag.
+
+    A scanner that reports nothing is indistinguishable from a clean contract.
+    The canary is a dispatch line + a row that never names it.
+    """
+    src = "    --ghost-flag) GHOST=1; shift ;;\n    --real-flag) REAL=1; shift ;;\n"
+    flags = _dispatched_flags(src)
+    assert flags == {"--ghost-flag", "--real-flag"}, \
+        "the dispatch scanner cannot enumerate the arg loop: %r" % (flags,)
+    row = "%s oc-ghost %s 0 %s 2 %s 0 ok / 2 usage %s — %s" % (
+        PIPE, PIPE, PIPE, PIPE, PIPE, PIPE)
+    assert "--ghost-flag" not in row, \
+        "the control row names the flag — the control would prove nothing"
+    assert flags - {f for f in flags if f in row} == {"--ghost-flag", "--real-flag"}, \
+        "the control cannot see a flag the row omits"
