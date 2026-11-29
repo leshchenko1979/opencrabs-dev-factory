@@ -4359,12 +4359,111 @@ FIXTURE
   _o="$(OC_LEDGER_PUSH_MIN=1 OC_LEDGER_PUSH_MAX_AGE=0 bash "$ME" stamp note push-noupstream 2>&1)"
   chk "push-no-upstream-silent" "0" "$(printf '%s' "$_o" | grep -c 'mirror-due\|^mirror: state')"
 
-  # 33: concurrent race
+  # 33: concurrent race — a CAPACITY claim, with a budget that MATCHES it and
+  # refusals that NAME THEMSELVES (#201).
+  #
+  # The defect this replaces: ten backgrounded stamps, every rc and every stderr
+  # thrown away with `>/dev/null 2>&1`, then one arithmetic assertion. A stamp
+  # that died `die 4` on lock timeout was indistinguishable from one that landed,
+  # so the only signal was "want N+10 got N+7" — a count mismatch that names
+  # neither the refused stamps nor the reason. Measured on a loaded box: 3 of 10
+  # refused, and the message said nothing about it.
+  #
+  # Two changes, and they answer the two halves of the issue:
+  #
+  # (a) OBSERVABLE. Each stamp writes its rc to its own file. The arms below
+  #     report HOW MANY landed and NAME each refusal with its rc, so a refusal is
+  #     a stated fact rather than a missing row.
+  # (b) BUDGETED AS A CAPACITY CLAIM. `race-max-n` asserts all ten land, so the
+  #     wait budget must cover ten waiters queueing behind ten holders rather
+  #     than the single-holder 60 s default. `_OC_LOCK_WORST` is the holder's
+  #     worst case, so 10x it is the honest ceiling for the tenth waiter. It is a
+  #     CEILING, not a sleep: the holder is one atomic_jq over this fixture's
+  #     ledger (milliseconds), so the budget is only reached if something is
+  #     genuinely stuck — and then the named rc says so instead of hiding.
   local before; before="$(jq '([.events[].n] | max)' "$OC_LEDGER")"
-  for i in 1 2 3 4 5; do bash "$ME" stamp note "race-a-$i" >/dev/null 2>&1 & bash "$ME" stamp note "race-b-$i" >/dev/null 2>&1 & done
+  local _r33d="$T/race33"; rm -rf "$_r33d"; mkdir -p "$_r33d"
+  # with_lock's holder-worst-case variable is a LOCAL of that function, so it is
+  # not readable here; the same derivation is spelled from the knobs it is built
+  # out of -- one bounded I/O (the push timeout) plus 30 s of slack, exactly as
+  # with_lock derives it. Deliberately NOT written as the assignment line: the
+  # `lock-wait-derived-not-flat` arm greps for that literal and would self-match.
+  local _r33worst=$(( _OC_PUSH_TIMEOUT + 30 ))
+  local _r33budget="${OC_LEDGER_RACE_LOCK_WAIT:-$(( 10 * _r33worst ))}"
+  for i in 1 2 3 4 5; do
+    for _s in a b; do
+      ( OC_LEDGER_LOCK_WAIT="$_r33budget" bash "$ME" stamp note "race-$_s-$i" \
+          >"$_r33d/$_s-$i.out" 2>&1; printf '%s\n' "$?" >"$_r33d/$_s-$i.rc" ) &
+    done
+  done
   wait
+  local _r33landed=0 _r33refused="" _r33f _r33rc
+  for _r33f in "$_r33d"/*.rc; do
+    [ -e "$_r33f" ] || continue
+    _r33rc="$(cat "$_r33f")"
+    if [ "$_r33rc" = 0 ]; then
+      _r33landed=$((_r33landed + 1))
+    else
+      _r33refused="$_r33refused $(basename "$_r33f" .rc)=rc$_r33rc"
+    fi
+  done
+  chk "race-stamps-all-landed" "10" "$_r33landed"
+  # The named-refusal arm is the whole point: with the old shape this line could
+  # not exist, because the rc it reports was discarded at the call site.
+  [ -z "$_r33refused" ] && ok || bad "race-stamp-refusals-named:${_r33refused}"
   chk "race-max-n" "$((before + 10))" "$(jq '([.events[].n] | max)' "$OC_LEDGER")"
   chk "race-no-dup" "true" "$(jq '[.events[].n] | length == (unique | length)' "$OC_LEDGER")"
+  # (c) POSITIVE CONTROL for (a) — and it goes through the SAME capture loop.
+  #
+  #     (a)+(b) alone cannot prove the capture works: on a quiet box all ten
+  #     stamps land, so the refusal branch is never exercised and a mutant that
+  #     threw the rc away again would read green (measured — that is exactly what
+  #     happened on the first draft). This arm makes refusals CERTAIN: the ledger
+  #     lock is held by a bystander and every stamp is given a 1 s budget, so all
+  #     ten must `die 4`. The same loop must then report 10 refused and NAME
+  #     each one. Reverting the capture reddens `race-refused-all-named`.
+  local _r33before_ref; _r33before_ref="$(jq '([.events[].n] | max)' "$OC_LEDGER")"
+  ( flock -x 9; sleep 8 ) 9>"$OC_LEDGER.lock" &
+  local _r33hold=$!
+  local _r33i=0
+  while flock -n "$OC_LEDGER.lock" true 2>/dev/null; do
+    sleep 0.05; _r33i=$((_r33i + 1))
+    [ "$_r33i" -gt 60 ] && break
+  done
+  local _r33rd="$T/race33-refused"; rm -rf "$_r33rd"; mkdir -p "$_r33rd"
+  for i in 1 2 3 4 5; do
+    for _s in a b; do
+      ( OC_LEDGER_LOCK_WAIT=1 bash "$ME" stamp note "race-ref-$_s-$i" \
+          >"$_r33rd/$_s-$i.out" 2>&1; printf '%s\n' "$?" >"$_r33rd/$_s-$i.rc" ) &
+    done
+  done
+  wait
+  local _r33rlanded=0 _r33rrefused="" _r33rf _r33rrc
+  for _r33rf in "$_r33rd"/*.rc; do
+    [ -e "$_r33rf" ] || continue
+    _r33rrc="$(cat "$_r33rf")"
+    if [ "$_r33rrc" = 0 ]; then
+      _r33rlanded=$((_r33rlanded + 1))
+    else
+      _r33rrefused="$_r33rrefused $(basename "$_r33rf" .rc)=rc$_r33rrc"
+    fi
+  done
+  # Under a HELD lock with a 1 s budget, landing is a bug: the tool must refuse.
+  chk "race-refused-none-landed" "0" "$_r33rlanded"
+  chk "race-refused-all-named" "10" "$(printf '%s' "$_r33rrefused" | wc -w | tr -d ' ')"
+  # The names must carry the rc, not just a count — "10 refused" without a code
+  # is the same silence one level up.
+  case "$_r33rrefused" in
+    *"=rc4"*) ok ;;
+    *) bad "race-refused-rc-named:${_r33rrefused}" ;;
+  esac
+  grep -q "lock timeout" "$_r33rd/a-1.out" && ok || bad "race-refused-names-the-lock"
+  # ...and NOT ONE refused stamp wrote a row, so "refused" can never be read as
+  # "landed" by a later reader either.
+  chk "race-refused-wrote-no-rows" "$_r33before_ref" \
+    "$(jq '([.events[].n] | max)' "$OC_LEDGER")"
+  wait "$_r33hold" 2>/dev/null || true
+  rm -rf "$_r33d" "$_r33rd"
   # 34: git trouble never fails a stamp
   rm -rf "$T/state/.git"
   bash "$ME" stamp note "no-git" >/dev/null 2>&1; chk "stamp-survives-no-git" 0 $?

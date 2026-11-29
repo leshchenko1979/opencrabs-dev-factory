@@ -570,3 +570,80 @@ def test_the_sandbox_ledger_is_push_inert(ledger_sandbox, run_tool):
     assert "mirror-due" not in res.combined and "mirror: " not in res.combined, (
         "the sandbox ledger reached the push arms — it must be inert:\n%s"
         % res.combined[-800:])
+
+# ---------------------------------------------------------------------------
+# #201 — a REFUSED concurrent stamp is observable, and the race budget scales
+# ---------------------------------------------------------------------------
+# The defect: `oc-ledger --selftest` case 33 fired ten backgrounded stamps with
+# every rc and every stderr discarded (`>/dev/null 2>&1`), then asserted one
+# arithmetic delta. A stamp that died rc 4 on lock timeout was indistinguishable
+# from one that landed; the only signal was "want N+10 got N+7", which names
+# neither the refused stamps nor the reason. Measured on a loaded box: 3 of 10
+# refused and nothing said so.
+#
+# The selftest now captures each rc and names each refusal (race-stamps-all-landed,
+# race-refused-*). This module adds what a shell grep cannot: a REAL concurrent
+# refusal observed from outside, through a real held lock, in bounded time.
+import json as _json
+
+def test_a_refused_stamp_is_never_silent(scratch, run_tool):
+    """Ten concurrent stamps behind a held lock: every one REFUSES, loudly.
+
+    Each stamp's rc is captured and asserted individually — the pre-#201 shape
+    could not make this assertion at all, because the rc was discarded at the
+    call site. A refusal must also name the lock, so a caller that DOES discard
+    stderr is the only remaining place a row can vanish, and that is now a
+    caller choice rather than a tool silence.
+    """
+    import concurrent.futures as _cf
+    led = _ledger(scratch.path)
+    env = _base_env(led, None) | {
+        "OC_LEDGER_LOCK_WAIT": "1",
+        "OC_LEDGER_PUSH_TIMEOUT": "1",
+    }
+    def _stamp(i):
+        return run_tool(
+            [str(TOOL), "--ledger", str(led), "stamp", "note", "race-%d" % i,
+             "--by", "hq probe"],
+            timeout=120, env=env)
+
+    with _hold_ledger_lock(led):
+        with _cf.ThreadPoolExecutor(max_workers=10) as pool:
+            results = list(pool.map(_stamp, range(10)))
+
+    codes = [r.rc for r in results]
+    assert codes == [4] * 10, (
+        "under a HELD lock every stamp must refuse rc 4; got %r\n%s"
+        % (codes, results[0].combined[-600:]))
+    for r in results:
+        assert "lock timeout" in r.combined, (
+            "a refused stamp did not NAME the lock — the #201 silence:\n%s"
+            % r.combined[-600:])
+
+    # ...and not one of them wrote a row, so "refused" can never be read as
+    # "landed" by a consumer that counts events instead of exit codes.
+    doc = _json.loads(led.read_text())
+    assert not [e for e in doc.get("events") or []], (
+        "a REFUSED stamp wrote a row: %r" % (doc.get("events"),))
+
+def test_the_race_budget_scales_with_concurrency_not_a_flat_default():
+    """The selftest's ten-way probe must not be handed the single-holder budget.
+
+    #201 ask 2: `race-max-n` is a CAPACITY claim (all ten must land), so the
+    budget has to cover ten waiters queueing behind ten holders rather than the
+    one-holder default. Asserted structurally on the tool's own source because
+    the behaviour only shows up under contention a quiet box does not have —
+    and the knob is public (``OC_LEDGER_RACE_LOCK_WAIT``) so a lane can retune
+    it without editing the tool.
+    """
+    src = cf.tool_path("oc-ledger").read_text()
+    assert "OC_LEDGER_RACE_LOCK_WAIT" in src, (
+        "the race probe has no tunable budget — it is pinned to a flat default "
+        "that does not scale with its own concurrency (#201)")
+    assert "10 * _r33worst" in src, (
+        "the race budget is not derived from the holder worst case x 10 — a "
+        "flat number is the #619 shape one layer out")
+    # The capture itself: the stamps must record their rc, not discard it.
+    assert 'printf \'%s\\n\' "$?" >"$_r33d/' in src, (
+        "the race stamps discard their rc — a refused stamp is silent again, "
+        "which is the #201 defect verbatim")
