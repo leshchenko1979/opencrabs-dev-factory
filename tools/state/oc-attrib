@@ -257,7 +257,6 @@ Session-Id: $S_SIDE"
   # its trailer extracted empty -- :316 renders that as "(unsigned)", so the grep
   # for $S_EMPTY misses while nothing was dropped. Assert the ROW COUNT first so
   # the failure text carries the discriminator, and dump the rows on a miss
-  # (my #517/#614 work preserves them in battery-last-fail.log).
   ntn="$(printf '%s\n' "$OUT_TN" | wc -l)"
   if ! grep -q "$S_EMPTY" <<< "$OUT_TN" ; then
     echo "selftest: #407 --trailers-only did not show the empty commit's trailer" >&2

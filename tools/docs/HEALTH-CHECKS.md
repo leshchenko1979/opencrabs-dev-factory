@@ -46,9 +46,9 @@ silently tidy up after sloppy lanes and hide the pattern.
 
 ## 3b. Generated sidecar retention — `SAFE` (prune old, keep newest N per source)
 
-- **Where:** `$OC_DEV_STATE` generated `*.bak` / `*.bak-*` sidecars.
+- **Where:** generated `*.bak` / `*.bak-*` sidecars **profile-wide**. The walk root follows the profile the state dir lives in (`dirname $OC_DEV_STATE`, #251), because writers leave pre-images far outside the state dir — measured live 2026-11-29: 163 sidecars at the state top level but 295 recursive under it (81 in `reviews/` alone), 3750 profile-wide, 119 new in `profiles/ops` within 24 h.
 - **Invariant:** Keep the newest `OC_HEALTH_SIDECAR_KEEP` sidecars per source (default `3`); prune only beyond that keep-window and only when older than `OC_HEALTH_SIDECAR_MAX_AGE_H` (default `48` hours). The check uses the writer's filename timestamp where present and falls back to mtime.
-- **Source safety:** If the sidecar's **source file is not tracked** in the state repo, report `sidecar-untracked-source` and NEVER reap it — it may be the only copy of that reading.
+- **Source safety:** If the sidecar's **source file is not tracked** in the repo that **encloses the sidecar** (each walked directory is judged by its own git toplevel — a nested repo decides for itself), report `sidecar-untracked-source` and NEVER reap it — it may be the only copy of that reading. A directory outside any repo is the guarded case, never an invitation.
 - **Scope:** This is an allowlist of generated sidecar patterns, never a general state-dir clean; marker files such as `pacemakers-off` cannot become candidates. It is separate from ledger-backup retention: ledger backups keep newest N globally and are excluded by prefix, so the checks cannot double-count them.
 - **Remediation (`--reap`):** Run `oc-health --class persistence --reap` to prune beyond the per-source keep-window and age floor. `OC_HEALTH_SIDECAR_KEEP` and `OC_HEALTH_SIDECAR_MAX_AGE_H` tune the check; `--reap` adds a receipt naming the pruned and kept counts.
 

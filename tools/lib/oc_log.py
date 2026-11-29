@@ -116,6 +116,14 @@ def oc_log_init(tool, argv=None, signals=True, flood_guard_rc=None, bare_selftes
         if os.environ.get("OC_TOOLS_NOLOG", "0") == "1":
             _LOG_ENABLED = False
             return
+        # #253 (parity with lib/oc-log.sh): a caller that sets OC_LOG_FIXTURE=1
+        # DECLARES itself a fixture — extra.fixture="1" lands in the row so a
+        # census can exclude test traffic by construction. Unset hook = the
+        # pre-#253 behaviour, byte for byte. Fires after the NOLOG branch:
+        # a suppressed invocation writes no row and is likewise unmarked —
+        # suppression always wins, matching the shell lib's order.
+        if os.environ.get("OC_LOG_FIXTURE", "0") == "1":
+            _LOG_EXTRA["fixture"] = "1"
 
         _LOG_ENABLED = True
         _LOG_START = time.time()
@@ -305,6 +313,24 @@ def selftest():
     oc_log_finish(0)
     n = len([l for l in open(logf, encoding="utf-8").read().splitlines() if l.strip()])
     ck(n == 1, "finish twice -> still one row (got %d)" % n)
+
+    # 6. #253: OC_LOG_FIXTURE=1 marks the row extra.fixture="1"; the hook unset
+    #    leaves extra untouched (the pre-#253 shape).
+    os.environ.pop("OC_TOOLS_NOLOG", None)
+    os.environ["OC_LOG_FIXTURE"] = "1"
+    os.remove(logf) if os.path.exists(logf) else None
+    oc_log_init("oc-log-py-selftest", argv=["--scan", "/tmp"])
+    oc_log_finish(0)
+    rows = [l for l in open(logf, encoding="utf-8").read().splitlines() if l.strip()]
+    ck(len(rows) == 1 and json.loads(rows[0]).get("extra", {}).get("fixture") == "1",
+       "OC_LOG_FIXTURE=1 -> extra.fixture=1")
+    os.environ.pop("OC_LOG_FIXTURE", None)
+    os.remove(logf)
+    oc_log_init("oc-log-py-selftest", argv=["--scan", "/tmp"])
+    oc_log_finish(0)
+    rows = [l for l in open(logf, encoding="utf-8").read().splitlines() if l.strip()]
+    ck(len(rows) == 1 and "fixture" not in (json.loads(rows[0]).get("extra") or {}),
+       "hook unset -> no fixture key (pre-#253 shape)")
 
     for k, v in saved.items():
         if v is None:

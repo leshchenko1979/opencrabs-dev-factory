@@ -74,7 +74,7 @@ into two tiers:
   - Ledger backup retention (keep 3 newest; never delete <24h).
   - Ledger JSON schema integrity and JSON syntax validity.
   - Backup file bloat and corruption markers (`*.corrupt-*.bak`).
-  - **3b `sidecar-retention` — SAFE:** generated `*.bak` / `*.bak-*` sidecars in the state dir; keep newest N **per source**, prune beyond that only past the age floor; sources not tracked in the state repo are reported and never reaped.
+  - **3b `sidecar-retention` — SAFE:** generated `*.bak` / `*.bak-*` sidecars **profile-wide** (walk root = the profile the state dir lives in, #251 — the state-dir-only root left 132 sidecars one level below the walked top, 81 of them in `reviews/`); keep newest N **per source**, prune beyond that only past the age floor; sources not tracked in the repo that encloses the sidecar are reported and never reaped.
 - **Remediation:** Under `--reap`, prune ledger backups beyond keep count and sidecars beyond their per-source keep-window and age floor (per-source vs global, and the prefix exclusion, are specified in `tools/docs/HEALTH-CHECKS.md` §3b). `OC_HEALTH_SIDECAR_KEEP` and `OC_HEALTH_SIDECAR_MAX_AGE_H` tune the sidecar check.
 
 ### Class 4: `git_vcs`

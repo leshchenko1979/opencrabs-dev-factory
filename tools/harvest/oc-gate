@@ -399,7 +399,7 @@ usage() { # [reason] — C-#1: prints WHY before the usage block. A repeat of th
   printf '%s %s %s\n' "$_now" "$_h" "$_cnt" > "$_cf" 2>/dev/null || :
   [ "$_cnt" -gt 1 ] && sleep $(( _cnt * 2 < 10 ? _cnt * 2 : 10 ))
   cat >&2 <<EOS
-Usage: $PROG [<branch-or-sha> | resume <run-id> | wait <ref> | find --sha <40hex>] [--wait N] [--budget N] [--poll S] [--repo SLUG-or-PATH] [--carrier C] [--fault-scope PR] [--test-threads N] [--gate-carrier-tree] [--no-log]
+Usage: $PROG [<branch-or-sha> | resume <run-id> | wait <ref> | find --sha <40hex>] [--fast] [--wait N] [--budget N] [--poll S] [--repo SLUG-or-PATH] [--carrier C] [--fault-scope PR] [--test-threads N] [--gate-carrier-tree] [--no-log]
   <branch-or-sha>  the TREE to gate. A full 40-hex sha is preferred and is what the
                    carrier inputs require: a short sha is REFUSED (carrier inputs are
                    FULL-sha-bound). The workflow yml always comes from --carrier, so
@@ -407,6 +407,9 @@ Usage: $PROG [<branch-or-sha> | resume <run-id> | wait <ref> | find --sha <40hex
                    name — passing the carrier gates the carrier's own, much older tree
                    and can go RED for a reason that has nothing to do with your change
                    (#121: refused with rc 2, see --gate-carrier-tree).
+  --fast           fast gate (fmt + clippy only, skip tests on carrier) — the
+                   same meaning as in --help; --full/--no-fast opts into the
+                   full suite
   --gate-carrier-tree  acknowledge that gating the CARRIER'S OWN TREE is intended
                    (the escape from the #121 refusal; not the default, because the
                    silent wrong-tree gate is the expensive direction)
@@ -799,6 +802,17 @@ do_selftest() {
   run_t unknown_ref some-branch;     [ "$T_RC" -eq 2 ] && t_ok "unknown ref -> 2" || t_bad "unknown ref (rc=$T_RC)"
   run_t usage_diag some-branch --wait zzz
   [ "$T_RC" -eq 2 ] && case "$T_OUT" in *"--wait needs an integer"*) t_ok "usage prints why (C-#1)";; *) t_bad "usage diagnostic missing (out=$T_OUT)";; esac
+  # -- #247: the usage-error block is a CALLER-FACING surface and it listed every
+  # flag EXCEPT --fast, so a caller who mistyped an argument was told about the
+  # whole vocabulary minus one word. `--fast` is in the --help synopsis and
+  # documented there, which is exactly why the omission survived: two surfaces,
+  # one updated. Asserted as the TOKEN in the EMITTED text (not in the source
+  # line), because a comment beside the heredoc would satisfy a source grep while
+  # the caller still sees nothing — and separately in the synopsis line, since a
+  # flag can be mentioned in the prose list while the one-line usage stays wrong.
+  run_t usage_fast some-branch --bogus-flag
+  [ "$T_RC" -eq 2 ] && case "$T_OUT" in *"--fast"*) t_ok "usage-error block names --fast (#247)";; *) t_bad "usage-error block omits --fast (out=$T_OUT)";; esac
+  case "$T_OUT" in *"[--fast]"*) t_ok "usage-error synopsis carries [--fast] (#247)";; *) t_bad "usage-error synopsis omits [--fast]";; esac
 
   # -- #121: the carrier-tree guard. Three legs, and they are a SET: the two
   # refusals prove the guard FIRES on both shapes (the carrier's name and the

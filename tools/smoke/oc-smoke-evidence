@@ -29,9 +29,12 @@
 #   written to whatever directory the caller happened to be in, a decoy holding
 #   none of the evidence (2 rows lost). A divergent ABSOLUTE path is honoured but
 #   announced LOUDLY on stderr, naming the canonical one.
-#   --markers is canonical (matches oc-verify-artifact); --strings is a
-#   deprecated FLAG alias kept for back-compat (E2 finding 6, v0.4.72). The
-#   alias names the FLAG only: since #376 neither form invokes strings(1) --
+#   --markers is canonical (matches oc-verify-artifact). The old --strings
+#   FLAG alias (E2 finding 6, v0.4.72) was RETIRED 2026-11-29 (#252): it
+#   parsed with no sunset and no other consumer, and a second spelling of a
+#   flag is one more row to keep in sync. Passing it now exits 2 with a line
+#   naming the retirement and the replacement. Neither spelling ever invoked
+#   strings(1) (since #376) --
 #   the scan is a byte-level grep -a -F against the file itself, so a box
 #   without binutils cannot degrade a present marker into a false MISSING.
 #   KNOWN BLIND SPOT (#144, measured 2026-11-22): rustc materialises some short
@@ -319,7 +322,8 @@ repair_row() { # #477 -- EQUAL-LENGTH in-place repair of a malformed row.
 while [ $# -gt 0 ]; do
   case "$1" in
     --unit) [ $# -ge 2 ] || { echo "oc-smoke-evidence: --unit needs a value" >&2; usage; exit 2; }; UNIT=""$2""; shift 2 ;;
-    --markers|--strings) MARKERS="${2:-}"; shift 2 ;;   # --strings = deprecated alias
+    --strings) echo "oc-smoke-evidence: --strings was a deprecated alias for --markers and was RETIRED 2026-11-29 (#252). Use --markers." >&2; exit 2 ;;
+    --markers) MARKERS="${2:-}"; shift 2 ;;
     --negative-control) [ $# -ge 2 ] || { echo "oc-smoke-evidence: --negative-control needs a value" >&2; usage; exit 2; }; NEGCTRL=""$2""; shift 2 ;;
     --append-log)
       # M2-2 (2026-09-12): a WRONG path must be unrepresentable. The canonical

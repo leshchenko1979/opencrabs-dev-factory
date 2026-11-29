@@ -39,6 +39,25 @@
 # A report on disk under a NON-canonical name (e.g. review-lens-B.md, the pre-tool
 #   convention) is UNPERSISTED, never "missing": the lens ran, the receipt is what
 #   is absent. A gate that cries wolf on a present report gets ignored.
+# usage: oc-review-persist validate <cycle-dir|state.json> [--schema FILE] [--json]
+#   KEY-SET CLOSURE (#230) — the "every key ⊆ the ruled set" check hq.md
+#   §KEY-SET CLOSURE records that no instrument at this factory carried, so an
+#   unknown top-level key such as the cycle's `corpus_hash` was accepted silently.
+#   check-cycle answers a POPULATION question (did every catalog lens run) and is
+#   silent on the key set; this verb answers the SET-DIFFERENCE question.
+#   The ruled set is DERIVED from a JSON Schema at gate time, never hardcoded: a
+#   literal key list would be a third copy of a ruling that lives upstream, and a
+#   stale copy that reports CLEAN is a gate that cannot fail.
+#   Schema source, first hit wins: --schema FILE · $OC_REVIEW_SCHEMA ·
+#   review-cycle.schema.json in the cycle dir, or up to three ancestors and their
+#   docs/ (the shipped pair is docs/review-cycle.schema.json).
+#   The ruled set is `required` ∪ `properties` — an OPTIONAL ruled key is still
+#   ruled, and flagging it would be the false positive that teaches a reader to
+#   ignore the gate. A missing ruled key is REPORTED (it is the superset
+#   direction, not the closure question) and does not change the rc.
+# Exit: 0 every key ⊆ the ruled set · 2 usage · 3 schema UNDERIVABLE (refuses to
+#   call a cycle clean off an unreadable schema) · 5 unknown key(s) found.
+#
 # Discipline: re-read verify after every write — storage is not trusted until
 #   the bytes round-trip (same law as the ledger's tmp->validate->mv).
 # =============================================================================
@@ -55,7 +74,7 @@ trap 'oc_log_finish $?' EXIT
 
 LENSES=" A B C D E F G H I J self redundancy-ontology efficiency-creep cli-automation deletion-safety brain-scrub "   # E F G added v0.4.72; H (ledger health) v0.4.114; I (meta-review) v0.4.115; J (mechanical enforcement) v0.4.161 — whitelist var itself missed in v0.4.114 (message-only edit), fixed v0.4.115. F-6 v0.4.119: single letters A–J are now ENFORCED whitelist entries — adding a letter here is the only path to accepting it (previously the case-glob short-circuit made these 9 entries dead). v0.4.161: the case-globs in the dispatch below MUST widen in the same edit — a whitelist-only change leaves J accepted (via the *) arm) while J1 still dies on the stale [A-I][0-9] glob.
 die() { echo "oc-review-persist: $2" >&2; exit "$1"; }
-[ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ] && { echo "usage: oc-review-persist <lens> <text | @file | -> [--dir DIR]"; echo "       oc-review-persist check-cycle <cycle-dir> [--catalog DIR] [--strict-receipt]"; echo "Exit: 0 persisted + re-read verified / 2 usage / 3 re-read sha-mismatch / 4 write-fail"; echo "      check-cycle: 0 census complete / 2 usage / 3 catalog underivable / 5 lenses missing (with --strict-receipt: unreceipted/unpersisted)"; exit 0; }  # C-#3: help=0
+[ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ] && { echo "usage: oc-review-persist <lens> <text | @file | -> [--dir DIR]"; echo "       oc-review-persist check-cycle <cycle-dir> [--catalog DIR] [--strict-receipt]"; echo "Exit: 0 persisted + re-read verified / 2 usage / 3 re-read sha-mismatch / 4 write-fail"; echo "       oc-review-persist validate <cycle-dir|state.json> [--schema FILE] [--json]"; echo "      check-cycle: 0 census complete / 2 usage / 3 catalog underivable / 5 lenses missing (with --strict-receipt: unreceipted/unpersisted)"; echo "      validate (KEY-SET CLOSURE): 0 every key ⊆ the ruled set / 2 usage / 3 schema underivable / 5 unknown key(s)"; exit 0; }  # C-#3: help=0
 
 # ---- check-cycle (I-6.1 remedy 2, v0.4.162) ------------------------------------
 # Gate, not memory. See the exit-code block at the top of this file for the
@@ -68,7 +87,13 @@ if [ "${1:-}" = "check-cycle" ]; then
     case "$1" in
       --catalog) [ $# -ge 2 ] || { echo "oc-review-persist: --catalog needs a value" >&2; exit 2; };        ROOT=""$2""; shift 2 ;;
       --strict-receipt) STRICT=1; shift ;;
-      *)                shift ;;
+      # #250: an unknown argument is REFUSED, never swallowed. The old bare
+      # `*) shift ;;` ate a typo'd --dirr AND --dir itself (check-cycle takes a
+      # POSITIONAL cycle dir, so a caller who reached for the documented --dir
+      # spelling saw "cycle dir not found: --dir"), and a silent swallow here
+      # can silently change WHICH DIRECTORY the verb reads -- the one outcome
+      # a census gate must not be able to produce by accident.
+      *)                die 2 "unknown argument: '$1' (check-cycle takes a positional cycle-dir; flags: --catalog DIR, --strict-receipt)" ;;
     esac
   done
   [ -n "$CY" ] || die 2 "usage: oc-review-persist check-cycle <cycle-dir> [--catalog DIR] [--strict-receipt]"
@@ -153,7 +178,157 @@ $(sed -n 's/^#\{2,6\} *STANDING LENS: *`\([a-z0-9-]*\)`.*/\1/p' "$_cat")"
   exit 0
 fi
 
-# ---- selftest (22 cases) -------------------------------------------------------
+# ---- validate (KEY-SET CLOSURE, #230) ------------------------------------------
+# The closure hq.md §KEY-SET CLOSURE says no instrument at this factory carried:
+# "every key ⊆ the ruled set". check-cycle answers a POPULATION question (did
+# every catalog lens run) and is silent on the key set, so an unknown top-level
+# key such as the cycle's `corpus_hash` was accepted silently.
+#
+# THE RULED SET IS DERIVED, NEVER HARDCODED. This file already carries the
+# lesson: the docs-only 21-path list and the hardcoded A-J lens list both rotted
+# the moment the catalog moved. A literal key list here would be a THIRD copy of
+# a ruling that lives upstream, and a stale copy that reports CLEAN is worse than
+# no gate at all -- it is a gate that cannot fail. So the set comes from a JSON
+# Schema at gate time, and an UNDERIVABLE schema REFUSES (rc 3) rather than
+# calling a cycle clean off a bad path -- the same fail-loud rule check-cycle
+# applies to an underivable lens catalog.
+#
+# Source resolution, first hit wins:
+#   --schema FILE · $OC_REVIEW_SCHEMA · <cycle-dir>/review-cycle.schema.json
+#   · <cycle-root>/review-cycle.schema.json · <cycle-root>/docs/review-cycle.schema.json
+# (the meta-factory's generated pair is docs/ + TEMPLATE/; the cycle root is
+# where a cycle's own schema would sit if the adopting tree ships one).
+#
+# Exit: 0 every key is ruled · 2 usage · 3 schema UNDERIVABLE (refuses to call
+#   a cycle clean off a bad path) · 5 unknown key(s) found (the set-difference).
+# --json emits one object on stdout; the human lines go to stderr so a caller
+# can pipe the object without the prose in the way.
+if [ "${1:-}" = "validate" ]; then
+  VCY="${2:-}"; shift 2 2>/dev/null || true
+  VSCHEMA="${OC_REVIEW_SCHEMA:-}"; VJSON=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --schema)  [ $# -ge 2 ] || die 2 "validate: --schema needs a value"; VSCHEMA="$2"; shift 2 ;;
+      --json)    VJSON=1; shift ;;
+      # #250: same refusal as check-cycle -- a typo'd flag must die naming
+      # itself, not vanish and change what the verb validates.
+      *)         die 2 "unknown argument: '$1' (validate takes a positional cycle-dir|state.json; flags: --schema FILE, --json)" ;;
+    esac
+  done
+  [ -n "$VCY" ] || die 2 "usage: oc-review-persist validate <cycle-dir|state.json> [--schema FILE] [--json]"
+  # A cycle DIR means its state.json; a FILE is taken as the state itself.
+  # A cycle dir means its state.json; a FILE is taken as the state itself.
+  # VROOT is the TREE ROOT, not the cycle's parent: the shipped layout is
+  # reviews/<cycle-id>/state.json with the schema at <tree>/docs/ (or <tree>/),
+  # so the search walks ANCESTORS rather than guessing one level.
+  if [ -d "$VCY" ]; then VSTATE="$VCY/state.json"; VSTART="$VCY"
+  else VSTATE="$VCY"; VSTART="$(dirname "$VCY")"; fi
+  [ -f "$VSTATE" ] || die 2 "validate: no state file at $VSTATE (a cycle dir needs state.json; pass the file to check one elsewhere)"
+  command -v python3 >/dev/null 2>&1 || die 3 "validate: python3 not found -- cannot read JSON, refusing to call the cycle clean"
+
+  # --- resolve the schema (never guess one into existence) --------------------
+  if [ -z "$VSCHEMA" ]; then
+    # Walk up to three ancestors (cycle dir -> reviews/ -> tree root -> its
+    # parent), checking each for the two shipped spellings. Bounded on purpose:
+    # an unbounded walk to / would let a schema three trees away rule this cycle.
+    _a="$VSTART"; _n=0
+    while [ -n "$_a" ] && [ "$_a" != "/" ] && [ "$_n" -lt 4 ]; do
+      for _c in "$_a/review-cycle.schema.json" "$_a/docs/review-cycle.schema.json"; do
+        [ -f "$_c" ] && { VSCHEMA="$_c"; break; }
+      done
+      [ -n "$VSCHEMA" ] && break
+      _a="$(dirname "$_a")"; _n=$((_n+1))
+    done
+  fi
+  [ -n "$VSCHEMA" ] || die 3 "validate: schema UNDERIVABLE -- no review-cycle.schema.json in the cycle dir, the cycle root or its docs/, and no --schema/\$OC_REVIEW_SCHEMA. Refusing to call $VSTATE clean off an unreadable schema (a gate that cannot fail is not a gate)."
+  [ -f "$VSCHEMA" ] || die 3 "validate: schema not found: $VSCHEMA"
+  [ -s "$VSCHEMA" ] || die 3 "validate: schema is EMPTY: $VSCHEMA"
+
+  # The set-difference itself. python3 does the JSON work (jq is not a given on
+  # every host, and the tool already shells python3 nowhere else -- one dependency,
+  # stated). The ruled set is `required` ∪ `properties` keys, because a schema may
+  # rule a key as optional: it is still RULED, and flagging it would be a false
+  # positive that teaches a reader to ignore the gate.
+  #
+  # additionalProperties is REPORTED, not enforced blindly: a schema that says
+  # `true` explicitly rules an OPEN key set, and asserting closure against it
+  # would contradict the ruling it just read. Absent means closed (JSON Schema's
+  # default is permissive, but the ruling we are closing against is the key set
+  # itself -- see hq.md: "every key ⊆ the ruled set").
+  VOUT="$(python3 - "$VSTATE" "$VSCHEMA" <<'PY'
+import json, sys
+state_p, schema_p = sys.argv[1], sys.argv[2]
+def bad(msg):
+    print(json.dumps({"rc": 3, "error": msg})); raise SystemExit(0)
+try:
+    st = json.load(open(state_p))
+except Exception as e:
+    bad("state is not valid JSON: %s" % e)
+try:
+    sc = json.load(open(schema_p))
+except Exception as e:
+    bad("schema is not valid JSON: %s" % e)
+if not isinstance(sc, dict):
+    bad("schema is not a JSON object")
+ruled = set(sc.get("required") or []) | set((sc.get("properties") or {}).keys())
+if not ruled:
+    bad("schema rules NO keys (no `required`, no `properties`) -- refusing to report a vacuous clean")
+if not isinstance(st, dict):
+    bad("state is not a JSON object")
+keys = set(st.keys())
+unknown = sorted(keys - ruled)
+missing = sorted(ruled - keys)
+print(json.dumps({
+    "rc": 0,
+    "state": state_p,
+    "schema": schema_p,
+    "schema_version": sc.get("schema_version"),
+    "additionalProperties": sc.get("additionalProperties", "<absent>"),
+    "ruled": len(ruled),
+    "present": len(keys),
+    "unknown": unknown,
+    "missing": missing,
+}))
+PY
+)" || die 3 "validate: schema/state reader failed (rc=$?) -- nothing was validated"
+
+  # Extract the verdict. A reader that produced no object is a BROKEN instrument,
+  # never a clean cycle (the #932 discipline: a box fault is not a test result).
+  VRC="$(printf '%s' "$VOUT" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("rc", 3))' 2>/dev/null)" || VRC=3
+  [ -n "$VRC" ] || VRC=3
+  if [ "$VRC" = "3" ]; then
+    VER="$(printf '%s' "$VOUT" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("error","unreadable"))' 2>/dev/null)"
+    die 3 "validate: ${VER:-schema UNDERIVABLE}"
+  fi
+
+  # report
+  VUNK="$(printf '%s' "$VOUT" | python3 -c 'import json,sys; print(" ".join(json.load(sys.stdin)["unknown"]))')"
+  VMISS="$(printf '%s' "$VOUT" | python3 -c 'import json,sys; print(" ".join(json.load(sys.stdin)["missing"]))')"
+  VADD="$(printf '%s' "$VOUT" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["additionalProperties"])')"
+  VRULED="$(printf '%s' "$VOUT" | python3 -c 'import json,sys; print(json.load(sys.stdin)["ruled"])')"
+  VPRES="$(printf '%s' "$VOUT" | python3 -c 'import json,sys; print(json.load(sys.stdin)["present"])')"
+
+  if [ "$VJSON" = "1" ]; then
+    printf '%s\n' "$VOUT"
+    [ -z "$VUNK" ] || exit 5
+    exit 0
+  fi
+  echo "validate: state=$VSTATE"
+  echo "validate: schema=$VSCHEMA (rules $VRULED key(s), additionalProperties=$VADD)"
+  echo "validate: $VPRES key(s) present"
+  [ -n "$VMISS" ] && echo "validate: missing ruled key(s): $VMISS"
+  if [ -n "$VUNK" ]; then
+    echo "validate: UNKNOWN $(( $(printf '%s\n' $VUNK | wc -l) )) key(s) outside the ruled set: $VUNK"
+    echo "  KEY-SET CLOSURE (hq.md §KEY-SET CLOSURE): every key must be ⊆ the ruled set."
+    echo "  Either the key is a typo/stray (remove it) or the ruling is incomplete (extend the schema)."
+    echo "validate: FAIL"
+    exit 5
+  fi
+  echo "validate: OK (every key ⊆ the ruled set)"
+  exit 0
+fi
+
+# ---- selftest (44 cases + validate legs) ---------------------------------------
 if [ "${1:-}" = "--selftest" ] || [ "${1:-}" = "selftest" ]; then
   export OC_TOOLS_NOLOG=1
   T="$(mktemp -d)"; P=0; F=0; day="$(date -u +%Y%m%d)"
@@ -168,6 +343,37 @@ if [ "${1:-}" = "--selftest" ] || [ "${1:-}" = "selftest" ]; then
   okf "grep -q '|G2|$T/skill-review-G2-$day.md|' '$T/skill-review-index.log'" "multipass-index"
   bash "$ME" Z9 "x" --dir "$T" >/dev/null 2>&1; chk "bad-lens-out-of-range" 2 $?
   bash "$ME" A "" --dir "$T" >/dev/null 2>&1; chk "empty-input" 2 $?
+  # ---- #250: --dir honoured + unknown-flag refusal (both arg loops) ----------
+  # The defect had two halves, and both are asserted. (1) The advertised --dir
+  # worked on the LENS path but check-cycle (positional cycle-dir) rejected the
+  # spelling with "cycle dir not found: --dir" -- the live tools.log:97592 row.
+  # check-cycle's contract is POSITIONAL, so the flag must never be advertised
+  # on its usage line (the --dirr below is refused before that matters).
+  # (2) The old bare `*) shift ;;` silently swallowed ANY unknown token:
+  # measured live, `--dirr <path>` persisted to the DEFAULT dir with rc 0 --
+  # indistinguishable from a successful --dir while writing SOMEWHERE ELSE,
+  # which is the one outcome a persistence tool must not produce by accident.
+  V250="$T/v250.out"
+  bash "$ME" --dirr "$T" B "typo probe" >"$V250" 2>&1; chk "lens-typo-flag-refused" 2 $?
+  # rc 2 alone does not discriminate the leading-flag shape: with the old
+  # swallow, --dirr lands in the LENS slot and the whitelist refuses it with
+  # the same rc ("unknown lens '--dirr'"). The fixed arg loops consume the
+  # first two tokens as lens/src and refuse the NEXT one, so the message must
+  # be the arg-loop refusal ("unknown argument") -- wording the whitelist
+  # path can never produce.
+  grep -qF "unknown argument: 'B'" "$V250" && P=$((P+1)) || { F=$((F+1)); echo "  FAIL rp - lens-typo-flag-refusal-is-arg-loops" >&2; }
+  bash "$ME" B "x" --dirr "$T" >/dev/null 2>&1; chk "lens-typo-flag-after-lens-refused" 2 $?
+  # The refusal must NAME the token: a bare usage line is not a diagnosis.
+  bash "$ME" B "x" --dirr "$T" >"$V250" 2>&1; grep -qF "'--dirr'" "$V250" && P=$((P+1)) || { F=$((F+1)); echo "  FAIL rp - refusal-names-the-token" >&2; }
+  # And the swallowed-swallow regression: with the typo present, NOTHING may be
+  # persisted anywhere -- the old behaviour wrote SOMEWHERE with rc 0, and the
+  # leg asserts the refusal by its own rc, not by output absence (a live-dir
+  # grep would be the WRONG instrument here: the swallow writes the DEFAULT
+  # reviews dir, not $T, so absence in $T is true even for the defect).
+  bash "$ME" B "typo swallowed nothing" --dirr "$T" >/dev/null 2>&1; chk "typo-flag-persists-nothing" 2 $?
+  # --dir itself keeps working on the lens path (the advertised contract).
+  bash "$ME" C "dir honoured" --dir "$T/d250" >/dev/null 2>&1; chk "dir-honoured" 0 $?
+  okf "[ -f '$T/d250/skill-review-C-$day.md' ]" "dir-honoured-writes-there"
   # lens J (v0.4.161, HQ order d72bd52d; owner order: "make it a separate
   # lens"). This case asserted J REJECTED until v0.4.161 -- it is INVERTED, not
   # deleted. J alone proves only the whitelist; J1 proves the case-globs widened
@@ -262,6 +468,75 @@ if [ "${1:-}" = "--selftest" ] || [ "${1:-}" = "selftest" ]; then
   bash "$ME" check-cycle "$CC" --catalog "$ER" >/dev/null 2>&1; chk "cycle-catalog-underivable" 3 $?
   bash "$ME" check-cycle "$CR/nope" --catalog "$CR" >/dev/null 2>&1; chk "cycle-missing-dir" 2 $?
   bash "$ME" check-cycle --catalog "$CR" >/dev/null 2>&1; chk "cycle-no-arg" 2 $?
+  # ---- validate: KEY-SET CLOSURE (#230) --------------------------------------
+  # The closure hq.md says no instrument carried. Fixture is ISOLATED: the schema
+  # is authored here, so no test depends on /root/agent-factories being present.
+  VCR="$(mktemp -d -t oc-val-root.XXXXXX)"
+  VC="$VCR/reviews/20260102-cycle"; mkdir -p "$VC"
+  cat > "$VCR/review-cycle.schema.json" <<'JSON'
+{"$schema":"https://json-schema.org/draft/2020-12/schema","schema_version":1,
+ "required":["schema_version","cycle_id","status"],
+ "properties":{"schema_version":{"type":"integer"},"cycle_id":{"type":"string"},
+               "status":{"type":"string"},"optional_ruled":{"type":"string"}}}
+JSON
+  printf '{"schema_version":1,"cycle_id":"20260102-cycle","status":"IN_PROGRESS"}\n' > "$VC/state.json"
+  VOUT2="$VC/out.txt"
+  bash "$ME" validate "$VC" >/dev/null 2>&1; chk "validate-clean-rc0" 0 $?
+  bash "$ME" validate "$VC" >"$VOUT2" 2>&1; grep -qF "every key ⊆ the ruled set" "$VOUT2" && P=$((P+1)) || { F=$((F+1)); echo "  FAIL rp - validate-clean-says-ok" >&2; }
+  # The defect itself: an unknown top-level key must be NAMED and must FAIL.
+  printf '{"schema_version":1,"cycle_id":"x","status":"IN_PROGRESS","corpus_hash":"deadbeef"}\n' > "$VC/state.json"
+  bash "$ME" validate "$VC" >/dev/null 2>&1; chk "validate-unknown-key-fails" 5 $?
+  bash "$ME" validate "$VC" >"$VOUT2" 2>&1; grep -qF "corpus_hash" "$VOUT2" && P=$((P+1)) || { F=$((F+1)); echo "  FAIL rp - validate-names-the-stray-key" >&2; }
+  # An OPTIONAL ruled key (in `properties`, not `required`) is RULED -- flagging it
+  # would be a false positive that teaches a reader to ignore the gate.
+  printf '{"schema_version":1,"cycle_id":"x","status":"IN_PROGRESS","optional_ruled":"y"}\n' > "$VC/state.json"
+  bash "$ME" validate "$VC" >/dev/null 2>&1; chk "validate-optional-ruled-key-ok" 0 $?
+  # A missing ruled key is REPORTED but is not the closure question (that is the
+  # key-set SUPERSET direction); rc stays 0 so the two failures never blur.
+  printf '{"schema_version":1,"status":"IN_PROGRESS"}\n' > "$VC/state.json"
+  bash "$ME" validate "$VC" >"$VOUT2" 2>&1; RC=$?
+  grep -qF "missing ruled key(s): cycle_id" "$VOUT2" && P=$((P+1)) || { F=$((F+1)); echo "  FAIL rp - validate-reports-missing" >&2; }
+  [ "$RC" = "0" ] && P=$((P+1)) || { F=$((F+1)); echo "  FAIL rp - validate-missing-not-unknown rc=$RC" >&2; }
+  # UNDERIVABLE schema REFUSES (rc 3) -- never a vacuous clean. Three shapes.
+  rm -f "$VCR/review-cycle.schema.json"
+  printf '{"schema_version":1,"cycle_id":"x","status":"IN_PROGRESS"}\n' > "$VC/state.json"
+  bash "$ME" validate "$VC" >/dev/null 2>&1; chk "validate-no-schema-refuses" 3 $?
+  bash "$ME" validate "$VC" --schema "$VCR/nope.json" >/dev/null 2>&1; chk "validate-missing-schema-file" 3 $?
+  : > "$VCR/empty.json"
+  bash "$ME" validate "$VC" --schema "$VCR/empty.json" >/dev/null 2>&1; chk "validate-empty-schema" 3 $?
+  # A schema that rules NO keys cannot call anything clean.
+  printf '{"type":"object"}\n' > "$VCR/nokeys.json"
+  bash "$ME" validate "$VC" --schema "$VCR/nokeys.json" >/dev/null 2>&1; chk "validate-schema-rules-nothing" 3 $?
+  # A non-JSON state is a BROKEN INPUT, not a clean cycle.
+  printf 'not json\n' > "$VC/state.json"
+  printf '{"required":["a"]}\n' > "$VCR/review-cycle.schema.json"
+  bash "$ME" validate "$VC" >/dev/null 2>&1; chk "validate-bad-json-refuses" 3 $?
+  # Missing state file / missing arg are usage, not a verdict.
+  bash "$ME" validate "$VCR/nocycle" >/dev/null 2>&1; chk "validate-missing-state" 2 $?
+  bash "$ME" validate >/dev/null 2>&1; chk "validate-no-arg" 2 $?
+  # --json emits ONE parseable object; the stray key is in it.
+  printf '{"schema_version":1,"cycle_id":"x","status":"IN_PROGRESS","stray":"z"}\n' > "$VC/state.json"
+  printf '{"required":["schema_version","cycle_id","status"]}\n' > "$VCR/review-cycle.schema.json"
+  bash "$ME" validate "$VC" --json >"$VOUT2" 2>/dev/null
+  python3 -c "import json,sys; d=json.load(open('$VOUT2')); sys.exit(0 if d['unknown']==['stray'] else 1)" && P=$((P+1)) || { F=$((F+1)); echo "  FAIL rp - validate-json-object" >&2; }
+  # \$OC_REVIEW_SCHEMA is honoured when --schema is absent (the CI-shaped path).
+  OC_REVIEW_SCHEMA="$VCR/review-cycle.schema.json" bash "$ME" validate "$VC" >/dev/null 2>&1; chk "validate-env-schema" 5 $?
+  # --help must LIST the verb: a prose cross-reference is not documentation
+  # (measured on oc-gate #121 -- a mutant with the option line removed still
+  # matched a bare substring glob, so the leg asserts the usage line itself).
+  bash "$ME" --help 2>&1 | grep -qF "oc-review-persist validate <cycle-dir|state.json>" && P=$((P+1)) || { F=$((F+1)); echo "  FAIL rp - validate-documented-in-help" >&2; }
+  # A FILE argument is taken as the state itself, not as a dir.
+  printf '{"schema_version":1,"cycle_id":"x","status":"IN_PROGRESS"}\n' > "$VC/state.json"
+  bash "$ME" validate "$VC/state.json" >/dev/null 2>&1; chk "validate-state-file-arg" 0 $?
+  # ---- #250: verb-loop refusal legs on EXISTING fixtures ----------------------
+  # A typo'd flag after a valid positional must be refused for the REFUSAL, not
+  # for a not-found that any missing path would also produce (the earlier
+  # $T/nc spelling of these legs was masked on revert -- rc 2 either way).
+  # $CC and $VC/state.json both exist at this point, so rc 2 can only be the
+  # refusal itself.
+  bash "$ME" check-cycle "$CC" --dirr "$CC" >/dev/null 2>&1; chk "check-cycle-typo-flag-refused" 2 $?
+  bash "$ME" validate "$VC/state.json" --dirr "$CC" >/dev/null 2>&1; chk "validate-typo-flag-refused" 2 $?
+  rm -rf "$VCR"
   rm -rf "$CR" "$ER"
   rm -rf "$T"
   echo "oc-review-persist selftest: PASS=$P FAIL=$F"
@@ -275,11 +550,17 @@ lens="${1:-}"; src="${2:-}"; # I-5.1 CORPUS default (v0.4.127): unset OC_REVIEW_
 _SKILL_ROOT="$(cd "$_OC_DIR/.." && pwd)"
 DEFAULT_DIR="$_SKILL_ROOT/reviews/$(date -u +%Y%m%d)-cycle/reports"
 DIR="${OC_REVIEW_DIR:-$DEFAULT_DIR}"; shift 2 2>/dev/null || true
-# #209: `shift 2` with ONE argument left fails (rc 1) and consumes NOTHING, so a
-# `while [ $# -gt 0 ]` around it spins forever — `--dir` with no value hung with
-# no output until the caller's timeout killed it. Guarded like every sibling
-# parser; a valueless `--dir` is now a usage error naming the flag.
-while [ $# -gt 0 ]; do case "$1" in --dir) [ $# -ge 2 ] || die 2 "--dir needs a value"; DIR="$2"; shift 2 ;; *) shift ;; esac; done
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dir) [ $# -ge 2 ] || die 2 "--dir needs a value"; DIR="${2:-}"; shift 2 ;;
+    # #250: the old `*) shift ;;` silently swallowed ANY unknown token —
+    # measured live: `--dirr <path>` (typo) persisted the report to the DEFAULT
+    # directory with rc 0, which reads exactly like a successful --dir and
+    # silently changes where the report lands. A swallow that cannot be
+    # distinguished from an honoured flag is the accepted-but-misread class.
+    *)     die 2 "unknown argument: '$1' (flags: --dir DIR; usage: oc-review-persist <lens> <text | @file | -> [--dir DIR])" ;;
+  esac
+done
 
 [ -n "$lens" ] || die 2 "usage: oc-review-persist <lens> <text | @file | -> [--dir DIR]"
 # F-6 (v0.4.119): single letters route through the LENSES whitelist too —

@@ -301,14 +301,21 @@ What STAYS at this factory:
   and require `NOT ASSESSABLE (corpus exclusion)` rather than `CLEAN` for them, because a
   reviewer cannot distinguish "I found nothing" from "I was never given that class" — and the
   brief is the only surface that can tell them.
-- **KEY-SET CLOSURE STAYS HERE.** No instrument at THIS factory carries the "every key ⊆ the
-  ruled set" closure: the meta-factory engine's `review.py schema` (which would emit it) is NOT
-  operative here (see the ⚠ banner in §Duty 4), and `tools/state/oc-review-persist` emits no
-  cycle-state schema — so an unknown top-level key such as the cycle's `corpus_hash` is accepted
-  silently. Until a carrier closes it, a cycle open/close must assert key-set closure by hand.
-  Stated because a carve must not delete a live rule that has no mechanical carrier. (Tool half
-  — a `validate` verb emitting `additionalProperties: false` on the cycle schema — ROUTED to
-  Toolsmith, J-1.)
+- **KEY-SET CLOSURE STAYS HERE — and now HAS A CARRIER (factory #230, 2026-11-29).**
+  `tools/state/oc-review-persist validate <cycle-dir|state.json>` closes the "every key ⊆ the
+  ruled set" check mechanically: it reads the cycle's `state.json`, derives the ruled key set from
+  a JSON Schema **at gate time**, and exits 5 naming every key outside it. The rule stays written
+  here because the CARRIER is not self-interpreting: an underivable schema refuses (rc 3) rather
+  than calling a cycle clean, and a schema that rules no keys is refused as vacuous — so a cycle
+  open/close still must point the verb at a real schema (`--schema`, `$OC_REVIEW_SCHEMA`, or the
+  shipped `docs/review-cycle.schema.json`). The ruled set is DERIVED, never enumerated here or in
+  the tool: a literal key list would be a third copy of a ruling that lives upstream, and a stale
+  copy that reports CLEAN is a gate that cannot fail — the rot class the 21-path list and the
+  hardcoded A-J lens list already taught this factory. Measured at the fix instant, the three
+  live cycle state files under `$OC_DEV_STATE/reviews/` carry **26 distinct keys** against the
+  schema's 17, so the closure was live, not hypothetical. This paragraph is kept because a carve
+  must not delete a live rule that has no mechanical carrier; it now records the carrier instead
+  of the gap.
 - **Checkable Completion Formula**: `DONE = every catalog lens in the set derived by oc-review-persist check-cycle (the set is never enumerated here) has a persisted report under $OC_DEV_STATE/reviews/<cycle>/reports/ or a waivers.log row + check-cycle returns rc 0 + every load-bearing finding re-verified first-hand + accepted findings landed as ONE version batch + verdict table posted to owner topic 30220 + cadence reset stamped (oc-ledger stamp note "v<version> ACCEPTED").`
 ## Duty 7 — RETIRED (owner order 2026-09-14, v0.4.176)
 

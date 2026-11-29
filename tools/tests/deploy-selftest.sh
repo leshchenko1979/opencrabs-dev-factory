@@ -117,7 +117,7 @@ INSERT INTO sessions VALUES ('e2222222-2222-4222-8222-222222222222','subagent: f
   # below used to grep. Each such guard reads the file that OWNS what it pins.
   local SRC_LIB="$OC_TOOLS_DIR/lib/oc-deploy-lib.sh" SRC_BUILD="$OC_TOOLS_DIR/ship/oc-build"
   local SRC_SWAP="$OC_TOOLS_DIR/ship/oc-swap" SRC_FANOUT="$OC_TOOLS_DIR/ship/oc-fanout"
-  local SRC_STATUS="$OC_TOOLS_DIR/ship/oc-status"
+  local SRC_STATUS="$OC_TOOLS_DIR/ship/oc-status" SRC_SEAL="$OC_TOOLS_DIR/ship/oc-seal"
   check_rc() { if [ "$2" = "$3" ]; then pass=$((pass+1)); else fail=$((fail+1)); echo "SELFTEST FAIL: $1 rc=$2 want=$3"; fi; }
   check_has() { case "$2" in *"$3"*) pass=$((pass+1)) ;; *) fail=$((fail+1)); echo "SELFTEST FAIL: $1 missing: $3" ;; esac; }
   # stubs
@@ -2672,16 +2672,52 @@ OCPY
   # any flag change: the helper is EXECUTED on exactly one line (the reader's)
   # and `carrier_features` is CALLED from exactly two (the features_run wrapper
   # and the ship path's default resolution). Both are structural, not textual.
-  _SPLIT_FILES="$SRC_LIB $SRC_BUILD $SRC_SWAP $SRC_FANOUT $SRC_STATUS"
+  # #228: the guard's scope was wrong TWICE, and each half hid the other.
+  #   (a) BY FILE LIST — it named five files; oc-seal was not one of them, and
+  #       oc-seal:211 executed the helper to fill `--order-features` on the
+  #       WRITE side of the order ledger (the value later compared against what
+  #       actually shipped, so a divergent read there is not cosmetic).
+  #   (b) BY SPELLING — `_cf_exec` grepped only the lib's own `"$tool" "${args…`
+  #       form, which oc-seal's `"$OC_TOOLS_DIR/ship/oc-features"` cannot match.
+  #       Adding the file alone would STILL have read green.
+  # The invariant the guard declares ("the carrier helper is EXECUTED on exactly
+  # one line") was false while the guard read green, which is worse than no
+  # guard: a future lane believes a guarantee that does not hold. Both halves
+  # are widened, and the count is asserted at ZERO for the second site because
+  # the site was ROUTED AWAY (oc-seal now calls `oc-build features`) rather
+  # than taught to the guard — the fix removes the second reader instead of
+  # declaring it.
+  _SPLIT_FILES="$SRC_LIB $SRC_BUILD $SRC_SWAP $SRC_FANOUT $SRC_STATUS $SRC_SEAL"
   _cf_calls() { grep -h 'carrier_features' "$@" 2>/dev/null | grep -v '^[[:space:]]*#' | grep -v 'carrier_features() {' | wc -l | tr -d ' '; }
-  _cf_exec()  { grep -h -- '"\$tool" "\${args' "$@" 2>/dev/null | wc -l | tr -d ' '; }
+  # ANY execution of the helper path, in ANY spelling: the lib's
+  # `"$tool" "${args…`, a `$(…/oc-features …)` command substitution, a bare
+  # `/oc-features` call, or an assignment from one. Written as a path-shaped
+  # pattern so a rename of the variable cannot blind it the way `$tool` did.
+  _cf_exec()  { grep -hE '"\$tool" "\$\{args|ship/oc-features' "$@" 2>/dev/null \
+                  | grep -v '^[[:space:]]*#' | wc -l | tr -d ' '; }
   n_reader="$(_cf_calls $_SPLIT_FILES)"
   n_exec="$(_cf_exec $_SPLIT_FILES)"
   if [ "$n_reader" -eq 2 ] && [ "$n_exec" -eq 1 ]; then
     pass=$((pass+1))
   else
-    fail=$((fail+1)); echo "SELFTEST FAIL: one-reader guard broken (carrier_features calls=$n_reader want 2, helper exec sites=$n_exec want 1)"
+    fail=$((fail+1)); echo "SELFTEST FAIL: one-reader guard broken (carrier_features calls=$n_reader want 2, helper exec sites=$n_exec want 1 — a NON-ONE count here means a second reader exists in the split, e.g. a tool calling ship/oc-features directly instead of \`oc-build features\`)"
   fi
+  # The oc-seal half must be LOAD-BEARING, not merely included: assert that the
+  # widened predicate actually SEES a helper execution in oc-seal when one is
+  # present, and sees NONE now that it is routed away. Without this pair the
+  # file could be dropped from _SPLIT_FILES again and nothing would redden.
+  printf 'X="$(\"$OC_TOOLS_DIR/ship/oc-features\" 2>/dev/null)"\n' > "$T/seal-mutant.sh"
+  if [ "$(_cf_exec "$T/seal-mutant.sh")" -eq 1 ]; then pass=$((pass+1)); else fail=$((fail+1)); echo "SELFTEST FAIL: #228 the widened _cf_exec cannot SEE a direct helper execution (the spelling half is still blind)"; fi
+  rm -f "$T/seal-mutant.sh"
+  # membership is ITSELF pinned: the pre-fix defect was that oc-seal was not in
+  # the list, so dropping it again must redden here rather than pass silently
+  # (with the site routed away, every other leg stays green without it).
+  case " $_SPLIT_FILES " in
+    *" $SRC_SEAL "*) pass=$((pass+1)) ;;
+    *) fail=$((fail+1)); echo "SELFTEST FAIL: #228 oc-seal is NOT in _SPLIT_FILES — the guard cannot watch the file the second reader lived in" ;;
+  esac
+  if [ "$(_cf_exec "$SRC_SEAL")" -eq 0 ]; then pass=$((pass+1)); else fail=$((fail+1)); echo "SELFTEST FAIL: #228 oc-seal still EXECUTES the carrier helper directly ($(_cf_exec "$SRC_SEAL") site(s)) — it must call oc-build features"; fi
+  grep -q 'ship/oc-build" features' "$SRC_SEAL" && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: #228 oc-seal does not route its feature default through oc-build features"; }
   # POSITIVE CONTROL (AGENTS rule 7): a guard that reads 0 because its pattern
   # matches nothing is indistinguishable from a clean tree. A synthetic second
   # reader appended to a COPY must move BOTH counts, else the guard is dead.

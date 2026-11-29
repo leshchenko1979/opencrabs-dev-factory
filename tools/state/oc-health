@@ -43,6 +43,11 @@ DB="${OC_HEALTH_DB:-$HOME/.opencrabs/profiles/$PROFILE/opencrabs.db}"
 TMP_GLOB="${OC_HEALTH_TMP_GLOB:-/tmp/oc-*}"
 SKILL_CHECK="${OC_HEALTH_SKILL_DIR:-$(cd "$TOOLS_DIR/.." && pwd)}"
 WT_PATTERNS="${OC_HEALTH_WT_PATTERNS:-${HOME:-/root}/oc-work/* ${HOME:-/root}/oc-wt-* ${HOME:-/root}/opencrabs-wt/*}"
+# #251: the sidecar sweep's ROOT. The original root was the state dir, but the
+# writers leave pre-images across the whole profile, so the root follows the
+# profile the state dir lives in. Every candidate still passes the per-directory
+# tracked-source guard; a directory outside any repo is guarded, never reaped.
+SIDE_WIDE="${OC_HEALTH_SIDE_WIDE:-$(dirname "$STATE")}"
 LOCK_MAX_AGE_H="${OC_HEALTH_LOCK_MAX_AGE_H:-24}"
 BAK_KEEP="${OC_HEALTH_BAK_KEEP:-3}"
 TMP_MAX_AGE_H="${OC_HEALTH_TMP_MAX_AGE_H:-48}"
@@ -387,6 +392,40 @@ selftest_impl() {
   [ -e "$T/state/pacemakers-off" ] && ok || bad "sidecar-reap-marker-survived"
   case "$OUT" in *"sidecar-untracked-source"*) ok ;; *) bad "sidecar-untracked-reported: $OUT" ;; esac
   rm -f "$T/state"/tracked-state.md.*.bak "$T/state"/untracked-state.md.*.bak "$T/state/pacemakers-off"
+
+  # 7c. Class: persistence — PROFILE-WIDE sidecar root (#251) ------------------
+  # The pre-#251 reaper walked ONLY the state dir, while writers leave
+  # pre-images everywhere in the profile (live 2026-11-29: 295 under the state
+  # dir but 81 of them in reviews/ ONE level below the walked top; 3750
+  # profile-wide). The discriminator is a sidecar OUTSIDE the state dir, so
+  # both the reap and the guard are asserted there.
+  SIDE_OUT="$T/outside-reviews"
+  mkdir -p "$SIDE_OUT"
+  git -C "$SIDE_OUT" init -q 2>/dev/null
+  git -C "$SIDE_OUT" config user.email t@t && git -C "$SIDE_OUT" config user.name t
+  printf 'live\n' > "$SIDE_OUT/nested-tracked.md"
+  git -C "$SIDE_OUT" add nested-tracked.md >/dev/null 2>&1
+  git -C "$SIDE_OUT" commit -qm base >/dev/null 2>&1
+  # 4 sidecars of a TRACKED source, oldest 4 days back: keep 3, prune the 4th
+  for i in 1 2 3 4; do
+    ts="$(date -u -d "-${i} day" +%Y-%m-%dT%H%M%S)"
+    printf 'x' > "$SIDE_OUT/nested-tracked.md.${ts}Z.bak"
+    touch -d "$i days ago" "$SIDE_OUT/nested-tracked.md.${ts}Z.bak"
+  done
+  # 1 sidecar of an UNTRACKED source outside the state repo: guarded
+  printf 'y' > "$SIDE_OUT/nested-orphan.md.2026-01-01T000000.bak"
+  SIDE_ROOT="$T" RC=0; OUT="$(run --class persistence --reap 2>&1)" || RC=$?
+  # the profile-wide walk FOUND it: keep 3, prune the oldest
+  chk "wide-reap-outside-state-pruned-to-keep" 3 "$(ls -1 "$SIDE_OUT"/nested-tracked.md.*.bak 2>/dev/null | wc -l)"
+  # the only-copy guard holds OUTSIDE the state repo too
+  chk "wide-guard-untracked-outside-state" 1 "$(ls -1 "$SIDE_OUT"/nested-orphan.md.*.bak 2>/dev/null | wc -l)"
+  case "$OUT" in *"nested-orphan.md"*) ok ;; *) bad "wide-untracked-named-with-relpath: $OUT" ;; esac
+  case "$OUT" in *"pruned 1 generated sidecar(s) profile-wide"*) ok ;; *) bad "wide-reap-reported: $OUT" ;; esac
+  # The guard is only ever as strong as the walk root: pin the root to the
+  # fixture ($T) so this suite cannot silently inherit the LIVE profile via
+  # the default dirname($STATE). No live sidecar can red this suite.
+  case "$OUT" in *"$T"*) ok ;; *) bad "wide-root-is-fixture-scoped: $OUT" ;; esac
+  rm -rf "$SIDE_OUT"
 
   # 8. Class: runtime_procs — unthrottled watcher detection (inside the window)
   NOW_TS="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -1126,72 +1165,115 @@ if is_class_active "persistence"; then
   # NOT unified with the ledger-backup check above: that one keeps the newest N
   # GLOBALLY, this one keeps the newest N PER SOURCE -- different rules. The
   # ledger's own backups are excluded by prefix so the two never double-count.
-  if [ -d "$STATE" ] && git -C "$STATE" rev-parse --git-dir >/dev/null 2>&1; then
+  # 3b. GENERATED sidecar class retention (D3, #509; root widened by #251) ------
+  # The .gitignore'd generated class: *.bak / *.bak-* sidecars left beside the
+  # file they are a PRE-IMAGE of. The first version swept the STATE DIR only,
+  # while the writers leave pre-images across the whole profile -- measured
+  # 2026-11-29: 163 sidecars at the state TOP LEVEL vs 295 recursive under the
+  # same state dir (81 in reviews/ alone), 3750 profile-wide, 119 new in
+  # profiles/ops in 24h. The walk root now follows the profile the state dir
+  # lives in (SIDE_WIDE). Safety properties, each the reason a simpler rule
+  # was rejected:
+  #  - allowlist generated PATTERNS only. A REQUIRED marker such as
+  #    `pacemakers-off` is not a *.bak, so it can never be a candidate.
+  #  - a sidecar whose SOURCE is not tracked in the repo that ENCLOSES the
+  #    sidecar (each walked directory is judged by its own git toplevel) is
+  #    NEVER reaped -- a directory outside any repo is the guarded case, not
+  #    an invitation. Taken while its source was still untracked it may be
+  #    the ONLY copy of that reading (lane facd50af lost exactly that on
+  #    2026-09-22, #341), so the class is REPORTED and left alone.
+  #  - the newest SIDECAR_KEEP per source are always kept, and the rest go
+  #    only once older than SIDECAR_MAX_AGE_H.
+  # NOT unified with the ledger-backup check above: that one keeps the newest
+  # N GLOBALLY, this one keeps the newest N PER SOURCE -- different rules.
+  # The ledger's own backups are excluded by prefix so the two never
+  # double-count.
+  if [ -d "$STATE" ]; then
     n_sc=0; sc_bytes=0; reap_sc=0; n_sc_prunable=0; n_sc_untracked=0; sc_untracked_names=""
-    sc_plan="$(python3 - "$STATE" "$SIDECAR_KEEP" "$SIDECAR_MAX_AGE_H" <<'PY' 2>/dev/null
+    sc_plan="$(python3 - "$SIDE_WIDE" "$SIDECAR_KEEP" "$SIDECAR_MAX_AGE_H" <<'PY' 2>/dev/null
 import os, re, subprocess, sys, time
-sd, keep, max_age_h = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+root, keep, max_age_h = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+LEDGER_EXCL = "workers-ledger.json"
+now = time.time()
 def source_of(f):
     if ".bak-" in f:                       # <src>.bak-<suffix>
         return f.split(".bak-")[0]
     return re.sub(r"\.(?:19|20)\d{2}-\d{2}-\d{2}T\d{6}Z?$", "", f[:-4])
-try:
-    tracked = set(subprocess.check_output(["git", "-C", sd, "ls-files"],
-                                          text=True, stderr=subprocess.DEVNULL).split("\n"))
-except Exception:
-    tracked = set()
-names = sorted(f for f in os.listdir(sd)
-               if (f.endswith(".bak") or ".bak-" in f)
-               and not f.startswith("workers-ledger.json"))
-now = time.time(); total = 0; by = {}
-for f in names:
-    p = os.path.join(sd, f)
-    if not os.path.isfile(p):
-        continue
-    total += os.path.getsize(p)
-    by.setdefault(source_of(f), []).append(f)
-print("COUNT\t%d\t%d" % (len(names), total))
-def stamp(f):
-    # the writer's own stamp where it left one, mtime otherwise. mtime is sound
-    # here: 75 distinct mtimes over 75 live sidecars, so these are NOT cp -p
-    # copies of their source's timestamps.
+def stamp(p, f):
+    # the writer's own stamp where it left one, mtime otherwise
     m = re.search(r"\.(\d{4}-\d{2}-\d{2}T\d{6})Z?\.bak$", f)
     if m:
         try:
             return time.mktime(time.strptime(m.group(1), "%Y-%m-%dT%H%M%S"))
         except Exception:
             pass
-    return os.path.getmtime(os.path.join(sd, f))
-for src, fs in sorted(by.items()):
-    fs.sort(key=stamp, reverse=True)
-    if src not in tracked:
-        for f in fs:
-            print("UNTRACKED\t%s" % f)
-        continue
-    for f in fs[keep:]:
-        if (now - stamp(f)) / 3600.0 >= max_age_h:
-            print("PRUNE\t%s" % f)
+    return os.path.getmtime(p)
+_repos = {}
+def tracked_set(top):
+    if top not in _repos:
+        try:
+            _repos[top] = set(subprocess.check_output(
+                ["git", "-C", top, "ls-files"], text=True,
+                stderr=subprocess.DEVNULL).split("\n"))
+        except Exception:
+            _repos[top] = set()
+    return _repos[top]
+tops = {}   # walked dir -> enclosing repo toplevel (or None)
+by = {}     # (dir, source) -> [(age_h, path)] for tracked sources
+n = 0; total = 0
+for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+    dirnames.sort(); filenames.sort()
+    if os.path.exists(os.path.join(dirpath, ".git")):
+        r = subprocess.run(["git", "-C", dirpath, "rev-parse", "--show-toplevel"],
+                           capture_output=True, text=True)
+        t = r.stdout.strip()
+        tops[dirpath] = t if (t and os.path.isdir(t)) else None
+    else:
+        tops[dirpath] = tops.get(os.path.dirname(dirpath))
+    top = tops[dirpath]
+    tracked = tracked_set(top) if top else None
+    for f in filenames:
+        if not (f.endswith(".bak") or ".bak-" in f) or f.startswith(LEDGER_EXCL):
+            continue
+        p = os.path.join(dirpath, f)
+        if not os.path.isfile(p) or os.path.islink(p):
+            continue
+        n += 1; total += os.path.getsize(p)
+        if tracked is None:
+            print("UNTRACKED\t%s\t" % os.path.relpath(p, root))
+            continue
+        if source_of(f) not in tracked:
+            print("UNTRACKED\t%s\t%s" % (os.path.relpath(p, root), top))
+            continue
+        age_h = (now - stamp(p, f)) / 3600.0
+        by.setdefault((dirpath, source_of(f)), []).append((age_h, p))
+for (d, src), lst in sorted(by.items()):
+    lst.sort(key=lambda t: t[0])          # newest first
+    for age_h, p in lst[keep:]:
+        if age_h >= max_age_h:
+            print("PRUNE\t%s" % p)
+print("COUNT\t%d\t%d" % (n, total))
 PY
 )" || sc_plan=""
     while IFS=$'\t' read -r tag a b; do
       case "$tag" in
         COUNT) n_sc="$a"; sc_bytes="$b" ;;
         PRUNE) n_sc_prunable=$((n_sc_prunable + 1))
-               if [ "$REAP" = "1" ] && rm -f "$STATE/$a"; then reap_sc=$((reap_sc + 1)); fi ;;
+               if [ "$REAP" = "1" ] && rm -f "$a"; then reap_sc=$((reap_sc + 1)); fi ;;
         UNTRACKED) n_sc_untracked=$((n_sc_untracked + 1)); sc_untracked_names="$sc_untracked_names $a" ;;
       esac
     done <<< "$sc_plan"
     sc_mb="$(awk -v b="$sc_bytes" 'BEGIN{printf "%.1f", b/1048576}')"
     if [ "$n_sc_untracked" -gt 0 ]; then
-      add_finding 3 QUIRK sidecar-untracked-source "$n_sc_untracked sidecar(s) whose source is NOT tracked in the state repo - NOT reaped (each may be the only copy of its reading):$sc_untracked_names"
+      add_finding 3 QUIRK sidecar-untracked-source "$n_sc_untracked sidecar(s) under $SIDE_WIDE whose source is NOT tracked in its enclosing repo - NOT reaped (each may be the only copy of its reading):$sc_untracked_names"
     fi
     if [ "$reap_sc" -gt 0 ]; then
       REAPED=$((REAPED + reap_sc))
-      add_finding 3 SAFE sidecar-retention "pruned $reap_sc generated sidecar(s), kept newest $SIDECAR_KEEP per source (>=${SIDECAR_MAX_AGE_H}h)"
+      add_finding 3 SAFE sidecar-retention "pruned $reap_sc generated sidecar(s) profile-wide under $SIDE_WIDE, kept newest $SIDECAR_KEEP per source (>=${SIDECAR_MAX_AGE_H}h)"
     elif [ "$n_sc_prunable" -gt 0 ]; then
-      add_finding 3 SAFE sidecar-retention "$n_sc generated sidecar(s) / ${sc_mb}MB, $n_sc_prunable prunable (keep $SIDECAR_KEEP per source, >=${SIDECAR_MAX_AGE_H}h) - rerun with --reap"
+      add_finding 3 SAFE sidecar-retention "$n_sc generated sidecar(s) / ${sc_mb}MB under $SIDE_WIDE, $n_sc_prunable prunable (keep $SIDECAR_KEEP per source, >=${SIDECAR_MAX_AGE_H}h) - rerun with --reap"
     else
-      clean_line "generated sidecars: $n_sc / ${sc_mb}MB (keep $SIDECAR_KEEP per source)"
+      clean_line "generated sidecars: $n_sc / ${sc_mb}MB under $SIDE_WIDE (keep $SIDECAR_KEEP per source)"
     fi
   fi
 

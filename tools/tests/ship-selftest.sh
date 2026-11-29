@@ -1569,7 +1569,12 @@ EOF
     bad "gated-sha-different-content: fixture built a CONTENT-IDENTICAL twin (control is vacuous)"
   else
     RC=0; OUT="$(OC_GH="$T/fake-gh" run_chain --sha "$FSHA" --branch feat --gated-sha "$OTHER" 2>&1)" || RC=$?
-    check_rc "gated-sha-different-content" "$RC" 2
+    # #249: this leg asserted the DEFECTIVE rc 2 (it was the only leg pinning
+    # the mismatch path, and it pinned it at the wrong code). rc 4 is the class
+    # every sibling --gated-* pre-verify refusal uses and the one editor-ship.md
+    # documents; re-verified that the sibling arms at oc-ship:2042-2046 and the
+    # :2138 gated-sha verification all die 4 before flipping this.
+    check_rc "gated-sha-different-content" "$RC" 4
     case "$OUT" in *"LEG1 gate carried forward"*) bad "gated-sha-different-content-no-carry: carried a gate across DIFFERENT content" ;; *) ok "gated-sha-different-content-no-carry" ;; esac
   fi
 
@@ -2308,6 +2313,28 @@ EOF
     bash "$SELF" --help 2>&1)" || RC=$?
   check_rc "help-no-wake-rc0" "$RC" 0
   [ -s "$T/wake.log" ] && bad "help-no-wake" || ok "help-no-wake"
+  # 14b-bis. #246: `--in-flight` was implemented and selftested while appearing
+  #     in NEITHER `--help` nor the RC-CONTRACT row. A flag nobody can discover
+  #     does not exist for its users, so the help block is a TESTED SURFACE, not
+  #     prose. Two legs: the synopsis line AND the flag's own block -- a tool can
+  #     grow a bare synopsis mention while the flag stays undocumented, and that
+  #     is exactly the half-measure this pins.
+  HELPTXT="$(OC_SHIPCHAIN_IMPL=0 bash "$SELF" --help 2>/dev/null)"
+  case "$HELPTXT" in *"oc-ship --in-flight"*) ok "help-lists-in-flight-synopsis" ;;
+                   *) bad "help-lists-in-flight-synopsis" ;; esac
+  case "$HELPTXT" in *"--in-flight [--n <rows>] Report what is shipping RIGHT NOW"*)
+                     ok "help-documents-in-flight-flag" ;;
+                   *) bad "help-documents-in-flight-flag" ;; esac
+  # And the rc surface the help promises must match the implementation: the verb
+  # is READ-ONLY, so it must never reach a chain leg. A fixture ledger that is
+  # absent exercises the rc-2 arm -- which must NOT be dressed as "nothing is
+  # shipping" (the conflation the verb exists to kill).
+  RC=0; INFL_OUT="$(OC_SHIPCHAIN_IMPL=0 OC_SHIP_LEDGER="$T/nonexistent-ledger" \
+    bash "$SELF" --in-flight 2>&1)" || RC=$?
+  check_rc "in-flight-no-ledger-rc2" "$RC" 2
+  case "$INFL_OUT" in *"nothing shipping"*) bad "in-flight-missing-ledger-not-an-answer" ;;
+                     *) ok "in-flight-missing-ledger-not-an-answer" ;; esac
+
   # 14c. THE DISCRIMINATING LEG: rc 1 -- non-zero, so the pre-#14 predicate WOULD
   #      wake -- yet no chain was attempted. Fixture feat.txt is code, so
   #      --eval-docs-skip answers GATE-REQUIRED rc 1.
