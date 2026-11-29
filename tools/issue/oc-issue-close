@@ -61,9 +61,11 @@ TOOLS_DIR="$(cd "$(dirname "$SELF")/.." && pwd)"
 PROG="oc-issue-close"
 LIB="$TOOLS_DIR/lib/oc-gh-close.sh"
 
-usage() {
-  sed -n '2,58p' "$SELF" | sed 's/^# \{0,1\}//'
-  exit 2
+usage() { # $1 = the rc to exit with: 0 for --help/-h (STDOUT), 2 for a usage error
+  local rc="${1:-2}" fd=2
+  [ "$rc" = 0 ] && fd=1
+  sed -n '2,58p' "$SELF" | sed 's/^# \{0,1\}//' >&$fd
+  exit "$rc"
 }
 
 die() { local rc="$1"; shift; printf '%s: %s\n' "$PROG" "$*" >&2; exit "$rc"; }
@@ -208,7 +210,7 @@ while [ $# -gt 0 ]; do
                 case "$DEPTH" in ''|*[!0-9]*) die 2 "--depth needs a positive integer" ;; esac ;;
     --gh)       shift; GH_BIN="${1:-}"; [ -n "$GH_BIN" ] || die 2 "--gh needs a value" ;;
     --dry-run)  DRY=1 ;;
-    --help|-h)  usage ;;
+    --help|-h)  usage 0 ;;
     *)          die 2 "unknown argument '$1'" ;;
   esac
   shift
