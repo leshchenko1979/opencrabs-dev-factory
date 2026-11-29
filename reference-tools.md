@@ -19,14 +19,18 @@
 | `./tools/issue/oc-issue-sweep '<query>' [--fork R] [--upstream R] [--limit N]` | closed-issue hygiene sweep (HQ duty) |
 | `./tools/harvest/oc-pr-atomicity <pr-number>` | atomicity gate (harvest Phase 7 / issue triage) |
 | `./tools/state/oc-ledger <verb>` | workers-ledger writer/reader; `--verbs` lists registered subcommands (unrecognized verbs emit vocabulary hints); `roster --live --role <role>` is the ROLE-RESOLUTION verb. Verb list, rc: `tools/docs/RC-CONTRACT.md` |
+| `./tools/lib/oc-base-red <record|resolve|show|clear> …` | CLI over the BASE-RED marker store (#630) — `record --state-dir D --sha S [--run R] [--pr N] [--failing-files a,b] [--repo PATH]` · `resolve --repo PATH [--base REF]` prints the cut-base sha · `show --state-dir D [--sha S]` · `clear --state-dir D --sha S`. Exit: 0 ok / 2 usage / 3 store write failed |
 | `./tools/state/oc-shadow-rotate [--dry-run]` | INTERNAL tail step of `oc-ledger sync` (standalone = manual fallback) |
 | `./tools/state/oc-poll <open\|answer\|status> <dir> …` | frozen-target fleet poll ([factory #134](https://github.com/leshchenko1979/opencrabs-dev-factory/issues/134)): `open` freezes `targets.txt` and the census predicate, `answer` writes atomically and appends to `index.log`, `status` joins the wave files and names set differences (`targeted-but-undelivered`, `delivered-but-unanswered`). No `close` / `closes_at`. The three judgements — who is relevant, when to read, what the answers mean — stay manual. rc: `tools/docs/RC-CONTRACT.md`. Known gap: `status` must intersect `answered` with the frozen target list ([factory #163](https://github.com/leshchenko1979/opencrabs-dev-factory/issues/163)). |
 | `./tools/state/oc-review-persist <lens> <text\|@file\|-> [--dir DIR]` · `check-cycle <dir> [--strict-receipt]` | persist a Duty-6 review report (the index line IS the "persisted" receipt); `check-cycle` is the cycle-close gate |
 | `./tools/smoke/oc-smoke-evidence [--unit U] [--markers m1,m2] [--negative-control <bin>] [--append-log [<path>]]` | mechanical identity + presence evidence for a Phase 6 smoke verdict (behavioral judgment stays human); `--append-log` is the SANCTIONED writer of the IDENTITY EVIDENCE BLOCK in `smoke-verdicts.log` — VERDICT ROWS are LANE-AUTHORED (`upstream-merge-runbook.md` §Upstream-merge cadence · HARVEST LAW · NO-HOLD). Register: `tools/docs/RC-CONTRACT.md` |
 | `./tools/issue/oc-issue-log <issue-n> <sha> [--state <text>] [--repo <slug>] [--dry-run]` | per-commit implementation comment via gh `--body-file` ONLY |
+| `./tools/issue/oc-issue-create [--parent <N>] [--no-parent <reason>] [--propose-parent] [--assignee <login>] [--no-assignee <reason>] [--tracker factory\|binary\|fork] [--repo <slug>] [--repo-path <dir>] [--dry-run] [--selftest]` | creation-time parent + assignee gate for fleet issues — a declared root or orphan is legal, a SILENT one is the violation |
+| `./tools/issue/oc-issue-scope <N> [--json] [--repo <slug>] [--repo-path <dir>]` · `--open` · `--selftest` | body-surface scope classifier for factory-tracker issues; `--repo` defaults to the FORK `leshchenko1979/opencrabs` |
 | `./tools/git/oc-commit -m <msg> [--issue N] [--no-comment] [--state <text>] [--repo <path>]` | gated commit wrapper: derives `Issue-Ref` from the actor's latest ledger claim, adds Session-Id + Issue-Ref trailers, folds in the post-commit comment |
 | `./tools/ship/oc-audit-ship [--hours N] [--log f] [--journal-dir d] [--grace min]` | dispatch-WITHOUT-swap alarm |
 | `./tools/audit/oc-tg-audit <uuid> [--date D] [--days N] [--log-dir P]` | Telegram surface-law evidence scan |
+| `./tools/audit/oc-vendor-drift [--json] [--repo <path>] [--ref <ref>] [--advisory-only] [--selftest]` | detect drift in files vendored from another repository. Exit: 0 all IN_SYNC / 1 DRIFTED or LOCAL_MISSING / 2 usage / 3 UPSTREAM_UNREACHABLE |
 | `./tools/state/oc-ledger sync` CHANGELOG gate | the sync refuses a bump whose CHANGELOG entry is missing (die 6) and WARNS on bundled commits the entry does not name. Full register: `tools/docs/RC-CONTRACT.md` |
 | `./tools/harvest/oc-harvest-census <scan\|check\|record\|sync\|walk\|purge\|clusters>` | pre-flight census & lifecycle registry for upstream PR harvests; use `check`/`scan` (they derive IN_FLIGHT from the live scan). Mechanics, rc: `tools/docs/RC-CONTRACT.md` |
 | `./tools/harvest/oc-harvest-dispatch vet <issue-or-commits>` \| `dispatch <issue> <commits> [--dry-run]` | dispatches automated harvest-to-upstream work order for eligible features |
@@ -53,12 +57,5 @@
 | `./tools/ship/oc-ship --sha S --branch B` | CI gate → issue-log → ff-merge → ship → swap in ONE invocation; no-self-ping |
 | `./tools/notify/oc-notify-fanout --title T` | per-lane skill-change brief generator; DB-validated forum-scoped targets, receipts + ledger stamp |
 | `./tools/git/oc-rebase-safety overlap\|audit` | re-gate split rule arithmetic |
+| `./tools/git/oc-fmt [--check] [--base <ref>] [--all] [<file>…]` | format ONLY the Rust files a lane touched (vs the merge-base with `origin/main`; `--all` is the repo sweep, `--check` reports and exits 1). Host infra, repo copy is the source of record (#88) |
 | `./tools/state/oc-roster <live|forum|claims|work|classify>` | the DERIVED in-progress roster; stores nothing; `--role <role>` delegates to `oc-ledger roster`. |
-
-## Brain-file load semantics
-
-Which brain files a session pays for, and why — the argument behind
-`fleet-directives.md` §LOC metric's `MEMORY.md` exemption. Read this when you are
-editing the prompt builder or questioning a brain file's size.
-
-**`MEMORY.md` is exempt for TWO independent reasons, and both are structural:** (1) it is never auto-injected — reached only through `memory_search` — so its size costs no session context (owner ruling above); and (2) it is the DESTINATION this rule pushes dated history INTO, so a cap on it would abolish the archive the rule depends on. It is bounded by relevance and pruning, not by line count. **The exemption is MEASURED, not asserted:** `prompt_builder.rs:26-33` puts it in `CONTEXTUAL_BRAIN_FILES`, whose own comment records the reason (#995): inlining it "put the entire file in the system prompt of every full-mode session, roughly 25k tokens on a mature workspace, whether or not a single line of it was relevant".

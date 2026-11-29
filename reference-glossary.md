@@ -39,9 +39,12 @@
   sweep the SAME namespace — the auto-commit tail and `commit-pending --bundle`.
   Consequence for authorship: a class named TRACKED above is only actually swept if it is in
   `STATE_TRACKED_PATHS` — naming it here without adding it there leaves it
-  accumulating while the law reads as covered. `tools.log` is exactly that gap today: it is
-  written continuously and carried by neither list variable, so it is NOT recoverable until
-  one of them names it.
+  accumulating while the law reads as covered. **The unified `tools.log` is NOT a TRACKED member
+  and must not be added to either variable:** it is an EPHEMERAL audit surface — written on nearly
+  every tool call, 22,978,163 B and growing at 2026-11-29, gitignored by design (`.gitignore:12`)
+  and never tracked. Sweeping it would commit a continuously-appended file on every ledger
+  mutation. **Not recoverable from git is its correct property, not a gap** — the durable record
+  is the ledger, and `tools/docs/RC-CONTRACT.md` owns the log's schema.
 - **single-flight** — the one dispatch/adoption lock serializing concurrent
   oc-gate invocations; under it, the newest carrier dispatch is this
   lane's own run.

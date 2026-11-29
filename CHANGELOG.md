@@ -1,5 +1,52 @@
 # Changelog — opencrabs-dev
 
+## v0.4.346 — the last four deslop router items: one dangling pointer, one split section, five missing rows, one wrong claim
+
+**Bundled commits:** the four router-refs fixes and this bump.
+
+The 2026-11-29 deslop pass landed 177 findings across six reports. Four router-refs
+items were routed downstream and sat open; this closes all four.
+
+**1. `triage.md` cited a heading that does not exist.** The closure rule read
+`SKILL.md` §UPSTREAM FILING REGISTER — and `grep -n 'UPSTREAM FILING REGISTER'
+SKILL.md` returns nothing. It never was a heading: the filing law lives in the
+CONSENT REGISTER bullet under `## Hard rules`. `harvest.md:37/41/56` and
+`fleet-directives.md:22/45/135` had already been repointed; `triage.md` was the
+last of the three dangling sites and is now repointed the same way. A pointer to a
+non-existent anchor is worse than no pointer, because it reads as a citation.
+
+**2. `§Brain-file load semantics` was split from the rule that cites it.** The
+section lived in `reference-tools.md` while the LOC-metric rule that depends on it
+(`fleet-directives.md` §LOC metric, the `MEMORY.md` exemption) is in
+`fleet-directives.md`. The finding called the move "one act" for a reason: the
+pointer and the body must move together, or the pointer dangles. Both moved — the
+section is now in `fleet-directives.md` immediately after the ALWAYS-LOADED
+EXEMPT paragraph, and the rule points at it locally instead of across files.
+
+**3. Five tools existed on disk with no register row.** `oc-base-red`
+(`tools/lib/`), `oc-fmt` (`tools/git/`), `oc-issue-create` and `oc-issue-scope`
+(`tools/issue/`), `oc-vendor-drift` (`tools/audit/`). Each row's invocation shape
+was read from the tool's own `# Usage:` header, never reconstructed. `oc-issue-create`
+and `oc-issue-scope` are the creation-time parent/assignee gate and the body-surface
+classifier; `oc-vendor-drift` carries its four-arm rc ladder.
+
+**4. The `tools.log` remedy was backwards, and the measurement says so.** The
+finding offered a pair: add `tools.log` to `STATE_TRACKED_PATHS`, or drop it from
+the glossary's TRACKED class. The first is wrong and would have caused a new
+problem. Measured at 2026-11-29: the file is **22,978,163 B and growing**, appended
+on nearly every tool call, `git check-ignore -v` resolves to `.gitignore:12`, and
+`git ls-files` is empty — it is deliberately ignored and has never been tracked.
+Adding it to the sweep would have the state-commit path commit a continuously
+appended 22 MB file on every ledger mutation, and rotation is a single generation,
+so it is not even bounded. **Fixed in the law instead:** `reference-glossary.md`
+now states that `tools.log` is an ephemeral audit surface, that it must NOT be
+added to either sweep variable, and that "not recoverable from git" is its correct
+property rather than a gap. The durable record is the ledger; the log's schema is
+`RC-CONTRACT.md`'s.
+
+The register gained five rows, `reference-tools.md` lost its trailing section, and
+no `never`/`must`/`only` clause, safety gate or scope boundary was touched.
+
 ## v0.4.345 — `LAW_FILES` was missing two files, so their law was outside the digest
 
 **Bundled commits:** `8a61f5988` — the `LAW_FILES` correction and this bump.
