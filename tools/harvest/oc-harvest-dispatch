@@ -75,12 +75,19 @@ Exit codes:
   4: CAPACITY_EXHAUSTED / Target lane busy with active claims
 
 MODE register (canonical: SKILL.md §UPSTREAM FILING REGISTER):
-  The dispatch contract line prints the LIVE state, read from the newest MODE: note row:
+  The dispatch contract line prints the LIVE state. It is read by ONE resolver,
+  `oc-ledger mode --factory <key>` (harvest.md §Phase 7 step 0a) -- never by a
+  private scan of the event tail, which is how a newer out-of-grammar row used to
+  be walked past in silence (#185):
     FORK-STANDING        default; nothing is filed -- not filing is the normal state
     UPSTREAM-ON-REQUEST  only the groups the OWNER NAMED are filed, on a GREEN CI gate
   Legacy rows read FORWARD, never backwards: MODE: DEGRADED => FORK-STANDING;
-  MODE: HIGH-TRUST => UPSTREAM-ON-REQUEST with no named groups. No MODE row, or an
-  unreadable ledger, reads FORK-STANDING (fail closed: nothing is filed).
+  MODE: HIGH-TRUST => UPSTREAM-ON-REQUEST with no named groups. A declaration
+  OUTSIDE that grammar (e.g. `MODE: FACTORY-PAUSED`) is REFUSED by the verb, not
+  mapped to anything: the row n and its token are printed on stderr and the
+  contract reads FORK-STANDING. No MODE row, an unreadable ledger and a refused
+  read all read FORK-STANDING (fail closed: nothing is filed). The scope key is
+  OC_HARVEST_FACTORY, else the basename of the ledger's state dir.
 EOF
   exit "${1:-2}"
 }
@@ -1466,36 +1473,122 @@ elif action == 'dispatch':
     # NO named groups (still nothing filed until a group is named). The legacy
     # tokens stay readable on purpose -- ledger history is never rewritten --
     # but neither is ever RETURNED or PRINTED.
-    def read_harvest_mode(ledger_file):
-        '''Resolve the live MODE; fail closed to FORK-STANDING.
+    #
+    # #185: this reader no longer resolves the register ITSELF. It used to run
+    # `events --n 2000 --kind note --full` and walk the tail newest-first looking
+    # for one of the four known tokens -- so a NEWER declaration carrying a token
+    # outside the register was walked PAST and the answer came from an older row.
+    # That is the right answer today by accident, from the wrong mechanism: the
+    # live ledger's newest declaration is `MODE: FACTORY-PAUSED` (a real owner
+    # order, 2026-11-17), it is not the row this reader claimed to have read, and
+    # a future owner authorisation stamped as the newest row would have been read
+    # as its opposite. `oc-ledger mode` (factory #220) is the ONE resolver: it is
+    # scoped, it ENFORCES the grammar, and an out-of-grammar row makes it exit 1
+    # NAMING the row n and the token instead of falling back. Two readers that
+    # each carry a copy of the grammar are two readers that can disagree; this is
+    # the second one, so it defers and maps the verb's rc.
+    def harvest_factory(ledger_file):
+        '''The factory key this dispatch resolves MODE under.
 
-        Fail-closed direction is "nothing is filed": no MODE row, an unreadable
-        ledger and a missing oc-ledger all read FORK-STANDING.
+        Explicit wins (OC_HARVEST_FACTORY: fixtures, and a non-default profile).
+        Otherwise the ledger's own state dir names it -- the live LEDGER_FILE is
+        <profile>/events.jsonl and this dispatcher is the opencrabs-dev factory's
+        tool, so the profile basename IS the key. The scope is never optional: an
+        unscoped read spans every factory in one ledger and lets another
+        factory's row win on recency alone (the #220 defect, which the verb
+        refuses with rc 2).
+        '''
+        key = (os.environ.get('OC_HARVEST_FACTORY') or '').strip()
+        if key:
+            return key
+        # The POSITIONAL wins: cmd_dispatch hands the engine this tool's own
+        # LEDGER_FILE, which is <profile>/events.jsonl, so the profile basename
+        # IS the factory key. OC_LEDGER is only the fallback (it may point at a
+        # scratch record, or at a dir that names no factory at all).
+        effective = ledger_file or os.environ.get('OC_LEDGER') or ''
+        if effective:
+            base = os.path.basename(os.path.dirname(os.path.abspath(effective)))
+            if base and base not in ('.', os.sep):
+                return base
+        return ''
+
+    def read_harvest_mode(ledger_file):
+        '''Resolve the live MODE through the ONE resolver; fail closed.
+
+        The mapping is the VERB'S rc, never a second grammar:
+          rc 0 -> the declaration it printed. The verb prints the DECLARED
+                  token, so a legacy DEGRADED / HIGH-TRUST row is read FORWARD
+                  here (the verb itself never prints a retired name).
+          rc 1 -> no declaration, OR one REFUSED as out-of-grammar. The verb
+                  names the row n and the token on stderr; that line is
+                  forwarded verbatim, because a fail-closed answer with no
+                  reason is indistinguishable from a reader that never ran.
+          rc 2 -> usage: the verb refused an unscoped read, or no key resolved.
+          rc 3 -> ledger unreadable.
+          anything else, a timeout, or a missing oc-ledger -> FORK-STANDING.
+        Every non-zero rc means the same thing to a dispatcher: nothing is
+        filed. Fail-closed is the only safe direction, because an unapproved
+        upstream filing is a public act.
         '''
         ledger_tool = os.path.join(os.environ.get('OC_TOOLS_DIR', ''), 'state', 'oc-ledger')
         if not ledger_tool or not os.path.exists(ledger_tool):
-            return 'FORK-STANDING'
+            return 'FORK-STANDING', 'no oc-ledger at ' + ledger_tool
+        factory_key = harvest_factory(ledger_file)
+        if not factory_key:
+            return 'FORK-STANDING', 'no factory scope key resolved (set OC_HARVEST_FACTORY)'
+        # The ledger this process was pointed at is OC_LEDGER when the caller set
+        # one (the selftest seam, and any explicit --ledger); ledger_file is the
+        # positional fallback. Never guess a third path.
+        env = dict(os.environ)
+        if not env.get('OC_LEDGER') and ledger_file:
+            env['OC_LEDGER'] = ledger_file
         try:
-            res = subprocess.run([ledger_tool, 'events', '--n', '2000', '--kind', 'note', '--full'],
-                                 capture_output=True, text=True, timeout=10)
-        except Exception:
-            return 'FORK-STANDING'
+            res = subprocess.run([ledger_tool, 'mode', '--factory', factory_key],
+                                 capture_output=True, text=True, timeout=10, env=env)
+        except Exception as _e:
+            return 'FORK-STANDING', 'oc-ledger mode did not run: ' + str(_e)[:120]
         if res.returncode != 0:
-            return 'FORK-STANDING'
-        for line in reversed(res.stdout.splitlines()):
-            upper = line.upper()
-            if 'MODE:UPSTREAM-ON-REQUEST' in upper or 'MODE: UPSTREAM-ON-REQUEST' in upper:
-                return 'UPSTREAM-ON-REQUEST'
-            if 'MODE:FORK-STANDING' in upper or 'MODE: FORK-STANDING' in upper:
-                return 'FORK-STANDING'
-            # Legacy rows, read FORWARD only (owner ruling 2026-11-12).
-            if 'MODE:HIGH-TRUST' in upper or 'MODE: HIGH-TRUST' in upper:
-                return 'UPSTREAM-ON-REQUEST'
-            if 'MODE:DEGRADED' in upper or 'MODE: DEGRADED' in upper:
-                return 'FORK-STANDING'
-        return 'FORK-STANDING'
+            return 'FORK-STANDING', _mode_reason(res.stderr)
+        value = ''
+        for line in (res.stdout or '').splitlines():
+            parts = line.split('\t')
+            if len(parts) >= 3:
+                value = parts[2].strip().upper()
+        # The verb refused every out-of-grammar token at rc 0's door, so this is
+        # a forward-read of the two legacy names plus the one live authorising
+        # token. Anything else files NOTHING -- including a grammar widening that
+        # lands in the verb before it lands in this law.
+        if value in ('UPSTREAM-ON-REQUEST', 'HIGH-TRUST'):
+            return 'UPSTREAM-ON-REQUEST', ''
+        return 'FORK-STANDING', ''
 
-    harvest_mode = read_harvest_mode(ledger_file)
+    def _mode_reason(stderr_text):
+        '''The verb's own FIRST diagnostic line, made safe to print lane-side.
+
+        `oc-ledger mode` names the refused row n and its token on stderr, and that
+        naming IS the fix for #185 -- a fail-closed answer with no reason is
+        indistinguishable from a reader that never ran. But its later lines
+        enumerate the accepted grammar, which spells the two RETIRED names, and
+        SKILL.md §CONSENT REGISTER forbids reintroducing them in a report. So:
+        first non-empty line only, and any line carrying a retired token is
+        dropped rather than paraphrased.
+        '''
+        for line in (stderr_text or '').splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            if 'DEGRADED' in line.upper() or 'HIGH-TRUST' in line.upper():
+                continue
+            return line
+        return ''
+
+    harvest_mode, mode_reason = read_harvest_mode(ledger_file)
+    mode_note = ''
+    if mode_reason:
+        # Carried into the ENVELOPE, not just stderr: the editor reads the
+        # envelope, and the whole point of naming the refused row is that the
+        # lane can see WHY nothing is filed without re-running the verb.
+        mode_note = 'MODE read: ' + mode_reason + '\n'
     if harvest_mode == 'UPSTREAM-ON-REQUEST':
         contract_line = f'Mode: UPSTREAM-ON-REQUEST. Contract: only the groups the OWNER NAMED are filed, on a GREEN CI gate + verified 4-leg smoke pass. File PR ({contract_mode}) on {upstream_repo}:main citing the gate run ID + smoke evidence, link fork {iss_str}, include dependency notices if applicable, notify Triage.'
     else:
@@ -1506,7 +1599,7 @@ Target Issue: {iss_str} ({slug})
 {draft_line}Source Commits: {commits_str}
 Upstream Base: {base_ref} ({tip_sha})
 Target Branch: {branch_name}
-{dep_section}{adv_section}Commands:
+{dep_section}{adv_section}{mode_note}Commands:
   1. tools/git/oc-wt add up-{slug} {branch_name} --create --from {base_ref}
   2. git cherry-pick {commits_str}
   3. tools/harvest/oc-harvest-sweep {branch_name} --base {base_ref} --port-of {port_of_str}
@@ -2169,12 +2262,20 @@ EOF
   # newest (every "newest declaration wins" leg depends on that order). A seed
   # failure is LOUD and stops the leg set: a silently missing MODE row would make
   # 6a-2/6a-3 pass by reading a different row.
+  # #185: the seed rows carry the FACTORY SCOPE. The dispatch reader now resolves
+  # MODE through `oc-ledger mode --factory <key>`, and a scoped read cannot
+  # attribute a row that names no factory -- so an unscoped seed would prove only
+  # the fail-closed path and every positive leg below would go red for the wrong
+  # reason. OC_HARVEST_FACTORY pins the key the reader derives (the fixture dir is
+  # not the live profile dir, so the derivation has to be told).
+  export OC_HARVEST_FACTORY="opencrabs-dev"
   with_modes() {
     cp "$mock_ledger" "$mode_ledger"
     local _n=90 _m
     for _m in "$@"; do
       OC_LEDGER="$mode_ledger" "$OC_TOOLS_DIR/state/oc-ledger" fixture \
-        --n "$_n" --t 2026-09-24T00:00:00Z --kind note --by hq --what "$_m" >/dev/null 2>&1 \
+        --n "$_n" --t 2026-09-24T00:00:00Z --kind note --by hq \
+        --factory "$OC_HARVEST_FACTORY" --what "$_m" >/dev/null 2>&1 \
         || { echo "  bad 6a-0 - #156 fixture seed row n=$_n failed: $_m"; return 1; }
       _n=$((_n + 1))
     done
@@ -2298,6 +2399,78 @@ EOF
     return 1
   fi
   unset OC_LEDGER OC_HARVEST_MOCK_DEPLOYED_TS
+
+  # 6a-9 (#185). AN OUT-OF-GRAMMAR SCOPED ROW IS NOT WALKED PAST. This is the
+  #      leg the old reader could not pass: it scanned the tail newest-first for
+  #      one of four known tokens, so `MODE: FACTORY-PAUSED` (the live ledger's
+  #      real newest declaration, a genuine owner order) was SKIPPED and the
+  #      answer came from an OLDER row. The fixture is built so that skipping is
+  #      FAIL-OPEN: the older row authorises filing. A reader that walks past the
+  #      unknown token answers UPSTREAM-ON-REQUEST and files work the owner
+  #      restricted -- which is the defect, not a near-miss. The correct answer
+  #      is FORK-STANDING, and the envelope must NAME the refused row, because a
+  #      fail-closed answer with no reason is indistinguishable from a reader
+  #      that never ran.
+  with_modes "MODE: UPSTREAM-ON-REQUEST — older, readable" "MODE: FACTORY-PAUSED — newest, outside the register"
+  dispatch_ledger "$mode_ledger"
+  if [ "$rc" -eq 0 ] && [ "$(mode_token "$out")" = "FORK-STANDING" ] && ! oc_has "$out" "File PR ("; then
+    echo "  ok 6a-9 - #185 an out-of-grammar newest MODE row answers FORK-STANDING instead of walking past to the older authorising row"
+  else
+    echo "  bad 6a-9 - #185 an out-of-grammar newest MODE row must fail CLOSED to FORK-STANDING, got rc=$rc token='$(mode_token "$out")' ($out)"
+    return 1
+  fi
+  if oc_has "$out" "FACTORY-PAUSED"; then
+    echo "  ok 6a-10 - #185 the refused row is NAMED in the envelope (row token visible, not dropped in silence)"
+  else
+    echo "  bad 6a-10 - #185 the envelope must name the refused token, got: $out"
+    return 1
+  fi
+
+  # 6a-11 (#185/#220). A ROW FROM ANOTHER FACTORY CANNOT WIN ON RECENCY. Same
+  #       shape as 6a-9 but the newer row belongs to a DIFFERENT factory: the
+  #       reader must not read it at all. The unscoped `events` scan the old
+  #       reader used had no concept of scope, so a foreign UPSTREAM-ON-REQUEST
+  #       row answered for THIS factory -- the exact recency hijack #220 exists
+  #       to stop, and the reason `oc-ledger mode` refuses an unscoped read.
+  with_mode "MODE: FORK-STANDING — ours"
+  OC_LEDGER="$mode_ledger" "$OC_TOOLS_DIR/state/oc-ledger" fixture \
+    --n 95 --t 2026-09-24T00:00:01Z --kind note --by hq \
+    --factory "some-other-factory" --what "MODE: UPSTREAM-ON-REQUEST — theirs, newer" >/dev/null 2>&1 \
+    || { echo "  bad 6a-11 - #185 foreign-scope fixture seed failed"; return 1; }
+  dispatch_ledger "$mode_ledger"
+  if [ "$rc" -eq 0 ] && [ "$(mode_token "$out")" = "FORK-STANDING" ]; then
+    echo "  ok 6a-11 - #185 a newer MODE row from ANOTHER factory does not answer for this one"
+  else
+    echo "  bad 6a-11 - #185 a foreign factory's newer MODE row must not be read, got rc=$rc token='$(mode_token "$out")' ($out)"
+    return 1
+  fi
+
+  # 6a-12 (#185). POSITIVE CONTROL for the scope predicate itself: with the SAME
+  #       fixture, flipping only the scope key must flip the answer. Without this,
+  #       6a-11 would pass on a reader that reads NOTHING at all.
+  export OC_HARVEST_FACTORY="some-other-factory"
+  dispatch_ledger "$mode_ledger"
+  if [ "$rc" -eq 0 ] && [ "$(mode_token "$out")" = "UPSTREAM-ON-REQUEST" ]; then
+    echo "  ok 6a-12 - #185 positive control: the same fixture answers UPSTREAM-ON-REQUEST under the key that owns the row"
+  else
+    echo "  bad 6a-12 - #185 positive control: under 'some-other-factory' the row must authorise, got rc=$rc token='$(mode_token "$out")' ($out)"
+    return 1
+  fi
+  export OC_HARVEST_FACTORY="opencrabs-dev"
+
+  # 6a-13 (#185). A RETIRED token still reads FORWARD through the new seam, and
+  #       the ENVELOPE never echoes it -- the #141 close criterion re-asserted on
+  #       the bytes the refactor now produces. (6a-6 covers this for the old
+  #       reader; this arm keeps it true for the verb-routed one.)
+  with_modes "MODE: DEGRADED — legacy row" "MODE: HIGH-TRUST — legacy row"
+  dispatch_ledger "$mode_ledger"
+  if [ "$rc" -eq 0 ] && [ "$(mode_token "$out")" = "UPSTREAM-ON-REQUEST" ] && [ "$(retired_hits "$out")" -eq 0 ]; then
+    echo "  ok 6a-13 - #185 legacy rows still read FORWARD through oc-ledger mode, and the envelope echoes neither retired name"
+  else
+    echo "  bad 6a-13 - #185 legacy read-forward must survive the refactor with no retired token in the envelope, got rc=$rc token='$(mode_token "$out")' hits=$(retired_hits "$out") ($out)"
+    return 1
+  fi
+  unset OC_LEDGER OC_HARVEST_MOCK_DEPLOYED_TS OC_HARVEST_FACTORY
 
   # every unit of a cycle onto the first available editor.
   local spread_ledger="$st_dir/ledger-spread.json"

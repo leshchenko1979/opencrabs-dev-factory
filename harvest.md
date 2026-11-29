@@ -39,6 +39,13 @@ this PR is the ONE sanctioned exception (owner-named groups only).
 #       UPSTREAM-ON-REQUEST  -> proceed to step 0b for the OWNER-NAMED groups only.
 #     State semantics, the legacy-token mapping and the CURRENT STATE are LAW and live in
 #     SKILL.md §CONSENT REGISTER — this step supplies only the READ FORM.
+#     THIS VERB IS THE ONLY READER. `oc-harvest-dispatch` resolves the MODE it prints on
+#     the dispatch envelope by CALLING it (rc 0 = the declaration, any non-zero =
+#     FORK-STANDING) and forwards the verb's refusal line into the envelope — it does
+#     not scan the event tail itself. Two readers each owning a copy of the grammar are
+#     two readers that can disagree, and a private scan walks PAST a newer
+#     out-of-grammar row to answer from an older one (factory #185). If you are about to
+#     write `events … | grep 'MODE:'` anywhere, you are re-creating that defect.
 #
 #     AN APPROVAL IS STAMPED, THEN READ — it does not live in the chat scroll
 #     (owner order 2026-09-26T23:50:45Z, landed 2026-09-27). A Telegram reply or
