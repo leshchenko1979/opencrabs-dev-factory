@@ -2147,6 +2147,20 @@ NSTUB
   mkdir -p "$SD6/tools/ship" "$SD6/backups"
   printf '#!/usr/bin/env bash\nexit 0\n' > "$SD6/tools/ship/oc-verify-artifact"; chmod +x "$SD6/tools/ship/oc-verify-artifact"
   printf '#!/usr/bin/env bash\nexit 0\n' > "$SD6/tools/ship/oc-seal";     chmod +x "$SD6/tools/ship/oc-seal"
+  # (#223) hermetic A2A transport for the receipt legs: the receipt TEXT is the
+  # payload under test ("the receipt names its contributors"), and with
+  # OC_A2A_URL="" it goes nowhere observable. This stub CAPTURES the payload the
+  # way the #124 legs' transport stub does — session/notify params, no live DB
+  # (OC_DEPLOY_RECEIPT_SESSION short-circuits receipt_target_session), no
+  # network — and answers delivered, so no retry loop runs.
+  cat > "$SD6/a2a-stub" <<'A2ASTUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${A2A_LOG:?}"
+printf '{"jsonrpc":"2.0","id":1,"result":{"outcome":"delivered"}}'
+exit 0
+A2ASTUB
+  chmod +x "$SD6/a2a-stub"
+  export A2A_LOG="$SD6/a2a-calls.log"
   printf 'v1-artifact' > "$T/art/opencrabs"; chmod +x "$T/art/opencrabs"
   printf 'v0-current' > "$T/bin/oc-lin-target"; chmod +x "$T/bin/oc-lin-target"
   : > "$NOTIFY_LOG"
@@ -2210,6 +2224,137 @@ NSTUB
     --allow-rewritten-lineage >/dev/null 2>"$T/lin.err"; rc=$?
   check_rc "swap-lineage-override-nojust-rc" $rc 2
   check_has "swap-lineage-override-nojust-token" "$(cat "$T/lin.err")" "OC_DEPLOY_GATE=override-needs-justification"
+
+  # ---------------------------------------------------------------------
+  # 21k-21n. (#223) ATTRIBUTION PRECEDES THE RECEIPT, and the receipt NAMES its
+  #     contributors. The old ordering rendered the receipt (seq 12) before the
+  #     fan-out's attribution (seq 13), so the announcement of a landed swap
+  #     could never say who contributed. Measured live 2026-11-29 over 80 swap
+  #     journals: 76 receipt-before-fanout, 0 the reverse, 14 of the receipts
+  #     exited 1.
+  #
+  #     The legs below run a NON-drill swap against the 21f lineage fixture
+  #     repo (LREPO) with a REAL oc-attrib (state/oc-attrib, not a stub), so
+  #     contributors are computed from actual Session-Id trailers in the range
+  #     PREV_SHA..SHA. Each swap signs its incoming commit with a DIFFERENT
+  #     trailer, so the receipt text must name exactly that lane.
+  #
+  #     NOTHING HERE MAY SUPPRESS THE RECEIPT: the receipt is the only record
+  #     the swap landed, so a leg that fails attribution must still produce it.
+  # ---------------------------------------------------------------------
+  local _a_prev="" _a_rcpt=""
+  # a session-row attrib TSV looks like: <uuid>\t<topic>\t<feature>\t<issues>\t<shas>
+  # The swap's own journal is the ordering surface; the receipt text is the payload.
+  attrib_swap() { # $1=prev $2=base-sha $3=session-uuid -> LJF; sets _a_sha
+    local prev="$1" base="$2" suid="$3"
+    # a NEW child commit on main, signed with the session's trailer: amending
+    # would move $LNEW out from under the swap's --sha argument (measured rc 2
+    # "bad range": the amended sha and the swap's sha diverged). LNEW is one
+    # commit ahead of its parent here, so a child of it extends the SAME range.
+    git -C "$LREPO" checkout -q main
+    echo x >> "$LREPO/fx"
+    git -C "$LREPO" add fx
+    git -C "$LREPO" commit -q -m "incoming change
+
+Session-Id: $suid"
+    local sha; sha="$(git -C "$LREPO" rev-parse HEAD)"
+    printf '{"meta":{"oc_deploy_stage":"S2"},"events":[]}' > "$SD6/workers-ledger.json"
+    printf '%s\n' "$prev" > "$SD6/deployed.sha"
+    printf 'v0-current' > "$T/bin/oc-lin-target"
+    : > "$A2A_LOG"
+    LOUT="$(OC_DEPLOY_STATE_DIR="$SD6" OC_SWAP_TARGET="$T/bin/oc-lin-target" \
+      OC_SWAP_BACKUP_DIR="$SD6/backups" OC_SWAP_RESTART_CMD=true \
+      OC_SWAP_ACTIVE_CMD="echo active" OC_SWAP_SKIP_PROC=1 OC_SWAP_SETTLE=0 OC_SWAP_TRIES=1 \
+      OC_A2A_URL="http://127.0.0.1:1/a2a/v1" OC_A2A_CURL="$SD6/a2a-stub" \
+      OC_DEPLOY_RECEIPT_SESSION="11111111-2222-3333-4444-555555555555" \
+      OC_DEPLOY_NOTIFY="$SD/notify" OC_DEPLOY_GH="$SD/gh" \
+      OC_DEPLOY_ATTRIB="$TOOLS_DIR/state/oc-attrib" OC_DEPLOY_NOFANOUT=1 \
+      OC_DEPLOY_REPO="$LREPO" OC_DEPLOY_SEAL="$SD6/tools/ship/oc-seal" \
+      OC_DEPLOY_ARTVERIFY="$SD6/tools/ship/oc-verify-artifact" \
+      OC_LEDGER="$SD6/workers-ledger.json" \
+      "$SWAP_BIN" swap-execute --sha "$sha" --run 779 --features telegram \
+      --artifact-dir "$T/art" 2>"$T/lin.err")"
+    LJF="$(ls -t "$SD6/oc-deploy/journal/"swap-*.jsonl 2>/dev/null | head -1)"
+    _a_prev="$prev"; _a_rcpt="$LOUT"; _a_sha="$sha"
+  }
+  _attrib_order() { # -> "contributors receipt" style order of the two steps
+    jq -r 'select(.step=="receipt" or .step=="contributors") | .step' "$LJF" 2>/dev/null | tr '\n' ' '
+  }
+  # 21k. THE ORDERING LEG: contributors row is journaled BEFORE the receipt row,
+  #      with the real range PREV..SHA on it.
+  attrib_swap "$LC0" "$LNEW" "aaaaaaaa-1111-2222-3333-444444444444"
+  check_rc "attrib-precedes-receipt-rc" "$LRC" 0
+  case "$(_attrib_order)" in
+    "contributors receipt"*) pass=$((pass+1)) || true ;;
+    *) fail=$((fail+1)); echo "SELFTEST FAIL: #223 contributors did NOT precede receipt (order: $(_attrib_order))" ;;
+  esac
+  jq -e --arg r "$_a_prev..$_a_sha" 'select(.step=="contributors") | .range == $r' "$LJF" >/dev/null 2>&1 \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: #223 contributors row does not name range $_a_prev..$_a_sha"; }
+  jq -e 'select(.step=="contributors") | .pre_receipt == true' "$LJF" >/dev/null 2>&1 \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: #223 contributors row not marked pre_receipt"; }
+  # 21l. THE RECEIPT NAMES ITS CONTRIBUTORS — the whole point of the ordering.
+  jq -e 'select(.step=="receipt") | .contributors == 1' "$LJF" >/dev/null 2>&1 \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: #223 receipt does not carry contributors=1"; }
+  case "$(cat "$A2A_LOG")" in
+    *"aaaaaaaa-1111-2222-3333-444444444444"*) pass=$((pass+1)) ;;
+    *) fail=$((fail+1)); echo "SELFTEST FAIL: #223 receipt payload does not name the contributing lane" ;;
+  esac
+  case "$(cat "$A2A_LOG")" in
+    *"Contributors (1): aaaaaaaa-1111-2222-3333-444444444444"*) pass=$((pass+1)) ;;
+    *) fail=$((fail+1)); echo "SELFTEST FAIL: #223 receipt payload does not say Contributors (1) with the lane" ;;
+  esac
+  # 21m. A FAN-OUT-CLASS FAILURE MUST NOT SUPPRESS THE RECEIPT. The attrib
+  #      invocation is made to fail (rc 5, the shape oc-attrib uses for a bad
+  #      range); the receipt still fires and SAYS attribution was unavailable —
+  #      the receipt is the only record the swap landed.
+  printf '#!/usr/bin/env bash\necho "oc-attrib: bad range" >&2\nexit 5\n' > "$SD6/tools/attrib-fail"
+  chmod +x "$SD6/tools/attrib-fail"
+  printf '{"meta":{"oc_deploy_stage":"S2"},"events":[]}' > "$SD6/workers-ledger.json"
+  printf '%s\n' "$LC0" > "$SD6/deployed.sha"
+  printf 'v0-current' > "$T/bin/oc-lin-target"
+  : > "$A2A_LOG"
+  LOUT="$(OC_DEPLOY_STATE_DIR="$SD6" OC_SWAP_TARGET="$T/bin/oc-lin-target" \
+    OC_SWAP_BACKUP_DIR="$SD6/backups" OC_SWAP_RESTART_CMD=true \
+    OC_SWAP_ACTIVE_CMD="echo active" OC_SWAP_SKIP_PROC=1 OC_SWAP_SETTLE=0 OC_SWAP_TRIES=1 \
+    OC_A2A_URL="http://127.0.0.1:1/a2a/v1" OC_A2A_CURL="$SD6/a2a-stub" \
+    OC_DEPLOY_RECEIPT_SESSION="11111111-2222-3333-4444-555555555555" \
+    OC_DEPLOY_NOTIFY="$SD/notify" OC_DEPLOY_GH="$SD/gh" \
+    OC_DEPLOY_ATTRIB="$SD6/tools/attrib-fail" OC_DEPLOY_NOFANOUT=1 \
+    OC_DEPLOY_REPO="$LREPO" OC_DEPLOY_SEAL="$SD6/tools/ship/oc-seal" \
+    OC_DEPLOY_ARTVERIFY="$SD6/tools/ship/oc-verify-artifact" \
+    "$SWAP_BIN" swap-execute --sha "$LNEW" --run 780 --features telegram \
+    --artifact-dir "$T/art" 2>"$T/lin.err")"; LRC=$?
+  LJF="$(ls -t "$SD6/oc-deploy/journal/"swap-*.jsonl 2>/dev/null | head -1)"
+  check_rc "attrib-failure-receipt-still-fires-rc" "$LRC" 0
+  jq -e 'select(.step=="receipt")' "$LJF" >/dev/null 2>&1 \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: #223 attrib failure SUPPRESSED the receipt"; }
+  jq -e 'select(.step=="receipt") | .attribution == "attribution-unavailable(rc=5)"' "$LJF" >/dev/null 2>&1 \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: #223 receipt does not say attribution was unavailable"; }
+  # 21n. NO PREV SHA: first-swap shape (deployed.sha absent). Attribution is
+  #      skipped gracefully — the receipt still fires, marked no-prev-sha.
+  rm -f "$SD6/deployed.sha"
+  printf '{"meta":{"oc_deploy_stage":"S2"},"events":[]}' > "$SD6/workers-ledger.json"
+  printf 'v0-current' > "$T/bin/oc-lin-target"
+  LOUT="$(OC_DEPLOY_STATE_DIR="$SD6" OC_SWAP_TARGET="$T/bin/oc-lin-target" \
+    OC_SWAP_BACKUP_DIR="$SD6/backups" OC_SWAP_RESTART_CMD=true \
+    OC_SWAP_ACTIVE_CMD="echo active" OC_SWAP_SKIP_PROC=1 OC_SWAP_SETTLE=0 OC_SWAP_TRIES=1 \
+    OC_A2A_URL="" OC_DEPLOY_NOTIFY="$SD/notify" OC_DEPLOY_GH="$SD/gh" \
+    OC_DEPLOY_ATTRIB="$TOOLS_DIR/state/oc-attrib" OC_DEPLOY_NOFANOUT=1 \
+    OC_DEPLOY_REPO="$LREPO" OC_DEPLOY_SEAL="$SD6/tools/ship/oc-seal" \
+    OC_DEPLOY_ARTVERIFY="$SD6/tools/ship/oc-verify-artifact" \
+    "$SWAP_BIN" swap-execute --sha "$LNEW" --run 781 --features telegram \
+    --artifact-dir "$T/art" 2>"$T/lin.err")"; LRC=$?
+  LJF="$(ls -t "$SD6/oc-deploy/journal/"swap-*.jsonl 2>/dev/null | head -1)"
+  check_rc "attrib-no-prev-rc" "$LRC" 0
+  jq -e 'select(.step=="receipt")' "$LJF" >/dev/null 2>&1 \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: #223 no-prev-sha suppressed the receipt"; }
+  jq -e 'select(.step=="receipt") | .attribution == "attribution-unavailable(no-prev-sha)"' "$LJF" >/dev/null 2>&1 \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: #223 no-prev-sha receipt not marked attribution-unavailable(no-prev-sha)"; }
+  # restore the fixture: main back at LNEW (the 21k child commits were the
+  # attribution range), so the 22 section sees the repo it has always seen.
+  git -C "$LREPO" checkout -q main
+  git -C "$LREPO" reset -q --hard "$LNEW"
+
   # ---------------------------------------------------------------------
   # 22. cgroup-kill survival + receipt recovery (v0.4.153)
   #     DEFECT: a DIRECT swap-execute launched from a session hosted by
