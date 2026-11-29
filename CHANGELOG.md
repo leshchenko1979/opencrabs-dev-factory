@@ -1,5 +1,50 @@
 # Changelog — opencrabs-dev
 
+## v0.4.349 — `sync --catch-up` derives its skip set from the event stream (#224)
+
+**Bundled commits:** `886c40e78` (the fix) and this bump.
+
+The `--catch-up` skip note is a **durable provenance claim**: it is written into
+the `skill-bump` event and every later audit reads it as fact. It was built by
+pure arithmetic over `meta.skill_version` — a **mutable scalar** carried in
+`workers.json`, a sidecar merged in by `ledger_load()`. Whenever that scalar
+lagged the append-only `events.jsonl`, the note named versions that had actually
+shipped.
+
+Measured against the live record, two claims were false:
+
+| Event | Claimed | Ground truth |
+|---|---|---|
+| `n=20444` | "skipped 0.4.338" | `n=20385` **is** the 0.4.338 skill-bump, hours earlier |
+| `n=18293` | "skipped 0.4.335" | `n=18161` **is** the 0.4.335 skill-bump |
+
+Three further claims (`0.4.330`, `0.4.332`, `0.4.341`) were **true** — no event
+names those versions — and must stay.
+
+**The fix:** build the set of versions that have a `skill-bump` event once, from
+`events.jsonl`, and emit `0.<minor>.<s>` as skipped only when **no such event
+names it**. The record decides membership; the scalar no longer does.
+
+The asymmetry that proves it is a read defect and not a write one: both false
+claims are stamped *after* the sync they deny. Nothing was missing from the
+ledger — the note was computed from the wrong source.
+
+**Scope held deliberately:**
+
+- Cross-minor behaviour and the empty-note contract are unchanged.
+- The arithmetic base (`cur`) is **untouched**. A stale `cur` is a real and
+  separate finding: it can make the *"from"* half of the note wrong even after
+  this fix, because the same lagging scalar supplies it.
+- The two false claims already durable in the record are **not** rewritten.
+  Correcting history is an append-only correction event, not an edit.
+
+**Verification.** Selftest 761 → **770 legs, 0 failures**. New legs pin both
+directions: false-skip (0.4.8 shipped, must not be named), true-skip (0.4.8 and
+0.4.9 both absent, both still named — the anti-vacuity arm), nothing-skipped (no
+note at all), and the `+1` fast path. Run against the pre-fix block the same
+suite reports **FAIL=3** on exactly the three anti-false-claim arms, so the legs
+redden on the defect rather than merely passing on the repair.
+
 ## v0.4.348 — RC-CONTRACT RETIRED & ALIASED table (C-1)
 
 **Bundled commits:** `8f8632fe9` (the section) and this bump.
