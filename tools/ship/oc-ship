@@ -2058,7 +2058,15 @@ elif [ -n "$GATED_SHA" ]; then
       printf 'oc-ship: LEG1 gate carried forward — %s was gated, %s is a content-identical rebase (same patch-id; Duty-4 n=2520).\n' "$GATED_SHA" "$SHA" >&2
       GATE_CARRIED_FORWARD="1"
     else
-      die "--gated-sha ($GATED_SHA) does not match --sha ($SHA) and is not a content-identical rebase (patch-id differs or is uncomputable)" 2
+      # #249: die 4, not 2. The four sibling --gated-* pre-verify refusals (the
+      # receipt classes and the gated-run verification) all die 4, and
+      # editor-ship.md:57 documents rc 4 for exactly this class ("--gated-sha did
+      # not match --sha"), so a lane scripting on rc could not tell a bad gated
+      # sha from a generic usage error — and the documented contract was wrong
+      # for one of the five inputs. It is a VERDICT about the gate evidence, not
+      # a misshapen invocation: the argv was well formed and the answer came from
+      # comparing two shas, which is what rc 4 (GATE verdict, lane fix) names.
+      die "--gated-sha ($GATED_SHA) does not match --sha ($SHA) and is not a content-identical rebase (patch-id differs or is uncomputable)" 4
     fi
   fi
   journal "LEG1 gate resume: verifying pre-existing CI run on $SHA"

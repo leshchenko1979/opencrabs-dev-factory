@@ -1364,7 +1364,12 @@ EOF
     bad "gated-sha-different-content: fixture built a CONTENT-IDENTICAL twin (control is vacuous)"
   else
     RC=0; OUT="$(OC_GH="$T/fake-gh" run_chain --sha "$FSHA" --branch feat --gated-sha "$OTHER" 2>&1)" || RC=$?
-    check_rc "gated-sha-different-content" "$RC" 2
+    # #249: this leg asserted the DEFECTIVE rc 2 (it was the only leg pinning
+    # the mismatch path, and it pinned it at the wrong code). rc 4 is the class
+    # every sibling --gated-* pre-verify refusal uses and the one editor-ship.md
+    # documents; re-verified that the sibling arms at oc-ship:2042-2046 and the
+    # :2138 gated-sha verification all die 4 before flipping this.
+    check_rc "gated-sha-different-content" "$RC" 4
     case "$OUT" in *"LEG1 gate carried forward"*) bad "gated-sha-different-content-no-carry: carried a gate across DIFFERENT content" ;; *) ok "gated-sha-different-content-no-carry" ;; esac
   fi
 
