@@ -234,9 +234,14 @@ def test_run_selftest_defaults_to_the_selftest_timeout(monkeypatch):
     assert "OC_SELFTEST_TIMEOUT" in body, (
         "the default bound no longer reads OC_SELFTEST_TIMEOUT")
     assert '"1800"' in body, "the documented 1800 s default vanished"
-    # And the call always passes an explicit bound on to run_tool.
+    # And the call always passes an explicit bound on to run_tool. Sliced to the
+    # END of the function, never a magic character window: a fixed offset is
+    # disarmed by any comment added above the line, which is exactly the guard
+    # the assertion exists to be (#244).
     tail = src[src.index("def _call(tool, *, timeout=None"):]
-    assert "timeout=bound" in tail[:1500]
+    tail = tail[:tail.index("\n    return _call")]
+    assert "timeout=bound" in tail, (
+        "the selftest call no longer passes its bound to run_tool")
 
 
 # =============================================================================
