@@ -3801,6 +3801,100 @@ R236JSON
   _r236 claim --issue 1101 --by 23699999-0000-4000-8000-000000000009 --what hatch \
     --allow-unrostered "migrating a lane" >/dev/null 2>&1; _r236_rc=$?
   chk "claim-allow-unrostered-rc0" 0 "$_r236_rc"
+  # ---- #231: ONE ISSUE, ONE OWNER -------------------------------------------
+  # Measured live (events.jsonl n=20362 / n=20364): two lanes stamped an OPEN
+  # claim on fork #1074 four minutes apart and no release row exists — the losing
+  # claimant's chain died at n=20384 ("FAIL rc=5 — chain exited non-zero") and its
+  # claim was never touched. `claims 1074` therefore answers with TWO owners, and
+  # the arbitration lived only in a timestamp-ordered reading of shipchain rows.
+  # The arms assert the OUTCOME: a second open claim is refused, the refusal names
+  # the holder and the remedy, --supersede releases the displaced lane with a real
+  # closing row, and the record ends with exactly ONE owner.
+  cat > "$T/r231.json" <<'R231JSON'
+{"current_skill_version":"0.4.1","workers":[
+ {"uuid":"23100000-0000-4000-8000-000000000001","role":"editor","topic_id":1,"state":"ACTIVE"},
+ {"uuid":"23100000-0000-4000-8000-000000000002","role":"toolsmith","topic_id":2,"state":"ACTIVE"}],"events":[]}
+R231JSON
+  local _r231="$T/r231.json" _A231="23100000-0000-4000-8000-000000000001" _B231="23100000-0000-4000-8000-000000000002"
+  local _r231_rc _r231_err
+  # $1 = actor, then the verb args. The actor travels INSIDE the helper: an
+  # `OC_ACTOR=x func` prefix would be stripped by the `env -u OC_ACTOR` that keeps
+  # the ambient environment out of these legs.
+  _r231() { local _act="$1"; shift; env -u OC_ACTOR -u OPENCRABS_SESSION_ID OC_ACTOR="$_act" OC_LEDGER="$T/r231.json" bash "$ME" "$@"; }
+  # read-only sibling: no actor to inject, so $1 is the verb (the actor-consuming
+  # form above would swallow `claims` as an actor name and dispatch on `1074`).
+  _r231q() { env -u OC_ACTOR -u OPENCRABS_SESSION_ID OC_LEDGER="$T/r231.json" bash "$ME" "$@"; }
+  _r231 "$_A231" claim --issue 1074 --what "first owner" >/dev/null 2>&1
+  chk "claim-first-owner-rc0" 0 $?
+  # (a) the SECOND lane is refused — this is the whole defect.
+  _r231 "$_B231" claim --issue 1074 --what "second owner" >/dev/null 2>"$T/r231.err"
+  _r231_rc=$?
+  chk "claim-second-owner-refused-rc2" 2 "$_r231_rc"
+  _r231_err="$(cat "$T/r231.err")"
+  # (b) the refusal NAMES the holder: an arbitration that hides the other side is
+  # not an arbitration, and the caller cannot name a uuid it was never shown.
+  case "$_r231_err" in
+    *"$_A231"*) ok ;;
+    *) bad "claim-second-refusal-names-holder ($_r231_err)" ;;
+  esac
+  # (c) …and names the remedy, both halves of it (the flag, and the diagnosis
+  # verb that tells a takeover apart from a takeover of a LIVE lane).
+  case "$_r231_err" in
+    *"--supersede"*) ok ;;
+    *) bad "claim-second-refusal-names-supersede ($_r231_err)" ;;
+  esac
+  case "$_r231_err" in
+    *"claims 1074 --stall"*) ok ;;
+    *) bad "claim-second-refusal-names-stall ($_r231_err)" ;;
+  esac
+  # (d) the refusal wrote NOTHING — the second claim must not exist even briefly.
+  chkeq "claim-second-owner-writes-nothing" "1" "$(jq '[.events[]|select(.kind=="claim")]|length' "$_r231")"
+  # (e) a lane re-claiming its OWN issue is a REFRESH, not a conflict: resumed
+  # lanes re-stamp constantly, and refusing them would break every resume.
+  _r231 "$_A231" claim --issue 1074 --what "refresh by same owner" >/dev/null 2>&1
+  chk "claim-same-owner-refresh-rc0" 0 $?
+  # (f) --supersede naming a lane that holds NOTHING is refused: accepting it
+  # would let a caller silence the gate with a well-formed lie, and the
+  # arbitration would look recorded while being empty.
+  _r231 "$_B231" claim --issue 1074 --what "fake takeover" --supersede 99999999 >/dev/null 2>&1
+  chk "claim-supersede-non-holder-rc2" 2 $?
+  chkeq "claim-supersede-non-holder-writes-nothing" "2" "$(jq '[.events[]|select(.kind=="claim")]|length' "$_r231")"
+  # (g) the real takeover: refused WITHOUT the flag, accepted WITH it, and the
+  # displaced lane's release is a REAL closing row authored by that lane — so the
+  # canonical predicate (oc_claims signal 1) reads it and every existing consumer
+  # sees the release, with no new event kind.
+  _r231 "$_B231" claim --issue 1074 --what "takeover" --supersede "editor $_A231" >/dev/null 2>&1
+  _r231_rc=$?
+  chk "claim-supersede-holder-rc0" 0 "$_r231_rc"
+  chkeq "claim-supersede-writes-release-row" "1" "$(jq --arg u "editor $_A231" '[.events[]|select(.kind=="unclaim")|select(.by==$u)]|length' "$_r231")"
+  # (h) THE POINT: exactly one owner remains, and it is the new claimant. Before
+  # this fix this line answered with two.
+  chkeq "claim-supersede-leaves-one-owner" "1" "$(_r231q claims 1074 2>/dev/null | grep -c .)"
+  chkeq "claim-supersede-owner-is-the-new-claimant" "true" "$(_r231q claims 1074 2>/dev/null | grep -qF "$_B231" && echo true || echo false)"
+  # (i) --stall reports the chain state so a dead chain is VISIBLE rather than
+  # reconstructed by hand. The live shape is reproduced verbatim from
+  # events.jsonl n=20369/n=20384: the FAIL row carries no `issue=` (0 of 22 live
+  # FAIL rows do), so the issue is recoverable only through the chain's START row.
+  cat > "$T/r231stall.json" <<'R231STALL'
+{"current_skill_version":"0.4.1","workers":[
+ {"uuid":"23100000-0000-4000-8000-000000000003","role":"editor","topic_id":3,"state":"ACTIVE"}],"events":[
+ {"n":1,"t":"2026-11-28T14:17:00Z","by":"editor 23100000-0000-4000-8000-000000000003","kind":"claim","what":"CLAIM #1074","issues":[1074]},
+ {"n":2,"t":"2026-11-28T17:33:09Z","by":"ops-editor","kind":"shipchain","what":"[CHAIN-abc12345-20261128T173251Z] START sha=ea1e991d brant/1074-markdown-graph priority=low nice=19 ioprio=idle priority_applied=renice+ionice issue=1074 pid=3821267"},
+ {"n":3,"t":"2026-11-28T17:34:12Z","by":"ops-editor","kind":"shipchain","what":"[CHAIN-abc12345-20261128T173251Z] FAIL rc=5 — chain exited non-zero"}]}
+R231STALL
+  local _stall_out
+  _stall_out="$(OC_LEDGER="$T/r231stall.json" bash "$ME" claims 1074 --stall 2>/dev/null)"; _r231_rc=$?
+  chk "claims-stall-rc0" 0 "$_r231_rc"
+  case "$_stall_out" in
+    *STALLED*) ok ;;
+    *) bad "claims-stall-sees-the-dead-chain ($_stall_out)" ;;
+  esac
+  # …and the DEFAULT output is unchanged: every consumer parses those three TSV
+  # columns, so the diagnostic must never leak into it.
+  chkeq "claims-stall-does-not-pollute-default-output" "1" "$(OC_LEDGER="$T/r231stall.json" bash "$ME" claims 1074 2>/dev/null | grep -c .)"
+  chkeq "claims-stall-default-has-three-columns" "3" "$(OC_LEDGER="$T/r231stall.json" bash "$ME" claims 1074 2>/dev/null | head -1 | awk -F'\t' '{print NF}')"
+  OC_LEDGER="$T/r231stall.json" bash "$ME" claims --stall >/dev/null 2>&1
+  chk "claims-stall-needs-an-issue-rc2" 2 $?
   # M2-4 (2026-09-12): ack is IDEMPOTENT per (uuid, version), mirroring sync's
   # dup guard. `oc-drift-check --ack` DELEGATES here, so one adoption that both
   # drift-checked and acked wrote two byte-identical rows seconds apart (lane
@@ -6305,8 +6399,8 @@ _claim_actor_on_roster() { # $1 = actor as it would be stamped (may be empty)
 }
 
 cmd_claim() { # oc-ledger claim [<uuid>] <issue-number|#N> [text...] | oc-ledger claim --issue <N> [--what <text>]
-  case "${1:-}" in -h|--help) echo "usage: oc-ledger claim [<uuid>] <issue-number|#N> [text...] | oc-ledger claim --issue <N> [--what <text>] [--allow-unrostered <reason>]"; exit 0 ;; esac
-  local by="" issue="" what="" allow_unrostered=""
+  case "${1:-}" in -h|--help) echo "usage: oc-ledger claim [<uuid>] <issue-number|#N> [text...] | oc-ledger claim --issue <N> [--what <text>] [--supersede <uuid>] [--allow-unrostered <reason>]"; exit 0 ;; esac
+  local by="" issue="" what="" allow_unrostered="" supersede=""
   while [ $# -gt 0 ]; do
     case "$1" in
       # #209: the same atomic-`shift 2` trap as `ack --at`. Each of these was
@@ -6319,6 +6413,9 @@ cmd_claim() { # oc-ledger claim [<uuid>] <issue-number|#N> [text...] | oc-ledger
       # genuinely must claim for a uuid that has no roster row states WHY, and
       # the reason travels in the refusal's place rather than being invisible.
       --allow-unrostered) [ $# -ge 2 ] || die 2 "claim: --allow-unrostered needs a reason"; allow_unrostered="$2"; shift 2 ;;
+      # #231: the ARBITRATION flag. One issue has one owner; a second claimant
+      # either names who it is displacing or is refused. See the gate below.
+      --supersede) [ $# -ge 2 ] || die 2 "claim: --supersede needs the uuid of the claimant it displaces"; supersede="$2"; shift 2 ;;
       -h|--help) echo "usage: oc-ledger claim [<uuid>] <issue-number|#N> [text...] | oc-ledger claim --issue <N> [--what <text>]"; exit 0 ;;
       *)
         if [ -z "$issue" ] && [[ "$1" =~ ^[0-9a-fA-F-]{36}$ ]]; then
@@ -6372,6 +6469,92 @@ cmd_claim() { # oc-ledger claim [<uuid>] <issue-number|#N> [text...] | oc-ledger
       fi
       die 2 "claim: REFUSED — '${_cand}' has no roster row, and ENROLL IS THE FIRST ROW OF A WORKER'S LIFE (#236): a claim stamped before its own enroll is unattributable for the window between them (measured live: claim n=20367 at 16:28:15Z, enroll n=20368 at 16:31:12Z). Fix: oc-ledger enroll ${_cand} <role> [--topic N]   then re-run this claim. Deliberate unrostered claim: --allow-unrostered \"<reason>\"."
     fi
+  fi
+  # ---- #231: ONE ISSUE, ONE OWNER -------------------------------------------
+  # Measured live (events.jsonl n=20362 / n=20364): two lanes stamped an open
+  # claim on fork #1074 four minutes apart, and NOTHING in the record says which
+  # one owns it. No release row exists -- the losing claimant's chain died at
+  # n=20384 ("FAIL rc=5 — chain exited non-zero") and the row was never touched,
+  # so `claims 1074` answers with two owners and the arbitration lives only in a
+  # timestamp-ordered reading of shipchain rows. A lane that consults `claims` to
+  # avoid duplicate work gets an unresolvable conflict; the claimant that LOST is
+  # still, on the record, holding the issue.
+  #
+  # So a second open claim on an issue is REFUSED unless the caller names who it
+  # is displacing with --supersede <uuid>. The displaced lane's release row is
+  # written first (a real `unclaim` addressed to #N, authored by that lane), so
+  # the record keeps the arbitration instead of it living in a human's memory.
+  #
+  # WHY RELEASE FIRST. The release is the row that HEALS the record; the claim is
+  # the row that adds a holder. If the claim then fails (ledger write error, lock
+  # timeout) the issue is momentarily FREE, which is a recoverable, visible state
+  # a lane re-claims in one command. Claiming first would leave two owners again
+  # on any failure -- i.e. it would restore the exact defect on the error path.
+  #
+  # A lane re-claiming its OWN issue is not a conflict (claims are refreshed
+  # constantly: a resumed lane re-stamps, and #209/#335 fixtures do it), so only a
+  # DIFFERENT actor's open claim counts as a conflict.
+  local _holders=""
+  _claim_open_holders() { # $1 = issue number -> "<uuid>\t<t>" per OPEN claim by ANOTHER actor
+    _prepare_unified || die 3 "claim: cannot load ledger"
+    python3 -c '
+import sys, os, json
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.join(sys.argv[3], "lib"))
+import oc_claims as oc
+try:
+    with open(sys.argv[1]) as f:
+        events = json.load(f).get("events", [])
+except Exception as e:
+    sys.stderr.write("claim: cannot read ledger: %s\n" % e)
+    sys.exit(3)
+seen = set()
+for c in oc.open_claims(events, sys.argv[2]):
+    if oc.actor_match(sys.argv[4], c["by"]):
+        continue                      # my own claim: a refresh, not a conflict
+    if c["by"] in seen:
+        continue                      # a lane may hold several open rows on one
+    seen.add(c["by"])                 # issue (a refresh); it is still ONE owner
+    sys.stdout.write("%s\t%s\n" % (c["by"], c["t"]))
+' "$_UNIFIED" "$issue" "$_OC_DIR" "${by:-${OC_ACTOR:-${OPENCRABS_SESSION_ID:-}}}"
+    local _rc=$?
+    _cleanup_unified
+    return $_rc
+  }
+  _holders="$(_claim_open_holders "$issue")" || die 3 "claim: cannot determine whether #$issue is already claimed"
+  if [ -n "$_holders" ]; then
+    # The holder list is printed in FULL: an arbitration that hides the other
+    # side is not an arbitration, and the caller has to be able to see WHICH uuid
+    # to name (a lane commonly holds a composed 'role uuid' form, and the uuid is
+    # the tail).
+    if [ -z "$supersede" ]; then
+      printf '%s\n' "oc-ledger: claim: REFUSED — #$issue already has an OPEN claim (#231). One issue, one owner:" >&2
+      printf '%s\n' "$_holders" | while IFS="$(printf '\t')" read -r _h_by _h_t; do
+        printf '  %s  (claimed %s)\n' "$_h_by" "$_h_t" >&2
+      done
+      die 2 "claim: #$issue is already claimed. If you are taking it over, name who you are displacing: --supersede <uuid>. If that lane's ship chain died, its claim is STALLED — check with: oc-ledger claims $issue --stall"
+    fi
+    # --supersede must name an ACTUAL holder. A uuid that holds nothing releases
+    # nothing, and accepting it would let a caller silence the gate with a
+    # well-formed lie -- the arbitration would look recorded and be empty.
+    _sup_tail="$supersede"; case "$_sup_tail" in *\ *) _sup_tail="${_sup_tail##* }" ;; esac
+    _sup_hit=""
+    while IFS="$(printf '\t')" read -r _h_by _h_t; do
+      case "$_h_by" in
+        *"$_sup_tail"*) _sup_hit="$_h_by" ;;
+      esac
+    done <<SUPEOF
+$_holders
+SUPEOF
+    [ -n "$_sup_hit" ] || die 2 "claim: --supersede '$supersede' does not hold an OPEN claim on #$issue, so there is nothing to displace. Current holder(s): $(printf '%s' "$_holders" | cut -f1 | tr '\n' ' ')"
+    # The release row: a real closing row, authored by the DISPLACED lane and
+    # addressed to #N, so the canonical predicate (oc_claims signal 1 and 2)
+    # reads it without any new kind and every existing consumer sees the release.
+    local _me="${by:-${OC_ACTOR:-${OPENCRABS_SESSION_ID:-}}}" _me_tail
+    case "$_me" in *\ *) _me_tail="${_me##* }" ;; *) _me_tail="$_me" ;; esac
+    cmd_stamp unclaim "#$issue — superseded by ${_me_tail:-the new claimant}" --by "$_sup_hit" >/dev/null 2>&1 \
+      || die 4 "claim: wrote nothing — could not release #$issue from '$_sup_hit' (the supersede row failed); re-run, the issue is unchanged"
+    printf '%s\n' "oc-ledger: superseded $_sup_hit's claim on #$issue (release row stamped)" >&2
   fi
   local stamp_args=("claim" "$full_what")
   [ -n "$by" ] && stamp_args+=(--by "$by")
@@ -6549,12 +6732,26 @@ cmd_claims() { # oc-ledger claims [<N>] — dispatch=verify-unclaimed backend (#
   # was forever-False; only one asked WHO wrote the closing row, so a foreign
   # lane's prose mention of `#N` released a live claim — #305) and disagreed
   # about the same ledger.
-  case "${1:-}" in -h|--help) echo "usage: oc-ledger claims [<issue-number|#N>]"; exit 0 ;; esac
+  local stall=0
+  case "${1:-}" in -h|--help) echo "usage: oc-ledger claims [<issue-number|#N>] [--stall]"; exit 0 ;; esac
   local target=""
-  if [ -n "${1:-}" ]; then
-    target="${1#\#}"
-    case "$target" in ''|*[!0-9]*) die 2 "claims: issue number must be numeric (got '$1')" ;; esac
-  fi
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      # #231: --stall answers "is this claim ALIVE or ORPHANED?" from the chain
+      # receipts. The default output is unchanged (three TSV columns) because
+      # every consumer parses it; the diagnostic is opt-in for exactly that
+      # reason. A dead chain leaves its claimant holding an issue nobody is
+      # working, and before this flag the only way to see it was to read
+      # shipchain rows in timestamp order by hand (the c30 H-3 finding).
+      --stall) stall=1; shift ;;
+      -*) die 2 "claims: unknown flag '$1' (usage: oc-ledger claims [<issue-number|#N>] [--stall])" ;;
+      *)
+        target="${1#\#}"
+        case "$target" in ''|*[!0-9]*) die 2 "claims: issue number must be numeric (got '$1')" ;; esac
+        shift ;;
+    esac
+  done
+  [ "$stall" = 0 ] || [ -n "$target" ] || die 2 "claims: --stall needs an issue number (usage: oc-ledger claims <N> --stall)"
   ledger_ok || die 3 "ledger missing or unparseable: $LEDGER"
 
   _prepare_unified || die 3 "claims: cannot load ledger"
@@ -6580,7 +6777,80 @@ for claim in oc.open_claims(events, sys.argv[2] or None):
 ' "$_UNIFIED" "$target" "$_OC_DIR"
   local _purc=$?
   _cleanup_unified
-  exit $_purc
+  [ "$_purc" -eq 0 ] || exit $_purc
+  [ "$stall" = 1 ] || exit 0
+  _claims_stall_report "$target"
+  exit $?
+}
+
+_claims_stall_report() { # $1 = issue number. Read-only; prints one verdict per open claim.
+  # #231 second half. A `CHAIN-… FAIL rc≠0` row does NOT carry `issue=` (measured:
+  # 0 of 22 FAIL rows in the live record do) — the chain's issue is named only by
+  # its START row. So the mapping has to be reconstructed: chain id -> issue from
+  # any row that carries `issue=`, then the newest FAIL per chain, then whether
+  # that chain is the one that currently holds the claim.
+  #
+  # The verdict is REPORTED, never written. Auto-closing on a FAIL would be
+  # wrong: the live record shows the same issue re-chained minutes later
+  # (#1074: CHAIN-ea1e991d FAIL rc=5 at n=20384, CHAIN-5f37e8f4 pre-flight ok at
+  # n=20386), so a FAIL is a RETRY event, not an abandonment. What is missing is
+  # not a closure but the ABILITY TO SEE that the holder's chain is dead -- which
+  # is what made the c30 finding need a hand grep.
+  _prepare_unified || die 3 "claims --stall: cannot load ledger"
+  python3 -c '
+import sys, os, json, re
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.join(sys.argv[3], "lib"))
+import oc_claims as oc
+try:
+    with open(sys.argv[1]) as f:
+        events = json.load(f).get("events", [])
+except Exception as e:
+    sys.stderr.write("claims --stall: cannot read ledger: %s\n" % e)
+    sys.exit(3)
+iss = int(sys.argv[2])
+CID = re.compile(r"\[(CHAIN-[0-9a-f]+-[0-9]{8}T[0-9]{6}Z)\]")
+chain_issue, last_state = {}, {}
+for e in events:
+    w = str(e.get("what") or "")
+    m = CID.search(w)
+    if not m:
+        continue
+    cid = m.group(1)
+    mi = re.search(r"\bissue=(\d+)", w)
+    if mi:
+        chain_issue.setdefault(cid, int(mi.group(1)))
+    # Only rows whose TEXT is about the chain state, and only the LAST one wins.
+    if re.search(r"\]\s*START\b", w):
+        last_state[cid] = ("START", w)
+    elif re.search(r"\]\s*FAIL\b", w) or " FAILED " in w:
+        last_state[cid] = ("FAIL", w)
+    elif re.search(r"\]\s*(?:PASS|DONE|SHIPPED|COMPLETE)\b", w, re.I):
+        last_state[cid] = ("OK", w)
+mine = [c for c in oc.open_claims(events, iss)]
+if not mine:
+    sys.stdout.write("stall: no open claim on #%d — nothing to judge\n" % iss)
+    sys.exit(0)
+chains = [c for c, i in chain_issue.items() if i == iss]
+if not chains:
+    for c in mine:
+        sys.stdout.write("stall: %s — NO chain receipt for #%d; the claim has never been shipped\n" % (c["by"], iss))
+    sys.exit(0)
+newest = max(chains, key=lambda c: (last_state.get(c, ("", ""))[1], c))
+state, row = last_state.get(newest, ("NONE", ""))
+for c in mine:
+    if state == "FAIL":
+        sys.stdout.write("stall: %s — STALLED, its newest chain %s ended FAIL (%s)\n" % (c["by"], newest, row[:120]))
+        sys.stdout.write("stall: the claim is still OPEN on the record; take it over with: oc-ledger claim --issue %d --supersede %s\n" % (iss, c["by"]))
+    elif state == "OK":
+        sys.stdout.write("stall: %s — LIVE, its newest chain %s completed\n" % (c["by"], newest))
+    else:
+        sys.stdout.write("stall: %s — UNKNOWN, newest chain %s last state is %s\n" % (c["by"], newest, state))
+sys.exit(0)
+' "$_UNIFIED" "$1" "$_OC_DIR"
+  local _src=$?
+  _cleanup_unified
+  return $_src
 }
 cmd_sweep_closed_claims() { # oc-ledger sweep-closed-claims [--dry-run]
   # Release OPEN claim rows whose issue is CLOSED on a home tracker and OPEN on
