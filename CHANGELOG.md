@@ -1,5 +1,37 @@
 # Changelog — opencrabs-dev
 
+## v0.4.345 — `LAW_FILES` was missing two files, so their law was outside the digest
+
+**Bundled commits:** `8a61f5988` — the `LAW_FILES` correction and this bump.
+
+`reference-backstops.md` and `reference-upstream-refs.md` both live in the skill
+tree and neither was named in `oc-ledger`'s `LAW_FILES` array, so a declaration
+inside either one sat outside the law-digest coverage boundary. That is #47's
+failure class reintroduced by a rename: the array is the coverage boundary, and a
+file that exists but is unlisted is invisible to every consumer of the digest.
+
+The omission was invisible for a structural reason worth recording. `law-digest`
+hashes `name:hash` lines, so **membership is part of the signal** — but only once
+someone adds the name. Until then the digest is self-consistent over a corpus that
+silently omits two members, and `MATCH` is true. The defect was found by diffing
+`ls *.md` against the array: 20 markdown files on disk, 18 in the array, and the
+only two unlisted are `CHANGELOG.md` and `README.md`, both excluded by design.
+That makes these two names the whole gap, not a sample of it.
+
+**The selftest could not have caught this, and still cannot.** The #47 legs build
+their own fixture corpus (`_corpus='LAW_FILES=(SKILL.md)'`), which is deliberate —
+it makes them hermetic and independent of the live array. The consequence is that
+`--selftest` stays at `PASS=761 FAIL=0` across this change in both directions: it
+cannot redden when the real array is widened, and it would not have reddened when
+the two names went missing. The detector is `check-version` on a bumped tree, and
+it did fire — `law_digest=4ffe6859…` against the stamped `eb9f073b…`, `CAUSE
+UNBUMPED-LAW`, rc 1. That RED is the guard working, and this bump clears it.
+
+A pytest leg diffing `ls *.md` against the array (minus the two documented
+exclusions) would close the loop mechanically. It is not in this commit: the array
+is a multi-line assignment, so such a leg has to eval it rather than grep it, and
+that is a battery change rather than a two-name correction.
+
 ## v0.4.344 — deslop pass 6: the four provenance records the applier withheld, relocated here
 
 **Bundled commits:** none — this commit is self-contained; the four cuts and this
