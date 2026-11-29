@@ -223,6 +223,33 @@ do_selftest() {
   t_ok()  { pass=$((pass+1)); echo "selftest: $1  OK"; }
   t_bad() { fail=$((fail+1)); echo "selftest: $1 FAIL"; }
 
+  # ---- #240: NO LIVE TRACKER FROM A SELFTEST. The guard goes FIRST. --------
+  # Test 6 below omitted OC_GH, so GH_BIN="${OC_GH:-gh}" (:87) resolved to the
+  # REAL gh; --close is the DEFAULT on PASS (:68), its probe SUCCEEDED, and it
+  # used a live issue number. The result: this selftest CLOSED factory #238 at
+  # 10:54Z with a receipt whose every element was false (a sha that does not
+  # exist, a two-month-stale run id, a `done` row never written).
+  #
+  # It was not a one-off. The battery runs this file
+  # (test_tool_selftest[oc-smoke]) and conftest's run_selftest() passes only
+  # OC_DEPLOY_STATE_DIR, so EVERY battery run re-closed it.
+  #
+  # Why the existing seam missed it: OC_DEPLOY_STATE_DIR sandboxed the LEDGER
+  # for free — oc-ledger resolves its store from that variable — but gh has no
+  # such indirection, so its seam has to be set EXPLICITLY. Setting it here,
+  # once, before the first arm, is the difference between a guard and a habit:
+  # the old code set OC_GH only from test 8 onward, so tests 2-7 were live.
+  #
+  # /bin/false is the fixture because it FAILS CLOSED: the close lib refuses on
+  # a non-zero gh (guard 7), so an arm that loses its own OC_GH= still leaves
+  # the issue OPEN instead of destroying it. The neuter control near the end of
+  # this function proves the line is load-bearing rather than decorative.
+  export OC_GH=/bin/false   # #240-sandbox-guard
+  # A throwaway HOME too: the close lib resolves its config path from it, and a
+  # selftest must never read or write the operator's.
+  export HOME="$d/home"
+  mkdir -p "$HOME"
+
   # Test 1: Usage without args -> 2
   local rc=0 out=""
   out="$("$0" 2>&1)" || rc=$?
@@ -252,7 +279,12 @@ do_selftest() {
   # so there is no checkout churn to trip over.
   FORK_ORPHAN="$(git -C "$d/fork" commit-tree "$(git -C "$d/fork" rev-parse 'HEAD^{tree}')" -m orphan-673)"
   printf '%s\n' "$FORK_HEAD" > "$d/state/deployed.sha"
-  printf '{"run_id":34917665398,"source_sha":"%s"}\n' "$FORK_HEAD" > "$d/state/deployed.meta.json"
+  # #240: the run id is a SENTINEL, never a live one. The old literal
+  # 34917665398 is a REAL factory Quick Linux Build (2026-09-15) — so a fixture
+  # verdict quoted a genuine run id, which is how it became one of the three
+  # false elements in the comment that closed #238. `0` cannot be mistaken for
+  # a run that exists.
+  printf '{"run_id":0,"source_sha":"%s"}\n' "$FORK_HEAD" > "$d/state/deployed.meta.json"
 
   cat > "$d/fake-evidence" <<'EOF'
 #!/usr/bin/env bash
@@ -306,6 +338,11 @@ EOF
   fields="$(printf '%s' "$row" | awk -F'\t' '{print NF}')"
   [ "$fields" -ge 7 ] && t_ok "verdict row has >=7 tab-separated fields" || t_bad "verdict row fields ($fields != >=7)"
 
+  # #240: the fixture number is in the 900000+ band, which no live tracker can
+  # hold. Test 6 is a PASS + a ledger done row, i.e. the ONE arm that can drive
+  # the default close-on-PASS; pointing it at a real number is what let it close
+  # factory #238. A reserved number cannot be closed by a fixture no matter what
+  # else regresses, which is the defence that survives future edits to this arm.
   # Test 6: Auto-stamp ledger done on PASS
   cat > "$d/fake-ledger" <<'EOF'
 #!/usr/bin/env bash
@@ -318,15 +355,15 @@ EOF
   rc=0
   out="$(OC_DEPLOY_STATE_DIR="$d/state" OC_SMOKE_EVIDENCE_BIN="$d/fake-evidence" \
     OC_LEDGER_BIN="$d/fake-ledger" OPENCRABS_SESSION_ID="test-session-uuid" OC_TOOLS_NOLOG=1 \
-    "$0" 238 --probe "echo probe-ok" --evidence "ledger auto-stamp test" 2>&1)" || rc=$?
-  if [ "$rc" -eq 0 ] && grep -q "stamp done" "$d/state/fake-ledger.calls" && grep -q "#238" "$d/state/fake-ledger.calls"; then
+    "$0" 900002 --probe "echo probe-ok" --evidence "ledger auto-stamp test" 2>&1)" || rc=$?
+  if [ "$rc" -eq 0 ] && grep -q "stamp done" "$d/state/fake-ledger.calls" && grep -q "#900002" "$d/state/fake-ledger.calls"; then
     t_ok "PASS automatically stamps ledger done -> 0"
   else
     t_bad "auto-stamp ledger (rc=$rc out=$out)"
   fi
 
   # Test 6b (#699): the row the tool WRITES must be ADDRESSED to its issue.
-  # Test 6 above only asserts the CALL carries "#238" -- it passed for years
+  # Test 6 above only asserts the CALL carries "#900002" -- it passed for years
   # while the row itself addressed nothing, because the ref sat mid-sentence.
   # This leg runs the REAL closure predicate against the PRODUCED row (never a
   # re-implementation: oc-claims-single-source fails the battery on a private
@@ -337,20 +374,20 @@ import importlib.util, os, sys
 spec = importlib.util.spec_from_file_location("oc_claims", os.environ["OC699_CLAIMS"])
 m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
-sys.exit(0 if m.is_addressed(os.environ["OC699_ROW"], 238) else 1)
+sys.exit(0 if m.is_addressed(os.environ["OC699_ROW"], 900002) else 1)
 '; then
-    t_ok "the auto-stamped row is ADDRESSED to #238 -- it can close its own claim (#699)"
+    t_ok "the auto-stamped row is ADDRESSED to #900002 -- it can close its own claim (#699)"
   else
     t_bad "auto-stamped row is UNADDRESSED and closes nothing: '$_row' (#699)"
   fi
   # CONTROL: the historical wording must be REJECTED by that same predicate, so
   # this leg cannot be satisfied by a predicate that accepts anything.
-  if OC699_ROW="smoke PASS verified for issue #238" OC699_CLAIMS="$OC_TOOLS_DIR/lib/oc_claims.py" python3 -c '
+  if OC699_ROW="smoke PASS verified for issue #900002" OC699_CLAIMS="$OC_TOOLS_DIR/lib/oc_claims.py" python3 -c '
 import importlib.util, os, sys
 spec = importlib.util.spec_from_file_location("oc_claims", os.environ["OC699_CLAIMS"])
 m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
-sys.exit(0 if m.is_addressed(os.environ["OC699_ROW"], 238) else 1)
+sys.exit(0 if m.is_addressed(os.environ["OC699_ROW"], 900002) else 1)
 '; then
     t_bad "#699 control: the OLD mid-sentence wording still reads as addressed"
   else
@@ -1033,6 +1070,73 @@ FAKEGHEOF
   else
     t_bad "--help must be a live usage path (rc=$rc stdout=$(printf '%s' "$_hout" | wc -c)B stderr=$(printf '%s' "$_herr" | tr '\n' '|'))"
   fi
+
+  # ---- #240 CONTROL: the top-of-function guard is LOAD-BEARING --------------
+  # Two legs, because either alone is a test that cannot fail:
+  #   (a) the guard is installed, and it FAILS CLOSED;
+  #   (b) a NEUTERED copy of this script -- guard line deleted -- DOES reach the
+  #       gh seam. Without (b), (a) would pass on a tool whose close path never
+  #       runs at all, which is exactly the blind spot #68's arm set was written
+  #       to avoid.
+  # The neutered copy runs with a recording `gh` FIRST on PATH and the guard's
+  # own value stripped, so "reached the seam" is observed while a real board is
+  # unreachable by construction: `gh` resolves to the stub, never to the binary.
+  #
+  # OC_SMOKE_NEUTER_CHILD stops the recursion: the neutered copy runs this whole
+  # function again, and without the gate it would sed a copy of ITSELF forever.
+  if [ "$OC_GH" = "/bin/false" ] && ! /bin/false 2>/dev/null; then
+    t_ok "selftest installs a FAILING gh seam before the first arm (#240)"
+  else
+    t_bad "gh seam not installed or does not fail closed (OC_GH=${OC_GH:-<unset>})"
+  fi
+
+  if [ "${OC_SMOKE_NEUTER_CHILD:-0}" != "1" ]; then
+    # A hermetic tools tree: real directories (the oc-root bootstrap walk
+    # refuses a SYMLINKED lib/) with every file symlinked back to the real one.
+    # The copy must live at <x>/tools/smoke/oc-smoke or SCRIPT_DIR resolves
+    # nowhere and it dies on `oc_log_init: command not found` before any arm.
+    local herm="$d/hermetic"
+    mkdir -p "$herm/tools/smoke" "$herm/tools/lib" "$herm/tools/state"
+    for _f in "$OC_TOOLS_DIR"/lib/*; do
+      [ -e "$_f" ] && ln -s "$_f" "$herm/tools/lib/$(basename "$_f")"
+    done
+    for _f in "$OC_TOOLS_DIR"/state/*; do
+      [ -e "$_f" ] && ln -s "$_f" "$herm/tools/state/$(basename "$_f")"
+    done
+    sed 's|^  export OC_GH=/bin/false.*$|  : # #240 NEUTER: guard line removed|' \
+      "$0" > "$herm/tools/smoke/oc-smoke"
+    chmod +x "$herm/tools/smoke/oc-smoke"
+    mkdir -p "$d/bin"
+    cat > "$d/bin/gh" <<'NEOGH'
+#!/usr/bin/env bash
+printf 'NEUTER-SAW: %s\n' "$*" >> "${FAKE_GH_LOG:-/dev/null}"
+exit 0
+NEOGH
+    chmod +x "$d/bin/gh"
+    rm -f "$d/neut.calls"
+    rc=0
+    out="$(env -u OC_GH OC_SMOKE_NEUTER_CHILD=1 PATH="$d/bin:$PATH" HOME="$HOME" \
+      FAKE_GH_LOG="$d/neut.calls" OC_DEPLOY_STATE_DIR="$d/state" \
+      OC_SMOKE_EVIDENCE_BIN="$d/fake-evidence" OC_LEDGER_BIN="$d/fake-ledger" \
+      OPENCRABS_SESSION_ID="test-session-uuid" OC_TOOLS_NOLOG=1 \
+      "$herm/tools/smoke/oc-smoke" 900002 --probe "echo probe-ok" \
+      --evidence "neuter control" 2>&1)" || rc=$?
+    if [ -f "$d/neut.calls" ] && grep -q 'issue view 900002' "$d/neut.calls"; then
+      t_ok "NEUTER CONTROL: with the guard removed the selftest DOES reach a live board (#240)"
+    else
+      t_bad "NEUTER CONTROL saw no gh call, so the guard leg above proves nothing (rc=$rc calls=$(tr '\n' '|' < "$d/neut.calls" 2>/dev/null) out=$(printf '%s' "$out" | tail -2 | tr '\n' '|'))"
+    fi
+  fi
+
+  # ---- #240: a fixture verdict must never quote a LIVE run id --------------
+  local _runid
+  _runid="$(jq -r '.run_id // empty' "$d/state/deployed.meta.json" 2>/dev/null || true)"
+  if [ "$_runid" = "0" ]; then
+    t_ok "fixture deployed.meta.json carries the sentinel run_id 0, never a live run (#240)"
+  else
+    t_bad "fixture run_id is not the sentinel 0 (got '${_runid:-<none>}') -- a fixture can quote a real run (#240)"
+  fi
+
 
   echo "selftest: $pass passed, $fail failed"
   [ "$fail" -eq 0 ] && exit 0 || exit 1
