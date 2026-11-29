@@ -46,7 +46,57 @@ if [ -f "$_oc_r/lib/oc-root.sh" ] && [ ! -L "$_oc_r/lib" ]; then . "$_oc_r/lib/o
 _OC_DIR="$OC_TOOLS_DIR"
 _OC_LIB="$_OC_DIR/lib/oc-log.sh"
 if [ -f "$_OC_LIB" ]; then source "$_OC_LIB"; oc_log_init "oc-branch-sweep" "$@"; else oc_log_finish() { :; }; fi
-trap 'oc_log_finish $?' EXIT
+
+# ---------------------------------------------------------------------------
+# JOURNAL DURABILITY (factory #257) — the deletion record must survive an
+# interrupt.
+#
+# The #525 fix accumulates every deletion into ONE value and writes it after the
+# loop, because `oc_log_extra` overwrites a fixed key (a per-branch call kept
+# only the last tip). The accumulate shape is CORRECT and is kept. What was
+# wrong is WHEN it reached the journal: the only flush sat after the loop, so an
+# interrupt mid-sweep lost the whole set — and the sweep's own tools.log row
+# then carried no evidence of the branches it had already deleted.
+#
+# Two things make it durable, and both are needed:
+#   1. each deletion is APPENDED to $BD_FILE the moment it happens, so the
+#      record exists on disk before the next branch is touched;
+#   2. the flush is wired into the EXIT trap (which a trapped signal reaches,
+#      because lib/oc-log.sh exits 128+N from its own TERM/INT/HUP traps) AND
+#      into this tool's own signal traps, so the record lands even if the
+#      journal write is the last thing the process does.
+#
+# The accumulate value lives at TOP level rather than in a `local`: the EXIT
+# trap runs after the function has returned, where a local is out of scope and
+# `set -u` would abort the flush.
+# ---------------------------------------------------------------------------
+BD_LOG=""
+BD_FILE=""
+bd_flush() {
+  local joined=""
+  if [ -n "${BD_FILE:-}" ] && [ -s "$BD_FILE" ]; then
+    joined="$(tr '\n' ',' < "$BD_FILE" 2>/dev/null)"
+    joined="${joined%,}"
+  fi
+  # The in-memory value is authoritative when it exists (it is complete and
+  # ordered); the file is the crash-recovery copy.
+  [ -n "$joined" ] || joined="${BD_LOG:-}"
+  [ -n "$joined" ] || return 0
+  oc_log_extra branch-delete "$joined"
+  return 0
+}
+bd_note() { # <branch> <tip> — durable BEFORE the next branch is touched
+  [ -n "${BD_FILE:-}" ] || return 0
+  printf '%s@%s\n' "${1:-}" "${2:-}" >> "$BD_FILE" 2>/dev/null || true
+  return 0
+}
+trap '_bd_rc=$?; bd_flush; rm -f "${BD_FILE:-}"; oc_log_finish $_bd_rc' EXIT
+# Signal honesty (#74) is lib/oc-log.sh's, and these traps preserve it — the
+# `signal` extra is still recorded — while ADDING the flush, so a SIGTERM
+# mid-loop cannot cost the deletions already performed.
+trap 'oc_log_extra "signal" "TERM"; bd_flush; exit 143' TERM
+trap 'oc_log_extra "signal" "INT";  bd_flush; exit 130' INT
+trap 'oc_log_extra "signal" "HUP";  bd_flush; exit 129' HUP
 
 die() { echo "oc-branch-sweep: $2" >&2; exit "$1"; }
 
@@ -96,8 +146,14 @@ cmd_sweep() {
   printf 'branch\tclass\ttip\taction\n'
   # #525: oc_log_extra writes a FIXED key, so a per-branch call inside this loop
   # overwrote the previous tip -- only the LAST branch's tip survived in the
-  # journal. Accumulate every entry and log the set ONCE after the loop.
-  local bd_log=""
+  # journal. Accumulate every entry and log the set ONCE (bd_flush), so the key
+  # is written a single time with every tip in it.
+  #
+  # #257: the accumulation is mirrored to $BD_FILE per deletion, and bd_flush is
+  # wired into the EXIT and signal traps. Before that the only flush was the one
+  # after the loop, so an interrupt lost the whole set.
+  BD_LOG=""
+  BD_FILE="$(mktemp 2>/dev/null || printf '')"
   while IFS=$'\t' read -r b tip committer_ts; do
     [ -n "$b" ] || continue
     local cls action=""
@@ -140,7 +196,8 @@ cmd_sweep() {
           # F10 (lens F, v0.4.72): tip sha must survive in the journal, not only
           # in stdout TSV. #525: accumulate -- a per-branch oc_log_extra call
           # writes the same fixed key and would keep only the last tip.
-          bd_log="${bd_log:+$bd_log,}$b@$tip"
+          BD_LOG="${BD_LOG:+$BD_LOG,}$b@$tip"
+          bd_note "$b" "$tip"
         else
           if grep -qiE "used by worktree|checked out at" <<< "$err_out"; then
             action="held-by-worktree"
@@ -213,7 +270,7 @@ cmd_sweep() {
     printf '%s\t%s\t%s\t%s\n' "$rb" "$rcls" "$rtip" "$raction"
   done < <(git -C "$repo" for-each-ref refs/remotes/origin/ --format='%(refname:short)%09%(objectname:short)%09%(committerdate:unix)' 2>/dev/null)
 
-  [ -n "$bd_log" ] && oc_log_extra branch-delete "$bd_log"
+  bd_flush
   oc_log_extra deleted "$deleted"
   [ "$deleted" -eq 0 ] && return 0 || return 1
 }

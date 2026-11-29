@@ -376,6 +376,48 @@ case "$MODE" in
       if [ -n "$GATED_RUN" ]; then
         GATE_SRC="run:$GATED_RUN"
         GATE_STATE="$(gate_verdict_for_run "$GATED_RUN")"
+        # Factory #258 — IDENTITY, not only STATUS. gate_verdict_for_run reads
+        # `conclusion` and nothing else, so a GREEN run dispatched for a
+        # DIFFERENT sha satisfies it: the landing is then authorised by
+        # somebody else's evidence. That is not hypothetical — oc-gate's own
+        # adoption pin carries the measured case (#631: three concurrent
+        # dispatches, identical run-list fields, job names pinning three
+        # different shas). oc-verify-job is the fleet's answer to exactly this
+        # question ("was THIS run dispatched for THIS sha?") and until now no
+        # code path called it. Only a GREEN verdict is worth verifying: a RED
+        # or in-flight run is already refused by the case below, and spending a
+        # gh read to confirm the identity of a verdict we are about to reject
+        # would slow the refusal path for nothing.
+        if [ "$GATE_STATE" = "green" ]; then
+          # `set +e` around the assignment, this file's own idiom (see the
+          # rebase/audit arms above): under `set -e` a non-zero from a command
+          # substitution aborts the shell BEFORE the next line can read $?, so
+          # the refusal below would never print and the chain would die with no
+          # OC_DEPLOY_GATE token at all — the exact silent-exit class #256 fixed.
+          #
+          # OC_GH is passed through deliberately: this tool binds its GitHub CLI
+          # as $GH (`${OC_DEPLOY_GH:-gh}`), while oc-verify-job binds $GH from
+          # `${OC_GH:-gh}`. Without the hand-off the child ignores the chain's
+          # pin and reaches for a DIFFERENT binary — measured 2026-11-29, the
+          # selftest hung on a live network call because the stub was bound to
+          # OC_DEPLOY_GH and the child looked for a bare `gh`.
+          set +e
+          _JV_OUT="$(OC_GH="$GH" OC_TOOLS_NOLOG=1 "$JOBVERIFY" "$GATED_RUN" "$SHA" --repo "$FORK" --identity-only 2>&1)"
+          _JV_RC=$?
+          set -e
+          if [ "$_JV_RC" -ne 0 ]; then
+            shadow_log ship "$SHA" "$FEATURES" "gate-identity-blocked:$_JV_RC"
+            # A MISSING tool is a broken local tree, not a verdict about the
+            # run (#932 discipline): say which one it is, because "identity
+            # check failed" and "your checkout is incomplete" have opposite
+            # remedies and only one of them is about the gate.
+            if [ "$_JV_RC" = 127 ] || [ ! -x "$JOBVERIFY" ]; then
+              die 2 "OC_DEPLOY_GATE=jobverify-missing: refusing to push $SHA — the run-identity gate ($JOBVERIFY) is missing or not executable, so run $GATED_RUN's identity was NEVER checked. This is a broken LOCAL TOOL TREE, not a red gate."
+            fi
+            die 2 "OC_DEPLOY_GATE=gate-identity-mismatch: refusing to push $SHA — run $GATED_RUN concluded success, but oc-verify-job could not bind that run to THIS sha (rc=$_JV_RC): ${_JV_OUT:0:300}"
+          fi
+          shadow_log ship "$SHA" "$FEATURES" "gate-identity-verified:$GATED_RUN"
+        fi
       elif [ -n "$GATED_SHA" ]; then
         GATE_SRC="sha:$GATED_SHA"
         if [ "$GATED_SHA" = "$SHA" ]; then

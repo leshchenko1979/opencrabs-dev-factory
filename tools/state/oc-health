@@ -533,6 +533,59 @@ print(m.group(1) if m else "none")
   RC=0; OUT="$(run --class logs --census 2>&1)" || RC=$?
   chk "git226-census-wrong-class-rc2" 2 "$RC"
   rm -rf "$T/skill/gen" "$T/skill/emptied-dir" "$T/skill/some-file.bak"
+  # 9f. (#222) Check 6b: the BYTES of tools/, not the sha of HEAD.
+  #
+  #     Check 6 compares HEAD to origin/main, which is blind to the case that
+  #     matters — an UNCOMMITTED edit in the live checkout leaves HEAD equal to
+  #     origin/main while the bytes on disk (the bytes every lane EXECUTES) have
+  #     moved. The legs below drive the real verifier through the real check.
+  #
+  #     The fixture needs a skill checkout that CARRIES tools/, so it is a
+  #     second checkout beside the plain `$T/skill` every other leg uses — adding
+  #     tools/ to `$T/skill` would change the tree every earlier leg measures.
+  mkdir -p "$T/skillvt/tools/audit"
+  git -C "$T/skillvt" init -q
+  git -C "$T/skillvt" config user.email t@t; git -C "$T/skillvt" config user.name t
+  printf '#!/usr/bin/env bash\necho one\n' > "$T/skillvt/tools/audit/oc-one"
+  chmod +x "$T/skillvt/tools/audit/oc-one"
+  git -C "$T/skillvt" add -A >/dev/null 2>&1
+  git -C "$T/skillvt" commit -qm init >/dev/null 2>&1
+  git -C "$T/skillvt" branch -M main >/dev/null 2>&1
+  git -C "$T/skillvt" update-ref refs/remotes/origin/main HEAD
+  runvt() { # same hooks as run(), SKILL_CHECK pointed at the tools-bearing tree
+    OC_HEALTH_STATE="$T/state" OC_HEALTH_TMP_GLOB="$T/tmp/oc-*" OC_HEALTH_TMP2_GLOB="$T/tmp2/tmp.*" OC_HEALTH_TMP3_GLOB="$T/tmp3/tmp.*" OC_HEALTH_DB="$T/db.sqlite" \
+    OC_HEALTH_SKILL_DIR="$T/skillvt" OC_HEALTH_FORK="$T/fork" OC_HEALTH_WT_PATTERNS="$T/wt/*" \
+    OC_HEALTH_LOG="$T/tools.log" OC_HEALTH_DAEMON_LOG_DIR="$T/logs" OC_HEALTH_DETACHED_DIR="$T/detached" \
+    OC_HEALTH_DISK_PCT=10 OC_HEALTH_ROTATION_FILE="$T/state/health-rotation.json" OC_HEALTH_SKIP_VERSION=1 \
+      bash "$SELF" "$@"
+  }
+  # 9f-i. In sync -> the class reports no tools-live finding.
+  RC=0; OUT="$(runvt --class git_vcs 2>&1)" || RC=$?
+  chk "vt-in-sync-rc0" 0 "$RC"
+  case "$OUT" in *"tools-live-drifted"*) bad "vt-in-sync-no-finding: $OUT" ;; *) ok ;; esac
+  # 9f-ii. THE LEG: an UNCOMMITTED edit, HEAD still equal to origin/main. This is
+  #        the state check 6 cannot see and the state a fleet executes from.
+  chk "vt-head-still-equals-origin" \
+    "$(git -C "$T/skillvt" rev-parse HEAD)" "$(git -C "$T/skillvt" rev-parse origin/main)"
+  printf '#!/usr/bin/env bash\necho ONE\n' > "$T/skillvt/tools/audit/oc-one"
+  RC=0; OUT="$(runvt --class git_vcs 2>&1)" || RC=$?
+  chk "vt-dirty-bytes-rc1" 1 "$RC"
+  case "$OUT" in *"tools-live-drifted"*) ok ;; *) bad "vt-dirty-bytes-finding: $OUT" ;; esac
+  case "$OUT" in *"DRIFTED"*) ok ;; *) bad "vt-dirty-bytes-names-verdict: $OUT" ;; esac
+  # 9f-iii. Restored -> clean again. Without this the finding could be sticky and
+  #         the leg above would pass for the wrong reason.
+  git -C "$T/skillvt" checkout -- tools/audit/oc-one 2>/dev/null
+  RC=0; OUT="$(runvt --class git_vcs 2>&1)" || RC=$?
+  chk "vt-restored-rc0" 0 "$RC"
+  case "$OUT" in *"tools-live-drifted"*) bad "vt-restored-still-finding: $OUT" ;; *) ok ;; esac
+  # 9f-iv. rc 3 from the verifier is a MEASUREMENT FAILURE, never clean: a skill
+  #        checkout whose origin/main does not resolve cannot be compared, and
+  #        "could not check" must not read as "in sync".
+  git -C "$T/skillvt" update-ref -d refs/remotes/origin/main
+  RC=0; OUT="$(runvt --class git_vcs 2>&1)" || RC=$?
+  chk "vt-unreachable-is-not-clean" 3 "$RC"
+  case "$OUT" in *"tools-live-drifted"*) bad "vt-unreachable-claimed-drift: $OUT" ;; *) ok ;; esac
+  git -C "$T/skillvt" update-ref refs/remotes/origin/main HEAD
 
   # 10. Class: schedulers — DM leak detection
   "$TOOLS_DIR/lib/oc_sqlite" "$T/db.sqlite" "UPDATE cron_jobs SET deliver_to='telegram:133526395' WHERE name='oc-roster-detached-sweep';"
@@ -1256,6 +1309,43 @@ EOF_WT
       rsha="$(git -C "$SKILL_CHECK" rev-parse --short "$r/main" 2>/dev/null || echo none)"
       [ "$rsha" = "$head_sha" ] || add_finding 6 QUIRK checkout-diverged "HEAD=$head_sha but $r/main=$rsha"
     done
+    # 6b. (#222) The BYTES of tools/, not the sha of HEAD.
+    #
+    # Check 6 above compares HEAD to origin/main, and that comparison is blind
+    # in exactly the case that matters: a lane can edit a file in this checkout
+    # without committing, so HEAD still equals origin/main while the bytes on
+    # disk — the bytes every lane EXECUTES — have moved. `tools/**` ships by an
+    # out-of-tree publish whose artifact is the tree on origin/main; nothing
+    # compared the live copy to it, and the only sha256sum in the ship path was
+    # on the BINARY. So a tools/ fix that reached origin but not this checkout
+    # read as deployed. Measured live 2026-11-29: 10 of 165 tracked tools/
+    # files differed, with HEAD 4 commits AHEAD of origin/main — a divergence
+    # check 6 reports as a bare sha pair, saying nothing about which files or
+    # whether they execute differently.
+    #
+    # Report-only: this tool never writes. rc 3 means the comparison could not
+    # run (not a git checkout, ref absent) and is counted as a MEASUREMENT
+    # FAILURE, never as clean — "could not check" and "clean" must not share a
+    # verdict (#700's rc-3 lesson). Absent tools/ is NOT APPLICABLE, a distinct
+    # state: a skill checkout that carries no tools tree is not this class.
+    if [ -d "$SKILL_CHECK/tools" ]; then
+      _vtl="$TOOLS_DIR/audit/oc-verify-tools-live"
+      if [ -x "$_vtl" ]; then
+        set +e
+        _vtl_out="$(OC_TOOLS_NOLOG=1 "$_vtl" --repo "$SKILL_CHECK" --quiet 2>&1)"
+        _vtl_rc=$?
+        set -e
+        case "$_vtl_rc" in
+          0) clean_line "tools live bytes: match origin/main" ;;
+          1) add_finding 6 QUIRK tools-live-drifted "$(printf '%s' "$_vtl_out" | tail -1)" ;;
+          *) FAILED=$((FAILED + 1)) ;;
+        esac
+      else
+        FAILED=$((FAILED + 1))
+      fi
+    else
+      clean_line "tools live bytes: not applicable (no tools/ in $SKILL_CHECK)"
+    fi
   else
     FAILED=$((FAILED + 1))
   fi

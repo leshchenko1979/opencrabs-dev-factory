@@ -168,6 +168,21 @@ if [ -n "${OC_TEST_SHIPWAIT_HEAD:-}" ]; then
   exit 0
 fi
 case "$*" in
+  # Factory #258: `gh run view` — oc-build's GATE-BEFORE-LAND now asks
+  # oc-verify-job to bind a GREEN gated run to the sha being landed, and that
+  # tool reads the run twice: metadata, then the jobs list whose NAME carries
+  # the identity embed. Both shapes are answered here from ONE env knob, so a
+  # leg can present a run that pins the shipped sha or a DIFFERENT one.
+  # Without these arms the generic `*)` below answers `{}`, and oc-verify-job
+  # would refuse every landing with rc 5 (run-not-found) — a fixture gap that
+  # reads as a tool defect.
+  "run view"*)
+    case "$*" in
+      *"--json jobs"*)
+        printf '{"jobs":[{"name":"ORDER gates"},{"name":"Linux amd64 (%s, telegram)"}]}\n' "${OC_TEST_GATED_SHA:-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb}" ;;
+      *)
+        printf '{"status":"completed","conclusion":"success","displayTitle":"pr-checks","headSha":"%s","name":"pr-checks"}\n' "${OC_TEST_GATED_SHA:-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb}" ;;
+    esac ;;
   # #766 publish-leg controls: release view/create/upload + the tag-move PATCH.
   #   OC_TEST_REL_EXISTS : space-list of tags that already exist (view -> rc 0)
   #   OC_TEST_REL_FAIL   : non-empty => create/upload/PATCH fail (tolerance case)
@@ -746,8 +761,29 @@ CYML
     OC_DEPLOY_VALIDATE="$SD/tools/val-ok" OC_DEPLOY_GH="$SD/gh" OC_DEPLOY_CARRIER="$SD/tools/carrier" \
     "$BUILD_BIN" ship --sha "$SHA2" --execute --wait 0 --gated-run 888 >/dev/null 2>&1); check_rc "gate-red-refused-rc" $? 2
 
+  # 7c. #258 — A GREEN RUN IS NOT ENOUGH; IT MUST BE GREEN *FOR THIS SHA*.
+  #     gate_verdict_for_run reads `conclusion` and nothing else, so before this
+  #     leg existed a run dispatched for somebody else's commit authorised this
+  #     landing. The stub now presents run 777 as a success whose job name pins
+  #     a DIFFERENT sha (the default OC_TEST_GATED_SHA), and the landing must be
+  #     REFUSED. The remote is held behind the sha first, so "did not push" can
+  #     actually redden.
+  git -C "$T/repo" push -q -f "$T/remote.git" "$SHA2~1:refs/heads/main"
+  R_TIP_BEFORE="$(git -C "$T/remote.git" rev-parse refs/heads/main 2>/dev/null)"
   out="$(cd "$T/repo" && OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_REMOTE="$T/remote.git" \
     OC_DEPLOY_VALIDATE="$SD/tools/val-ok" OC_DEPLOY_GH="$SD/gh" OC_DEPLOY_CARRIER="$SD/tools/carrier" \
+    "$BUILD_BIN" ship --sha "$SHA2" --execute --wait 0 --gated-run 777 2>&1)"; rc=$?
+  check_rc "gate-identity-mismatch-refused-rc" $rc 2
+  check_has "gate-identity-mismatch-token" "$out" "OC_DEPLOY_GATE=gate-identity-mismatch"
+  [ "$(git -C "$T/remote.git" rev-parse refs/heads/main 2>/dev/null)" = "$R_TIP_BEFORE" ]\
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: gate-identity-did-not-push: remote main MOVED although the green run pinned a DIFFERENT sha"; }
+
+  # 7d. THE POSITIVE CONTROL for 7c: the SAME green run, now pinning the sha
+  #     being landed, must pass and push. Without this leg 7c would also be
+  #     satisfied by a gate that refuses every run it is shown.
+  out="$(cd "$T/repo" && OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_REMOTE="$T/remote.git" \
+    OC_DEPLOY_VALIDATE="$SD/tools/val-ok" OC_DEPLOY_GH="$SD/gh" OC_DEPLOY_CARRIER="$SD/tools/carrier" \
+    OC_TEST_GATED_SHA="$SHA2" \
     "$BUILD_BIN" ship --sha "$SHA2" --execute --wait 0 --gated-run 777 2>&1)"; rc=$?
   check_rc "gate-green-allowed-rc" $rc 0
   [ "$(git -C "$T/remote.git" rev-parse refs/heads/main 2>/dev/null)" = "$SHA2"  ]\
