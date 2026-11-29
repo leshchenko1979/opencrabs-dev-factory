@@ -1,5 +1,28 @@
 # Changelog — opencrabs-dev
 
+## v0.4.352 — the tools.log census recipes join on the retired-name table (#242)
+
+**Bundled commits:** `fc5bcc87b` (the fix), `6d5ae97c6` (battery receipt) and this bump.
+
+The alias table shipped in v0.4.348 (C-1) but the `tools.log` recipes below it
+never joined on it, so running them verbatim still printed retired names as live
+tools — 14,523 of 98,076 rows (14.81%). The inversion was the danger, not the
+count: `oc-prchecks` printed **5,891** against its live successor `oc-gate` at
+**369**, a 16× error in the direction that HIDES the tool actually running.
+
+`tools/lib/oc-census-join.sh` reads the mapping out of `tools/docs/RC-CONTRACT.md`,
+so a rename is recorded in one place and the join follows. Retired names with no
+single successor are bucketed `<retired> <name>` rather than merged into a live
+tool (`oc-deploy` SPLIT into four; naming one would lie).
+
+Parsing is `jq` (`fromjson?`), not a regex over the raw line — two rows are
+written `"tool": "note"` with a space after the colon by a different writer, and
+a regex keyed on the compact form dropped them silently. The sum check caught it.
+
+Verified: 98,077 lines − 2 non-JSON prose (383, 443) = 98,075 parseable = the
+join's output sum, exactly. `oc-prchecks` folds to 0, `oc-gate` 369 → 6,260,
+`note` appears at 2. Battery 542 passed.
+
 ## v0.4.351 — dead ledger writer removed, selftest fixtures off the live tracker band (#238, #241)
 
 **Bundled commits:** `87580f9ac` (#241), `668740bf2` (#238) and this bump.
