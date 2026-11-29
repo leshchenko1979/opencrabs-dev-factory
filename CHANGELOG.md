@@ -1,5 +1,29 @@
 # Changelog — opencrabs-dev
 
+## v0.4.356 — a row cites its SUBJECT, never its number (v0.4.355's citation repaired)
+
+**Bundled commits:** this bump (single change).
+
+v0.4.355 added the `FACTORY-PAUSED` clause to §CONSENT REGISTER and cited the row as
+`n=17127`. That is the one thing AGENTS.md rule 8 forbids in a durable record: a row's
+`n` is assigned at APPEND and MOVES on every re-mint, so a number can never be a
+pointer. The citation was survivable only because the same sentence names the subject
+("the meta-factory's `MODE: FACTORY-PAUSED`, a CRON-PAUSE order, owner 2026-11-17") —
+the law resolved without the number, so nothing was broken, but the number was a
+liability the next re-mint would silently convert into a wrong reference.
+
+The law line now cites the subject and the LOCATOR instead: "the meta-factory's
+`MODE: FACTORY-PAUSED` row (a CRON-PAUSE order, owner 2026-11-17, located by
+`oc-ledger events` and its own text)". Verified resolvable before writing it:
+`oc-ledger events | grep -c FACTORY-PAUSED` → 1, and that row is still the newest
+`MODE:`-bearing declaration on the ledger (the four later `MODE` hits are prose
+MENTIONS, not declarations — `mode --factory opencrabs-dev` counts neither them nor
+the two unscoped rows).
+
+The three CHANGELOG occurrences of `n=17127` are left alone deliberately: a dated
+version entry is a historical record, not a live pointer, and rewriting history to
+match a later convention would destroy the provenance the number provides there.
+
 ## v0.4.355 — MODE register: `FACTORY-PAUSED` is a cron order, not a filing state (#185 leg 2)
 
 **Bundled commits:** this bump (single change) + `e14062110` (#184's doc half —
