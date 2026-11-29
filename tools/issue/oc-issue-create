@@ -18,7 +18,9 @@
 #                        [--repo-path <dir>] [--dry-run] [--selftest]
 #                        [--] <gh issue create flags...>
 # Exit:  0 created / 2 usage / 3 REFUSED by the gate (nothing filed)
-#        4 gh failed / 5 no repo at --repo-path
+#        4 gh failed AND the tracker confirms nothing was filed
+#        5 no repo at --repo-path
+#        6 gh failed AND the tracker could not be read -- state UNDETERMINED
 #
 # TRACKER (two streams, SKILL.md; owner order 2026-10-03, SUPERSEDED by the owner
 # order 2026-10-09 -- fork-first binary issues): --tracker factory (DEFAULT)
@@ -143,7 +145,8 @@ Everything else is passed through to `gh issue create` unchanged
 --assignee is OURS, not a passthrough (factory #36): it defaults per tracker and
 is verified to resolve before anything is filed.
 
-Exit: 0 created / 2 usage / 3 REFUSED (nothing filed) / 4 gh failed / 5 no repo
+Exit: 0 created / 2 usage / 3 REFUSED (nothing filed) / 4 gh failed (confirmed
+      nothing filed) / 5 no repo / 6 gh failed, state UNDETERMINED -- look first
 
 KNOWN LIMIT OF --propose-parent: the proposal blames the pre-image lines each
 fix commit touched and takes the blamed commit's issue token. Blame is
@@ -642,6 +645,61 @@ OCPY
   chk "…and a NON-git repo path still routes to gh and refuses" 3 $?
   has "…naming the resolve requirement"                        "$T/o34" 'does not RESOLVE'
 
+  # --- factory #183: a failed create READS THE TRACKER -------------------------
+  # gh can return a NON-ZERO exit for an issue it DID create (measured
+  # 2026-11-25 15:44:2x: "502 Bad Gateway", rc 4, while #181 existed). A lane
+  # that re-runs on failure files a DUPLICATE. Three outcomes, never two.
+  mkdir -p "$T/bin183"
+  cat > "$T/bin183/gh" <<'STUB183'
+#!/bin/sh
+case "$1" in
+  issue) case "$2" in
+           list)    echo '[]' ;;
+           create)  printf '%s\n' "$OC_STUB_CREATE_OUT" >&2; exit "$OC_STUB_CREATE_RC" ;;
+           comment) for a in "$@"; do p="$c"; c="$a"; [ "$p" = "--body-file" ] && cat "$c" >> "$OC_STUB_COMMENT_LOG"; done; exit 0 ;;
+           *)       exit 0 ;;
+         esac ;;
+  api)   case "$2" in
+           */assignees/*) exit 0 ;;
+           *"issues?state=all"*) cat "$OC_STUB_TRACKER"; exit "${OC_STUB_TRACKER_RC:-0}" ;;
+           *) exit 1 ;;
+         esac ;;
+  *) exit 0 ;;
+esac
+STUB183
+  chmod +x "$T/bin183/gh"
+  export OC_ISSUE_CREATE_GH="$T/bin183/gh" OC_STUB_CREATE_OUT="502 Bad Gateway" \
+         OC_STUB_CREATE_RC=1 OC_STUB_COMMENT_LOG="$T/c183.log"
+  _now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  # (a) the row IS on the tracker -> CREATED-ANYWAY, rc 0, number named
+  printf '[{"number":181,"created_at":"%s","title":"fix(tools): landed183","pull_request":null}]' "$_now" > "$T/tr183.json"
+  export OC_STUB_TRACKER="$T/tr183.json" OC_STUB_TRACKER_RC=0
+  bash "$SELF" --title "fix(tools): landed183" --body x --no-parent "standalone" >"$T/o183a" 2>&1
+  chk "a failed create whose row EXISTS is CREATED-ANYWAY (rc 0, not 4)" 0 $?
+  has "…and names the created issue"          "$T/o183a" 'CREATED-ANYWAY.*#181'
+  has "…and forbids the re-file"               "$T/o183a" 'DO NOT RE-FILE'
+  has "…and still records the declaration"     "$T/c183.log" 'no parent derivable: standalone'
+  # (b) CONTROL: the SAME failing gh, tracker WITHOUT the title -> rc 4. Without
+  #     this, (a) could be satisfied by a stub that answers 0 to everything.
+  printf '[{"number":99,"created_at":"%s","title":"fix(tools): some other thing","pull_request":null}]' "$_now" > "$T/tr183b.json"
+  export OC_STUB_TRACKER="$T/tr183b.json"
+  bash "$SELF" --title "fix(tools): landed183" --body x --no-parent "standalone" >"$T/o183b" 2>&1
+  chk "…and a read tracker holding no such row is NOT-CREATED (rc 4)" 4 $?
+  has "…and says it is safe to re-file"        "$T/o183b" 'Safe to re-file'
+  # (c) gh failed AND the tracker cannot be read -> rc 6, never a confident 4
+  printf '' > "$T/tr183c.json"; export OC_STUB_TRACKER="$T/tr183c.json" OC_STUB_TRACKER_RC=1
+  bash "$SELF" --title "fix(tools): landed183" --body x --no-parent "standalone" >"$T/o183c" 2>&1
+  chk "…and an UNREADABLE tracker is UNDETERMINED (rc 6)" 6 $?
+  has "…and says the state is NOT established" "$T/o183c" 'UNDETERMINED'
+  hasnt "…and never calls it 'safe to re-file'" "$T/o183c" 'Safe to re-file'
+  # (d) an OLD same-title row is a different filing -> rc 4
+  _old="$(date -u -d '-30 days' +%Y-%m-%dT%H:%M:%SZ)"
+  printf '[{"number":7,"created_at":"%s","title":"fix(tools): landed183","pull_request":null}]' "$_old" > "$T/tr183d.json"
+  export OC_STUB_TRACKER="$T/tr183d.json" OC_STUB_TRACKER_RC=0
+  bash "$SELF" --title "fix(tools): landed183" --body x --no-parent "standalone" >"$T/o183d" 2>&1
+  chk "…and a months-old same-title row is NOT this create (rc 4)" 4 $?
+  unset OC_STUB_TRACKER OC_STUB_TRACKER_RC OC_STUB_CREATE_OUT OC_STUB_CREATE_RC OC_STUB_COMMENT_LOG
+
   unset OC_ISSUE_CREATE_GH OC_STUB_ISSUES
   echo "oc-issue-create selftest: FAIL=$fails"
   return $(( fails > 0 ? 1 : 0 ))
@@ -929,14 +987,101 @@ fi
 
 OUT="$("${CMD[@]}" 2>&1)"; RC=$?
 printf '%s\n' "$OUT"
-if [ "$RC" != 0 ]; then
-  echo "oc-issue-create: gh issue create failed rc=$RC" >&2
-  exit 4
-fi
 
-# Solo-surface (editor.md:96): the create output is the ONLY receipt of the
-# identifier, so restate it unambiguously on our own stdout.
-NUM="$(printf '%s' "$OUT" | grep -oE '/issues/[0-9]+' | grep -oE '[0-9]+' | tail -1)"
+# ---- create-failure reconciliation (factory #183) ----------------------------
+# `gh issue create` reports rc != 0 for issues GitHub DID create. MEASURED
+# 2026-11-25 15:44:2x: the wrapper said "502 Bad Gateway", rc 4, and #181
+# existed with createdAt 15:44:26Z. A lane that follows Issue-first and re-runs
+# on failure files a DUPLICATE — the exact noise #1227 exists to prevent. The
+# governing law (toolsmith.md): "when a receipt exists ... read the RECEIPT
+# rather than any process exit code." Here the receipt is the tracker.
+#
+# THREE outcomes, never two:
+#   created-anyway  the row IS there -> report it, exit 0, and still record the
+#                   declarations (they were lost on the old rc-4 path too).
+#   not-created     the tracker was READ and holds no such row -> rc 4.
+#   undetermined    gh failed AND the tracker could not be read -> rc 6, with a
+#                   message that says the state is NOT established. A tool that
+#                   cannot tell "failed" from "unknown" forces every caller to
+#                   guess, and the guess is a duplicate.
+#
+# The tracker is read over REST, not GraphQL: the failing path in the measured
+# session WAS GraphQL ("Something went wrong"), so a GraphQL read would answer
+# undetermined exactly when reconciliation matters most.
+#
+# The recency window is bounded (default 1 h): a title match must be the create
+# that just failed, not a same-titled issue from months ago. Erring toward
+# created-anyway costs one manual look; erring toward not-created costs a
+# duplicate filing.
+RECONCILE_WINDOW="${OC_ISSUE_CREATE_RECONCILE_WINDOW:-3600}"
+LIB_RECON="$OC_TOOLS_DIR/lib/oc_reconcile_created.py"
+RECON_STATE=""; RECON_NUM=""
+
+reconcile_created_issue() { # reads $OUT/$TITLE; sets RECON_STATE + RECON_NUM
+  # Sets globals rather than echoing: a `NUM="$(reconcile_...)"` call runs in a
+  # SUBSHELL, so the state it computed would be lost to the caller and every
+  # non-created outcome would fall through to "undetermined".
+  local n rows prc
+  # 1. The create's own output may carry the URL even on a non-zero rc (gh
+  #    prints the URL, then a post-create step fails). Cheapest receipt, and it
+  #    needs no network.
+  n="$(printf '%s' "$OUT" | grep -oE '/issues/[0-9]+' | grep -oE '[0-9]+' | tail -1)"
+  if [ -n "$n" ]; then RECON_STATE="created-anyway"; RECON_NUM="$n"; return 0; fi
+  # 2. No title -> no identity to match on. Nothing can be established.
+  if [ -z "$TITLE" ]; then RECON_STATE="undetermined"; return 1; fi
+  # 3. Read the tracker over REST. A FAILED read is UNDETERMINED, never
+  #    "nothing there": those two lead to opposite advice, and one of them is a
+  #    duplicate. `--jq` is deliberately NOT used here — the body is parsed
+  #    locally (python3 is already a hard dependency of this tool) so the
+  #    reconciliation is testable against a plain JSON fixture, and so a jq
+  #    version without `fromdateiso8601` cannot turn a real match into a miss.
+  if ! rows="$("$GH_BIN" api \
+        "repos/$REPO_SLUG/issues?state=all&sort=created&direction=desc&per_page=30" \
+        2>/dev/null)"; then
+    RECON_STATE="undetermined"; return 1
+  fi
+  [ -n "$rows" ] || { RECON_STATE="undetermined"; return 1; }
+  # The parser is a FILE, not a heredoc: a heredoc inside `$( ... )` replaces a
+  # piped stdin, which made the first version of this read answer "no match" on
+  # a tracker that had one.
+  n="$(printf '%s' "$rows" | python3 "$LIB_RECON" "$TITLE" "$RECONCILE_WINDOW" 2>/dev/null)"
+  prc=$?
+  case "$prc" in
+    0) [ -n "$n" ] && { RECON_STATE="created-anyway"; RECON_NUM="$n"; return 0; }
+       RECON_STATE="undetermined"; return 1 ;;
+    1) RECON_STATE="not-created"; return 1 ;;
+    *) RECON_STATE="undetermined"; return 1 ;;
+  esac
+}
+
+NUM=""
+if [ "$RC" != 0 ]; then
+  echo "oc-issue-create: gh issue create failed rc=$RC — reading the tracker before declaring failure" >&2
+  if reconcile_created_issue && [ -n "$RECON_NUM" ]; then
+    NUM="$RECON_NUM"
+    echo "oc-issue-create: CREATED-ANYWAY — #$NUM EXISTS on $REPO_SLUG despite gh's rc=$RC."
+    echo "  DO NOT RE-FILE: re-running this create would file a DUPLICATE (factory #183)."
+    oc_log_extra "create=created-anyway"
+  else
+    NUM=""
+    case "$RECON_STATE" in
+      not-created)
+        echo "oc-issue-create: NOT-CREATED — the tracker was read and holds no issue" >&2
+        echo "  titled \"$TITLE\" created in the last ${RECONCILE_WINDOW}s. Safe to re-file." >&2
+        oc_log_extra "create=not-created"
+        exit 4 ;;
+      *)
+        echo "oc-issue-create: UNDETERMINED — gh failed AND the tracker could not be read," >&2
+        echo "  so whether the issue landed is NOT established. LOOK BEFORE RE-FILING:" >&2
+        echo "    gh issue list -R $REPO_SLUG --state all --search \"in:title ${TITLE:0:60}\"" >&2
+        echo "  Re-filing blind is how a duplicate gets created (factory #183)." >&2
+        oc_log_extra "create=undetermined"
+        exit 6 ;;
+    esac
+  fi
+else
+  NUM="$(printf '%s' "$OUT" | grep -oE '/issues/[0-9]+' | grep -oE '[0-9]+' | tail -1)"
+fi
 if [ -n "$NUM" ]; then
   echo "oc-issue-create: created #$NUM"
   oc_log_extra "issue=$NUM"
