@@ -15,6 +15,28 @@ build/carrier surface, and the daemon facts.
   by its known path, `command -v <tool>`, or a scoped `find` under a single repo root. A
   filesystem-wide scan is never the instrument for a lookup whose path you can read from the skill.
   Same rule for `du -a /`, `grep -r /` and any unrooted recursive read.
+  **And put `timeout` on every scan you do scope** — an unbounded recursive scan run by an agent
+  session (`find / -name …`, `grep -rn … /root/<big-tree>`, `hygiene.py --clean`) is the cause of the
+  saturation, not merely a symptom: all such scans land under one daemon, each in D state on
+  directory reads. Measured 2026-11-19: a stuck `flock` on the ledger froze state writes fleet-wide
+  for ~25 minutes, and the holder's own scans were the load.
+- **A stuck `flock` is not proof of an un-releasable deadlock — read it in this order (measured
+  2026-11-19: fleet state writes timed out ~25 min; two lanes called it "circular wait, will never
+  drain" and it drained by itself when host I/O freed).** Before declaring deadlock:
+  1. `cat /proc/pressure/io` and `ps -eo stat | grep -c '^D'` — a saturated disk makes every lock
+     look stuck (measured: io `some avg300` 91–95%, load 26, 11 processes in D).
+  2. Read the holder's **descendants**, not just the holder: `/proc/<pid>/wchan` + `ps --ppid`. The
+     chain here terminated in `git status`/`git commit` in D on `__wait_on_buffer → ext4_readdir →
+     getdents64` for 800+ s.
+  3. `FLOCK ADVISORY WRITE <pid>` in `/proc/locks` with `<pid>` absent means **inherited file
+     description**, not an orphaned lock — it does not distinguish "un-releasable" from "inherited by
+     a slow live chain". Check whether descendants are still alive.
+  4. `dmesg` for ext4/IO errors separates a **failing** disk from a **saturated** one.
+  **Never conclude "the holder will never release" from a probe shorter than the actual drain** —
+  Toolsmith probed 240 s and 75 s and the real drain was **~7 min**; a longer `OC_LEDGER_LOCK_WAIT`
+  was the correct lever and did work. **The discriminator that decides the whole diagnosis: a chain
+  ending in a blocked `readdir` RELEASES when the disk frees; a cycle does not.** So a holder making
+  progress on directory reads is not deadlocked and killing it is the wrong move.
 - **Actor attribution is automatic via ambient `OPENCRABS_SESSION_ID` (v0.4.176):**
   `lib/oc-log.sh`, `oc-commit`, `oc-ledger`, and tool scripts derive `actor:` directly
   from `$OPENCRABS_SESSION_ID` (commit `978fe5fe`). Manual `export OC_ACTOR` is retired.
