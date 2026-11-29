@@ -1442,6 +1442,15 @@ EOF
   RC=0; OUT="$(OC_GH="$T/fake-gh" run_chain --sha "$FSHA" --branch feat --gated-sha "$FSHA" 2>&1)" || RC=$?
   check_rc "receipt-absent-refused" "$RC" 4
   case "$OUT" in *"rc 1"*) ok "receipt-absent-names-its-class" ;; *) bad "receipt-absent-names-its-class: $OUT" ;; esac
+  # ...and it must say WHICH absence. Without the `-f` guard the check still
+  # refuses — jq reads a missing file, returns an empty schema, and the class
+  # becomes rc 2 "malformed" — so a leg asserting only rc 4 would stay green
+  # over a check that had lost the ability to tell "nothing on disk" from
+  # "something corrupt on disk". Those are different repairs (re-run the gate
+  # to WRITE a receipt vs. investigate a corrupt one), so the message is
+  # asserted, not just the code.
+  case "$OUT" in *"no receipt at"*) ok "receipt-absent-says-nothing-on-disk" ;;
+                 *) bad "receipt-absent-says-nothing-on-disk: $OUT" ;; esac
   # (c) SHA MISMATCH — and the carried-forward-rebase case with it: a patch-id
   #     carry-forward rewrites the sha, so a receipt naming the old one cannot
   #     authorize the new one BY DESIGN. Both refuse rc 3; do not loosen it.

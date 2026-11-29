@@ -1049,8 +1049,10 @@ shipchain_gate_receipt_check() { # $1=run_id $2=sha_about_to_ship
   #     come from the writer: it is a corrupt or hand-assembled receipt, and a
   #     green over a failed job is exactly the false green this check forbids.
   #   * jobs present, none with conclusion=success (all skipped/neutral)
-  #                                        -> rc 5. A SKIPPED gate job is not
+  #                                        -> rc 10. A SKIPPED gate job is not
   #     evidence, and "skipped" is how a required job silently does nothing.
+  #     Distinct from rc 5 on purpose: "there was no job" and "there was a job
+  #     and it did not pass" are different defects with different repairs.
   # `blocking` (as the writer derives it) is NOT the discriminator: a GREEN
   # receipt legitimately carries zero BLOCKING jobs, so asserting one would
   # refuse every valid receipt. The discriminator is a job whose conclusion is
