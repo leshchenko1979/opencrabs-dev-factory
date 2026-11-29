@@ -5412,6 +5412,21 @@ MODEUNATTR
   bash "$ME" --verbs > "$T/verbs.out" 2>/dev/null; chk "verbs-flag-rc0" 0 $?
   chk "verbs-flag-contains-stamp" "true" "$(grep -qw stamp "$T/verbs.out" && echo true || echo false)"
   chk "verbs-flag-contains-roster" "true" "$(grep -qw roster "$T/verbs.out" && echo true || echo false)"
+  # ---- #184: --verbs must not advertise a verb the DISPATCHER refuses -------
+  # The discovery surface and the dispatch table are two lists of the same fact,
+  # and nothing held them together: `roster-repair` sat in --verbs while the
+  # dispatcher answered `unknown verb` rc 2, because `repair` is a SUBCOMMAND of
+  # `roster`. A caller following the tool's own list hit a refusal — the same
+  # defect as a register row that omits a verb, arriving through the other end.
+  # The arm asks the dispatcher, per token, so it also catches a token that is
+  # well-spelled but not wired.
+  local _phantom="" _v
+  for _v in $(bash "$ME" --verbs 2>/dev/null); do
+    case "$(bash "$ME" "$_v" --help 2>&1)" in
+      *"unknown verb"*) _phantom="$_phantom $_v" ;;
+    esac
+  done
+  chkeq "verbs-lists-no-undispatchable-token" "" "$_phantom"
   out="$(bash "$ME" roster-enroll 2>&1 || true)"
   chk "suggest-roster-enroll" "true" "$(oc_has "$out" "did you mean 'enroll'?" && echo true || echo false)"
   out="$(bash "$ME" roster-amend 2>&1 || true)"
@@ -7510,7 +7525,13 @@ case "$sub" in
   mode) cmd_mode "${rest[@]+"${rest[@]}"}" ;;
   selftest) cmd_selftest; exit $? ;;   # unreachable: parse_global sets SELFTEST=1 above
   --verbs)
-    echo "stamp fixture sync check-version law-digest cadence ack enroll promote retire commit-pending confirm migrate claim claim-ref claims sweep-closed-claims lessons roster roster-repair events tail workers worker ok duplicates mode"
+    # #184: `roster-repair` used to be listed here and does NOT dispatch — it is
+    # `roster repair`, a SUBCOMMAND, and `oc-ledger roster-repair` is rc 2
+    # `unknown verb`. A discovery surface that advertises a verb the dispatcher
+    # refuses is the same defect as a register row that omits one: the caller
+    # follows the list and hits a refusal. `roster` is the registered name; the
+    # subcommand is documented in `roster --help` and in the RC-CONTRACT row.
+    echo "stamp fixture sync check-version law-digest cadence ack enroll promote retire commit-pending confirm migrate claim claim-ref claims sweep-closed-claims lessons roster events tail workers worker ok duplicates mode"
     exit 0
     ;;
   *)
