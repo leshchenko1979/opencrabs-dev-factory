@@ -2712,15 +2712,19 @@ U156EOF
   # (1) mode: a record-only dir with NO declaration is the fail-closed VERDICT
   #     (rc 1), never "ledger unreadable" (rc 3). Pre-fix this died rc 3
   #     "projection failed on .../workers-ledger.json" — the file that is absent.
-  GOUT="$(OC_LEDGER="$SDG/workers-ledger.json" "$OC_TOOLS_DIR/state/oc-ledger" mode 2>&1)"; GRC=$?
+  #     The read is SCOPED (#220): an unscoped `mode` now refuses rc 2, because
+  #     one shared ledger lets another factory's declaration win on recency.
+  GOUT="$(OC_LEDGER="$SDG/workers-ledger.json" "$OC_TOOLS_DIR/state/oc-ledger" mode --factory opencrabs-dev 2>&1)"; GRC=$?
   check_rc "156g-mode-record-only-rc1-not-rc3" "$GRC" 1
   check_has "156g-mode-resolves-the-record" "$GOUT" "events.jsonl"
   case "$GOUT" in *"projection failed"*|*"workers-ledger.json"*) fail=$((fail+1)); echo "SELFTEST FAIL: 156g mode still resolves the absent legacy view" ;; *) pass=$((pass+1)) ;; esac
   # (2) with a declaration ON THE RECORD, mode answers it (rc 0).
-  OC_LEDGER="$SDG/workers-ledger.json" "$OC_TOOLS_DIR/state/oc-ledger" fixture \
-    --n 2 --t 2026-11-02T00:00:00Z --kind note --by hq \
-    --what "MODE: FORK-STANDING — 156g fixture" >/dev/null 2>&1
-  GOUT="$(OC_LEDGER="$SDG/workers-ledger.json" "$OC_TOOLS_DIR/state/oc-ledger" mode 2>&1)"; GRC=$?
+  #     Uses `stamp --factory` (the writer real lanes use) rather than `fixture`:
+  #     the fixture verb forces --n/--t, and this leg needs only that a declaration
+  #     carrying the factory field lands on the RECORD and the scoped read answers it.
+  OC_LEDGER="$SDG/workers-ledger.json" "$OC_TOOLS_DIR/state/oc-ledger" stamp \
+    --factory opencrabs-dev note "MODE: FORK-STANDING — 156g fixture" >/dev/null 2>&1
+  GOUT="$(OC_LEDGER="$SDG/workers-ledger.json" "$OC_TOOLS_DIR/state/oc-ledger" mode --factory opencrabs-dev 2>&1)"; GRC=$?
   check_rc "156g-mode-declaration-from-record" "$GRC" 0
   check_has "156g-mode-declaration-value" "$GOUT" "FORK-STANDING"
   # (3) recover-receipt into that dir. The truncated journal is the one the
