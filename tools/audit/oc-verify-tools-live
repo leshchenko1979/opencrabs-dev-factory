@@ -1,0 +1,350 @@
+#!/usr/bin/env bash
+# =============================================================================
+# oc-verify-tools-live — do the LIVE tools/ bytes still equal origin/main?
+#
+# (#222) `tools/**` never enters a carrier. Its ship is an out-of-tree
+# `publish.py --apply`, whose artifact is the tree on origin/main — and NOTHING
+# then compared the box's live copy of tools/ against that tree. The only
+# sha256sum in the ship path is on the BINARY (oc-ship:2832), never the tree.
+# A tools/ fix that reached origin but not the live copy therefore read as
+# deployed: every lane executes `tools/*/oc-*` out of that live copy, so the
+# fleet ran whatever bytes happened to be there while the receipt said
+# "shipped".
+#
+# This is a CHECK, not a deployer. It never writes, never fetches, never
+# publishes. It names the difference and returns non-zero.
+#
+# WHAT IS COMPARED — both directions, because a one-sided check has a blind half
+#   MISMATCH  a path on the ref whose live bytes differ
+#   MISSING   a path on the ref that is absent from the live tree
+#   EXTRA     a path the live tree carries that the ref does not: tracked at the
+#             live HEAD (local commits never published) or an UNTRACKED
+#             executable `oc-*` (it executes and exists in no tree at all)
+#
+# The live HEAD EQUALLING the ref is NOT the claim. A lane can edit a file in
+# the live checkout without committing: HEAD still equals origin/main and the
+# bytes still differ — exactly the state a SHA-equality check cannot see, and
+# precisely the state a fleet runs from. Bytes are the claim.
+#
+# Usage:
+#   oc-verify-tools-live [--repo <dir>] [--ref <ref>] [--tools-subdir <name>]
+#                        [--quiet] [--json] | --help | --selftest
+#   --repo   checkout to verify (default: the checkout this tool lives in)
+#   --ref    the published ref to compare against (default: origin/main)
+#
+# Output: one line per difference — VERDICT <tab> path <tab> detail — then a
+#         summary. --quiet prints only the summary; --json prints one object.
+#
+# Exit codes: 0 IN_SYNC | 1 DRIFTED | 2 usage | 3 UNREACHABLE.
+#   3 is NEVER green: "could not check" and "clean" must not share a verdict
+#   (the oc-vendor-drift rc-3 lesson, #700).
+#
+# Deps: git, sha256sum, awk, sed.
+# =============================================================================
+set -u
+set -o pipefail
+# --- oc-root bootstrap: resolve the tools dir at ANY depth (tools/lib/oc-root.sh)
+_oc_r="$(cd "$(dirname "$0")" 2>/dev/null && pwd)" || _oc_r="."; _oc_d="$_oc_r"; while [ "$_oc_r" != "/" ] && [ "$_oc_r" != "." ] && ! { [ -f "$_oc_r/lib/oc-root.sh" ] && [ ! -L "$_oc_r/lib" ]; } && [ "$(basename "$_oc_r")" != "tools" ]; do _oc_r="$(dirname "$_oc_r")"; done
+if [ "$(basename "$_oc_r")" = "tools" ]; then _oc_d="$_oc_r"; fi
+if [ -f "$_oc_r/lib/oc-root.sh" ] && [ ! -L "$_oc_r/lib" ]; then . "$_oc_r/lib/oc-root.sh"; else OC_TOOLS_DIR="$(cd "$_oc_d" && pwd)"; fi
+SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
+PROG="oc-verify-tools-live"
+_OC_LIB="$OC_TOOLS_DIR/lib/oc-log.sh"
+if [ -f "$_OC_LIB" ]; then source "$_OC_LIB"; oc_log_init "$PROG" "$@"; else oc_log_finish() { :; }; fi
+trap 'oc_log_finish $?' EXIT
+
+REPO=""
+REF="origin/main"
+SUB="tools"
+QUIET=0
+JSON=0
+SELFTEST=0
+
+usage() {
+  echo "usage: $PROG [--repo <dir>] [--ref <ref>] [--tools-subdir <name>] [--quiet] [--json] | --help | --selftest" >&2
+  exit 2
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --help) sed -n '2,48p' "$SELF" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --selftest) SELFTEST=1; shift ;;
+    --repo) [ $# -ge 2 ] || usage; REPO="$2"; shift 2 ;;
+    --ref) [ $# -ge 2 ] || usage; REF="$2"; shift 2 ;;
+    --tools-subdir) [ $# -ge 2 ] || usage; SUB="$2"; shift 2 ;;
+    --quiet) QUIET=1; shift ;;
+    --json) JSON=1; shift ;;
+    *) usage ;;
+  esac
+done
+
+# --- the comparison ----------------------------------------------------------
+# verify <repo> <ref> <subdir> <rows-file>
+# Writes one "VERDICT\tpath\tdetail" line per difference into <rows-file> and
+# sets VERIFY_* for the caller. It runs in the CALLER's shell on purpose: a
+# $(...) call would trap those counters in a subshell, which is how the first
+# version of this tool reported "0 compared" for a 165-file tree.
+verify() {
+  local repo="$1" ref="$2" sub="$3" rows="$4"
+  local sha="" p="" up_blob="" live_blob="" lh="" uh="" head_sha=""
+  local n_cmp=0 n_bad=0 n_missing=0 n_extra=0
+
+  : > "$rows"
+  VERIFY_SHA=""; VERIFY_CMP=0; VERIFY_DIFF=0
+  VERIFY_BAD=0; VERIFY_MISSING=0; VERIFY_EXTRA=0
+
+  git -C "$repo" rev-parse --git-dir >/dev/null 2>&1 || return 3
+  sha="$(git -C "$repo" rev-parse --verify --quiet "$ref^{commit}" 2>/dev/null)" || sha=""
+  [ -n "$sha" ] || return 3
+
+  # One `git ls-tree` yields every path AND its blob id at the ref, so each
+  # comparison is a local `git hash-object` rather than a `git show` per file:
+  # the same byte comparison, without a subprocess storm on a 165-file tree.
+  local -A up=()
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    up_blob="${line%%$'\t'*}"
+    p="${line#*$'\t'}"
+    up_blob="${up_blob##* }"
+    [ -n "$p" ] && up["$p"]="$up_blob"
+  done <<EOF_UP
+$(git -C "$repo" ls-tree -r "$sha" -- "$sub/" 2>/dev/null)
+EOF_UP
+
+  # An empty ref tree is not a clean tree — nothing was compared.
+  [ "${#up[@]}" -gt 0 ] || return 3
+
+  # ONE `git hash-object --stdin-paths` for the whole tree, not one process per
+  # file: 165 forks cost 5.7s in an hourly sweep, and this check is cheap enough
+  # to be run ad hoc only if it stays cheap. The paths are fed in the same order
+  # they are printed, so the two lists pair up positionally.
+  local -a present=() present_paths=()
+  for p in "${!up[@]}"; do
+    n_cmp=$((n_cmp + 1))
+    if [ ! -e "$repo/$p" ]; then
+      printf 'MISSING\t%s\ton %s, absent from the live tree\n' "$p" "${sha:0:12}" >> "$rows"
+      n_missing=$((n_missing + 1))
+      continue
+    fi
+    present+=("$p")
+    present_paths+=("$repo/$p")
+  done
+
+  if [ "${#present[@]}" -gt 0 ]; then
+    local -a live_blobs=()
+    local _i=0 _n_live=0
+    while IFS= read -r live_blob; do
+      live_blobs+=("$live_blob")
+    done <<EOF_BLOB
+$(printf '%s\n' "${present_paths[@]}" | git -C "$repo" hash-object --stdin-paths 2>/dev/null)
+EOF_BLOB
+    _n_live="${#live_blobs[@]}"
+    for p in "${present[@]}"; do
+      live_blob="${live_blobs[$_i]:-}"
+      _i=$((_i + 1))
+      [ "$live_blob" = "${up[$p]}" ] && continue
+      lh="$(sha256sum "$repo/$p" 2>/dev/null | awk '{print $1}')"
+      uh="$(git -C "$repo" show "$sha:$p" 2>/dev/null | sha256sum | awk '{print $1}')"
+      printf 'MISMATCH\t%s\tlive sha256=%s ref sha256=%s\n' \
+        "$p" "${lh:0:16}" "${uh:0:16}" >> "$rows"
+      n_bad=$((n_bad + 1))
+    done
+    # A hash-object that silently returned fewer blobs than paths would pair the
+    # lists WRONG and manufacture mismatches. Guard the pairing instead of
+    # trusting it: an unpaired run is unjudgeable, not drifted.
+    [ "$_n_live" -eq "${#present[@]}" ] || return 3
+  fi
+
+  # EXTRA arm 1 — tracked at the live HEAD but absent from the ref: local
+  # commits that were never published. Measured live 2026-11-29: the skill
+  # checkout was 4 commits AHEAD of origin/main, 0 behind.
+  head_sha="$(git -C "$repo" rev-parse --verify --quiet HEAD 2>/dev/null)" || head_sha=""
+  if [ -n "$head_sha" ]; then
+    while IFS= read -r p; do
+      [ -n "$p" ] || continue
+      [ -n "${up[$p]:-}" ] && continue
+      printf 'EXTRA\t%s\ttracked at the live HEAD, NOT on %s (local commits never published)\n' "$p" "$ref" >> "$rows"
+      n_extra=$((n_extra + 1))
+    done <<EOF_LT
+$(git -C "$repo" ls-tree -r --name-only "$head_sha" -- "$sub/" 2>/dev/null)
+EOF_LT
+  fi
+
+  # EXTRA arm 2 — an UNTRACKED executable `oc-*`: it runs, and it exists in no
+  # tree, so no commit can restore it. Narrowed to executables because tools/
+  # carries ignored residue by design (*.bak, __pycache__, receipts) and
+  # flagging that would bury the class this check exists for.
+  while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    [ -n "${up[$p]:-}" ] && continue
+    [ -x "$repo/$p" ] || continue
+    printf 'EXTRA\t%s\tUNTRACKED executable — runs, but is in no tree\n' "$p" >> "$rows"
+    n_extra=$((n_extra + 1))
+  done <<EOF_UN
+$(git -C "$repo" ls-files --others --exclude-standard -- "$sub/" 2>/dev/null | grep -E '(^|/)oc-[^/]*$' || true)
+EOF_UN
+
+  VERIFY_SHA="$sha"
+  VERIFY_CMP="$n_cmp"
+  VERIFY_BAD="$n_bad"
+  VERIFY_MISSING="$n_missing"
+  VERIFY_EXTRA="$n_extra"
+  VERIFY_DIFF=$((n_bad + n_missing + n_extra))
+  [ "$VERIFY_DIFF" -eq 0 ] && return 0
+  return 1
+}
+
+# --- selftest: a throwaway upstream, driven through verify() itself ----------
+# The fixture re-uses verify() rather than re-implementing the comparison: a
+# self-graded copy would pass while the shipped path was broken.
+selftest_impl() {
+  set -u
+  local T P F RC ROWS OUT
+  T="$(mktemp -d)"
+  trap 'rm -rf "$T"' EXIT
+  P=0; F=0
+  ok()  { P=$((P + 1)); }
+  bad() { F=$((F + 1)); echo "  FAIL $*" >&2; }
+  chk() { [ "$2" = "$3" ] && ok || bad "$1 (want $2 got $3)"; }
+  ROWS="$T/rows"
+
+  mkdir -p "$T/r/tools/audit"
+  git -C "$T/r" init -q
+  git -C "$T/r" config user.email t@t
+  git -C "$T/r" config user.name t
+  printf '#!/usr/bin/env bash\necho one\n' > "$T/r/tools/audit/oc-one"
+  chmod +x "$T/r/tools/audit/oc-one"
+  printf '#!/usr/bin/env bash\necho two\n' > "$T/r/tools/audit/oc-two"
+  git -C "$T/r" add -A >/dev/null 2>&1
+  git -C "$T/r" commit -qm init >/dev/null 2>&1
+  git -C "$T/r" branch -M main >/dev/null 2>&1
+  # A local ref stands in for the published one: no network in a selftest.
+  git -C "$T/r" update-ref refs/remotes/origin/main HEAD
+
+  # 1. Byte-identical tree -> rc 0, nothing named, and the tree was COMPARED.
+  RC=0; verify "$T/r" origin/main tools "$ROWS" || RC=$?
+  chk "in-sync-rc0" 0 "$RC"
+  chk "in-sync-diff0" 0 "$VERIFY_DIFF"
+  chk "in-sync-compared2" 2 "$VERIFY_CMP"
+
+  # 2. ONE edited byte -> MISMATCH. This is the leg that makes a pass mean
+  #    something: same fixture, one byte, verdict flips.
+  printf '#!/usr/bin/env bash\necho ONE\n' > "$T/r/tools/audit/oc-one"
+  RC=0; verify "$T/r" origin/main tools "$ROWS" || RC=$?
+  chk "edited-byte-rc1" 1 "$RC"
+  chk "edited-byte-count" 1 "$VERIFY_BAD"
+  OUT="$(cat "$ROWS")"
+  case "$OUT" in *"MISMATCH"*"tools/audit/oc-one"*) ok ;; *) bad "edited-byte-names-file: $OUT" ;; esac
+  case "$OUT" in *"live sha256="*"ref sha256="*) ok ;; *) bad "edited-byte-evidence: $OUT" ;; esac
+
+  # 3. An UNCOMMITTED edit while HEAD still EQUALS the ref -> still MISMATCH.
+  #    This is the state a SHA-equality check cannot see, and the state a fleet
+  #    executes from.
+  git -C "$T/r" checkout -- tools/audit/oc-one 2>/dev/null
+  chk "head-still-equals-ref" \
+    "$(git -C "$T/r" rev-parse HEAD)" "$(git -C "$T/r" rev-parse origin/main)"
+  printf '#!/usr/bin/env bash\necho three\n' > "$T/r/tools/audit/oc-two"
+  RC=0; verify "$T/r" origin/main tools "$ROWS" || RC=$?
+  chk "dirty-tree-rc1" 1 "$RC"
+  case "$(cat "$ROWS")" in *"tools/audit/oc-two"*) ok ;; *) bad "dirty-tree-names-file" ;; esac
+  git -C "$T/r" checkout -- tools/audit/oc-two 2>/dev/null
+
+  # 4. A file on the ref that the live tree lost -> MISSING.
+  rm -f "$T/r/tools/audit/oc-two"
+  RC=0; verify "$T/r" origin/main tools "$ROWS" || RC=$?
+  chk "missing-rc1" 1 "$RC"
+  case "$(cat "$ROWS")" in *"MISSING"*"tools/audit/oc-two"*) ok ;; *) bad "missing-names-file" ;; esac
+  git -C "$T/r" checkout -- tools/audit/oc-two 2>/dev/null
+
+  # 5. A LOCAL COMMIT never published -> EXTRA. This is the live box's measured
+  #    shape (4 ahead, 0 behind), and the published files stay IN SYNC: EXTRA is
+  #    not a blanket over the whole tree.
+  printf '#!/usr/bin/env bash\necho three\n' > "$T/r/tools/audit/oc-three"
+  git -C "$T/r" add -A >/dev/null 2>&1
+  git -C "$T/r" commit -qm "local only" >/dev/null 2>&1
+  RC=0; verify "$T/r" origin/main tools "$ROWS" || RC=$?
+  chk "local-commit-rc1" 1 "$RC"
+  case "$(cat "$ROWS")" in *"EXTRA"*"tools/audit/oc-three"*) ok ;; *) bad "local-commit-names-file" ;; esac
+  case "$(cat "$ROWS")" in *"MISMATCH"*) bad "local-commit-no-false-mismatch" ;; *) ok ;; esac
+  git -C "$T/r" reset -q --hard HEAD~1
+
+  # 6. An UNTRACKED executable -> EXTRA: it runs and no commit can restore it.
+  printf '#!/usr/bin/env bash\necho ghost\n' > "$T/r/tools/audit/oc-ghost"
+  chmod +x "$T/r/tools/audit/oc-ghost"
+  RC=0; verify "$T/r" origin/main tools "$ROWS" || RC=$?
+  chk "untracked-exe-rc1" 1 "$RC"
+  case "$(cat "$ROWS")" in *"EXTRA"*"oc-ghost"*"UNTRACKED"*) ok ;; *) bad "untracked-exe-names-file" ;; esac
+  rm -f "$T/r/tools/audit/oc-ghost"
+
+  # 6b. NEGATIVE control: untracked NON-executable residue must NOT be flagged,
+  #     or the real class drowns in *.bak noise.
+  printf 'junk\n' > "$T/r/tools/audit/notes.txt"
+  RC=0; verify "$T/r" origin/main tools "$ROWS" || RC=$?
+  chk "untracked-plain-rc0" 0 "$RC"
+  rm -f "$T/r/tools/audit/notes.txt"
+
+  # 7. "Could not check" is NEVER green — three shapes of unjudgeable.
+  RC=0; verify "$T/r" origin/nonexistent tools "$ROWS" || RC=$?
+  chk "absent-ref-rc3" 3 "$RC"
+  RC=0; verify "$T/not-a-repo" origin/main tools "$ROWS" || RC=$?
+  chk "not-a-repo-rc3" 3 "$RC"
+  mkdir -p "$T/empty"
+  git -C "$T/empty" init -q
+  git -C "$T/empty" config user.email t@t; git -C "$T/empty" config user.name t
+  echo x > "$T/empty/f"; git -C "$T/empty" add -A >/dev/null 2>&1
+  git -C "$T/empty" commit -qm i >/dev/null 2>&1
+  git -C "$T/empty" update-ref refs/remotes/origin/main HEAD
+  RC=0; verify "$T/empty" origin/main tools "$ROWS" || RC=$?
+  chk "empty-tree-rc3-not-green" 3 "$RC"
+
+  # 8. A subdir absent from the ref is unjudgeable, not clean.
+  RC=0; verify "$T/r" origin/main no-such-dir "$ROWS" || RC=$?
+  chk "absent-subdir-rc3" 3 "$RC"
+
+  echo "$PROG selftest: $P passed, $F failed"
+  [ "$F" -eq 0 ] || exit 1
+  exit 0
+}
+
+[ "$SELFTEST" = "1" ] && selftest_impl
+
+# --- default repo: the checkout this tool lives in ---------------------------
+if [ -z "$REPO" ]; then REPO="$(cd "$OC_TOOLS_DIR/.." && pwd)"; fi
+[ -d "$REPO" ] || { echo "$PROG: no such directory: $REPO" >&2; exit 3; }
+
+ROWS="$(mktemp)" || exit 3
+trap 'rm -f "$ROWS"; oc_log_finish $?' EXIT
+
+RC=0
+verify "$REPO" "$REF" "$SUB" "$ROWS" || RC=$?
+
+case "$RC" in
+  0|1) ;;
+  *) echo "$PROG: UNREACHABLE — cannot compare $REPO/$SUB against $REF (not a git checkout, ref absent, or the ref carries no $SUB/ tree). NOT a pass: nothing was verified." >&2
+     exit 3 ;;
+esac
+
+if [ "$JSON" = "1" ]; then
+  printf '{"ref":"%s","sha":"%s","verdict":"%s","compared":%d,"counts":{"mismatch":%d,"missing":%d,"extra":%d},"diffs":[' \
+    "$REF" "${VERIFY_SHA:-}" "$([ "$RC" = 0 ] && echo IN_SYNC || echo DRIFTED)" \
+    "${VERIFY_CMP:-0}" "${VERIFY_BAD:-0}" "${VERIFY_MISSING:-0}" "${VERIFY_EXTRA:-0}"
+  _sep=""
+  while IFS=$'\t' read -r v p d; do
+    [ -n "${v:-}" ] || continue
+    printf '%s{"verdict":"%s","path":"%s","detail":"%s"}' \
+      "$_sep" "$v" "$p" "$(printf '%s' "$d" | sed 's/"/\\"/g')"
+    _sep=","
+  done < "$ROWS"
+  printf ']}\n'
+elif [ "$RC" = "1" ]; then
+  [ "$QUIET" = "1" ] || cat "$ROWS"
+  printf '%s: DRIFTED — %d of %d tracked %s/ file(s) do not match %s (%d mismatch, %d missing, %d extra). The live copy is what every lane EXECUTES; the published tree is what the receipt calls deployed.\n' \
+    "$PROG" "${VERIFY_DIFF:-0}" "${VERIFY_CMP:-0}" "$SUB" "$REF" \
+    "${VERIFY_BAD:-0}" "${VERIFY_MISSING:-0}" "${VERIFY_EXTRA:-0}" >&2
+else
+  [ "$QUIET" = "1" ] || printf '%s: IN_SYNC — %d tracked %s/ file(s) match %s (%s)\n' \
+    "$PROG" "${VERIFY_CMP:-0}" "$SUB" "$REF" "${VERIFY_SHA:0:12}"
+fi
+
+[ "$RC" = "0" ] && exit 0
+exit 1
