@@ -4,7 +4,13 @@
 
 **Bundled commits:** this bump (single change) + `e14062110` (#184's doc half —
 `commit-pending` and `roster-repair` registered in the RC-CONTRACT verb row, plus a
-leg that catches the NEXT unregistered verb; landed by another lane before this bump).
+leg that catches the NEXT unregistered verb; landed by another lane before this bump)
++ `46707d80b` (#209 — a valueless flag must not spin: `shift 2` with one argument
+left fails rc 1 and consumes nothing, so a `while [ $# -gt 0 ]` around it never
+terminates. Four parsers had that shape — `oc-ledger ack --at`, and `claim --by`,
+`--issue`, `--what`, plus `oc-review-persist --dir` — each now guarded with
+`[ $# -ge 2 ] || die 2 "<verb>: <flag> needs a value"`. Selftest 792 → 796, the four
+new arms running under `timeout 5` so rc 124 is itself the failure).
 
 ### The question, and why it is not a third state
 
