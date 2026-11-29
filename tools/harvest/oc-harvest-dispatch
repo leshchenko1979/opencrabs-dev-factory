@@ -76,14 +76,14 @@ Exit codes:
 
 MODE register (canonical: SKILL.md §UPSTREAM FILING REGISTER):
   The dispatch contract line prints the LIVE state. It is read by ONE resolver,
-  `oc-ledger mode --factory <key>` (harvest.md §Phase 7 step 0a) -- never by a
+  'oc-ledger mode --factory <key>' (harvest.md §Phase 7 step 0a) -- never by a
   private scan of the event tail, which is how a newer out-of-grammar row used to
   be walked past in silence (#185):
     FORK-STANDING        default; nothing is filed -- not filing is the normal state
     UPSTREAM-ON-REQUEST  only the groups the OWNER NAMED are filed, on a GREEN CI gate
   Legacy rows read FORWARD, never backwards: MODE: DEGRADED => FORK-STANDING;
   MODE: HIGH-TRUST => UPSTREAM-ON-REQUEST with no named groups. A declaration
-  OUTSIDE that grammar (e.g. `MODE: FACTORY-PAUSED`) is REFUSED by the verb, not
+  OUTSIDE that grammar (e.g. 'MODE: FACTORY-PAUSED') is REFUSED by the verb, not
   mapped to anything: the row n and its token are printed on stderr and the
   contract reads FORK-STANDING. No MODE row, an unreadable ledger and a refused
   read all read FORK-STANDING (fail closed: nothing is filed). The scope key is
