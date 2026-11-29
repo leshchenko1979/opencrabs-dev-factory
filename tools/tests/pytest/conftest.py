@@ -680,8 +680,8 @@ def run_selftest(run_tool, state_dir):
     """Callable: ``run_selftest("oc-ledger", timeout=900)`` -> ``Result``.
 
     A per-call throwaway ``OC_DEPLOY_STATE_DIR``
-    (the /tmp-leak fix, M2-22), the ``OC_SELFTEST_TIMEOUT`` default, and the
-    group kill on expiry.
+    (the /tmp-leak fix, M2-22), the ``OC_SELFTEST_TIMEOUT`` default, the
+    ``OC_GH`` fail-closed default, and the group kill on expiry.
     """
     def _call(tool, *, timeout=None, extra_args=(), env=None,
               allow_live_state=False):
@@ -692,6 +692,21 @@ def run_selftest(run_tool, state_dir):
         sd = state_dir / ("st-" + tool)
         sd.mkdir(parents=True, exist_ok=True)
         call_env = {"OC_DEPLOY_STATE_DIR": str(sd)}
+        # OC_GH FAIL-CLOSED BY DEFAULT (#240 follow-up). This is the harness-level
+        # half of the #240 fix and the reason it belongs HERE rather than only in
+        # each tool: the guard inside ``oc-smoke``'s ``do_selftest()`` protects
+        # only a tree whose ``oc-smoke`` already carries it. A worktree that
+        # predates the fix has NO guard at all, and ``oc-smoke`` is hardcoded in
+        # ``tools/test_tool_wrappers.py:110``, so any tree running the battery
+        # reaches the armed leg. Measured 2026-11-29: 16 of 18 worktrees were
+        # armed and one had already closed a live factory issue twice.
+        #
+        # ``/bin/false`` rather than a missing var: a tool that shells out to
+        # ``gh`` fails closed and the close lib refuses on a non-zero gh (guard
+        # 7), so a lost in-tool guard degrades to "cannot reach a board" instead
+        # of "closes an unrelated live issue". A test that genuinely needs a gh
+        # seam passes its own ``OC_GH`` via ``env=`` and overrides this.
+        call_env.setdefault("OC_GH", "/bin/false")
         if env:
             call_env.update(env)
         return run_tool([str(path), "--selftest", *extra_args],
