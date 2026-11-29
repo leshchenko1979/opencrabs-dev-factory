@@ -100,14 +100,31 @@ def test_the_guard_does_not_fire_when_the_body_is_sourced(scratch):
     """POSITIVE CONTROL: a sourced body must not see the refusal at all.
 
     Without this, a guard that refused EVERY invocation would satisfy the leg
-    above and break the only supported entry. The guard is the body's first
-    executable statement, so a false positive would print within milliseconds;
-    the bound exists only to stop the suite, not to time the guard.
+    above and break the only supported entry.
+
+    The bound here TRUNCATES, it does not fail. This file is a script BODY, so
+    `.`-sourcing it does not merely reach the guard — it runs the entire
+    2,500-line suite, fixtures and all. A plain ``timeout=`` therefore made this
+    leg a load-dependent flake: under the battery's xdist workers the suite took
+    longer than the bound and ``TimeoutExpired`` reddened the leg, while the same
+    leg passed in isolation in ~1s (measured on the merged tree: 1 failed / 558
+    passed, and the failure's captured stderr carried no SOURCED-ONLY marker at
+    all — the guard had not fired). A positive control that goes red when the
+    machine is busy is not a control, it is a load sensor.
+
+    So the assertion is on the marker in whatever output was produced BEFORE the
+    bound, which is exactly what the control is about: a false positive would
+    print immediately, long before any timeout.
     """
     import subprocess
-    r = subprocess.run(
-        ["bash", "-c", '. "$1"', "_", str(SELFTEST_BODY)],
-        capture_output=True, text=True, timeout=5, cwd=str(scratch.path))
-    assert "SOURCED-ONLY" not in r.stderr, (
+    try:
+        r = subprocess.run(
+            ["bash", "-c", '. "$1"', "_", str(SELFTEST_BODY)],
+            capture_output=True, text=True, timeout=5, cwd=str(scratch.path))
+        err = r.stderr
+    except subprocess.TimeoutExpired as e:
+        # Expected on a loaded box: the body keeps running. Take what it said.
+        err = (e.stderr or b"").decode("utf-8", "replace") if isinstance(e.stderr, bytes) else (e.stderr or "")
+    assert "SOURCED-ONLY" not in err, (
         "the guard fired on a SOURCED body — the supported entry is broken:\n%s"
-        % r.stderr[-600:])
+        % err[-600:])
