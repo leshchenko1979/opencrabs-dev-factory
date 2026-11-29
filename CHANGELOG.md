@@ -1,5 +1,32 @@
 # Changelog — opencrabs-dev
 
+## v0.4.357 — the locator v0.4.356 named does not reach the row
+
+**Bundled commits:** this bump (single change).
+
+v0.4.356 replaced a row-number citation with "located by `oc-ledger events` and its
+own text". That locator is WRONG, and the check that catches it is the one the
+correction was supposed to satisfy: `oc-ledger events` defaults to a 20-row window,
+and the row is 8,000-odd rows back — `oc-ledger events | grep -c '^17127'` → **0**.
+What `events` does return are two skill-bump rows that merely MENTION the token,
+which is the worse failure: a reader who greps gets hits and no reason to doubt them.
+
+The locator that works is already in the same sentence: `oc-ledger mode --factory
+<key>` prints a NOTE listing exactly the unscoped `MODE:` rows it declines to count,
+and that NOTE names this one. Verified three ways before writing it —
+`events --all | grep -c 'MODE: FACTORY-PAUSED'` → 1, `mode --factory opencrabs-dev |
+grep -c 17127` → 1, and default `events` → 0. The law now names the working form and
+states the failure mode of the broken one, so the next reader does not have to
+rediscover it.
+
+### The shape worth keeping
+
+A citation is a claim that it RESOLVES, and "the tool mentions this" is not the test —
+the test is running the reader's exact command from a cold start. v0.4.356 passed a
+grep over the ledger FILE and failed the command it told readers to type. Same class
+as a summary asserting an action was not taken: the check and the claim were made by
+different instruments.
+
 ## v0.4.356 — a row cites its SUBJECT, never its number (v0.4.355's citation repaired)
 
 **Bundled commits:** this bump (single change).
