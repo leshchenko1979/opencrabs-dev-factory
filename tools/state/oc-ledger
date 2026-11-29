@@ -68,12 +68,21 @@
 #                                          provenance-free skill-bump row is
 #                                          refused rc 2 (the same family as the
 #                                          CHANGELOG-receipt gate above);
+#                                          --why must be a PHRASE of >=3 words
+#                                          (#235): the row IS the version's
+#                                          permanent record, so a token like
+#                                          "probe" (live n=15392, n=18293) is
+#                                          refused rc 2 rather than shipped;
 #                                          downgrades refused;
 #                                          --allow-sweep (v0.4.157): absorb
 #                                          unrelated dirty paths into the bump
 #                                          commit. WITHOUT it the sync REFUSES
-#                                          and names them (stray-guard) - a bump
-#                                          must never absorb another actor's work
+#                                          rc 7 and names them (stray-guard) - a
+#                                          bump must never absorb another actor's
+#                                          work. rc 7 was UNDOCUMENTED in both
+#                                          this header and the register row
+#                                          (#239), so a lane that met it read the
+#                                          code as a tool fault
 #   check-version                          SKILL.md vs 3 ledger fields (RO);
 #                                          on mismatch names the CAUSE —
 #                                          FLEET-LEVEL (0 workers behind:
@@ -146,7 +155,9 @@
 # Exit codes: 0 ok · 1 verdict (cadence FIRE / check-version mismatch — both
 #   FLEET-LEVEL and LANE-LEVEL; check-version names the cause in its output, #359) ·
 #   2 usage (bad kind/shape/dup) · 3 ledger missing/parse/unknown-uuid ·
-#   4 write-fail (live file untouched) · 5 battery gate · 6 version mismatch.
+#   4 write-fail (live file untouched) · 5 battery gate · 6 version mismatch ·
+#   7 stray-guard (a bump commit would absorb unrelated dirty paths — commit
+#     them first, or re-run with --allow-sweep to consent to the sweep).
 # Kinds (frozen v1; v1.1 adds claim; v1.2 adds shipchain; v1.3 adds
 #   roster-retire): ruling idea idea-verdict design-feedback design-locked
 #   review-battery incident note ack roster-enroll roster-retire claim confirm
@@ -1957,6 +1968,23 @@ cmd_sync() {
   local rts rs now
   rts="$(jq -r '.ts // ""' "$rcpt")"; rs="$(date -u -d "$rts" +%s 2>/dev/null || echo 0)"; now="$(date -u +%s)"
   [ "$rs" -gt 0 ] && [ $(( now - rs )) -lt 21600 ] || die 5 "sync: battery gate — receipt stale (>6h: $rts)"
+  # factory #234: the count must travel WITH the tree it graded. The receipt is a
+  # 20-field record (tools/tests/pytest/lib/receipt.py) whose `head_sha` + `run_id`
+  # are written by the run that produced the numbers, so quoting them binds the
+  # pass count to a commit and a run instead of leaving a later reader to infer the
+  # tree from the row's position in time. The four skill-bump rows of 2026-11-28
+  # (n=20366/20385/20444/20445) each carried `gate <n> passed <m> failed` and no
+  # sha at all. A receipt that cannot name its tree is REFUSED, not quoted as
+  # "sha ABSENT": a count without a tree is the #214 defect one level up (a scoped
+  # run stamping {"pass": 9} over the canonical receipt), and the polarity of
+  # every gate in this family is fail-CLOSED.
+  local gpass gsha grid gsum
+  gpass="$(jq -r 'if has("pass") then (.pass | tostring) else "" end' "$rcpt" 2>/dev/null)"
+  gsha="$(jq -r '.head_sha // ""' "$rcpt" 2>/dev/null)"
+  grid="$(jq -r '.run_id // ""' "$rcpt" 2>/dev/null)"
+  [ -n "$gpass" ] && [ -n "$gsha" ] && [ -n "$grid" ] \
+    || die 5 "sync: battery gate — receipt names no tree (pass='${gpass}' head_sha='${gsha}' run_id='${grid}'): a pass count bound to no commit cannot be audited (#234). Re-run the battery from the skill checkout so battery-last.json carries its head_sha + run_id: cd tools/tests/pytest && python3 -m pytest"
+  gsum="gate ${gpass} passed @ sha ${gsha:0:12} run ${grid}"
   # SKILL.md must already carry the version (tool never writes it first)
   grep -Eq "^version: $v\$" "$SKILL_DIR/SKILL.md" \
     || die 6 "sync: SKILL.md frontmatter does not say version: $v — bump the doc first"
@@ -2051,7 +2079,7 @@ cmd_sync() {
       git_state_commit "ledger: skill-bump v$v re-sync via oc-ledger"
       return 0
     fi
-    atomic_jq --arg v "$v" --arg n "$n" --arg t "$t" --arg why "$why" --arg rts "$rts" \
+    atomic_jq --arg v "$v" --arg n "$n" --arg t "$t" --arg why "$why" --arg rts "$rts" --arg gsum "$gsum" \
       --arg cur "$cur" --arg skipped "$skipped" --argjson catchup "$catchup" --arg ldg "$ldg" \
       '.current_skill_version = $v
        | .meta.current_skill_version = $v
@@ -2062,7 +2090,7 @@ cmd_sync() {
                               then ("v" + $v + " — catch-up from " + $cur
                                     + (if $skipped != "" then " (" + $skipped + ")" else "" end) + ": ")
                               else ("v" + $v + " — ") end)
-                             + $why + "; battery receipt ts " + $rts),
+                             + $why + "; " + $gsum + "; battery receipt ts " + $rts),
                       law_digest: $ldg}]' || return $?
     echo "synced version=$v (event n=$n)"
     git_state_commit "ledger n=$n: skill-bump v$v via oc-ledger sync"
@@ -2087,6 +2115,22 @@ cmd_sync() {
   # row cannot be repaired in place. die leaves no partial state - it fires before
   # _sync_locked touches the ledger - and the remedy is a re-run with --why.
   [ -n "$why" ] || die 2 "sync: --why \"<provenance>\" is required — a skill-bump row must not ship without its why-text (H-4, factory #31)"
+  # H-4 SUBSTANCE floor (factory #235): the guard above closed the PRESENCE half,
+  # the SUBSTANCE half was never filed. A one-token --why passes a non-empty test
+  # and ships, so a whole version's ledger record can be the word "probe" — twice
+  # live (n=15392 and n=18293, both `v0.4.33N — catch-up from ...: probe`). A row
+  # that says "probe" tells a later reader nothing: what landed, why, which
+  # commits. Three words is the FLOOR because the record is measured, not guessed:
+  # of 60 live skill-bump rows, 9 carry no why at all and exactly 2 carry one
+  # word ("probe"); NO row carries two, and every remaining row carries >=5 — so
+  # a floor of 3 refuses only text that was never worth writing, and leaves every
+  # legitimate historical shape alone. Refused rc 2, not warned: the row is
+  # append-only and cannot be repaired in place, so a weak one is permanent.
+  # Counted by word SPLITTING, not by length: "probe" and "not-a-clue" are one
+  # word each to a reader, and a character floor would admit both.
+  local _wc
+  _wc="$(printf '%s\n' "$why" | wc -w | tr -d ' ')"
+  [ "$_wc" -ge 3 ] || die 2 "sync: --why \"<provenance>\" must be a PHRASE naming what landed, not a ${_wc}-word token: '$why' (H-4 substance floor, factory #235). A shipped version's ledger record IS this text — the two live 'probe' rows (n=15392, n=18293) record nothing. Say what the bump contains and cite the issue or commit: --why \"#235: sync --why needs a phrase, not a token\""
   # stray-guard (v0.4.157): a bump commit must never absorb another actor's work.
   # The v0.4.63 root-fix stages the FULL tree so a tag can never point at a tree
   # missing its payload (incident n=1405) - but `git add -A` also swept UNRELATED
@@ -2845,6 +2889,18 @@ cmd_selftest() {
   chk() { # $1 desc, $2 want_rc, $3 got_rc
     if [ "$2" = "$3" ]; then ok; else bad "$1 (want rc=$2 got rc=$3)"; fi
   }
+  # factory #234: `sync` now REFUSES (rc 5) a battery receipt that names no
+  # tree, so every fixture receipt in this suite goes through ONE writer. A
+  # literal at each site would drift the day a fourth field is required — which
+  # is exactly how the four 2026-11-28 bump rows came to quote pass counts bound
+  # to no commit. $1 = receipt path, $2 = repo whose HEAD is the graded tree,
+  # $3 = optional extra JSON members (leading comma, e.g. ',"probe":"bundle"').
+  mkrcpt() {
+    local p="$1" repo="$2" extra="${3:-}" sha
+    sha="$(git -C "$repo" rev-parse HEAD 2>/dev/null)"
+    printf '{"verdict":"PASS","fail":0,"pass":499,"ts":"%s","head_sha":"%s","run_id":"selftest-run"%s}\n' \
+      "$(now_iso)" "$sha" "$extra" > "$p"
+  }
   # fixture ledger + repos
   cat > "$T/state/workers-ledger.json" <<EOF
 {"current_skill_version":"0.4.1","meta":{"skill_version":"0.4.1","current_skill_version":"0.4.1"},
@@ -2974,9 +3030,20 @@ PAYLOAD
   chk "fixture-refusals-wrote-nothing" "4" "$(wc -l < "$FX/events.jsonl" | tr -d ' ')"
   # 9-13: sync gates
   bash "$ME" sync --version 0.4.2 >/dev/null 2>&1; chk "sync-no-receipt" 5 $?
-  echo '{"verdict":"FAIL","fail":2,"ts":"'"$(now_iso)"'"}' > "$T/skill/tools/tests/battery-last.json"
+  mkrcpt "$T/skill/tools/tests/battery-last.json" "$T/skill"
+  jq '.verdict = "FAIL" | .fail = 2' "$T/skill/tools/tests/battery-last.json" > "$T/red.json" \
+    && mv "$T/red.json" "$T/skill/tools/tests/battery-last.json"
   bash "$ME" sync --version 0.4.2 >/dev/null 2>&1; chk "sync-red-receipt" 5 $?
-  echo '{"verdict":"PASS","fail":0,"ts":"'"$(now_iso)"'"}' > "$T/skill/tools/tests/battery-last.json"
+  mkrcpt "$T/skill/tools/tests/battery-last.json" "$T/skill"
+  # factory #234: a receipt that names no tree is REFUSED (rc 5), not quoted as
+  # "sha ABSENT". Every other gate is satisfied (PASS, fail=0, fresh), so the
+  # missing head_sha/run_id is the ONLY thing that can refuse here — a mutant
+  # that drops the `die 5` writes the bump row and exits 0.
+  printf '{"verdict":"PASS","fail":0,"pass":499,"ts":"%s"}\n' "$(now_iso)" \
+    > "$T/skill/tools/tests/battery-last.json"
+  bash "$ME" sync --version 0.4.2 >/dev/null 2>"$T/notree.err"; chk "sync-receipt-no-tree-refused" 5 $?
+  grep -q 'names no tree' "$T/notree.err" && ok || bad "sync-receipt-no-tree-names-the-defect"
+  mkrcpt "$T/skill/tools/tests/battery-last.json" "$T/skill"
   bash "$ME" sync --version banana >/dev/null 2>&1; chk "sync-bad-shape" 6 $?
   sed -i 's/version: 0.4.2/version: 0.4.9/' "$T/skill/SKILL.md"
   bash "$ME" sync --version 0.4.2 >/dev/null 2>&1; chk "sync-skillmd-mismatch" 6 $?
@@ -2995,14 +3062,38 @@ PAYLOAD
   _ew_after="$(jq '[.events[] | select(.kind == "skill-bump")] | length' "$OC_LEDGER")"
   chk "sync-empty-why-no-event" "$_ew_before" "$_ew_after"
   grep -q -- '--why' "$T/emptywhy.err" && ok || bad "sync-empty-why-names-the-flag"
+  # factory #235: the SUBSTANCE half. A one-token --why passes the presence test
+  # above and ships, so a whole version's ledger record can be the word "probe" —
+  # live twice (n=15392 and n=18293, both `v0.4.33N — catch-up from ...: probe`).
+  # The bracket is EXACT and two-sided on purpose: ONE word and TWO words are
+  # refused here, and `sync-happy` below is ACCEPTED with exactly three. A floor
+  # of 2 reddens sync-token-why-refused; a floor of 4 reddens sync-happy. Neither
+  # side is decoration, so the floor is pinned at 3 from both directions.
+  bash "$ME" sync --version 0.4.2 --why probe >/dev/null 2>"$T/tokwhy.err"; chk "sync-token-why-refused" 2 $?
+  grep -q 'factory #235' "$T/tokwhy.err" && ok || bad "sync-token-why-names-the-issue"
+  grep -q 'probe' "$T/tokwhy.err" && ok || bad "sync-token-why-quotes-the-token"
+  bash "$ME" sync --version 0.4.2 --why "too short" >/dev/null 2>&1; chk "sync-two-word-why-refused" 2 $?
+  chk "sync-token-why-no-event" "$_ew_before" \
+    "$(jq '[.events[] | select(.kind == "skill-bump")] | length' "$OC_LEDGER")"
   # 14-17: sync happy + git legs + re-sync
-  SYNC_OUT="$(bash "$ME" sync --version 0.4.2 --why selftest 2>&1)"; chk "sync-happy" 0 $?
+  SYNC_OUT="$(bash "$ME" sync --version 0.4.2 --why "selftest fixture bump" 2>&1)"; chk "sync-happy" 0 $?
   case "$SYNC_OUT" in *"shadow-rotate:"*) ok ;; *) bad "sync-tail-rotate-line" ;; esac
   chk "sync-three-fields" "true" "$(jq '(.current_skill_version == "0.4.2") and (.meta.current_skill_version == "0.4.2") and (.meta.skill_version == "0.4.2")' "$OC_LEDGER")"
   chk "sync-event" "skill-bump" "$(jq -r '[.events[] | select(.kind == "skill-bump")] | last | .kind // ""' "$OC_LEDGER")"
+  # factory #234: the row must quote the count WITH the tree and run it came
+  # from — `gate <pass> passed @ sha <12hex> run <id>` — instead of the bare
+  # `gate <n> passed` that four 2026-11-28 rows shipped bound to no commit.
+  _grow="$(jq -r '[.events[] | select(.kind == "skill-bump")] | last | .what // ""' "$OC_LEDGER")"
+  _gsha="$(jq -r '.head_sha // ""' "$T/skill/tools/tests/battery-last.json" | cut -c1-12)"
+  grep -Eq 'gate 499 passed @ sha [0-9a-f]{12} run selftest-run' <<< "$_grow" \
+    && ok || bad "sync-row-quotes-tree: $_grow"
+  case "$_grow" in
+    *"@ sha $_gsha run selftest-run"*) ok ;;
+    *) bad "sync-row-quotes-the-graded-tree (want sha $_gsha): $_grow" ;;
+  esac
   git -C "$T/state" log --oneline | grep "skill-bump v0.4.2" >/dev/null && ok || bad "sync-state-commit"   # no -q: pipefail v0.4.72 — grep -q early-close can SIGPIPE git log (141)
   git -C "$T/skill" tag | grep -q '^v0\.4\.2$' && ok || bad "sync-skill-tag"
-  bash "$ME" sync --version 0.4.2 --why resync >"$T/resync.out" 2>"$T/resync.err"; chk "sync-resync-equal" 0 $?
+  bash "$ME" sync --version 0.4.2 --why "resync same version" >"$T/resync.out" 2>"$T/resync.err"; chk "sync-resync-equal" 0 $?
   # #467: AC-1 — a re-sync on an UNCHANGED tree commits nothing, so `git commit`
   # exits non-zero for the benign 'nothing to commit' case and the `||` arm used to
   # cry commit-lag on every idempotent re-sync. A clean tree is not a deferral.
@@ -3016,7 +3107,7 @@ PAYLOAD
   printf '#!/bin/sh\nexit 1\n' > "$T/skill/.git/hooks/pre-commit"
   chmod +x "$T/skill/.git/hooks/pre-commit"
   printf 'fixture\n' >> "$T/skill/CHANGELOG.md"
-  bash "$ME" sync --version 0.4.2 --why hookfail >"$T/lag.out" 2>"$T/lag.err"; chk "sync-hook-fail-rc" 0 $?
+  bash "$ME" sync --version 0.4.2 --why "hook fail deferral" >"$T/lag.out" 2>"$T/lag.err"; chk "sync-hook-fail-rc" 0 $?
   case "$(cat "$T/lag.err")" in
     *"commit-lag: skill commit deferred"*) ok ;;
     *) bad "sync-genuine-deferral-reported" ;;
@@ -3028,7 +3119,7 @@ PAYLOAD
   sed -i 's/version: 0.4.2/version: 0.4.3/' "$T/skill/SKILL.md"
   printf '\n## v0.4.3\npayload receipt\n' >> "$T/skill/CHANGELOG.md"
   echo "stray-leg" > "$T/skill/tools/stray-probe.sh"
-  STRAY_OUT="$(bash "$ME" sync --version 0.4.3 --why stray 2>&1)"; chk "sync-stray-refused" 7 $?
+  STRAY_OUT="$(bash "$ME" sync --version 0.4.3 --why "stray guard probe" 2>&1)"; chk "sync-stray-refused" 7 $?
   case "$STRAY_OUT" in *"stray-probe.sh"*) ok ;; *) bad "sync-stray-names-path" ;; esac
   chk "sync-stray-no-event" "0" "$(jq '[.events[] | select(.kind == "skill-bump" and ((.what // "") | startswith("v0.4.3 ")))] | length' "$OC_LEDGER")"
   rm -f "$T/skill/tools/stray-probe.sh"
@@ -3036,7 +3127,7 @@ PAYLOAD
   # v0.4.157: the sweep is now EXPLICIT - --allow-sweep is the consent, so a bump can
   # no longer absorb a path nobody agreed to (the 20c8df4f class).
   echo "payload-leg" > "$T/skill/tools/payload-probe.sh"
-  PSWEEP_OUT="$(bash "$ME" sync --version 0.4.3 --why payload-sweep --allow-sweep 2>&1)"; chk "sync-payload-sweep" 0 $?
+  PSWEEP_OUT="$(bash "$ME" sync --version 0.4.3 --why "payload sweep fix" --allow-sweep 2>&1)"; chk "sync-payload-sweep" 0 $?
   case "$PSWEEP_OUT" in *"PAYLOAD SWEPT"*) ok ;; *) bad "sync-payload-warning" ;; esac
   git -C "$T/skill" show v0.4.3 --name-only | grep -q "payload-probe.sh" && ok || bad "sync-sweeps-payload"
   # 18-19: check-version
@@ -3064,7 +3155,7 @@ PAYLOAD
   # A re-sync at the SAME version must never launder moved law into a published
   # version. --allow-sweep is passed deliberately: the stray-guard's consent must
   # NOT override this refusal, or the consent flag becomes the laundering route.
-  bash "$ME" sync --version 0.4.3 --why relaw --allow-sweep >"$T/relaw.out" 2>&1; chk "sync-resync-law-moved-refused" 6 $?
+  bash "$ME" sync --version 0.4.3 --why "law moved resync" --allow-sweep >"$T/relaw.out" 2>&1; chk "sync-resync-law-moved-refused" 6 $?
   grep -q "a re-sync is not a bump" "$T/relaw.out" && ok || bad "sync-resync-law-moved-names-cause"
   # restoring the law restores the verdict — a leg stuck red after the state is
   # repaired would be a false alarm generator, not a guard.
@@ -3087,7 +3178,7 @@ PAYLOAD
   for i in 3 4 5 6; do
     sed -i "s/^version: .*/version: 0.4.$i/" "$T/skill/SKILL.md"
     printf '\n## v0.4.%s\npad receipt\n' "$i" >> "$T/skill/CHANGELOG.md"
-    bash "$ME" sync --version "0.4.$i" --why pad >/dev/null 2>&1
+    bash "$ME" sync --version "0.4.$i" --why "cadence pad bump" >/dev/null 2>&1
   done
   bash "$ME" cadence >/dev/null 2>&1; chk "cadence-fire-rc" 1 $?
   bash "$ME" stamp review-battery "boundary" >/dev/null 2>&1
@@ -3098,7 +3189,7 @@ PAYLOAD
   bash "$ME" cadence | grep -q "0/5 WAIT" && ok || bad "cadence-reset-on-cycle-close"
   sed -i 's/^version: .*/version: 0.4.7/' "$T/skill/SKILL.md"
   printf '\n## v0.4.7\nclose-boundary probe\n' >> "$T/skill/CHANGELOG.md"
-  bash "$ME" sync --version 0.4.7 --why cadence-close-probe >/dev/null 2>&1
+  bash "$ME" sync --version 0.4.7 --why "cadence close boundary" >/dev/null 2>&1
   bash "$ME" cadence | grep -q "1/5 WAIT" && ok || bad "cadence-counts-after-close"
   # 22b: sync --catch-up (T2 verdict n=1695, HQ-approved 2026-09-06): the
   # shipped-ahead dead zone gains a legal path — multi-step FORWARD jump with
@@ -3108,9 +3199,9 @@ PAYLOAD
   bash "$ME" sync --version 0.4.9 >/dev/null 2>&1; chk "sync-catchup-needs-flag" 6 $?
   bash "$ME" sync --version 0.4.9 --catch-up >/dev/null 2>&1; chk "sync-catchup-needs-why" 2 $?
   sed -i 's/^version: .*/version: 0.4.4/' "$T/skill/SKILL.md"
-  bash "$ME" sync --version 0.4.4 --catch-up --why downgrade-probe >/dev/null 2>&1; chk "sync-catchup-downgrade-rc6" 6 $?
+  bash "$ME" sync --version 0.4.4 --catch-up --why "downgrade probe refused" >/dev/null 2>&1; chk "sync-catchup-downgrade-rc6" 6 $?
   sed -i 's/^version: .*/version: 0.4.9/' "$T/skill/SKILL.md"
-  bash "$ME" sync --version 0.4.9 --catch-up --why selftest-catchup >/dev/null 2>&1; chk "sync-catchup-happy" 0 $?
+  bash "$ME" sync --version 0.4.9 --catch-up --why "selftest catch-up jump" >/dev/null 2>&1; chk "sync-catchup-happy" 0 $?
   chk "sync-catchup-event" "true" "$(jq -r '[.events[] | select(.kind == "skill-bump")] | last | .what | contains("catch-up from 0.4.7 (skipped 0.4.8)")' "$OC_LEDGER")"
   chk "sync-catchup-heal" "true" "$(jq '(.current_skill_version == "0.4.9") and (.meta.current_skill_version == "0.4.9") and (.meta.skill_version == "0.4.9")' "$OC_LEDGER")"
   # 22c (factory #224): the skip note is a DURABLE PROVENANCE CLAIM written into
@@ -3138,7 +3229,6 @@ PAYLOAD
     : > "$d/skill/tools/tests/.keep"
     printf 'name: fixture\nversion: 0.4.10\n---\n# fixture\n' > "$d/skill/SKILL.md"
     printf '# fixture changelog\n\n## v0.4.10\ncatch-up receipt\n' > "$d/skill/CHANGELOG.md"
-    printf '{"verdict":"PASS","fail":0,"ts":"%s"}\n' "$(now_iso)" > "$d/skill/tools/tests/battery-last.json"
     printf '{"current_skill_version":"%s","meta":{"skill_version":"%s","current_skill_version":"%s"},"updated_at":"2026-01-01T00:00:00Z","workers":[],"events":[]}\n' \
       "$sv" "$sv" "$sv" > "$d/state/workers-ledger.json"
     : > "$d/seed.jsonl"
@@ -3157,8 +3247,10 @@ PAYLOAD
       git -C "$r" init -q 2>/dev/null; git -C "$r" config user.email t@t; git -C "$r" config user.name t
       git -C "$r" config commit.gpgsign false; git -C "$r" add -A; git -C "$r" commit -q -m base >/dev/null 2>&1
     done
+    # #234: written AFTER the commit so head_sha names the fixture tree.
+    mkrcpt "$d/skill/tools/tests/battery-last.json" "$d/skill"
     OC_LEDGER="$d/state/workers-ledger.json" OC_SKILL_DIR="$d/skill" OC_DEPLOY_STATE_DIR="$d/state" \
-      bash "$ME" sync --version 0.4.10 --catch-up --why fixture-224 >/dev/null 2>&1
+      bash "$ME" sync --version 0.4.10 --catch-up --why "fixture 224 catch-up" >/dev/null 2>&1
     local rc=$?
     jq -r '[.events[] | select(.kind == "skill-bump")] | last | .what // ""' \
       "$d/state/workers-ledger.json" > "$d/what"
@@ -3200,17 +3292,18 @@ PAYLOAD
   printf 'name: fixture\nversion: 0.4.2\n---\n' > "$C8S/SKILL.md"
   printf '# fixture changelog\n' > "$C8S/CHANGELOG.md"
   : > "$C8S/tools/tests/.keep"
-  printf '{"verdict":"PASS","fail":0,"ts":"%s"}\n' "$(now_iso)" > "$C8S/tools/tests/battery-last.json"
   printf '{"current_skill_version":"0.4.1","meta":{"skill_version":"0.4.1","current_skill_version":"0.4.1"},"updated_at":"2026-01-01T00:00:00Z","workers":[],"events":[]}\n' > "$C8D/workers-ledger.json"
   for r in "$C8S" "$C8D"; do
     git -C "$r" init -q; git -C "$r" config user.email t@t; git -C "$r" config user.name t
     git -C "$r" config commit.gpgsign false
     git -C "$r" add -A; git -C "$r" commit -q -m base
   done
+  # #234: after the commit, so head_sha names the fixture tree.
+  mkrcpt "$C8S/tools/tests/battery-last.json" "$C8S"
   c8sync() { # $1 = version
     OC_LEDGER="$C8D/workers-ledger.json" OC_SKILL_DIR="$C8S" OC_DEPLOY_STATE_DIR="$C8D" \
       OPENCRABS_SESSION_ID="${OC_ACTOR:-}" \
-      bash "$ME" sync --version "$1" --why selftest-c8 2>&1
+      bash "$ME" sync --version "$1" --why "selftest c8 window" 2>&1
   }
   # (a) UNDERIVABLE anchor: no 'skill v...' commit exists in the fixture yet, so
   #     the comparison must be SKIPPED out loud and must not read as clean.
@@ -3337,13 +3430,14 @@ PAYLOAD
     mkdir -p "$x/skill/tools/tests" "$x/state"
     printf 'name: fixture\nversion: 0.4.1\n---\n' > "$x/skill/SKILL.md"
     printf '# fixture changelog\n' > "$x/skill/CHANGELOG.md"
-    printf '{"verdict":"PASS","fail":0,"ts":"%s"}\n' "$(now_iso)" > "$x/skill/tools/tests/battery-last.json"
     printf '{"current_skill_version":"0.4.1","meta":{"skill_version":"0.4.1","current_skill_version":"0.4.1"},"updated_at":"2026-01-01T00:00:00Z","workers":[],"events":[]}\n' > "$x/state/workers-ledger.json"
     for r in "$x/skill" "$x/state"; do
       git -C "$r" init -q; git -C "$r" config user.email t@t; git -C "$r" config user.name t
       git -C "$r" config commit.gpgsign false
       git -C "$r" add -A; git -C "$r" commit -q -m base
     done
+    # #234: after the commit, so head_sha names the fixture tree.
+    mkrcpt "$x/skill/tools/tests/battery-last.json" "$x/skill"
     printf '%s' "$x"
   }
   c8commit() { # $1 = dir  $2 = subject  $3 = iso date ("" = now)
@@ -3374,7 +3468,7 @@ PAYLOAD
   printf 'name: fixture\nversion: 0.4.2\n---\n' > "$C8J/skill/SKILL.md"
   printf '\n## v0.4.2\nc8 receipt names nothing\n' >> "$C8J/skill/CHANGELOG.md"
   C8JO="$(OC_LEDGER="$C8J/state/workers-ledger.json" OC_SKILL_DIR="$C8J/skill" \
-    OC_DEPLOY_STATE_DIR="$C8J/state" bash "$ME" sync --version 0.4.2 --why selftest-651 2>&1 || true)"
+    OC_DEPLOY_STATE_DIR="$C8J/state" bash "$ME" sync --version 0.4.2 --why "selftest 651 bound note" 2>&1 || true)"
   case "$C8JO" in *"BOUNDED to commits after v0.4.4"*) ok ;; *) bad "c8-651-bound-note-missing" ;; esac
   case "$C8JO" in *"unnamed: $C8JSHA"*) ok ;; *) bad "c8-651-true-window-commit-lost ($C8JSHA)" ;; esac
   case "$C8JO" in *"#771 earlier window"*|*"#772 earlier window"*|*"#773 earlier window"*)
@@ -3396,7 +3490,7 @@ PAYLOAD
   printf 'name: fixture\nversion: 0.4.2\n---\n' > "$C8K/skill/SKILL.md"
   printf '\n## v0.4.2\nc8 receipt names nothing\n' >> "$C8K/skill/CHANGELOG.md"
   C8KO="$(OC_LEDGER="$C8K/state/workers-ledger.json" OC_SKILL_DIR="$C8K/skill" \
-    OC_DEPLOY_STATE_DIR="$C8K/state" bash "$ME" sync --version 0.4.2 --why selftest-651k 2>&1 || true)"
+    OC_DEPLOY_STATE_DIR="$C8K/state" bash "$ME" sync --version 0.4.2 --why "selftest 651k fresh anchor" 2>&1 || true)"
   case "$C8KO" in *"BOUNDED to commits after"*)
       bad "c8-651-bound-fired-on-fresh-anchor" ;; *) ok ;; esac
   case "$C8KO" in *"unnamed: $C8KSHA"*) ok ;; *) bad "c8-651-fresh-anchor-range-broken ($C8KSHA)" ;; esac
@@ -3415,7 +3509,7 @@ PAYLOAD
   printf 'name: fixture\nversion: 0.4.2\n---\n' > "$C8L/skill/SKILL.md"
   printf '\n## v0.4.2\nc8 receipt names nothing\n' >> "$C8L/skill/CHANGELOG.md"
   C8LO="$(OC_LEDGER="$C8L/state/workers-ledger.json" OC_SKILL_DIR="$C8L/skill" \
-    OC_DEPLOY_STATE_DIR="$C8L/state" bash "$ME" sync --version 0.4.2 --why selftest-651l 2>&1 || true)"
+    OC_DEPLOY_STATE_DIR="$C8L/state" bash "$ME" sync --version 0.4.2 --why "selftest 651l past head" 2>&1 || true)"
   case "$C8LO" in *"AFTER every commit in the repo"*) ok ;; *) bad "c8-651-past-head-guard-note-missing" ;; esac
   case "$C8LO" in *"BOUNDED to commits after"*)
       bad "c8-651-bound-applied-past-head-would-empty-the-range" ;; *) ok ;; esac
@@ -3455,7 +3549,7 @@ PAYLOAD
   printf '# fixture changelog\n\n## v0.4.2\nc8 receipt names nothing\n\n## v0.4.8\nc8 earlier-window receipt names %s\n' "$C8MSHA" \
     >> "$C8M/skill/CHANGELOG.md"
   C8MO="$(OC_LEDGER="$C8M/state/workers-ledger.json" OC_SKILL_DIR="$C8M/skill" \
-    OC_DEPLOY_STATE_DIR="$C8M/state" bash "$ME" sync --version 0.4.2 --why selftest-94m 2>&1 || true)"
+    OC_DEPLOY_STATE_DIR="$C8M/state" bash "$ME" sync --version 0.4.2 --why "selftest 94m naming" 2>&1 || true)"
   # (m) THE FIX: a commit dated in an earlier window's entry is NOT flagged. On
   #     the pre-fix artifact only `## v0.4.2` is read, so this commit is listed
   #     for lacking a ship date it has two windows back.
@@ -3496,7 +3590,7 @@ PAYLOAD
   printf '# fixture changelog\n\n## v0.4.2\nc8 receipt names nothing\n\n## v0.4.5\nc8 earlier receipt names %s\n' "$C8NSHA" \
     >> "$C8N/skill/CHANGELOG.md"
   C8NO="$(OC_LEDGER="$C8N/state/workers-ledger.json" OC_SKILL_DIR="$C8N/skill" \
-    OC_DEPLOY_STATE_DIR="$C8N/state" bash "$ME" sync --version 0.4.2 --why selftest-94n 2>&1 || true)"
+    OC_DEPLOY_STATE_DIR="$C8N/state" bash "$ME" sync --version 0.4.2 --why "selftest 94n naming" 2>&1 || true)"
   case "$C8NO" in *"BOUNDED to commits after"*) ok ;; *) bad "c8-94-bounded-note-missing" ;; esac
   case "$C8NO" in *"unnamed: $C8NSHA"*) ok ;; *) bad "c8-94-bounded-range-widened-anyway ($C8NSHA)" ;; esac
   case "$C8NO" in *"UNBOUNDED and spans"*) bad "c8-94-widen-note-fired-on-a-bounded-range" ;; *) ok ;; esac
@@ -3758,7 +3852,7 @@ ACKEOF
   # v0.4.63: sync now sweeps untracked files (payload root-fix), so the bundle
   # needs a freshly dirty runtime artifact — pre-root-fix the test leaked the
   # battery receipt's untracked dirt from the sync-gate block above
-  echo '{"verdict":"PASS","fail":0,"ts":"'"$(now_iso)"'","probe":"bundle"}' > "$T/skill/tools/tests/battery-last.json"
+  mkrcpt "$T/skill/tools/tests/battery-last.json" "$T/skill" ',"probe":"bundle"'
   bash "$ME" commit-pending --bundle | grep -q "runtime artifacts" && ok || bad "commit-pending-bundle"
   echo '{"sha":"fixture"}' > "$T/state/baseline.json"
   bash "$ME" commit-pending --bundle | grep -q "baseline.json" && ok || bad "commit-pending-baseline-sweep"
@@ -3928,7 +4022,7 @@ FIXTURE
   # bare fixture remote stands in for GitHub (offline selftest rule)
   git init -q --bare "$T/mirror.git"
   git -C "$T/skill" remote add origin "$T/mirror.git"
-  echo '{"verdict":"PASS","fail":0,"mirror":"probe"}' > "$T/skill/tools/tests/battery-last.json"
+  mkrcpt "$T/skill/tools/tests/battery-last.json" "$T/skill" ',"mirror":"probe"'
   bash "$ME" commit-pending --bundle | grep -q "mirror: skill pushed" && ok || bad "commit-pending-mirror-push"
   git -C "$T/mirror.git" rev-parse --verify HEAD >/dev/null 2>&1 && ok || bad "commit-pending-mirror-received"
   # #508: the AUTO-COMMIT tail covers the TRACKED namespace, not the ledger
@@ -5461,13 +5555,14 @@ SHIMEOF
 EOF
   printf 'name: fixture\nversion: 0.4.2\n---\n# fixture\n' > "$W70/skill/SKILL.md"
   printf '# fixture changelog\n' > "$W70/skill/CHANGELOG.md"
-  printf '{"verdict":"PASS","fail":0,"ts":"%s"}\n' "$(now_iso)" > "$W70/skill/tools/tests/battery-last.json"
   for _r in "$W70/state" "$W70/skill"; do
     git -C "$_r" init -q 2>/dev/null
     git -C "$_r" config user.email t@t; git -C "$_r" config user.name t
     git -C "$_r" config commit.gpgsign false
     git -C "$_r" add -A; git -C "$_r" commit -q -m base
   done
+  # #234: after the commit, so head_sha names the fixture tree.
+  mkrcpt "$W70/skill/tools/tests/battery-last.json" "$W70/skill"
   export OC_LEDGER="$W70/state/workers-ledger.json" OC_SKILL_DIR="$W70/skill" OC_DEPLOY_STATE_DIR="$W70/state"
   # The scope harness sources ONE extracted function, and that function calls
   # _is_git_repo — so the snippet must carry the helper. Without it every call
@@ -5526,19 +5621,19 @@ EOF
   _cur="$(jq -r '.current_skill_version // "0.4.0"' "$OC_LEDGER")"
   _nxt="$(printf '%s' "$_cur" | awk -F. '{printf "%s.%s.%s", $1, $2, $3+1}')"
   printf '\n## v%s\nworktree receipt\n' "$_nxt" >> "$W70/skill-wt/CHANGELOG.md"
-  printf '{"verdict":"PASS","fail":0,"ts":"%s"}\n' "$(now_iso)" > "$W70/skill-wt/tools/tests/battery-last.json"
+  mkrcpt "$W70/skill-wt/tools/tests/battery-last.json" "$W70/skill-wt"
   echo "wt-stray" > "$W70/skill-wt/tools/wt-stray-probe.sh"
-  _wts_out="$(OC_SKILL_DIR="$W70/skill-wt" bash "$ME" sync --version "$_nxt" --why git70-stray 2>&1)"; _wts_rc=$?
+  _wts_out="$(OC_SKILL_DIR="$W70/skill-wt" bash "$ME" sync --version "$_nxt" --why "git70 worktree stray" 2>&1)"; _wts_rc=$?
   chk "git70-sync-worktree-stray-refused" 7 "$_wts_rc"
   case "$_wts_out" in *"wt-stray-probe.sh"*) ok ;; *) bad "git70-sync-worktree-stray-names-path: $_wts_out" ;; esac
   rm -f "$W70/skill-wt/tools/wt-stray-probe.sh"
   _wth0="$(git -C "$W70/skill-wt" rev-parse HEAD)"
-  OC_SKILL_DIR="$W70/skill-wt" bash "$ME" sync --version "$_nxt" --why git70-bump >"$W70/wtbump.out" 2>&1
+  OC_SKILL_DIR="$W70/skill-wt" bash "$ME" sync --version "$_nxt" --why "git70 worktree bump" >"$W70/wtbump.out" 2>&1
   chk "git70-sync-worktree-bump-rc" 0 $?
   [ "$(git -C "$W70/skill-wt" rev-parse HEAD)" != "$_wth0" ] && ok || bad "git70-sync-worktree-bump-committed"
   git -C "$W70/skill-wt" log -1 --format=%s | grep -q "skill v$_nxt" && ok || bad "git70-sync-worktree-bump-subject"
   # (f) the SKILL half of commit-pending --bundle — same predicate, second home.
-  printf '{"verdict":"PASS","fail":0,"ts":"%s","probe":"bundle70"}\n' "$(now_iso)" > "$W70/skill-wt/tools/tests/battery-last.json"
+  mkrcpt "$W70/skill-wt/tools/tests/battery-last.json" "$W70/skill-wt" ',"probe":"bundle70"'
   _bo="$(OC_LEDGER="$W70/state-wt/workers-ledger.json" OC_SKILL_DIR="$W70/skill-wt" bash "$ME" commit-pending --bundle 2>&1)"
   case "$_bo" in *"runtime artifacts committed"*) ok ;; *) bad "git70-bundle-worktree-skill: $_bo" ;; esac
   # a failing sync must be diagnosable, so its log is shown when it reddens

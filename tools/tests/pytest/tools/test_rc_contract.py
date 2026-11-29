@@ -150,3 +150,78 @@ def test_invented_row_is_seen_as_phantom(live_table):
     phantom = sorted(_enumerate_rows(ghost) - exes - LIB_RESIDENT)
     assert "oc-ghost-tool" in phantom, \
         "the phantom scanner cannot fire: an invented row went unseen"
+
+
+# --- §46: every `die N` in a tool's source must be in its register row -------
+
+# #239: `oc-ledger sync` refuses a bump that would sweep unrelated dirty paths
+# with rc 7 — and neither the tool's own exit list nor this register row said so.
+# The stray-guard shipped in v0.4.157 with a careful refusal ("REFUSED … would
+# ride the bump commit"), but the DOCUMENTED contract stopped at 6, so a lane
+# that met 7 had no way to tell a deliberate refusal from a tool fault — and the
+# natural response to a tool fault is to re-run the same command.
+#
+# The general form (every tool) needs each row's verdict cell to be enumerable
+# and most cells are prose, so this holds the contract where the omission was
+# measured; another tool is one tuple entry away.
+CODE_TOOLS = ("oc-ledger",)
+
+def _documented_codes(cell):
+    """Codes the verdict cell lists as a `/ N` item (or as its `0` head)."""
+    return {int(m) for m in re.findall(r"(?:^|/ )(\d+)(?!\d)", cell)}
+
+def _die_codes(src):
+    """Every integer a `die N` in the source can exit with."""
+    return {int(m) for m in re.findall(r"\bdie (\d+)\b", src)}
+
+def _row_for(tool, text=None):
+    text = CONTRACT.read_text(encoding="utf-8") if text is None else text
+    return next((ln for ln in text.split("\n") if ln.startswith("| %s " % tool)),
+                None)
+
+def _verdict_cell(row):
+    """Cell 3 of 5 — ``| Tool | help | usage | verdicts | defaults |``.
+
+    ``split("|")`` yields a leading empty element, so the verdict cell is index
+    4; index 3 is the USAGE column, and slicing that would report every code as
+    undocumented. The control below is what proves the slice is the right one.
+    """
+    return row.split("|")[4].strip()
+
+@pytest.mark.parametrize("tool", CODE_TOOLS)
+def test_every_die_code_is_in_the_register_row(tool):
+    """#239: a code the source can exit with, absent from the row, is a hole."""
+    codes = _die_codes((cf.TOOLS_DIR / "state" / tool).read_text(encoding="utf-8"))
+    assert {2, 3} <= codes, \
+        "%s: only %s die code(s) found — the scan is not reading the source" % (
+            tool, sorted(codes))
+    row = _row_for(tool)
+    assert row, "%s has no register row — see test_every_executable_has_a_row" % tool
+    cell = _verdict_cell(row)
+    undocumented = sorted(codes - _documented_codes(cell))
+    assert not undocumented, (
+        "%s can exit rc %s but its register row documents only %s (#239) — a "
+        "lane meeting an undocumented code reads a deliberate refusal as a tool "
+        "fault and re-runs it: %r"
+        % (tool, undocumented, sorted(_documented_codes(cell)), cell[:300]))
+
+def test_die_code_scan_can_fire():
+    """POSITIVE control: the scanner must FLAG a code the row does not list.
+
+    A scanner that reports nothing is indistinguishable from a clean contract.
+    rc 7 was the measured hole, so the control removes exactly it from a COPY of
+    the live cell and requires the same predicate to report 7 and nothing else —
+    which also proves the cell slice is not landing on the usage column.
+    """
+    cell = _verdict_cell(_row_for("oc-ledger"))
+    assert 7 in _documented_codes(cell), \
+        "rc 7 is not in the cell — the control would prove nothing"
+    without7 = cell.replace("/ 7 stray-guard", "")
+    assert 7 not in _documented_codes(without7), \
+        "the control edit did not remove rc 7 from the enumerated set"
+    undocumented = sorted(_die_codes((cf.TOOLS_DIR / "state" / "oc-ledger")
+                                     .read_text(encoding="utf-8"))
+                          - _documented_codes(without7))
+    assert undocumented == [7], (
+        "the scanner cannot fire: dropping rc 7 from the cell reported %r, not "
+        "[7]" % (undocumented,))

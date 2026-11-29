@@ -1,7 +1,7 @@
 """Receipt shape, path contract, and write-path guards.
 
 The canonical path is ``tools/tests/battery-last.json`` because ``oc-ledger sync``
-hard-reads that file and nothing else. This module pins that contract, the 18-field
+hard-reads that file and nothing else. This module pins that contract, the 20-field
 schema, and the controller-only write path.
 
 The field list is asserted against ``lib.receipt.FIELDS`` itself, which is the
@@ -20,11 +20,64 @@ import conftest as cf
 from lib import receipt as R
 
 
-def test_receipt_has_eighteen_fields():
-    """The schema is 18 fields, and the list is the one the writer validates."""
-    assert len(R.FIELDS) == 18, (
+def test_receipt_has_twenty_fields():
+    """The schema is 20 fields, and the list is the one the writer validates.
+
+    18 were inherited from the shell harness; ``head_sha`` and ``run_id`` were
+    added by #234 so the pass count travels with the tree it graded.
+    """
+    assert len(R.FIELDS) == 20, (
         "the receipt schema is %d fields (%s) — consumers read it by name"
         % (len(R.FIELDS), list(R.FIELDS)))
+
+def test_receipt_names_the_tree_it_graded():
+    """#234: a count with no tree is unauditable, and `oc-ledger sync` refuses it.
+
+    Asserted as the three-way contract the consumer keys on, not merely as "the
+    keys exist": ``pass`` is the number, ``head_sha`` the 40-hex commit,
+    ``run_id`` the run. ``sync`` reads exactly these to compose
+    ``gate <n> passed @ sha <12> run <id>``, so a renamed or dropped field would
+    leave it composing a row bound to nothing.
+    """
+    for field in ("pass", "head_sha", "run_id"):
+        assert field in R.FIELDS, (
+            "%r left the schema — oc-ledger sync binds the pass count to its "
+            "tree through it (#234)" % field)
+
+def test_head_sha_is_a_real_commit_or_empty(tmp_path):
+    """Never a placeholder: 40-hex from `rev-parse HEAD`, or ``""``.
+
+    ``"unknown"`` would satisfy a presence check while naming no commit, so the
+    reader must return ``""`` in every failure mode and `oc-ledger sync` must
+    then refuse. This leg runs in the repo, where a sha IS available.
+    """
+    sha = R.read_head_sha()
+    assert sha == "" or (len(sha) == 40 and all(c in "0123456789abcdef" for c in sha)), (
+        "read_head_sha returned %r — not 40-hex and not the documented empty "
+        "sentinel" % sha)
+
+def test_read_head_sha_refuses_a_non_repo(tmp_path, monkeypatch):
+    """NEGATIVE control: outside a checkout the answer is ``""``, not a guess."""
+    monkeypatch.setattr(R, "REPO_ROOT", tmp_path)
+    assert R.read_head_sha() == "", (
+        "a non-git tree produced a head_sha — a fabricated tree is worse than "
+        "no tree, because sync would quote it")
+
+def test_run_id_is_never_empty(monkeypatch):
+    """``run_id`` names THIS run, so there is always one to name.
+
+    ``OC_RUN_ID``/``GITHUB_RUN_ID`` win when present; locally it is derived from
+    the start stamp and pid. The consumer refuses an empty one, so an empty
+    return here would make every local sync fail rc 5.
+    """
+    monkeypatch.delenv("OC_RUN_ID", raising=False)
+    monkeypatch.delenv("GITHUB_RUN_ID", raising=False)
+    local = R.read_run_id()
+    assert local.startswith("local-"), "local run id shape: %r" % local
+    monkeypatch.setenv("GITHUB_RUN_ID", "39281758213")
+    assert R.read_run_id() == "39281758213"
+    monkeypatch.setenv("OC_RUN_ID", "explicit-run")
+    assert R.read_run_id() == "explicit-run", "OC_RUN_ID must outrank GITHUB_RUN_ID"
 
 
 def test_canonical_path_is_the_version_bump_gate():
