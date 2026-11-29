@@ -1,5 +1,71 @@
 # Changelog — opencrabs-dev
 
+## v0.4.354 — `roster repair`: a voided enrollment is not a missing one (#233)
+
+**Bundled commits:** this bump (single change).
+
+### The work order, and why it was built backwards
+
+#233 asked for a verb that reconciles every `roster-enroll` event against
+`.workers[]` and rewrites the missing rows. Built literally, that resurrects four
+rows the ledger **deliberately voided**: the ops lane the owner ruled is not an
+opencrabs-dev editor, two phantoms retired in the 42744 succession, and one row
+enrolled under the wrong uuid. Event-presence is an **attempt**, not membership.
+
+`oc-ledger roster repair [--check|--repair] [--json] [--why TEXT]` therefore
+carries a three-part void predicate. A row is VOIDED only when a reversal row
+satisfies **all** of:
+
+1. **void-capable kind** — `amendment`, `ruling`, `roster-hygiene`, `roster-retire`, `incident`, `note`;
+2. **a void VERB in its text** — `VOID|RETIRED|RETIRE|invalid|phantom|WRONG uuid|NOT a dev-team member|mis-stamp`;
+3. **an EXACT reference** — the full uuid, or the enroll event's own `n`.
+
+Each leg is discriminating and each has an arm that fails without it:
+
+| leg omitted | arm that goes red | the live row that proves it |
+|---|---|---|
+| (1) kind filter | `rr-voided-is-named` | a `note` row voids n=1666 |
+| (2) void verb | `rr-confirm-not-void` | n=1674 is a `ruling` that **CONFIRMS** e14ea3a3 |
+| (3) exact reference | `rr-prefix-not-void` | n=5146 prunes two uuids sharing prefix `776a1fe5` |
+
+Leg (2) is not decoration: kind + reference alone reads a ratification as a
+revocation. Leg (3) is the same trap one surface over — the voiding rows name
+8-char **prefixes**, and two of the eleven rows n=5146 pruned are different
+sessions sharing `776a1fe5`.
+
+Because the reversals all predate `retire`, no structured signal exists — the void
+lives in the row's text. That is stated in the verb, not worked around.
+
+### Measured on the live store
+
+```
+VOIDED   n=1567  776a1fe5-…  <- n=1570 amendment
+VOIDED   n=1666  53322531-…  <- n=1679 note, n=1681 ruling, n=1697 ruling
+VOIDED   n=1669  e14ea3a3-…  <- n=1700 ruling
+VOIDED   n=2457  359fe71b-…  <- n=2705 incident
+GENUINE  n=20361 f82b4383-…
+roster repair: 1 genuine orphan(s) of 5; 4 voided by a recorded reversal
+```
+
+The single genuine orphan is `f82b4383`, enrolled 14:16:40Z on 2026-11-29 by the
+#193 fast path that wrote `events.jsonl` and skipped `workers.json`; #193's fix
+(`08b9c90ea`) landed 20:00:28Z the same day, so the window is closed.
+
+### rc contract
+
+`0` nothing to repair (or `--repair` completed) · `1` GENUINE orphans exist (a
+**verdict**, like `roster`'s NO-MATCH) · `2` usage · `3` ledger unreadable.
+`--check` is the read-only form and writes nothing.
+
+### Fixture defect found by the arms themselves
+
+The first run was 10/10 red at rc 3 — not the verb, the fixture: `rrfix()` wrote
+`events.jsonl` as **one line containing an array**, and `ledger_load`'s `jq -s`
+slurped it into `[[…]]`, so every `.kind` index died. `events.jsonl` is JSONL —
+one event per object line — and the fixture now emits exactly that. The arms were
+wrong, the verb was not; fixed in the arms, and the ten arms have never been red
+since.
+
 ## v0.4.353 — the selftest harness stops depending on each tree's own copy of the guard (#234, #235, #239, #244)
 
 **Bundled commits:** `19dea60dd` (#234), `1d789a3bc` (#235), `0b35f2f49` (#239), `c9736a238` (harness `OC_GH`), `73bbc3c2b` (#244) and this bump.

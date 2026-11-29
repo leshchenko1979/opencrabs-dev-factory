@@ -3282,6 +3282,69 @@ PAYLOAD
   catchup224 "$T/c224d" 0.4.9 7 8 9 >/dev/null 2>&1; chk "sync-catchup-224-step-rc" 0 $?
   C224D="$(cat "$T/c224d/what" 2>/dev/null)"
   case "$C224D" in *"skipped"*) bad "sync-catchup-224-step-no-note" ;; *) ok ;; esac
+  # ---- roster repair (#233): the void predicate is the whole verb --------------
+  # A repair that reads only `roster-enroll` events would RESURRECT four rows the
+  # ledger deliberately voided (owner ruling / succession retirements / an
+  # identity mis-stamp). Each arm below pins one half of that predicate, and the
+  # arms are DISCRIMINATING: on a verb without the void test, rr-voided-* go red;
+  # on one without the void-VERB test, rr-confirm-not-void goes red (n=1674 is a
+  # `ruling` that CONFIRMS e14ea3a3, so kind+reference alone reads it as a void);
+  # on one without the exact-reference test, rr-prefix-not-void goes red (n=5146
+  # prunes two uuids that merely SHARE the prefix 776a1fe5).
+  rrfix() { # $1=dir — a store with 1 genuine orphan + 3 kinds of void
+    local d="$1"; mkdir -p "$d/state"
+    jq -nc '{workers:[{uuid:"11111111-1111-4111-8111-111111111111",role:"editor",topic_id:null,
+                       feature:"kept",confirmed:false,first_seen:"2026-01-01T00:00:00Z",
+                       last_acked:null,notes:[],events:[]}],meta:{}}' > "$d/state/workers.json"
+    jq -nc '[
+      {n:1,t:"2026-01-01T00:00:00Z",by:"x",kind:"roster-enroll",what:"enrolled editor 11111111-1111-4111-8111-111111111111"},
+      {n:2,t:"2026-01-01T00:01:00Z",by:"x",kind:"roster-enroll",what:"enrolled editor 22222222-2222-4222-8222-222222222222"},
+      {n:3,t:"2026-01-01T00:02:00Z",by:"x",kind:"amendment",what:"VOID row n=2 (roster-enroll) per owner ruling"},
+      {n:4,t:"2026-01-01T00:03:00Z",by:"x",kind:"roster-enroll",what:"enrolled editor 33333333-3333-4333-8333-333333333333"},
+      {n:5,t:"2026-01-01T00:04:00Z",by:"x",kind:"ruling",what:"ROUTING RATIFIED: editor 33333333-3333-4333-8333-333333333333 enrolled n=4 CONFIRMED"},
+      {n:6,t:"2026-01-01T00:05:00Z",by:"x",kind:"roster-enroll",what:"enrolled editor 44444444-4444-4444-8444-444444444444"},
+      {n:7,t:"2026-01-01T00:06:00Z",by:"x",kind:"roster-hygiene",what:"Pruned phantom enrollments: 44444444-9999-4999-8999-999999999999, 55555555-5555-4555-8555-555555555555"}
+    ]' | jq -c '.[]' > "$d/state/events.jsonl"
+    # ^ ONE OBJECT PER LINE. `jq -s` in ledger_load slurps the file, so a single
+    #   array line becomes `[[...]]` and every `.kind` index dies rc=3 — the ten
+    #   rr-* arms read that as "ledger unreadable" and the VERB looked broken
+    #   when only the fixture was. events.jsonl is JSONL: one event per line.
+  }
+  rrfix "$T/rr1"
+  OC_LEDGER="$T/rr1/state/workers.json" OC_SKILL_DIR="$T/rr1" OC_DEPLOY_STATE_DIR="$T/rr1/state" \
+    OC_ACTOR=probe bash "$ME" roster repair --check > "$T/rr1/out" 2>&1
+  chk "rr-check-rc" 1 $?
+  # 22222222 is voided by n=3 -> must NOT be listed GENUINE
+  grep -q "GENUINE.*22222222" "$T/rr1/out" && bad "rr-voided-not-genuine" || ok
+  grep -q "VOIDED.*22222222" "$T/rr1/out" && ok || bad "rr-voided-is-named"
+  # 33333333 is named by a CONFIRMING ruling (kind=ruling, names the uuid AND n=4)
+  # -> must be GENUINE, not voided. This is the arm that fails if the verb tests
+  # kind+reference without requiring a void VERB.
+  grep -q "GENUINE.*33333333" "$T/rr1/out" && ok || bad "rr-confirm-not-void"
+  # 44444444 shares an 8-char prefix with two PRUNED uuids -> must be GENUINE.
+  # This is the arm that fails on a prefix match.
+  grep -q "GENUINE.*44444444" "$T/rr1/out" && ok || bad "rr-prefix-not-void"
+  # --check writes NOTHING (the row count is unchanged)
+  chkeq "rr-check-no-write" "1" "$(jq '.workers|length' "$T/rr1/state/workers.json")"
+  # --repair backfills exactly the two genuine rows and journals one event
+  OC_LEDGER="$T/rr1/state/workers.json" OC_SKILL_DIR="$T/rr1" OC_DEPLOY_STATE_DIR="$T/rr1/state" \
+    OC_ACTOR=probe bash "$ME" roster repair --repair > "$T/rr1/rep" 2>&1
+  chk "rr-repair-rc" 0 $?
+  chkeq "rr-repair-added-two" "3" "$(jq '.workers|length' "$T/rr1/state/workers.json")"
+  chkeq "rr-repair-journalled" "1" "$(jq -s '[.[]|select((.what // "")|startswith("Backfilled"))]|length' "$T/rr1/state/events.jsonl")"
+  chkeq "rr-repair-role-recovered" "editor" "$(jq -r '.workers[]|select(.uuid|startswith("33333333"))|.role' "$T/rr1/state/workers.json")"
+  # IDEMPOTENT: a second --check is rc 0 with 0 genuine
+  OC_LEDGER="$T/rr1/state/workers.json" OC_SKILL_DIR="$T/rr1" OC_DEPLOY_STATE_DIR="$T/rr1/state" \
+    OC_ACTOR=probe bash "$ME" roster repair --check > "$T/rr1/out2" 2>&1
+  chk "rr-idempotent-rc" 0 $?
+  grep -q "GENUINE" "$T/rr1/out2" && bad "rr-idempotent-none-genuine" || ok
+  # a CLEAN store reports rc 0 (the negative control: the verb can say "nothing")
+  rrfix "$T/rr2"; jq '.workers += [{uuid:"22222222-2222-4222-8222-222222222222"},{uuid:"33333333-3333-4333-8333-333333333333"},{uuid:"44444444-4444-4444-8444-444444444444"}]' \
+    "$T/rr2/state/workers.json" > "$T/rr2/w2" && mv "$T/rr2/w2" "$T/rr2/state/workers.json"
+  OC_LEDGER="$T/rr2/state/workers.json" OC_SKILL_DIR="$T/rr2" OC_DEPLOY_STATE_DIR="$T/rr2/state" \
+    OC_ACTOR=probe bash "$ME" roster repair --check > "$T/rr2/out" 2>&1
+  chk "rr-clean-rc" 0 $?
+
   # C8 naming WARN (v0.4.242 law, HQ item 1). The v0.4.65 EXISTENCE gate above
   # stays HARD (die 6); this second leg only LISTS the commits the entry does
   # not name, because the range is other lanes' work and carries untrailered law
@@ -6697,6 +6760,127 @@ cmd_roster() { # oc-ledger roster [--role <substr>] [--live] [--json]
 # Read-only. It REPORTS; it never deletes -- a duplicate may carry the only
 # copy of a detail, so removal stays a human call (the class is known and
 # recurring: patrol row n=10298 recorded 13 phantom instances).
+# ---- roster repair (factory #233, Toolsmith 2026-11-29) ----------------------
+cmd_roster_repair() { # roster repair [--check|--repair] [--json] [--why TEXT]
+  # Reconcile every `roster-enroll` event against `.workers[]` and report (or
+  # backfill) the rows that are genuinely missing.
+  #
+  # WHY THE OBVIOUS IMPLEMENTATION IS WRONG. The work order asked for "reconcile
+  # every roster-enroll row against .workers[] and rewrite the missing rows".
+  # Built literally that resurrects four rows the ledger DELIBERATELY voided:
+  # n=1567 was voided by owner ruling (ops lane is not an opencrabs-dev editor),
+  # n=1666/n=1669 were retired as phantom/unwakeable in the 42744 succession, and
+  # n=2457 was enrolled under the WRONG uuid — topic 49607 belongs to 6cd8175f,
+  # which is correctly rostered. Event-presence is an ATTEMPT, not membership;
+  # the reversal is recorded in amendment/ruling/roster-hygiene/incident rows.
+  # A repair that reads only the enroll events would re-create a lane the owner
+  # ruled was never an editor.
+  #
+  # THE VOID PREDICATE, and why it is prose-based: the four reversals above all
+  # predate `retire` (n=2705 records the gap explicitly: "no unenroll/retire
+  # verb"), so no structured signal exists — the void lives in the row's TEXT.
+  # This verb therefore requires BOTH (a) a void-capable kind and (b) a void verb
+  # in that row's text, AND (c) that the row names this uuid or this enroll's own
+  # n. Requirement (b) is not decoration: n=1674 is a `ruling` that CONFIRMS
+  # e14ea3a3's enrollment (it names n=1669 and the uuid), so kind+reference alone
+  # would read a ratification as a revocation. (c) is the same trap one surface
+  # over: voiding rows name 8-char PREFIXES (`776a1fe5`), and two of the eleven
+  # rows n=5146 pruned are DIFFERENT sessions sharing that prefix — a prefix match
+  # would void the wrong lane. A full uuid, or the enroll event's own n, is exact.
+  #
+  # rc: 0 nothing to repair (or --repair completed) · 1 GENUINE orphans exist
+  #     (a VERDICT, like `roster`'s NO-MATCH) · 2 usage · 3 ledger unreadable.
+  local mode="dry" json=0 why="roster repair (#233)"
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --check)  mode="check"; shift ;;
+      --repair) mode="repair"; shift ;;
+      --dry-run|--dry) mode="dry"; shift ;;
+      --json)   json=1; shift ;;
+      --why)    [ -n "${2:-}" ] || die 2 "roster repair: --why needs a value"; why="$2"; shift 2 ;;
+      -h|--help) echo "usage: oc-ledger roster repair [--check|--repair] [--json] [--why TEXT]"; exit 0 ;;
+      *) die 2 "roster repair: unknown argument '$1'" ;;
+    esac
+  done
+  ledger_ok || die 3 "ledger missing or unparseable: $LEDGER"
+  local VOID_KINDS='["amendment","ruling","roster-hygiene","roster-retire","incident","note"]'
+  # SINGLE backslash, deliberately: this string is handed to jq's `test()` as a
+  # REGEX. A doubled backslash becomes a literal `\\b` in the jq string, which
+  # matches backslash-then-b and never a word boundary — the predicate then
+  # silently reports every orphan as GENUINE, which is the failure this verb
+  # exists to prevent, reproduced by the verb itself (caught in the first run:
+  # 5 genuine / 0 voided against a store where 4 are voided).
+  local VOID_VERBS='\b(VOID|RETIRED|RETIRE|invalid|phantom|WRONG uuid|NOT a dev-team member|mis-stamp)'
+  _rr_locked() {
+    local rep
+    rep="$(ledger_load | jq -c --argjson vk "$VOID_KINDS" --arg vv "$VOID_VERBS" '
+      def uuids: [scan("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")] | unique;
+      (.workers // []) as $W
+      | ([$W[].uuid] | unique) as $have
+      | (.events // []) as $E
+      | [ $E[] | select(.kind == "roster-enroll") ] as $enrolls
+      | [ $enrolls[]
+          | (.what // "") as $w
+          | ((($w | uuids)) // []) as $us
+          | select(($us|length) > 0)
+          | ($us[0]) as $u
+          | select(([ $have[] | select(. == $u) ] | length) == 0)
+          | .n as $en
+          | [ $E[]
+              | select((.kind as $k | $vk | index($k)) != null)
+              | select((.what // "") | test($vv; "i"))
+              | select( ((.what // "") | contains($u))
+                        or ((.what // "") | test("\\bn=" + ($en|tostring) + "\\b")) )
+            ] as $voids
+          | { n: $en, uuid: $u,
+              role: ((($w | capture("enrolled (?<r>[a-z_]+) ")) // {r:"editor"}).r),
+              said: $w,
+              voided_by: [ $voids[] | {n, kind} ] }
+        ]' 2>/dev/null)" || die 3 "roster repair: ledger unreadable"
+    [ -n "$rep" ] || rep='[]'
+    local total genuine
+    total="$(printf '%s' "$rep" | jq 'length')"
+    genuine="$(printf '%s' "$rep" | jq '[.[] | select((.voided_by|length) == 0)] | length')"
+    if [ "$json" = "1" ]; then
+      printf '%s\n' "$rep" | jq .
+    else
+      printf '%s' "$rep" | jq -r '.[] |
+        if (.voided_by|length) > 0
+        then "VOIDED   n=\(.n)  \(.uuid)  <- " + ([.voided_by[] | "n=\(.n) \(.kind)"] | join(", "))
+        else "GENUINE  n=\(.n)  \(.uuid)"
+        end'
+    fi
+    if [ "$genuine" = "0" ]; then
+      [ "$json" = "1" ] || echo "roster repair: 0 genuine orphans ($total enroll event(s) with no row; $((total-genuine)) voided by a recorded reversal)"
+      return 0
+    fi
+    [ "$json" = "1" ] || echo "roster repair: $genuine genuine orphan(s) of $total; $((total-genuine)) voided by a recorded reversal"
+    if [ "$mode" != "repair" ]; then
+      [ "$json" = "1" ] || echo "roster repair: nothing written (pass --repair to backfill the GENUINE rows)"
+      return 1
+    fi
+    # Backfill ONLY the genuine rows. Each is added with the provenance of its own
+    # enroll event, and marked unconfirmed — a backfilled row is a recovered
+    # record, never an ack.
+    local g
+    g="$(printf '%s' "$rep" | jq -c '[.[] | select((.voided_by|length) == 0)]')"
+    local n t; n=$(( $(max_n) + 1 )); t="$(now_iso)"
+    atomic_jq --argjson g "$g" --arg n "$n" --arg t "$t" --arg why "$why" \
+      '.workers += [ $g[] | {uuid: .uuid, role: .role, topic_id: null,
+                              feature: ("recovered: " + .said + " [enroll n=" + (.n|tostring) + "]"),
+                              confirmed: false, first_seen: $t, last_acked: null,
+                              notes: ["roster repair #233: " + $why], events: []} ]
+       | .events += [{n: ($n|tonumber), t: $t, by: "oc-ledger roster repair", kind: "roster-hygiene",
+                      what: ("Backfilled " + (($g|length)|tostring) + " orphaned roster-enroll row(s): "
+                             + ([$g[] | (.uuid + " (enroll n=" + (.n|tostring) + ")")] | join(", ")))}]
+       | .updated_at = $t' || die 4 "roster repair: write failed"
+    git_state_commit "ledger n=$n: roster repair — backfilled $genuine orphan row(s) (oc-ledger)"
+    echo "roster repair: backfilled $genuine row(s); event n=$n"
+    return 0
+  }
+  with_lock _rr_locked
+}
+
 cmd_duplicates() {
   local json=0 kind=""
   while [ $# -gt 0 ]; do
@@ -7249,7 +7433,16 @@ case "$sub" in
   claims) cmd_claims "${rest[@]+"${rest[@]}"}" ;;
   sweep-closed-claims) cmd_sweep_closed_claims "${rest[@]+"${rest[@]}"}" ;;
   lessons) cmd_lessons "${rest[@]+"${rest[@]}"}" ;;
-  roster) cmd_roster "${rest[@]+"${rest[@]}"}" ;;
+  roster)
+    # `roster repair` is a SUBCOMMAND of roster, not a verb: the roster family is
+    # the natural home and `repair` alone would be too broad a name (it would
+    # collide with any future per-surface repair). Dispatched BEFORE cmd_roster
+    # so the word "repair" is never read as a --role selector.
+    if [ "${rest[0]:-}" = "repair" ]; then
+      cmd_roster_repair "${rest[@]:1}"
+    else
+      cmd_roster "${rest[@]+"${rest[@]}"}"
+    fi ;;
   events|tail) cmd_events "${rest[@]+"${rest[@]}"}" ;;
   workers) cmd_workers "${rest[@]+"${rest[@]}"}" ;;
   worker) cmd_worker "${rest[@]+"${rest[@]}"}" ;;
@@ -7258,7 +7451,7 @@ case "$sub" in
   mode) cmd_mode "${rest[@]+"${rest[@]}"}" ;;
   selftest) cmd_selftest; exit $? ;;   # unreachable: parse_global sets SELFTEST=1 above
   --verbs)
-    echo "stamp fixture sync check-version law-digest cadence ack enroll promote retire commit-pending confirm migrate claim claim-ref claims sweep-closed-claims lessons roster events tail workers worker ok duplicates mode"
+    echo "stamp fixture sync check-version law-digest cadence ack enroll promote retire commit-pending confirm migrate claim claim-ref claims sweep-closed-claims lessons roster roster-repair events tail workers worker ok duplicates mode"
     exit 0
     ;;
   *)
