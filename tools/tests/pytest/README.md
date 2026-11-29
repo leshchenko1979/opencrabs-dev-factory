@@ -98,8 +98,13 @@ tools/tests/battery-last.json
 ```
 
 Written **controller-only** (`if not hasattr(config, "workerinput")`), carrying
-the **20 fields**: the shell harness's 18 plus `head_sha` and `run_id`, the tree
-and run that produced the numbers (#234). The path is not a preference:
+the **21 fields**: the shell harness's 18 plus `head_sha`, `run_id` and
+`tree_dirty`, the tree and run that produced the numbers (#234) and whether that
+tree carried uncommitted changes when the run started (#151 — a commit is not a
+tree: a dirty checkout and a clean one at the same `head_sha` are different
+evidence, and `tree_changed` cannot tell them apart because it compares the
+fingerprint ACROSS the run, so an already-dirty tree reads `false`). The path is
+not a preference:
 `oc-ledger sync` reads that exact file and dies rc 5 on a missing, stale (>6h) or
 RED verdict, so it is the fleet's version-bump gate. Override with
 `OC_PYTEST_RECEIPT` for a scratch run — and do that for any scoped run, because a
