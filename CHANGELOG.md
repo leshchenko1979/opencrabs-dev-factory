@@ -1,5 +1,41 @@
 # Changelog — opencrabs-dev
 
+## v0.4.351 — dead ledger writer removed, selftest fixtures off the live tracker band (#238, #241)
+
+**Bundled commits:** `87580f9ac` (#241), `668740bf2` (#238) and this bump.
+
+### #241 — 41 of 42 oc-smoke selftest arms used live tracker numbers
+
+`a407a3d22` (#240) migrated one arm to the reserved `900000+` band and added
+`export OC_GH=/bin/false` as the structural guard. The other 41 arms still drove
+bare tracker numbers, 5 of which are live factory issues today (`235`, `236`,
+`237`, `239`, `240`); the remaining 36 sat inside the tracker's growth range, so
+each became a collision the moment an issue was filed with that number.
+
+All 41 renumbered into `900101`–`900141`, with the old→new mapping in the commit
+body. Derived shell locals followed their arm (`row241` → `row900106`) so a
+reader cannot pair a stale name with a renumbered literal. The 11 `#240` comment
+references are byte-identical before and after — only arm literals moved.
+
+Verified: `selftest: 51 passed, 0 failed`; a recording stub on `PATH` sees **0**
+calls naming a real board; `git diff` touches only `tools/smoke/oc-smoke`.
+
+### #238 — `ledger_write_view` was retired, still clobbered the ledger, had no callers
+
+The function's header said "the view is no longer written" while its body did
+exactly that: `mv "$tmp" "$LEDGER"` replaced the authoritative ledger with the
+caller's file. `grep -rn` found only the definition — dead code surviving as a
+loaded gun, where any edit that "restored the view" would have reached for a
+function contradicting its own header. The comment block was an orphaned
+fragment whose first sentence had been deleted when "retired" was prepended.
+
+Deleted. The one clause still true — the temp must live in `$sd`, not
+`${TMPDIR:-/tmp}`, because `rename(2)` is only atomic within one filesystem —
+moved to the `atomic_jq` comment where that tmp+rename actually lives.
+
+Verified: `bash -n` clean, `oc-ledger selftest PASS=770 FAIL=0`, zero
+occurrences of the name remain.
+
 ## v0.4.350 — `oc-smoke --selftest` could close real tracker issues (#240)
 
 **Bundled commits:** `a407a3d22` (the fix) and this bump.
