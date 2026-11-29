@@ -1969,7 +1969,7 @@ cmd_sync() {
   rts="$(jq -r '.ts // ""' "$rcpt")"; rs="$(date -u -d "$rts" +%s 2>/dev/null || echo 0)"; now="$(date -u +%s)"
   [ "$rs" -gt 0 ] && [ $(( now - rs )) -lt 21600 ] || die 5 "sync: battery gate — receipt stale (>6h: $rts)"
   # factory #234: the count must travel WITH the tree it graded. The receipt is a
-  # 20-field record (tools/tests/pytest/lib/receipt.py) whose `head_sha` + `run_id`
+  # 21-field record (tools/tests/pytest/lib/receipt.py) whose `head_sha` + `run_id`
   # are written by the run that produced the numbers, so quoting them binds the
   # pass count to a commit and a run instead of leaving a later reader to infer the
   # tree from the row's position in time. The four skill-bump rows of 2026-11-28
@@ -1984,7 +1984,18 @@ cmd_sync() {
   grid="$(jq -r '.run_id // ""' "$rcpt" 2>/dev/null)"
   [ -n "$gpass" ] && [ -n "$gsha" ] && [ -n "$grid" ] \
     || die 5 "sync: battery gate — receipt names no tree (pass='${gpass}' head_sha='${gsha}' run_id='${grid}'): a pass count bound to no commit cannot be audited (#234). Re-run the battery from the skill checkout so battery-last.json carries its head_sha + run_id: cd tools/tests/pytest && python3 -m pytest"
-  gsum="gate ${gpass} passed @ sha ${gsha:0:12} run ${grid}"
+  # #151: a commit is not a tree. A receipt whose `tree_dirty` is true graded
+  # code that exists in NO commit, so the bump row says so rather than naming the
+  # commit and implying the numbers came from it. Additive and fail-OPEN here on
+  # purpose: the marker qualifies the row, it does not refuse it — refusing would
+  # block every dev-tree bump, and the count is still a real measurement of a real
+  # tree, just not of the commit. A receipt with no `tree_dirty` key (every
+  # pre-#151 writer, and every selftest fixture) reads as clean, which is the
+  # status quo and keeps this change from re-writing history.
+  local gdirty gsuffix=""
+  gdirty="$(jq -r 'if .tree_dirty == true then "true" else "false" end' "$rcpt" 2>/dev/null)"
+  [ "$gdirty" = "true" ] && gsuffix=" (tree dirty: graded uncommitted code)"
+  gsum="gate ${gpass} passed @ sha ${gsha:0:12} run ${grid}${gsuffix}"
   # SKILL.md must already carry the version (tool never writes it first)
   grep -Eq "^version: $v\$" "$SKILL_DIR/SKILL.md" \
     || die 6 "sync: SKILL.md frontmatter does not say version: $v — bump the doc first"
@@ -3091,6 +3102,60 @@ PAYLOAD
     *"@ sha $_gsha run selftest-run"*) ok ;;
     *) bad "sync-row-quotes-the-graded-tree (want sha $_gsha): $_grow" ;;
   esac
+  # #151: a COMMIT is not a TREE. Two arms, in their OWN root: the shared $T
+  # fixture above is mid-sync-sequence (later arms assert v0.4.2 is current and
+  # that no v0.4.3 event exists), so a probe that bumped it would redden five
+  # unrelated arms for the wrong reason — the fixture-contamination class
+  # factory #70 documents. (a) is the NEGATIVE CONTROL: a receipt with no
+  # `tree_dirty` key is the pre-#151 shape every historical receipt carries, and
+  # it must read CLEAN, or this change would retroactively relabel a year of bump
+  # rows. (b) plants a dirty receipt and requires the row to SAY so while still
+  # naming the sha it graded.
+  D151="$(mktemp -d)"; mkdir -p "$D151/state" "$D151/skill/tools/tests"
+  : > "$D151/skill/tools/tests/.keep"
+  cat > "$D151/state/workers-ledger.json" <<EOF
+{"current_skill_version":"0.4.1","meta":{"skill_version":"0.4.1","current_skill_version":"0.4.1"},"updated_at":"2026-01-01T00:00:00Z","workers":[],"events":[]}
+EOF
+  printf 'name: fixture\nversion: 0.4.1\n---\n# fixture\n' > "$D151/skill/SKILL.md"
+  printf '# fixture changelog\n' > "$D151/skill/CHANGELOG.md"
+  for _r in "$D151/state" "$D151/skill"; do
+    git -C "$_r" init -q 2>/dev/null
+    git -C "$_r" config user.email t@t; git -C "$_r" config user.name t
+    git -C "$_r" config commit.gpgsign false
+    git -C "$_r" add -A; git -C "$_r" commit -q -m base
+  done
+  mkrcpt "$D151/skill/tools/tests/battery-last.json" "$D151/skill"
+  _d151() { OC_LEDGER="$D151/state/workers-ledger.json" OC_SKILL_DIR="$D151/skill" \
+    OC_DEPLOY_STATE_DIR="$D151/state" bash "$ME" "$@"; }
+  printf '\n## v0.4.2\ndirty marker probe\n' >> "$D151/skill/CHANGELOG.md"
+  sed -i 's/^version: .*/version: 0.4.2/' "$D151/skill/SKILL.md"
+  _d151 sync --version 0.4.2 --why "dirty marker control probe" >"$D151/clean.out" 2>&1
+  chk "sync151-clean-receipt-rc" 0 $?
+  _d151row="$(jq -r '[.events[] | select(.kind == "skill-bump")] | last | .what // ""' "$D151/state/workers-ledger.json")"
+  case "$_d151row" in
+    *"tree dirty"*) bad "sync151-clean-receipt-says-dirty: $_d151row" ;;
+    *) ok ;;
+  esac
+  case "$_d151row" in
+    *"@ sha "*) ok ;;
+    *) bad "sync151-clean-row-names-no-sha: $_d151row" ;;
+  esac
+  jq '.tree_dirty = true' "$D151/skill/tools/tests/battery-last.json" > "$D151/r.json" \
+    && mv "$D151/r.json" "$D151/skill/tools/tests/battery-last.json"
+  printf '\n## v0.4.3\ndirty marker probe\n' >> "$D151/skill/CHANGELOG.md"
+  sed -i 's/^version: .*/version: 0.4.3/' "$D151/skill/SKILL.md"
+  _d151 sync --version 0.4.3 --why "dirty tree marker probe" >"$D151/dirty.out" 2>&1
+  chk "sync151-dirty-receipt-rc" 0 $?
+  _d151row2="$(jq -r '[.events[] | select(.kind == "skill-bump")] | last | .what // ""' "$D151/state/workers-ledger.json")"
+  case "$_d151row2" in
+    *"tree dirty"*) ok ;;
+    *) bad "sync151-dirty-receipt-marker-missing: $_d151row2" ;;
+  esac
+  case "$_d151row2" in
+    *"@ sha "*) ok ;;
+    *) bad "sync151-dirty-row-still-names-a-sha: $_d151row2" ;;
+  esac
+  rm -rf "$D151"
   git -C "$T/state" log --oneline | grep "skill-bump v0.4.2" >/dev/null && ok || bad "sync-state-commit"   # no -q: pipefail v0.4.72 — grep -q early-close can SIGPIPE git log (141)
   git -C "$T/skill" tag | grep -q '^v0\.4\.2$' && ok || bad "sync-skill-tag"
   bash "$ME" sync --version 0.4.2 --why "resync same version" >"$T/resync.out" 2>"$T/resync.err"; chk "sync-resync-equal" 0 $?

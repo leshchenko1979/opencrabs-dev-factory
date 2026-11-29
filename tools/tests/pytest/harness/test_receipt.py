@@ -20,13 +20,16 @@ import conftest as cf
 from lib import receipt as R
 
 
-def test_receipt_has_twenty_fields():
-    """The schema is 20 fields, and the list is the one the writer validates.
+def test_receipt_has_twenty_one_fields():
+    """The schema is 21 fields, and the list is the one the writer validates.
 
     18 were inherited from the shell harness; ``head_sha`` and ``run_id`` were
-    added by #234 so the pass count travels with the tree it graded.
+    added by #234 so the pass count travels with the tree it graded, and
+    ``tree_dirty`` by #151 because a COMMIT is not a TREE: a run on a dirty
+    checkout of X and a run on clean X share a ``head_sha`` and differ in the
+    only way that matters to a reader.
     """
-    assert len(R.FIELDS) == 20, (
+    assert len(R.FIELDS) == 21, (
         "the receipt schema is %d fields (%s) — consumers read it by name"
         % (len(R.FIELDS), list(R.FIELDS)))
 
@@ -213,3 +216,74 @@ def test_collect_only_writes_no_receipt():
     src = Path(R.__file__).read_text(encoding="utf-8")
     fin = src[src.index("def pytest_sessionfinish"):]
     assert 'collectonly' in fin, "a collect-only run can now clobber the last verdict"
+
+# ---------------------------------------------------------------------------
+# #151 — a receipt names its TREE, not only its commit
+# ---------------------------------------------------------------------------
+def test_tree_dirty_is_captured_at_configure_time_not_at_finish(tmp_path):
+    """``tree_dirty`` answers "was the tree clean WHEN THE RUN STARTED".
+
+    The defect #151 filed: ``head_sha`` names a commit, and two runs at the same
+    commit — one clean, one with a working-tree edit — carry identical
+    ``head_sha`` while measuring different code. ``tree_changed`` cannot stand
+    in, because it compares the tools fingerprint ACROSS the run: an
+    already-dirty tree reads ``false`` ("nothing moved"), which is true and
+    useless.
+
+    Pinned as a configure-time snapshot: the value is read in ``Run.__init__``,
+    so a later mutation of the box cannot change it.
+    """
+    class _Cfg:
+        class option:
+            numprocesses = 0
+    run = R.Run(_Cfg(), tmp_path / "r.json")
+    assert isinstance(run.tree_dirty, bool), (
+        "tree_dirty is %r — a receipt cannot carry a tri-state dirty flag"
+        % (run.tree_dirty,))
+    receipt = run.build()
+    assert receipt["tree_dirty"] is run.tree_dirty, (
+        "build() re-read the tree instead of reporting the configure-time "
+        "snapshot — a run's dirt is a fact about its START")
+
+def test_tree_dirty_reddens_when_the_reader_is_reverted(monkeypatch, tmp_path):
+    """The field is only worth carrying if its READER discriminates.
+
+    ``read_tree_dirty`` must return True on a tree with an uncommitted path and
+    False on a clean one. Asserted against a REAL scratch repo rather than by
+    monkeypatching subprocess, because the property that matters is "git status
+    --porcelain is non-empty", and a stub cannot show that the invocation is
+    right. The negative control (clean -> False) is what makes the positive one
+    non-vacuous.
+    """
+    import subprocess
+    repo = tmp_path / "t"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True, timeout=60)
+    subprocess.run(["git", "-C", str(repo), "config", "user.email", "t@t"],
+                   check=True, timeout=60)
+    subprocess.run(["git", "-C", str(repo), "config", "user.name", "t"],
+                   check=True, timeout=60)
+    (repo / "a.txt").write_text("a\n")
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True, timeout=60)
+    subprocess.run(["git", "-C", str(repo), "commit", "-qm", "base"],
+                   check=True, timeout=60)
+
+    monkeypatch.setattr(R, "REPO_ROOT", repo)
+    assert R.read_tree_dirty() is False, (
+        "a clean checkout read as dirty — the flag would cry wolf on every run")
+
+    (repo / "a.txt").write_text("changed\n")
+    assert R.read_tree_dirty() is True, (
+        "an uncommitted edit read as clean — this is the #151 defect: the "
+        "receipt would name the commit and describe code that is not in it")
+
+def test_an_unreadable_tree_is_reported_dirty_never_clean(monkeypatch, tmp_path):
+    """Fail CLOSED: a tree we cannot inspect must not be certified clean.
+
+    ``""`` is the empty sentinel for ``head_sha``; the equivalent polarity here
+    is ``True``. A receipt that cannot prove cleanliness must not claim it,
+    because the reader's next move is to trust the commit it names.
+    """
+    monkeypatch.setattr(R, "REPO_ROOT", tmp_path / "definitely-not-a-repo")
+    assert R.read_tree_dirty() is True, (
+        "a non-repo tree was certified CLEAN — fail-closed means dirty")

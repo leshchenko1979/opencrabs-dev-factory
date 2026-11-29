@@ -31,6 +31,12 @@ Four rules this module enforces:
   a count bound to no tree is the #214 defect one level up: four ``skill-bump``
   rows of 2026-11-28 (n=20366/20385/20444/20445) quoted pass counts and no sha,
   so the graded tree had to be inferred from the row's position in time.
+* **A commit is not a tree (#151).** ``tree_dirty`` is read at the same instant
+  as ``head_sha`` and says whether the working tree carried uncommitted changes
+  when the run started. Without it two receipts can name one commit and describe
+  different code — the clean one is evidence, the dirty one measures code that
+  exists in no commit. ``tree_changed`` cannot stand in: it compares the tools
+  fingerprint across the run, so an ALREADY-dirty tree reads ``false``.
 * **Fail rows are per-worker files, concatenated by the controller.** The shell
   harness's single ``$FAIL_LOG`` was truncated by whoever started a run and
   removed on green; with N workers, one green worker removing the shared file
@@ -69,6 +75,15 @@ FIELDS = (
     "wall_ms",
     "head_sha",
     "run_id",
+    # #151: `head_sha` names a COMMIT, which is not the same as naming the TREE
+    # that was graded. A run on a dirty checkout of X and a run on clean X share
+    # a `head_sha` and differ in every way a reader cares about — the second is
+    # evidence, the first measures code that is in no commit. `tree_changed`
+    # cannot answer this: it compares the tools fingerprint at configure time to
+    # session finish, so a tree that was ALREADY dirty when the run started reads
+    # `false`. This field is captured ONCE, at configure time, and is the
+    # before-the-run answer the #151 receipt was missing.
+    "tree_dirty",
     "timing",
 )
 
@@ -199,6 +214,38 @@ def read_head_sha() -> str:
     if out.returncode != 0 or len(sha) != 40 or any(c not in "0123456789abcdef" for c in sha):
         return ""
     return sha
+
+def read_tree_dirty() -> bool:
+    """Whether the graded tree carried uncommitted changes WHEN THE RUN STARTED.
+
+    #151: the receipt's job is to name the tree it measured, and `head_sha`
+    alone names a COMMIT — not a tree. Two runs on the same commit, one clean and
+    one with a working-tree edit, produce the same `head_sha` and different
+    evidence; without this flag a reader cannot tell them apart, and the dirty
+    one silently claims to describe the commit.
+
+    `tree_changed` is NOT this: it fingerprints the tools at configure and at
+    session finish, so a tree that was ALREADY dirty when the run began reads
+    `false` — "nothing moved during the run", which is true and irrelevant.
+
+    Read ONCE, at configure time, before the first section runs: a later read
+    would report dirt the run itself created (a scratch file, a receipt), which
+    is not what "what did this run grade" means. Unreadable/not-a-repo reads
+    ``True`` (dirty): a receipt that cannot prove the tree was clean must not
+    claim it was, which is the same fail-closed polarity `read_head_sha` uses
+    with its empty sentinel.
+    """
+    try:
+        out = subprocess.run(
+            ["git", "-C", str(REPO_ROOT), "status", "--porcelain"],
+            capture_output=True, text=True, timeout=20,
+            env=dict(os.environ, GIT_OPTIONAL_LOCKS="0"),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return True
+    if out.returncode != 0:
+        return True
+    return bool(out.stdout.strip())
 
 def read_run_id() -> str:
     """This run's identity — CI's run id when there is one, else a local stamp.
@@ -407,6 +454,9 @@ class Run:
         # run found it. Re-reading at sessionfinish would report a sha the run
         # never tested if a concurrent lane committed mid-run (#234).
         self.head_sha = read_head_sha()
+        # #151: captured at the SAME instant and for the same reason as head_sha
+        # — the tree as the run FOUND it, not as it was left.
+        self.tree_dirty = read_tree_dirty()
         self.run_id = read_run_id()
         self.cgroup = read_cgroup()
         self.cgroup_isolated = (
@@ -523,6 +573,10 @@ class Run:
             # ship bound to no commit — the #214 defect one level up.
             "head_sha": self.head_sha,
             "run_id": self.run_id,
+            # #151: the tree, not just the commit. `head_sha` on a dirty checkout
+            # names code that is in no commit, so a receipt without this flag
+            # cannot be reproduced from git.
+            "tree_dirty": bool(self.tree_dirty),
             "timing": self.timing(),
         }
         # The cgroup session-finish hook may have improved on the configure-time
