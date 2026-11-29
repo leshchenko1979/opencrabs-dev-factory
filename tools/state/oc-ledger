@@ -77,8 +77,12 @@
 #                                          --allow-sweep (v0.4.157): absorb
 #                                          unrelated dirty paths into the bump
 #                                          commit. WITHOUT it the sync REFUSES
-#                                          and names them (stray-guard) - a bump
-#                                          must never absorb another actor's work
+#                                          rc 7 and names them (stray-guard) - a
+#                                          bump must never absorb another actor's
+#                                          work. rc 7 was UNDOCUMENTED in both
+#                                          this header and the register row
+#                                          (#239), so a lane that met it read the
+#                                          code as a tool fault
 #   check-version                          SKILL.md vs 3 ledger fields (RO);
 #                                          on mismatch names the CAUSE —
 #                                          FLEET-LEVEL (0 workers behind:
@@ -151,7 +155,9 @@
 # Exit codes: 0 ok · 1 verdict (cadence FIRE / check-version mismatch — both
 #   FLEET-LEVEL and LANE-LEVEL; check-version names the cause in its output, #359) ·
 #   2 usage (bad kind/shape/dup) · 3 ledger missing/parse/unknown-uuid ·
-#   4 write-fail (live file untouched) · 5 battery gate · 6 version mismatch.
+#   4 write-fail (live file untouched) · 5 battery gate · 6 version mismatch ·
+#   7 stray-guard (a bump commit would absorb unrelated dirty paths — commit
+#     them first, or re-run with --allow-sweep to consent to the sweep).
 # Kinds (frozen v1; v1.1 adds claim; v1.2 adds shipchain; v1.3 adds
 #   roster-retire): ruling idea idea-verdict design-feedback design-locked
 #   review-battery incident note ack roster-enroll roster-retire claim confirm
