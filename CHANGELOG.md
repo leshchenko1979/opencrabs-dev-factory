@@ -161,6 +161,14 @@ divider added. Fences balanced; 0 residuals for the old labels.
 requires any measured number to name its verifying report. Now labelled as the c29 census with
 its denominator declared gone: kept as the retirement rationale, no longer readable as current.
 
+**Bundled commits (Completion Formula — this window's ship date, recorded retroactively).**
+This entry was written without naming its commits and the version was never synced, so nothing
+carried a ship date for the c30 closing batch. The window is `afdfe400c..70a1a29f2` (16 commits,
+oldest first): `24eb4102a` `7482585ca` `e66372b26` `e6804d81f` `fb761d323` `e86e80ad3`
+`e84492da3` `1056e8efc` `4300125b8` `8ae1d9923` `b59f4d66a` `0341d5138` `480760cb3` `b2ecbfdcb`
+(this bump) `29eacaabe` (A-6 class carry) `70a1a29f2` (battery receipt, 529 passed / 0 failed,
+v0.4.341 tree). The ledger learned of this window only at v0.4.342's catch-up (event n=20510).
+
 ## v0.4.340 — three fixes that landed on main were in no version; this is their record
 
 **What changed.** Three fix commits reached `main` after the `v0.4.339` bump
