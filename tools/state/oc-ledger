@@ -2212,6 +2212,44 @@ cmd_sync() {
   push_mirror "$SKILL_DIR" skill
   push_mirror "$(STATE_DIR)" state
 
+  # ---- factory #221: POST-FLIGHT — did the bump actually LAND? --------------
+  # The v0.4.341 window is the measurement: SKILL.md stamped to 0.4.341, the
+  # `## v0.4.341` CHANGELOG entry written, pushed to origin/main — and NO
+  # `v0.4.341` tag existed locally or on the remote, while the ledger sat at
+  # 0.4.340. Nothing caught it, and the lane that inherited it had to discover
+  # `--catch-up` on its own. The detector existed; NOTHING RAN IT on the path
+  # that makes a version real. So the bump verifies ITSELF, at the end, from the
+  # artifact rather than from its own exit status: an instrument that reports
+  # only "I ran" is how a half-landed bump stays invisible.
+  #
+  # WARNS, never dies. By this point the event row is written and the commit is
+  # made, so a non-zero exit here would report a FAILED bump that actually
+  # landed — the #211 class (a receipt disagreeing with the state). The lane that
+  # made the bump is the one reading this line, which is the whole point.
+  if _is_git_repo "$SKILL_DIR"; then
+    # Two shapes, OPPOSITE remedies — `git tag` CREATES a missing tag but REFUSES
+    # to move an existing one, so the remedy is carried separately rather than
+    # folded into one prose string (same split as `check-version`, factory #221).
+    local _pf_tag=0 _pf_why="" _pf_fix=""
+    if ! git -C "$SKILL_DIR" rev-parse -q --verify "refs/tags/v$v" >/dev/null 2>&1; then
+      _pf_tag=1; _pf_why="no v$v tag was created"
+      _pf_fix="re-run the same sync once the cause is cleared — an equal-version re-sync is the idempotent repair and it CREATES the missing tag: oc-ledger sync --version $v --why \"<what v$v contains>\""
+    else
+      local _pf_tsv
+      _pf_tsv="$(git -C "$SKILL_DIR" show "v$v:SKILL.md" 2>/dev/null | grep -m1 '^version:' | awk '{print $2}')"
+      if [ -n "$_pf_tsv" ] && [ "$_pf_tsv" != "$v" ]; then
+        _pf_tag=1; _pf_why="tag v$v points at a tree whose SKILL.md says $_pf_tsv"
+        _pf_fix="a re-sync CANNOT heal this one (git tag refuses to move an existing tag), so move the ref deliberately once you have decided which side is wrong: git tag -f v$v <the commit whose SKILL.md says $v>"
+      fi
+    fi
+    if [ "$_pf_tag" -eq 1 ]; then
+      echo "WARN: POST-FLIGHT — v$v is HALF-LANDED: the ledger row and the version docs moved, but $_pf_why (factory #221). This is the state that makes a version CLAIMED but not RELEASED; $_pf_fix" >&2
+      oc_log_extra "postflight_half_landed" "version=$v reason=$_pf_why"
+    else
+      echo "post-flight: v$v landed (ledger row + tag v$v present)"
+    fi
+  fi
+
   cmd_cadence || true
 }
 
@@ -2245,7 +2283,48 @@ cmd_check_version() {
     lawbad=1
     echo "MISMATCH law_digest=$ldg (newest skill-bump stamp=$stamped)"
   fi
-  if [ "$bad" -eq 0 ] && [ "$lawbad" -eq 0 ]; then echo "ok: all fields agree at $sv"; return 0; fi
+  # factory #221: a bump can land as a COMMIT with no tag and no sync, and NOTHING
+  # in this verb saw it. The 0.4.341 window is the measurement: SKILL.md stamped
+  # to 0.4.341, its `## v0.4.341` CHANGELOG entry written, pushed to origin/main —
+  # and no `v0.4.341` tag existed locally or on the remote, while the ledger sat
+  # at 0.4.340. Every field this function compared was a SELF-REPORT about the
+  # version string; the artifact that makes a version real is the TAG, and it was
+  # never read. So the tag is read here, in the verb that already resolves $sv.
+  #
+  # Two shapes, one cause — a version the repo CLAIMS but did not RELEASE:
+  #   MISSING-TAG  no v$sv tag at all (the 0.4.341 case);
+  #   TAG-MISMATCH the tag exists but its tree's SKILL.md names another version,
+  #                which is a tag pointing at the wrong artifact.
+  # Read-only, and silent when the skill dir is not a repo (a fixture or a
+  # read-only checkout has no tags to judge; that is UNMEASURABLE, not clean).
+  # The two shapes have OPPOSITE remedies, so the shape is carried in a
+  # discriminator rather than folded into one prose string: `git tag` CREATES a
+  # missing tag and REFUSES to move an existing one, so telling a TAG-MISMATCH
+  # operator to re-sync would send them to a command that cannot heal it.
+  local tagbad=0 tagwhy="" tagfix=""
+  if _is_git_repo "$SKILL_DIR"; then
+    if ! git -C "$SKILL_DIR" rev-parse -q --verify "refs/tags/v$sv" >/dev/null 2>&1; then
+      tagbad=1
+      tagwhy="MISSING-TAG: no v$sv tag in the skill repo — SKILL.md claims $sv but no release names it (a half-landed bump: the doc moved, the tag and the sync did not)"
+      tagfix="finish the bump the doc already declares — an equal-version re-sync is the idempotent repair and it CREATES the missing tag: oc-ledger sync --version $sv --why \"<what v$sv contains>\""
+    else
+      local tsv
+      tsv="$(git -C "$SKILL_DIR" show "v$sv:SKILL.md" 2>/dev/null | grep -m1 '^version:' | awk '{print $2}')"
+      if [ -n "$tsv" ] && [ "$tsv" != "$sv" ]; then
+        tagbad=1
+        tagwhy="TAG-MISMATCH: tag v$sv points at a tree whose SKILL.md says $tsv — the tag names the wrong artifact"
+        tagfix="decide which side is wrong and move ONE of them. A re-sync CANNOT heal this (git tag refuses to move an existing tag), so do it deliberately: if the tagged tree is the release, re-point the tag (git tag -f v$sv <the commit whose SKILL.md says $sv>); if the tag is right, the version claim in SKILL.md is ahead of what shipped and the NEXT version is the honest fix"
+      fi
+    fi
+  else
+    echo "note: tag check skipped (skill dir is not a git repo) — unmeasurable, not clean"
+  fi
+  [ -n "$tagwhy" ] && echo "$tagwhy"
+  if [ "$bad" -eq 0 ] && [ "$lawbad" -eq 0 ] && [ "$tagbad" -eq 0 ]; then echo "ok: all fields agree at $sv"; return 0; fi
+  if [ "$bad" -eq 0 ] && [ "$lawbad" -eq 0 ]; then
+    echo "CAUSE HALF-LANDED-BUMP: every ledger field agrees with SKILL.md at $sv, but the RELEASE does not — $tagwhy. Heal it: $tagfix."
+    return 1
+  fi
   if [ "$bad" -eq 0 ]; then
     echo "CAUSE UNBUMPED-LAW: the law files changed after the newest skill-bump stamp — the version fields agree because no bump was attempted; publish the NEXT version (bump SKILL.md + CHANGELOG, then: oc-ledger sync --version <next>)"
     return 1
@@ -3119,6 +3198,102 @@ PAYLOAD
   esac
   git -C "$T/state" log --oneline | grep "skill-bump v0.4.2" >/dev/null && ok || bad "sync-state-commit"   # no -q: pipefail v0.4.72 — grep -q early-close can SIGPIPE git log (141)
   git -C "$T/skill" tag | grep -q '^v0\.4\.2$' && ok || bad "sync-skill-tag"
+  # factory #221: the bump must VERIFY ITSELF, at the end, from the artifact
+  # rather than from its own exit status. The v0.4.341 window measured the cost
+  # of not doing so: the row and the docs moved, the tag never appeared, nothing
+  # said a word, and the lane that inherited it had to discover `--catch-up`.
+  case "$SYNC_OUT" in *"post-flight: v0.4.2 landed"*) ok ;; *) bad "sync-postflight-reports-landed" ;; esac
+  # NEGATIVE CONTROL: the post-flight must be able to SEE a half-landed bump, or
+  # the line above is decoration. It CANNOT be built here by deleting the tag —
+  # the sync's own tag leg re-creates it, which is exactly why a re-sync heals the
+  # MISSING-TAG shape and why the remedy text says so. The observable half-landed
+  # shape is the OTHER one: a tag that already EXISTS on the wrong tree. `git tag`
+  # refuses to move an existing ref, so no leg of the sync can repair it and the
+  # post-flight is the only thing that can say so. Built on its own fixture so the
+  # legs that follow keep a clean tag.
+  pf221() { # $1=dir -> writes $1/out, returns the sync rc
+    local d="$1"
+    mkdir -p "$d/state" "$d/skill/tools/tests"
+    : > "$d/skill/tools/tests/.keep"
+    # The base commit must be a genuine 0.4.9 tree, or a tag planted on it would
+    # agree with $v and the control would pass vacuously.
+    printf 'name: fixture\nversion: 0.4.9\n---\n# fixture\n' > "$d/skill/SKILL.md"
+    printf '# fixture changelog\n\n## v0.4.9\nprior release\n' > "$d/skill/CHANGELOG.md"
+    printf '{"current_skill_version":"0.4.9","meta":{"skill_version":"0.4.9","current_skill_version":"0.4.9"},"updated_at":"2026-01-01T00:00:00Z","workers":[],"events":[]}\n' \
+      > "$d/state/workers-ledger.json"
+    for r in "$d/state" "$d/skill"; do
+      git -C "$r" init -q 2>/dev/null; git -C "$r" config user.email t@t; git -C "$r" config user.name t
+      git -C "$r" config commit.gpgsign false; git -C "$r" add -A; git -C "$r" commit -q -m base >/dev/null 2>&1
+    done
+    mkrcpt "$d/skill/tools/tests/battery-last.json" "$d/skill"
+    # v0.4.10 planted on the 0.4.9 base commit: the ref EXISTS (so the sync's own
+    # `git tag` leg cannot create or move it) and it names the WRONG artifact.
+    git -C "$d/skill" tag v0.4.10 HEAD >/dev/null 2>&1
+    # then the doc half of the bump lands, which is the half-landed shape exactly
+    printf 'name: fixture\nversion: 0.4.10\n---\n# fixture\n' > "$d/skill/SKILL.md"
+    printf '# fixture changelog\n\n## v0.4.10\npost-flight receipt\n\n## v0.4.9\nprior release\n' > "$d/skill/CHANGELOG.md"
+    OC_LEDGER="$d/state/workers-ledger.json" OC_SKILL_DIR="$d/skill" OC_DEPLOY_STATE_DIR="$d/state" \
+      bash "$ME" sync --version 0.4.10 --why "fixture 221 post-flight" > "$d/out" 2>&1
+    return $?
+  }
+  # POSITIVE shape of the same detector: no tag at all (the v0.4.341 case). It
+  # must ALSO warn, and its remedy is the re-sync — the two shapes must not be
+  # collapsed into one message, which is why both are pinned.
+  pf221notag() { # $1=dir
+    local d="$1"
+    mkdir -p "$d/state" "$d/skill/tools/tests"
+    : > "$d/skill/tools/tests/.keep"
+    printf 'name: fixture\nversion: 0.4.9\n---\n# fixture\n' > "$d/skill/SKILL.md"
+    printf '# fixture changelog\n\n## v0.4.9\nprior release\n' > "$d/skill/CHANGELOG.md"
+    printf '{"current_skill_version":"0.4.9","meta":{"skill_version":"0.4.9","current_skill_version":"0.4.9"},"updated_at":"2026-01-01T00:00:00Z","workers":[],"events":[]}\n' \
+      > "$d/state/workers-ledger.json"
+    for r in "$d/state" "$d/skill"; do
+      git -C "$r" init -q 2>/dev/null; git -C "$r" config user.email t@t; git -C "$r" config user.name t
+      git -C "$r" config commit.gpgsign false; git -C "$r" add -A; git -C "$r" commit -q -m base >/dev/null 2>&1
+    done
+    mkrcpt "$d/skill/tools/tests/battery-last.json" "$d/skill"
+    printf 'name: fixture\nversion: 0.4.10\n---\n# fixture\n' > "$d/skill/SKILL.md"
+    printf '# fixture changelog\n\n## v0.4.10\npost-flight receipt\n\n## v0.4.9\nprior release\n' > "$d/skill/CHANGELOG.md"
+    # and no v0.4.10 ref anywhere: the sync's own tag leg will create one
+    OC_LEDGER="$d/state/workers-ledger.json" OC_SKILL_DIR="$d/skill" OC_DEPLOY_STATE_DIR="$d/state" \
+      bash "$ME" sync --version 0.4.10 --why "fixture 221 missing tag" > "$d/out" 2>&1
+    return $?
+  }
+  pf221notag "$T/p221b"; chk "sync-postflight-notag-rc" 0 $?
+  case "$(cat "$T/p221b/out")" in
+    *"post-flight: v0.4.10 landed"*) ok ;;
+    *) bad "sync-postflight-notag-heals-itself: $(cat "$T/p221b/out")" ;;
+  esac
+  pf221 "$T/p221a"; PF_RC=$?
+  chk "sync-postflight-warns-rc" 0 "$PF_RC"
+  case "$(cat "$T/p221a/out")" in
+    *"POST-FLIGHT — v0.4.10 is HALF-LANDED"*) ok ;;
+    *) bad "sync-postflight-detects-half-landed: $(cat "$T/p221a/out")" ;;
+  esac
+  case "$(cat "$T/p221a/out")" in
+    *"says 0.4.9"*) ok ;;
+    *) bad "sync-postflight-names-the-cause: $(cat "$T/p221a/out")" ;;
+  esac
+  # The REMEDY must match the shape. `git tag` cannot move an existing ref, so
+  # telling a TAG-MISMATCH operator to re-sync sends them to a command that cannot
+  # heal it — the trap this arm exists to keep out of the warning.
+  case "$(cat "$T/p221a/out")" in
+    *"git tag -f v0.4.10"*) ok ;;
+    *) bad "sync-postflight-mismatch-prescribes-tag-f" ;;
+  esac
+  case "$(cat "$T/p221a/out")" in
+    *"equal-version re-sync is the idempotent repair"*) bad "sync-postflight-mismatch-does-not-prescribe-resync" ;;
+    *) ok ;;
+  esac
+  # NON-FATAL is the contract, not a nicety: by the time the post-flight runs the
+  # ledger row and the commit have LANDED, so a non-zero exit would report a
+  # FAILED bump that actually shipped — the #211 class, a receipt disagreeing with
+  # the state, and the lane would re-bump to "fix" a bump that happened.
+  chk "sync-postflight-non-fatal" 0 "$PF_RC"
+  # and the row really did land on that run: the warning is about the TAG only
+  chk "sync-postflight-row-still-landed" "true" \
+    "$(jq '[.events[]? | select(.kind == "skill-bump")] | length > 0' "$T/p221a/state/workers-ledger.json")"
+  # the repair it prescribes for MISSING-TAG must be the one that CAN work
   bash "$ME" sync --version 0.4.2 --why "resync same version" >"$T/resync.out" 2>"$T/resync.err"; chk "sync-resync-equal" 0 $?
   # #467: AC-1 — a re-sync on an UNCHANGED tree commits nothing, so `git commit`
   # exits non-zero for the benign 'nothing to commit' case and the `||` arm used to
@@ -3191,6 +3366,49 @@ PAYLOAD
   jq '.meta.skill_version = "0.4.1"' "$OC_LEDGER" > "$T/d.json" && mv "$T/d.json" "$OC_LEDGER"
   bash "$ME" check-version > "$T/cv.out" 2>&1; grep -q "meta.skill_version" "$T/cv.out" && ok || bad "check-version-names-field"   # v0.4.72 pipefail: capture-then-grep, pipeline rc no longer masks tool exit
   bash "$ME" check-version >/dev/null 2>&1; chk "check-version-drift-rc" 1 $?
+  # factory #221: THE TAG IS THE ARTIFACT THAT MAKES A VERSION REAL, and this
+  # verb never read it. The 0.4.341 window: SKILL.md stamped, the CHANGELOG
+  # entry written, pushed to origin/main — and no v0.4.341 tag existed anywhere
+  # while the ledger sat at 0.4.340. Every field compared here was a
+  # SELF-REPORT about the version string, so the half-landed shape was
+  # invisible to a verb whose whole job is to notice version drift.
+  #   (a) tag MISSING -> rc 1 naming MISSING-TAG and the CAUSE;
+  #   (b) tag present but pointing at a tree that says another version -> rc 1
+  #       naming TAG-MISMATCH, with a DIFFERENT remedy (a re-sync cannot move an
+  #       existing tag, so the two shapes must not share one instruction);
+  #   (c) both repaired -> rc 0, so the leg is not a permanent false alarm.
+  jq '.meta.skill_version = "0.4.3"' "$OC_LEDGER" > "$T/d.json" && mv "$T/d.json" "$OC_LEDGER"
+  jq '.current_skill_version = "0.4.3"' "$OC_LEDGER" > "$T/d.json" && mv "$T/d.json" "$OC_LEDGER"
+  jq '.meta.current_skill_version = "0.4.3"' "$OC_LEDGER" > "$T/d.json" && mv "$T/d.json" "$OC_LEDGER"
+  bash "$ME" check-version >/dev/null 2>&1; chk "cv221-fields-agree-control-rc" 0 $?
+  git -C "$T/skill" tag -d v0.4.3 >/dev/null 2>&1
+  bash "$ME" check-version > "$T/cvtag.out" 2>&1; chk "cv221-missing-tag-rc" 1 $?
+  grep -q "MISSING-TAG" "$T/cvtag.out" && ok || bad "cv221-names-missing-tag"
+  grep -q "HALF-LANDED-BUMP" "$T/cvtag.out" && ok || bad "cv221-names-half-landed-cause"
+  # The remedy must be the one that CAN work for a missing tag: an equal-version
+  # re-sync creates it.
+  grep -q "equal-version re-sync" "$T/cvtag.out" && ok || bad "cv221-missing-tag-remedy-is-resync"
+  # DISCRIMINATOR: this shape is NOT the field mismatch, and NOT unbumped law.
+  if grep -q "ok: all fields agree" "$T/cvtag.out"; then bad "cv221-missing-tag-is-not-clean"; else ok; fi
+  if grep -q "UNBUMPED-LAW" "$T/cvtag.out"; then bad "cv221-missing-tag-not-blamed-on-law"; else ok; fi
+  # (b) TAG-MISMATCH: put v0.4.3 back, but on the commit whose SKILL.md says 0.4.2
+  git -C "$T/skill" tag v0.4.3 "$(git -C "$T/skill" rev-list -n1 v0.4.2 2>/dev/null || git -C "$T/skill" rev-list --max-parents=0 HEAD | head -1)" >/dev/null 2>&1
+  bash "$ME" check-version > "$T/cvtm.out" 2>&1; chk "cv221-tag-mismatch-rc" 1 $?
+  grep -q "TAG-MISMATCH" "$T/cvtm.out" && ok || bad "cv221-names-tag-mismatch"
+  # The remedy must NOT be a re-sync: `git tag` refuses to move an existing tag,
+  # so pointing a TAG-MISMATCH operator at sync sends them to a command that
+  # cannot heal it — the defect being fixed, one layer down.
+  if grep -q "equal-version re-sync" "$T/cvtm.out"; then bad "cv221-tag-mismatch-remedy-is-not-resync"; else ok; fi
+  grep -q "git tag -f v0.4.3" "$T/cvtm.out" && ok || bad "cv221-tag-mismatch-remedy-repoints-tag"
+  # (c) repaired -> clean again
+  git -C "$T/skill" tag -d v0.4.3 >/dev/null 2>&1
+  git -C "$T/skill" tag v0.4.3 HEAD >/dev/null 2>&1
+  bash "$ME" check-version >/dev/null 2>&1; chk "cv221-repaired-rc" 0 $?
+  # Hand the field mismatch back to the legs below, which manufacture it by
+  # setting meta.skill_version alone — this block raised it to 0.4.3 for its
+  # clean control, so leaving it there would make the #359 legs pass by never
+  # seeing a mismatch at all.
+  jq '.meta.skill_version = "0.4.1"' "$OC_LEDGER" > "$T/d.json" && mv "$T/d.json" "$OC_LEDGER"
   # #359: a mismatch must NAME its cause, and both shapes keep rc 1.
   bash "$ME" check-version > "$T/cv1.out" 2>&1; chk "check-version-fleet-rc" 1 $?
   grep -q "FLEET-LEVEL" "$T/cv1.out" && ok || bad "check-version-names-fleet-cause"
