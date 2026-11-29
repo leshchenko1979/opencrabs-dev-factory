@@ -1208,6 +1208,51 @@ _issue_ref_has() { # $1=text $2=issue number -> rc 0 when <text> references that
   case " $(printf '%s' "$toks" | tr '\n' ' ') " in *" $2 "*) return 0 ;; esac
   return 1
 }
+_claim_asserts_own_landing() { # $1 = the claim text; rc 0 = it asserts ITS OWN landing
+  # #232: a claim row that ALSO reports its own merge. Measured live: events.jsonl
+  # n=20367 (the ONLY row in the 20xxx range naming 1097 or drop-heal) reads
+  #   "claim #1097 — ... merged to fork main via oc-build ship"
+  # and grep finds NO shipchain, swap-result or receipt row for 1097 anywhere. A
+  # reader cannot tell whether fork main carries 9d231b68e; the only evidence is
+  # the claim's prose about itself, which is exactly the class the CHAIN- rows
+  # exist to prevent (v0.4.339 §#219: a GREEN build is not a deployed box).
+  #
+  # THE DISCRIMINATOR, and why a bare keyword match is not one. Three of the 996
+  # live claim rows carry a landing phrase; only ONE is a self-assertion. The
+  # other two cite somebody ELSE's landing while explaining themselves:
+  #   n=14036  "CLAIM #747 — ... after the leg-T guard landed in #751 ..."
+  #   n=15777  "CLAIM #821 — ... (shipped in #819)"
+  # In both, the phrase's own window names an issue that is NOT the claimed
+  # target, so it is CONTEXT, not a claim about #747/#821 — the #329 lesson ("a
+  # `what` is a SENTENCE; the issues it cites while explaining itself are not
+  # claims") applied to a second predicate. Refusing those would redden two
+  # honest rows out of three hits, which is how a guard earns a --force flag.
+  #
+  # So: a landing phrase REFUSES only when nothing in its own neighbourhood
+  # attributes it to a different issue AND the text names no CHAIN- id. A claim
+  # that names its chain is pointing AT the evidence, which is the goal.
+  #
+  # LIMIT, stated rather than hidden: the neighbourhood is a +/-120 char window,
+  # so an author who cites an unrelated issue right beside a self-merge assertion
+  # slips through. Deliberate — the alternative reddens the two honest rows above.
+  [ -n "${1:-}" ] || return 1
+  printf '%s' "$1" | python3 -c '
+import sys, re
+w = sys.stdin.read()
+if re.search(r"CHAIN-[0-9a-f]+", w):
+    sys.exit(1)                      # it names its chain: that IS the evidence
+PH = re.compile(r"(?i)\b(?:merged|landed|shipped|pushed)\s+(?:to|into|on|in)\b")
+head = w.split("\u2014")[0]
+own = set(re.findall(r"#([0-9]+)", head))
+for m in PH.finditer(w):
+    win = w[max(0, m.start() - 120):m.end() + 120]
+    foreign = set(re.findall(r"#([0-9]+)", win)) - own
+    if not foreign:
+        sys.exit(0)
+sys.exit(1)
+'
+}
+
 _primary_issue_tokens() { # $1=text -> the issue(s) the text CLAIMS, one per line
   # #329: the WRITE-time counterpart of the scan-time predicate. `stamp claim`
   # persists this as the row's structured `issues` field, so a claim's target is
@@ -1272,7 +1317,7 @@ _by_uuid_shaped_unresolvable() { # $1=value; prints a warning to stderr if unres
 
 cmd_stamp() {
   case "${1:-}" in -h|--help) echo "usage: oc-ledger stamp <kind> \"<what>\" [--by <actor>] [--factory <key>] [--what <text>|--what-file <path>|--what-stdin] [--allow-unattributed] [--allow-no-ref]"; exit 0 ;; esac
-  local kind="" what="" by="" by_explicit=0 allow_unattr=0 allow_noref=0 what_file="" what_stdin=0 factory=""
+  local kind="" what="" by="" by_explicit=0 allow_unattr=0 allow_noref=0 allow_merged=0 what_file="" what_stdin=0 factory=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --by) [ $# -ge 2 ] || { echo "oc-ledger: --by needs a value" >&2; exit 2; }; by=""$2""; by_explicit=1; shift 2 ;;
@@ -1284,6 +1329,7 @@ cmd_stamp() {
       --factory=*) factory="${1#*=}"; shift ;;
       --allow-unattributed) allow_unattr=1; shift ;;
       --allow-no-ref) allow_noref=1; shift ;;
+      --allow-merged-prose) allow_merged=1; shift ;;
       --what) what="${2:-}"; [ -n "$what" ] || die 2 "--what needs a value"; shift 2 ;;
       --what-file) what_file="${2:-}"; [ -n "$what_file" ] || die 2 "--what-file needs a path"; shift 2 ;;
       --what-stdin) what_stdin=1; shift ;;
@@ -1355,6 +1401,14 @@ cmd_stamp() {
     esac
   fi
 
+  # #232: LANDING IS A CHAIN ROW, NEVER CLAIM PROSE. Placed with the other
+  # claim-row refusals because cmd_claim DELEGATES here — so `oc-ledger claim` and
+  # a direct `stamp claim` are covered by one gate, and no second writer can
+  # reintroduce the shape. The predicate (and the reason it is not a bare keyword
+  # match) lives in _claim_asserts_own_merge above.
+  if [ "$kind" = "claim" ] && [ "$allow_merged" = 0 ] && _claim_asserts_own_landing "$what"; then
+    die 2 "stamp: REFUSED — this claim asserts its OWN merge (\"merged to\" / \"landed on\" / \"shipped in\") with no CHAIN- id, and a claim row is not evidence that anything landed (#232). Measured live: events.jsonl n=20367 claimed #1097 \"merged to fork main via oc-build ship\" and grep finds NO shipchain, swap-result or receipt row for 1097 anywhere — the only evidence was the claim's prose about itself, which is the class the CHAIN- rows exist to prevent. Fix: claim the issue, ship it, and let the chain write its own rows; if this really is a post-hoc record of a landing, cite the chain id or pass --allow-merged-prose. (what=${what:0:80})"
+  fi
   # A LANDED row is a closing row: it is supposed to address the issue it lands,
   # so a ref-less one closes NOTHING while reporting success. Measured
   # 2026-09-25: `stamp done "592 landed: b9ee661cc"` returned "read-back ok"
@@ -3895,6 +3949,58 @@ R231STALL
   chkeq "claims-stall-default-has-three-columns" "3" "$(OC_LEDGER="$T/r231stall.json" bash "$ME" claims 1074 2>/dev/null | head -1 | awk -F'\t' '{print NF}')"
   OC_LEDGER="$T/r231stall.json" bash "$ME" claims --stall >/dev/null 2>&1
   chk "claims-stall-needs-an-issue-rc2" 2 $?
+  # ---- #232: LANDING IS A CHAIN ROW, NEVER CLAIM PROSE -----------------------
+  # Measured live: events.jsonl n=20367 is the ONLY row in the 20xxx range naming
+  # 1097 or drop-heal, and it reads "claim #1097 — ... merged to fork main via
+  # oc-build ship". grep finds NO shipchain, swap-result or receipt row for 1097
+  # anywhere, so the only evidence the work landed was the claim's prose about
+  # itself — the class the CHAIN- rows exist to prevent. The arms assert BOTH
+  # halves of the discriminator: the self-assertion is refused, and the two
+  # honest rows that merely CITE another issue's landing still pass (a guard that
+  # reddens those is a guard lanes route around).
+  cat > "$T/r232.json" <<'R232JSON'
+{"current_skill_version":"0.4.1","workers":[
+ {"uuid":"23200000-0000-4000-8000-000000000001","role":"editor","topic_id":1,"state":"ACTIVE"}],"events":[]}
+R232JSON
+  local _r232="$T/r232.json" _A232="23200000-0000-4000-8000-000000000001" _r232_err
+  _r232() { local _act="$1"; shift; env -u OC_ACTOR -u OPENCRABS_SESSION_ID OC_ACTOR="$_act" OC_LEDGER="$T/r232.json" bash "$ME" "$@"; }
+  # (a) the live row, verbatim from n=20367.
+  _r232 "$_A232" claim --issue 1097 --what "drop-heal fix implemented in worktree /root/oc-work/1097-drop-heal, commit 9d231b68e, gate run 46162806765 GREEN (both blocking jobs success), merged to fork main via oc-build ship" >/dev/null 2>"$T/r232.err"
+  chk "claim-self-merge-refused-rc2" 2 $?
+  _r232_err="$(cat "$T/r232.err")"
+  # (b) the refusal explains WHY (a claim row is not evidence) and names a remedy
+  # the caller can actually execute.
+  case "$_r232_err" in
+    *"not evidence that anything landed"*) ok ;;
+    *) bad "claim-self-merge-says-why ($_r232_err)" ;;
+  esac
+  case "$_r232_err" in
+    *"--allow-merged-prose"*) ok ;;
+    *) bad "claim-self-merge-names-hatch ($_r232_err)" ;;
+  esac
+  chkeq "claim-self-merge-writes-nothing" "0" "$(jq '.events|length' "$_r232")"
+  # (c) the two HONEST live shapes: each cites another issue's landing as context,
+  # so neither is an assertion about its own target. Measured n=14036 / n=15777.
+  _r232 "$_A232" claim --issue 747 --what "oc-harvest-sweep selftest: the old inline arm asserted only the all-green path, so legs T, E, U were uncontrolled. Only became decisive after the leg-T guard landed in #751." >/dev/null 2>&1
+  chk "claim-cited-landing-not-refused-14036" 0 $?
+  _r232 "$_A232" claim --issue 821 --what "strip the operator-only tool namespace from the cron delivery envelope (shipped in #819)" >/dev/null 2>&1
+  chk "claim-cited-landing-not-refused-15777" 0 $?
+  # (d) a claim that NAMES its chain is pointing at the evidence — allowed.
+  _r232 "$_A232" claim --issue 900 --what "merged to fork main via [CHAIN-abc12345-20261128T173251Z]" >/dev/null 2>&1
+  chk "claim-with-chain-id-allowed" 0 $?
+  # (e) the hatch the refusal names must be REACHABLE FROM THE VERB THAT NAMES IT:
+  # cmd_stamp always accepted it, cmd_claim did not, so following the message
+  # verbatim produced a second refusal (the flag fell into the prose and tripped
+  # the same guard). Measured during this fix.
+  _r232 "$_A232" claim --issue 1098 --what "merged to fork main, post-hoc record" --allow-merged-prose >/dev/null 2>&1
+  chk "claim-allow-merged-prose-hatch-rc0" 0 $?
+  # (f) the guard is scoped to CLAIM rows: a `done` row is the closing row, and
+  # reporting the landing is exactly its job.
+  _r232 "$_A232" stamp done "#902 merged to fork main via oc-build ship" >/dev/null 2>&1
+  chk "done-row-may-report-merge-rc0" 0 $?
+  # (g) the plain claim is untouched — the guard must not cost a normal claim.
+  _r232 "$_A232" claim --issue 901 --what "plain work" >/dev/null 2>&1
+  chk "claim-plain-prose-rc0" 0 $?
   # M2-4 (2026-09-12): ack is IDEMPOTENT per (uuid, version), mirroring sync's
   # dup guard. `oc-drift-check --ack` DELEGATES here, so one adoption that both
   # drift-checked and acked wrote two byte-identical rows seconds apart (lane
@@ -6399,8 +6505,8 @@ _claim_actor_on_roster() { # $1 = actor as it would be stamped (may be empty)
 }
 
 cmd_claim() { # oc-ledger claim [<uuid>] <issue-number|#N> [text...] | oc-ledger claim --issue <N> [--what <text>]
-  case "${1:-}" in -h|--help) echo "usage: oc-ledger claim [<uuid>] <issue-number|#N> [text...] | oc-ledger claim --issue <N> [--what <text>] [--supersede <uuid>] [--allow-unrostered <reason>]"; exit 0 ;; esac
-  local by="" issue="" what="" allow_unrostered="" supersede=""
+  case "${1:-}" in -h|--help) echo "usage: oc-ledger claim [<uuid>] <issue-number|#N> [text...] | oc-ledger claim --issue <N> [--what <text>] [--supersede <uuid>] [--allow-unrostered <reason>] [--allow-merged-prose]"; exit 0 ;; esac
+  local by="" issue="" what="" allow_unrostered="" supersede="" allow_merged_prose=0
   while [ $# -gt 0 ]; do
     case "$1" in
       # #209: the same atomic-`shift 2` trap as `ack --at`. Each of these was
@@ -6416,6 +6522,12 @@ cmd_claim() { # oc-ledger claim [<uuid>] <issue-number|#N> [text...] | oc-ledger
       # #231: the ARBITRATION flag. One issue has one owner; a second claimant
       # either names who it is displacing or is refused. See the gate below.
       --supersede) [ $# -ge 2 ] || die 2 "claim: --supersede needs the uuid of the claimant it displaces"; supersede="$2"; shift 2 ;;
+      # #232: the hatch the refusal NAMES must be reachable from the verb that
+      # names it. cmd_stamp has accepted --allow-merged-prose since the guard
+      # landed; cmd_claim did not, so a lane following the message verbatim got a
+      # SECOND refusal (the flag fell into `what` prose and tripped the same
+      # guard). A remedy a caller cannot execute is not a remedy.
+      --allow-merged-prose) allow_merged_prose=1; shift ;;
       -h|--help) echo "usage: oc-ledger claim [<uuid>] <issue-number|#N> [text...] | oc-ledger claim --issue <N> [--what <text>]"; exit 0 ;;
       *)
         if [ -z "$issue" ] && [[ "$1" =~ ^[0-9a-fA-F-]{36}$ ]]; then
@@ -6558,6 +6670,7 @@ SUPEOF
   fi
   local stamp_args=("claim" "$full_what")
   [ -n "$by" ] && stamp_args+=(--by "$by")
+  [ "$allow_merged_prose" = 1 ] && stamp_args+=(--allow-merged-prose)
   cmd_stamp "${stamp_args[@]}"
 }
 
