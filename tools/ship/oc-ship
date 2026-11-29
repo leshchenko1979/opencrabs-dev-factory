@@ -609,6 +609,24 @@ _chain_exit_handler() {
   if command -v _chain_wake_arming_lane >/dev/null 2>&1; then
     _chain_wake_arming_lane "$rc"
   fi
+  # factory #161: the row's structured class keys, written BESIDE the prose.
+  # oc_log_extra keys are strings, so an empty class is simply omitted — and
+  # must be: a `refusal_class: ""` on a SUCCESS row would be a field lying
+  # about being present. Both guards mirror the ERR-EXIT SAFETY of everything
+  # else in this trap.
+  if command -v chain_refusal_class >/dev/null 2>&1; then
+    _rclass="$(chain_refusal_class "$rc" "${CHAIN_DIE_MSG:-}")" && : || _rclass=""
+    if [ -n "$_rclass" ]; then
+      oc_log_extra "refusal_class" "$_rclass" 2>/dev/null || true
+    fi
+  fi
+  if [ "${CHAIN_SIGNALLED:-0}" = "1" ] && command -v chain_cancel_class >/dev/null 2>&1; then
+    _cclass="$(chain_cancel_class "${CHAIN_SIGNALLED:-0}" "${CHAIN_SIGNAL_NAME:-}")" && : || _cclass=""
+    if [ -n "$_cclass" ]; then
+      oc_log_extra "cancel_class" "$_cclass" 2>/dev/null || true
+      oc_log_extra "cancel_signal" "${CHAIN_SIGNAL_NAME:-unknown}" 2>/dev/null || true
+    fi
+  fi
   if command -v oc_log_finish >/dev/null 2>&1; then
     oc_log_finish $rc
   fi
@@ -707,6 +725,52 @@ usage() { awk 'NR==1{next} /^#/{sub(/^# ?/,""); print; next} {exit}' "$SELF" || 
 # rc and corrupt the very audit surface the code is.
 CHAIN_DIE_MSG=""
 die() { CHAIN_DIE_MSG="$1"; printf 'oc-ship: %s\n' "$1" >&2; exit "${2:-2}"; }
+
+# ---- factory #161: the chain's refusal is a STRUCTURED key, not prose -------
+# A reader that classifies chain endings today must substring-match
+# CHAIN_DIE_MSG, and every classification is a hand-written string match
+# against prose that is free to be reworded. The register below is DERIVED
+# from the die sites this file actually carries (the same discipline as
+# chain_remedy's arms: read off the tool's own vocabulary, never invented),
+# so an unlisted message falls back to the CODE the rc already names rather
+# than to a confident guess. Kept as a function so the EXIT trap can call it
+# and a selftest can pin it directly.
+chain_refusal_class() { # $1 = exit code, $2 = die message -> prints the class, "" if none
+  local _rc="${1:-}" _msg="${2:-}"
+  case "$_rc" in
+    3) printf '%s' "PRECONDITION" ;;
+    4) printf '%s' "GATE-RED" ;;
+    5) case "$_msg" in
+         "ALREADY-LANDED"*)    printf '%s' "ALREADY-LANDED" ;;
+         "STALE-BASE"*)        printf '%s' "STALE-BASE" ;;
+         "REBASE-GATE"*)       printf '%s' "REBASE-GATE" ;;
+         "LOCAL-MAIN-AHEAD"*)  printf '%s' "LOCAL-MAIN-AHEAD" ;;
+         "LOCAL-MAIN-DIVERGED"*) printf '%s' "LOCAL-MAIN-DIVERGED" ;;
+         "STALE-LOCAL-MAIN"*)  printf '%s' "STALE-LOCAL-MAIN" ;;
+         "branch tip moved under the chain"*) printf '%s' "TIP-MOVED" ;;
+         "NON-FF"*)            printf '%s' "NON-FF" ;;
+         *) printf '%s' "RC5-UNCLASSIFIED" ;;
+       esac ;;
+    6) printf '%s' "INFRA" ;;
+    7) printf '%s' "GATE-IN-FLIGHT" ;;
+    8) printf '%s' "SHIP-WAIT-TIMEOUT" ;;
+    9) printf '%s' "SHIP-LOCK-TIMEOUT" ;;
+    *) : ;;
+  esac
+}
+
+# ---- factory #161: the signal/cancel class, beside the prose ----------------
+# The chain's own cancel class is the SIGNAL one: _chain_exit_handler already
+# journals "CANCELLED … terminated by a signal", but only as prose, so every
+# consumer hand-writes the same matcher. (The TIMEOUT/SUPERSEDED classes are
+# oc-gate's dispatch-world vocabulary; this is the chain's.) Prose stays for
+# humans; the key is what a reader filters on.
+chain_cancel_class() { # $1 = CHAIN_SIGNALLED, $2 = signal name
+  case "${1:-0}" in
+    1) printf '%s' "CANCELLED" ;;
+    *) printf '%s' "" ;;
+  esac
+}
 
 # #69: "is this a git checkout?" must be asked with GIT's predicate, never with a
 # proxy for it. `[ -d "$repo/.git" ]` is false in a LINKED WORKTREE, where `.git`
