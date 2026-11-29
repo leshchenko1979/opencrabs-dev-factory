@@ -20,12 +20,75 @@
 # =============================================================================
   set -u
   T="$(mktemp -d)"
-  _reap_state_gc() {
-    # #177: a background `git gc --auto` in $T/state must finish (or be given
-    # a few seconds) before the suite deletes the fixture tree.
-    if [ -f "$T/state/state-gc.lock" ]; then
-      flock -w 5 "$T/state/state-gc.lock" true 2>/dev/null || true
+  # ---- #196 Leg 1: A HELD LOCK IS NOT A DEFECT IN THE TREE UNDER TEST ------
+  # Two arms in this suite assert on $T/state/state-gc.lock, the lock the
+  # background `git gc --auto` (#177) inherits. Both used to answer their
+  # question with a FIXED, SHORT bound -- `flock -w 5` for the reaper, and a
+  # 2 s window for the fixture's own holder to acquire. That is a claim about
+  # HOST SPEED, not about the code: the live state-gc.log records a 26 s gc on
+  # this box (2026-11-26T15:03:51Z) against 0-3 s idle, so a concurrent battery
+  # or any load spike reddened a CORRECT tree. Reproduced deterministically
+  # 2026-11-29 by shimming `git gc` to sleep 8 s: the same tree, 497 passed /
+  # 0 failed, becomes `FAIL state-gc-bg-reaped (still holding state-gc.lock)` --
+  # the gc HAD launched correctly and would have finished.
+  #
+  # The bound now WAITS ON THE EVENT instead of on the clock, and the wait is
+  # ATTRIBUTED instead of silent. The background gc stamps its own pid at
+  # $T/state/state-gc.pid and removes it on exit, so "still running" is
+  # observable rather than guessed:
+  #   * lock free                          -> ok   (the gc reaped it)
+  #   * our gc child still alive at budget -> SKIP (host-bound; named, never a pass)
+  #   * lock held, our gc child GONE       -> FAIL (a leaked fd: a real defect)
+  # A foreign holder is likewise a FAIL, not a skip: this fixture pins
+  # OC_DEPLOY_STATE_DIR="$T/state", so nothing outside the suite owns that lock,
+  # and an unexplained holder is exactly the leak the arm exists to catch.
+  SKIP=0
+  skip() { SKIP=$((SKIP+1)); echo "skip $1"; }
+  _gc_child_pid() {   # the background gc THIS fixture launched, "" when none
+    local p=""
+    [ -f "$T/state/state-gc.pid" ] && p="$(tr -dc '0-9' < "$T/state/state-gc.pid" 2>/dev/null)"
+    case "${p:-}" in ''|*[!0-9]*) printf '%s' "" ;; *) printf '%s' "$p" ;; esac
+  }
+  # _gc_reaped_wait <budget-secs> [<pid captured at launch>]
+  #   0 the lock is FREE (the gc reaped it)
+  #   3 our OWN gc child is still running at the budget (HOST-BOUND -> SKIP)
+  #   4 the lock is held and our child is GONE (a leak -> FAIL)
+  # The budget is sized on the LOADED figure (26 s measured), never the quiet
+  # one. A healthy run pays nothing: the first probe succeeds and returns.
+  _gc_reaped_wait() {
+    local budget="${1:-90}" known="${2:-}" start now pid
+    start="$(date +%s)"
+    while :; do
+      if flock -w 1 "$T/state/state-gc.lock" true 2>/dev/null; then return 0; fi
+      now="$(date +%s)"
+      [ $((now - start)) -ge "$budget" ] && break
+      sleep 0.5
+    done
+    pid="$(_gc_child_pid)"
+    [ -z "$pid" ] && [ -n "$known" ] && kill -0 "$known" 2>/dev/null && pid="$known"
+    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+      printf 'state-gc child pid %s still running after %ss (host-bound)' \
+        "$pid" "$(( $(date +%s) - start ))"
+      return 3
     fi
+    printf 'state-gc.lock held by a process this selftest did not launch (our gc child pid=%s is gone)' \
+      "${pid:-none}"
+    return 4
+  }
+  _reap_state_gc() {
+    # #177/#196: a background `git gc --auto` in $T/state must finish before the
+    # suite deletes the fixture tree. The fixed 5 s bound truncated silently and
+    # then deleted the repo out from under a live gc on a loaded box; wait on
+    # the child's own exit instead, and never delete a repo a live gc is using.
+    [ -d "$T/state" ] || return 0
+    local pid; pid="$(_gc_child_pid)"
+    if [ -n "$pid" ]; then
+      local _w=0
+      while [ "$_w" -lt 120 ] && kill -0 "$pid" 2>/dev/null; do sleep 0.5; _w=$((_w+1)); done
+      kill -0 "$pid" 2>/dev/null && return 0   # still running: leave the tree alone
+    fi
+    flock -w 10 "$T/state/state-gc.lock" true 2>/dev/null || true
+    return 0
   }
   trap '_reap_state_gc; rm -rf "$T"' EXIT
   export OC_SHIPCHAIN_LOG="$T/detach-default.log"
@@ -321,18 +384,20 @@ EOF
   else
     bad "state-gc-after-lock-release (released=${_rel:-none} launched=${_lnch:-none})"
   fi
-  # Reap the background job, then drop the fixture .git so later arms do not
-  # launch a gc of their own (they share $T/state).
-  if [ -f "$T/state/state-gc.lock" ]; then
-    if flock -w 5 "$T/state/state-gc.lock" true 2>/dev/null; then
-      ok "state-gc-bg-reaped"
-    else
-      bad "state-gc-bg-reaped (still holding state-gc.lock)"
-    fi
-  else
-    ok "state-gc-bg-reaped"
-  fi
-  rm -rf "$T/state/.git"
+  # ---- #196 Leg 1: WAIT ON THE GC, NOT ON A STOPWATCH ---------------------
+  # Assert the background `git gc --auto` has RELEASED state-gc.lock. The old
+  # form allowed a flat 5 s, which measures the HOST, not the tree (see the
+  # header). `_gc_reaped_wait` waits on the gc's own lifecycle -- its pid file,
+  # which the runner writes on start and removes on exit -- with a budget sized
+  # on the measured LOADED figure. A slow box now reports SKIP (host-bound) and
+  # is named in the summary; a leaked fd or a foreign holder is still RED.
+  _gc_rc=0
+  _gc_why="$(_gc_reaped_wait 90)" || _gc_rc=$?
+  case "$_gc_rc" in
+    0) ok "state-gc-bg-reaped" ;;
+    3) skip "state-gc-bg-reaped (host-bound: $_gc_why)" ;;
+    *) bad "state-gc-bg-reaped (leaked fd: $_gc_why)" ;;
+  esac
 
   grep -q -e "--fast" "$T/prchecks.log" && ok "default-gate-is-fast" || bad "default-gate-is-fast"
   grep -F "LEG1 gate start (resolved argv:" "$T/journal.log" | grep -q -- "--fast"     && ok "journal-leg1-resolved-argv-fast" || bad "journal-leg1-resolved-argv-fast"
@@ -3425,25 +3490,37 @@ DRIVER
   git -C "$T/state" config user.email t@t
   git -C "$T/state" config user.name t
   # Hold state-gc.lock the way a live background gc would (inherited flock).
+  # #196 Leg 1: this used to allow the holder 2 s (40 x 0.05) to win the lock,
+  # which is a HOST-SPEED SENSOR -- under load a fork+exec alone can exceed it,
+  # and the timeout then reddened three arms (this one plus the two below, which
+  # would see the chain launch its OWN gc). Wait on the lock EVENT instead, and
+  # when the budget expires say SKIP (host-bound) rather than calling the tree
+  # broken: with the holder never acquiring, the three arms have nothing to
+  # measure, and a vacuous pass would be worse than an honest skip.
   flock -x "$T/state/state-gc.lock" sleep 30 &
   _GC_HOLD=$!
+  _gc_held=0
   _i=0
   while flock -n "$T/state/state-gc.lock" true 2>/dev/null; do
     sleep 0.05
     _i=$((_i+1))
-    if [ "$_i" -gt 40 ]; then
-      bad "state-gc-skip-holder-did-not-acquire"
-      break
-    fi
+    if [ "$_i" -gt 1200 ]; then break; fi   # 60 s: 30x the quiet figure
   done
-  rm -f "$T/journal.log"
-  RC=0; OUT="$(run_chain --sha "$_GCSHA" --branch feat-gc-skip --issue 42 --wait 5 2>&1)" || RC=$?
-  check_rc "state-gc-skip-if-running-chain" "$RC" 0
-  grep -q "state-gc skipped (already running)" "$T/journal.log" && ok "state-gc-skipped-if-running" || bad "state-gc-skipped-if-running: $(grep -E 'state-gc|SHIP-LOCK released' "$T/journal.log" | tr '\n' ' ')"
-  if grep -q "state-gc launched (bg)" "$T/journal.log"; then
-    bad "state-gc-skip-did-not-launch"
+  flock -n "$T/state/state-gc.lock" true 2>/dev/null || _gc_held=1
+  if [ "$_gc_held" != "1" ]; then
+    skip "state-gc-skipped-if-running (host-bound: fixture holder pid $_GC_HOLD did not acquire state-gc.lock within 60s)"
+    skip "state-gc-skip-if-running-chain (host-bound: no holder, nothing to skip)"
+    skip "state-gc-skip-did-not-launch (host-bound: no holder, nothing to skip)"
   else
-    ok "state-gc-skip-did-not-launch"
+    rm -f "$T/journal.log"
+    RC=0; OUT="$(run_chain --sha "$_GCSHA" --branch feat-gc-skip --issue 42 --wait 5 2>&1)" || RC=$?
+    check_rc "state-gc-skip-if-running-chain" "$RC" 0
+    grep -q "state-gc skipped (already running)" "$T/journal.log" && ok "state-gc-skipped-if-running" || bad "state-gc-skipped-if-running: $(grep -E 'state-gc|SHIP-LOCK released' "$T/journal.log" | tr '\n' ' ')"
+    if grep -q "state-gc launched (bg)" "$T/journal.log"; then
+      bad "state-gc-skip-did-not-launch"
+    else
+      ok "state-gc-skip-did-not-launch"
+    fi
   fi
   kill "$_GC_HOLD" 2>/dev/null || true
   wait "$_GC_HOLD" 2>/dev/null || true
@@ -3595,7 +3672,16 @@ EOF
     bad "in-flight-start-row-control: the issue grep matches a row with no issue="
   else ok "in-flight-start-row-control: the issue grep does NOT match a row without it"; fi
 
-  echo "selftest: $PASS passed, $FAIL failed"
+  # #196 Leg 1: SKIP is a THIRD verdict, never folded into PASS. A host-bound
+  # truncation must be visible on the summary line so a reader cannot mistake a
+  # skipped arm for an asserted one. The suffix is appended (not inserted), so
+  # `selftest: N passed, M failed` remains the prefix every existing parser
+  # matches -- `sed -n 's/^selftest: \([0-9]*\) passed.*/\1/p'` still works.
+  if [ "$SKIP" -gt 0 ]; then
+    echo "selftest: $PASS passed, $FAIL failed, $SKIP skipped"
+  else
+    echo "selftest: $PASS passed, $FAIL failed"
+  fi
   # Contract fix 2026-09-11: was `return $?`, which returned ECHO's status (0),
   # so a broken selftest still exited 0 and the battery's run_selftest gate
   # could never see it fail. rc now reflects the failure count.
