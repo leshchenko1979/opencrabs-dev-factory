@@ -70,7 +70,24 @@ silently tidy up after sloppy lanes and hide the pattern.
 - **Where:** `/root/.opencrabs/profiles/ops/skills/opencrabs-dev` (shared skill repository).
 - **Invariant:** `git status --porcelain` must be clean of unexpected untracked/modified files.
   Remote tracking must satisfy `HEAD == origin/main`.
-- **Remediation:** Warn only, naming untracked/modified files.
+- **Invariant (residue census, #226):** porcelain alone is **not** a cleanliness
+  measurement. It cannot see **directories** (git does not track them, so an empty
+  dir is invisible) or **ignored paths** (omitted unless `--ignored` is passed) —
+  and the residue this factory accumulates is entirely of those two kinds. The
+  verdict is therefore porcelain **AND** `git_vcs_census`, which counts three
+  classes: `empty-dirs`, `ignored` (`--ignored=matching`) and `sidecars`
+  (`*.bak` / `*.bak-*`). The clean line carries both numbers and is only printed
+  when porcelain is 0; each non-zero census class is surfaced as a **note**
+  (`add_note`, #426), never a finding.
+  - **Why notes, not findings:** an ignored path is legitimate — the classes are
+    counted so their **growth** is visible, not so their existence is condemned.
+    A check that reddens permanently is a check nobody reads.
+  - **Explicit measurement:** `oc-health --class git_vcs --census` prints the
+    census as TSV (`class<TAB>count<TAB>sample`) and exits: `0` measured, `2`
+    wrong class, `3` the target is not a checkout (a measurement failure — never
+    a silent zero).
+- **Remediation:** Warn only, naming untracked/modified files. Census residue is
+  named, not reaped: the writer that produced it owns the cleanup.
 
 ## 7. Version / ledger consistency — `QUIRK`
 

@@ -208,6 +208,13 @@ carrier_features() {
     shift || true
   done
   tool="$(CARRIER_TOOL_PATH)"
+  # #227: announce the sanctioned caller. `oc-features` refuses a BARE
+  # invocation (a lane reaching past the verb) and this variable is the
+  # structural difference between the two: it already names the carrier helper
+  # for this whole split, so the wrapper setting it is the wrapper saying "this
+  # call is the verb". Without it the documented verb would be refused by the
+  # very refusal that exists to protect it.
+  export OC_DEPLOY_CARRIER="$tool"
   local args=()
   [ -n "$repo" ] && args+=(--repo "$repo")
   [ -n "$ref" ]  && args+=(--ref "$ref")

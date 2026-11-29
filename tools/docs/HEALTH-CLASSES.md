@@ -81,11 +81,12 @@ into two tiers:
 - **Objects Audited:** Skill repo (`opencrabs-dev`), fork repo (`~/opencrabs`), worktree directories.
 - **Invariants Checked:**
   - Orphaned / unregistered worktree directories on disk (`/root/oc-work/*`, `/root/oc-wt-*` vs `git worktree list`).
-  - Shared skill checkout cleanliness (`git status --porcelain`).
+  - Shared skill checkout cleanliness — `git status --porcelain` **AND** a residue census (check 6).
   - Remote tracking divergence (`HEAD` vs `origin/main`).
   - Version/ledger consistency (`oc-ledger check-version`).
   - Unstaged tracked-file deletion inside a registered worktree (porcelain ` D` — check 18).
-- **Remediation:** Report only. Worktree removal must use `oc-wt remove` (dirty-tree safety gate).
+- **Count semantics (check 6, #226):** `git status --porcelain` is **not** a cleanliness measurement. It is structurally blind to two classes — **directories** (git does not track them, so an empty dir never appears) and **ignored paths** (omitted unless `--ignored` is asked for) — and every residue class this factory accumulates (empty dirs, generated `*.bak` sidecars, `.targets` manifests, `.pytest_cache`) is of exactly those two kinds. Measured live 2026-11-29 on the shared skill checkout: porcelain **0** — the class printed `checkout: clean` — beside **5** empty dirs, **86** ignored paths and **70** sidecars. The clean line therefore carries both numbers (`checkout: porcelain clean; census: N empty dir(s), N ignored path(s), N sidecar(s)`), and it is only printed when porcelain is 0. Empty dirs, ignored paths and sidecars are raised as **notes** (`add_note`, #426), never findings: an ignored path is legitimate by design, and a permanently red hourly check is a check nobody reads. The explicit measurement is `oc-health --class git_vcs --census` (TSV: class, count, sample; rc 0 measured, 2 wrong class, **3 target is not a checkout at all** — a census that cannot measure must never read as "nothing there").
+- **Remediation:** Report only. Worktree removal must use `oc-wt remove` (dirty-tree safety gate). Residue named by the census is removed by hand or by the owning writer; the check names it, it does not reap it.
 
 ### Class 5: `schedulers`
 - **Objects Audited:** `cron_jobs` table in `opencrabs.db`.

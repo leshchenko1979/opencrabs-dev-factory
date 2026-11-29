@@ -208,7 +208,11 @@ if [ -n "$ADD_ORDER" ] || [ -n "$MARK_ORDER" ] || [ -n "$PURGE_ORDER" ]; then
       # the single source of truth (SKILL.md §Shared environment facts);
       # resolve via oc-features,
       # abort loudly on read failure (same law as oc-build ship).
-      ADD_ORDER_FEAT="$("$OC_TOOLS_DIR/ship/oc-features" 2>/dev/null)" \
+      # #227: announce the sanctioned caller — oc-features refuses a BARE
+      # invocation, and this is an internal call, not a lane reaching past the
+      # verb. (#228 then routes this through `oc-build features` itself, which
+      # makes the second execution site disappear instead of merely declaring it.)
+      ADD_ORDER_FEAT="$(OC_DEPLOY_CARRIER="$OC_TOOLS_DIR/ship/oc-features" "$OC_TOOLS_DIR/ship/oc-features" 2>/dev/null)" \
         || fail 3 "--order-features unset and oc-features failed — pass --order-features explicitly"
       [ -n "$ADD_ORDER_FEAT" ] || fail 3 "oc-features returned an empty feature set"
     fi

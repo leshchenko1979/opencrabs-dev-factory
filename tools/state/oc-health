@@ -6,7 +6,7 @@
 # This tool is the MECHANICAL half: it measures, decides SAFE vs QUIRK vs WARN,
 # and (with --reap) performs only the provably-dead class. It never touches evidence.
 #
-# Usage: oc-health [--class <name>|--all] [--rotate] [--status] [--json] [--reap] [--quiet] [--selftest]
+# Usage: oc-health [--class <name>|--all] [--rotate] [--status] [--json] [--reap] [--census] [--quiet] [--selftest]
 #   --class <name>  audit specific class: filesystem, runtime_procs, persistence,
 #                   git_vcs, schedulers, fleet_lanes, logs, issue_portfolio, or all
 #   --all           execute all 8 classes in a single full sweep
@@ -16,6 +16,9 @@
 #   --reap          apply the SAFE remediations (stale locks, old backups, old tmp,
 #                   generated *.bak sidecars beyond the keep-window).
 #                   Without it the tool is a pure read — safe to run any time.
+#   --census        with --class git_vcs: print the residue census as TSV
+#                   (empty-dirs / ignored / sidecars) and exit — the classes
+#                   `git status --porcelain` structurally cannot see.
 #   --quiet         print only findings, not the checked-and-clean lines
 #   --selftest      run the hermetic offline fixture suite, exit 0/1
 #
@@ -78,7 +81,7 @@ ROTATION_FILE="${OC_HEALTH_ROTATION_FILE:-$STATE/health-rotation.json}"
 
 ALL_CLASSES=("filesystem" "runtime_procs" "persistence" "git_vcs" "schedulers" "fleet_lanes" "logs" "issue_portfolio")
 
-JSON=0; REAP=0; QUIET=0; SHOW_STATUS=0; TARGET_CLASS=""; DO_ALL=0; DO_ROTATE=0
+JSON=0; REAP=0; QUIET=0; SHOW_STATUS=0; TARGET_CLASS=""; DO_ALL=0; DO_ROTATE=0; CENSUS=0; CENSUS=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --json) JSON=1; shift ;;
@@ -92,8 +95,10 @@ while [ $# -gt 0 ]; do
       TARGET_CLASS="$2"; shift 2 ;;
     --class=*)
       TARGET_CLASS="${1#*=}"; shift ;;
+    --census) CENSUS=1; shift ;;
+    --census) CENSUS=1; shift ;;
     --selftest) SELFTEST=1; shift ;;
-    -h|--help) sed -n '2,22p' "$SELF" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,24p' "$SELF" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "oc-health: unknown arg '$1' (see --help)" >&2; exit 2 ;;
   esac
 done
@@ -155,6 +160,60 @@ is_checkout_shaped() {
   [ -f "${1:-}/.git" ] && grep -q '^gitdir:' "$1/.git" 2>/dev/null
 }
 
+# --- the RESIDUE CENSUS (check 6, factory #226) -------------------------------
+# Check 6 measured checkout cleanliness with `git status --porcelain`, and
+# porcelain is structurally blind to two whole residue classes:
+#
+#   * DIRECTORIES. git does not track them, so an EMPTY dir never appears in
+#     porcelain — and an empty dir left behind by a moved or deleted file is the
+#     most common residue a working tree accumulates.
+#   * IGNORED PATHS. porcelain omits them unless asked (`--ignored`), and the
+#     generated sidecars this factory produces (*.bak, .targets, .pytest_cache)
+#     are all gitignored by design — so the class that GROWS is exactly the class
+#     the instrument cannot see.
+#
+# Measured live 2026-11-29 in the shared skill checkout: porcelain 0 (the check
+# reported "checkout: clean"), ignored 86, empty dirs 5, *.bak 70. A detector
+# whose blind spot is precisely the residue it audits is not a detector, and its
+# positive control ("clean") was vacuous.
+#
+# The census emits one TSV row per class: `<class>\t<count>\t<sample>`. Counts
+# only — judgement stays with check 6 (empty dirs are always residue because git
+# cannot represent them; ignored paths are legitimate in general and are counted,
+# not condemned).
+git_vcs_census() { # <dir>
+  local dir="${1:-}" d n sample
+  [ -n "$dir" ] || return 2
+  is_git_checkout "$dir" || { echo "census: not a git checkout: $dir" >&2; return 3; }
+
+  n=0; sample=""
+  while IFS= read -r d; do
+    [ -n "$d" ] || continue
+    n=$((n + 1)); [ -n "$sample" ] || sample="${d#"$dir"/}"
+  done <<EOF_EMPTY
+$(find "$dir" -path "$dir/.git" -prune -o -type d -empty -print 2>/dev/null)
+EOF_EMPTY
+  printf 'empty-dirs\t%s\t%s\n' "$n" "$sample"
+
+  n=0; sample=""
+  while IFS= read -r d; do
+    [ -n "$d" ] || continue
+    n=$((n + 1)); [ -n "$sample" ] || sample="$d"
+  done <<EOF_IGN
+$(git -C "$dir" status --porcelain --ignored=matching 2>/dev/null | sed -n 's/^!! //p')
+EOF_IGN
+  printf 'ignored\t%s\t%s\n' "$n" "$sample"
+
+  n=0; sample=""
+  while IFS= read -r d; do
+    [ -n "$d" ] || continue
+    n=$((n + 1)); [ -n "$sample" ] || sample="${d#"$dir"/}"
+  done <<EOF_SIDE
+$(find "$dir" -path "$dir/.git" -prune -o \( -name '*.bak' -o -name '*.bak-*' \) -print 2>/dev/null)
+EOF_SIDE
+  printf 'sidecars\t%s\t%s\n' "$n" "$sample"
+}
+
 selftest_impl() {
   set -u
   T="$(mktemp -d)"
@@ -192,7 +251,7 @@ selftest_impl() {
 
   run() {
     OC_HEALTH_STATE="$T/state" OC_HEALTH_TMP_GLOB="$T/tmp/oc-*" OC_HEALTH_TMP2_GLOB="$T/tmp2/tmp.*" OC_HEALTH_TMP3_GLOB="$T/tmp3/tmp.*" OC_HEALTH_DB="$T/db.sqlite" \
-    OC_HEALTH_SKILL_DIR="$T/skill" OC_HEALTH_FORK="${FORK_OVERRIDE:-$T/fork}" OC_HEALTH_WT_PATTERNS="$T/wt/*" \
+    OC_HEALTH_SKILL_DIR="${SKILL_OVERRIDE:-$T/skill}" OC_HEALTH_FORK="${FORK_OVERRIDE:-$T/fork}" OC_HEALTH_WT_PATTERNS="$T/wt/*" \
     OC_HEALTH_LOG="$T/tools.log" OC_HEALTH_DAEMON_LOG_DIR="$T/logs" OC_HEALTH_DETACHED_DIR="$T/detached" \
     OC_HEALTH_DISK_PCT="${DISK_PCT_OVERRIDE:-10}" \
     OC_HEALTH_ROTATION_FILE="$T/state/health-rotation.json" OC_HEALTH_SKIP_VERSION=1 \
@@ -425,6 +484,56 @@ print(m.group(1) if m else "none")
   rm -rf "$T/wt/stray70"
   git -C "$T/fork" worktree remove --force "$T/wt/linked" >/dev/null 2>&1
 
+  # 9e. factory #226: PORCELAIN IS NOT A CLEANLINESS MEASUREMENT. The three
+  #     residue classes this factory actually accumulates — empty dirs, ignored
+  #     paths, generated *.bak sidecars — are invisible to `git status
+  #     --porcelain`, so class 4 reported "checkout: clean" on a tree carrying
+  #     all three (measured live: porcelain 0 beside 5 empty dirs, 86 ignored
+  #     paths, 70 sidecars). The legs below plant one of EACH in the fixture
+  #     skill checkout and require the census to count them while porcelain
+  #     still reads 0 — the porcelain number is asserted too, because that IS
+  #     the blindness being pinned.
+  printf 'gen/\n*.bak\n' > "$T/skill/.gitignore"
+  git -C "$T/skill" add .gitignore >/dev/null 2>&1
+  git -C "$T/skill" commit -qm gitignore >/dev/null 2>&1
+  git -C "$T/skill" update-ref refs/remotes/origin/main HEAD
+  RC=0; OUT="$(run --class git_vcs --census 2>&1)" || RC=$?
+  chk "git226-census-clean-rc0" 0 "$RC"
+  chk "git226-census-clean-empty-dirs" "0" "$(printf '%s\n' "$OUT" | awk -F'\t' '$1=="empty-dirs"{print $2}')"
+  mkdir -p "$T/skill/gen" "$T/skill/emptied-dir"
+  printf 'x' > "$T/skill/gen/ignored-artifact"
+  printf 'pre-image' > "$T/skill/some-file.bak"
+  PORC="$(git -C "$T/skill" status --porcelain 2>/dev/null | wc -l)"
+  chk "git226-porcelain-is-blind-to-the-residue" 0 "$PORC"
+  RC=0; OUT="$(run --class git_vcs --census 2>&1)" || RC=$?
+  chk "git226-census-rc0-with-residue" 0 "$RC"
+  chk "git226-census-sees-empty-dir" "1" "$(printf '%s\n' "$OUT" | awk -F'\t' '$1=="empty-dirs"{print $2}')"
+  # 2, not 1: the sidecar is itself gitignored, so it is an ignored path too —
+  # the classes OVERLAP by design and neither may be inferred from the other.
+  chk "git226-census-sees-ignored" "2" "$(printf '%s\n' "$OUT" | awk -F'\t' '$1=="ignored"{print $2}')"
+  chk "git226-census-sees-sidecar" "1" "$(printf '%s\n' "$OUT" | awk -F'\t' '$1=="sidecars"{print $2}')"
+  # the CLASS must stop claiming clean while carrying that residue: the clean
+  # line carries the census numbers, and each class is surfaced as a note.
+  RC=0; OUT="$(run --class git_vcs 2>&1)" || RC=$?
+  chk "git226-class4-rc0-residue-is-a-note-not-a-finding" 0 "$RC"
+  case "$OUT" in *"checkout: clean"*) bad "git226-class4-still-claims-bare-clean: $OUT" ;; *) ok ;; esac
+  case "$OUT" in *"census: 1 empty dir(s), 2 ignored path(s), 1 sidecar(s)"*) ok ;; *) bad "git226-class4-clean-line-carries-census: $OUT" ;; esac
+  case "$OUT" in *"note checkout-empty-dirs"*) ok ;; *) bad "git226-class4-empty-dir-note: $OUT" ;; esac
+  case "$OUT" in *"note checkout-ignored"*) ok ;; *) bad "git226-class4-ignored-note: $OUT" ;; esac
+  # an UNTRACKED file is still a real finding — the census must not have
+  # replaced the porcelain signal, only complemented it.
+  printf 'u' > "$T/skill/untracked-thing"
+  RC=0; OUT="$(run --class git_vcs 2>&1)" || RC=$?
+  chk "git226-porcelain-finding-still-fires" 1 "$RC"
+  case "$OUT" in *"checkout-dirty"*) ok ;; *) bad "git226-porcelain-finding-slug: $OUT" ;; esac
+  rm -f "$T/skill/untracked-thing"
+  # a census that cannot measure must FAIL, never read as "nothing there".
+  RC=0; OUT="$(SKILL_OVERRIDE="$T/tmp" run --class git_vcs --census 2>&1)" || RC=$?
+  chk "git226-census-non-checkout-rc3" 3 "$RC"
+  RC=0; OUT="$(run --class logs --census 2>&1)" || RC=$?
+  chk "git226-census-wrong-class-rc2" 2 "$RC"
+  rm -rf "$T/skill/gen" "$T/skill/emptied-dir" "$T/skill/some-file.bak"
+
   # 10. Class: schedulers — DM leak detection
   "$TOOLS_DIR/lib/oc_sqlite" "$T/db.sqlite" "UPDATE cron_jobs SET deliver_to='telegram:133526395' WHERE name='oc-roster-detached-sweep';"
   RC=0; OUT="$(run --class schedulers 2>&1)" || RC=$?
@@ -535,6 +644,22 @@ print(m.group(1) if m else "none")
 }
 
 if [ "${SELFTEST:-0}" = "1" ]; then selftest_impl; exit $?; fi
+
+# ---- #226 residue census: the measurement porcelain cannot make ---------------
+# `--class git_vcs --census` answers "what residue does this checkout carry that
+# `git status --porcelain` cannot see?" as TSV: class, count, sample. A pure read
+# — never reaps. Exit 0 when the census completed (residue is data, not a
+# verdict: the QUIRK is raised by class 4's check 6), 2 on a bad invocation, and
+# 3 when the target is not a checkout at all (a measurement failure, never a
+# silent zero — a census that cannot measure must not read as "nothing there").
+if [ "$CENSUS" = "1" ]; then
+  case "${TARGET_CLASS:-}" in
+    ""|git_vcs) : ;;
+    *) echo "oc-health: --census audits class git_vcs; got --class $TARGET_CLASS" >&2; exit 2 ;;
+  esac
+  git_vcs_census "$SKILL_CHECK"
+  exit $?
+fi
 
 # ---- Class Selection & Rotation Engine --------------------------------------
 ACTIVE_CLASSES=()
@@ -1092,13 +1217,39 @@ EOF_WT
   fi
 
   # 6. Shared checkout cleanliness & divergence
+  #
+  # #226: PORCELAIN IS NOT A CLEANLINESS MEASUREMENT. `git status --porcelain`
+  # cannot see two classes at all: DIRECTORIES (git does not track them, so an
+  # empty dir is invisible — and an empty dir left behind is the commonest
+  # residue a working tree accumulates) and IGNORED PATHS (omitted unless
+  # `--ignored` is asked for, and every generated sidecar this factory produces
+  # is gitignored BY DESIGN). Measured live 2026-11-29 on the shared skill
+  # checkout: porcelain 0 — the class printed "checkout: clean" — beside 5 empty
+  # dirs, 86 ignored paths and 70 *.bak sidecars. A positive control whose blind
+  # spot is exactly the residue it audits is vacuous.
+  #
+  # So the verdict is porcelain AND the census, and the clean line carries both
+  # numbers: the class can no longer say "clean" while carrying residue it never
+  # measured. The census classes are NOTES, not findings (add_note, #426): an
+  # ignored path is legitimate, and a permanently red hourly check is a check
+  # nobody reads. `oc-health --class git_vcs --census` is the explicit
+  # measurement, and rc 3 there when the target is not a checkout at all.
   if is_git_checkout "$SKILL_CHECK"; then
     dirty="$(git -C "$SKILL_CHECK" status --porcelain 2>/dev/null | wc -l)"
     if [ "$dirty" -gt 0 ]; then
       files="$(git -C "$SKILL_CHECK" status --porcelain 2>/dev/null | head -5 | awk '{print $2}' | tr '\n' ' ')"
       add_finding 6 QUIRK checkout-dirty "$dirty uncommitted path(s) in SHARED skill checkout: $files"
-    else
-      clean_line "checkout: clean"
+    fi
+    cen="$(git_vcs_census "$SKILL_CHECK" 2>/dev/null)" || cen=""
+    cen_n() { printf '%s\n' "$cen" | awk -F'\t' -v k="$1" '$1==k {print $2; exit}'; }
+    cen_s() { printf '%s\n' "$cen" | awk -F'\t' -v k="$1" '$1==k {print $3; exit}'; }
+    n_empty="$(cen_n empty-dirs)"; n_ign="$(cen_n ignored)"; n_side="$(cen_n sidecars)"
+    n_empty="${n_empty:-0}"; n_ign="${n_ign:-0}"; n_side="${n_side:-0}"
+    [ "$n_empty" -gt 0 ] && add_note checkout-empty-dirs "$n_empty empty dir(s) in SHARED skill checkout (e.g. $(cen_s empty-dirs)) — git cannot track a directory, so porcelain counts them as nothing; this is residue a porcelain-only check reports as clean"
+    [ "$n_ign" -gt 0 ] && add_note checkout-ignored "$n_ign ignored path(s) in SHARED skill checkout (e.g. $(cen_s ignored)) — porcelain omits them unless --ignored is asked for; counted, not condemned (they are gitignored by design, the signal is growth)"
+    [ "$n_side" -gt 0 ] && add_note checkout-sidecars "$n_side generated *.bak sidecar(s) in SHARED skill checkout (e.g. $(cen_s sidecars)) — see oc-health --class git_vcs --census"
+    if [ "$dirty" -eq 0 ]; then
+      clean_line "checkout: porcelain clean; census: $n_empty empty dir(s), $n_ign ignored path(s), $n_side sidecar(s)"
     fi
     head_sha="$(git -C "$SKILL_CHECK" rev-parse --short HEAD 2>/dev/null)"
     for r in origin; do
