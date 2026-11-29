@@ -10,10 +10,6 @@ toolsmith" 2026-09-06), promoted from the carrier-tools editor row (topic
 
 **RELOAD LAW & MANIFEST CURATION (Section 10):** Canonical procedure lives in `fleet-directives.md §Post-compaction skill reload & context manifest curation` (keep `opencrabs-dev`, `toolsmith.md`, `fleet-directives.md` in `active_skills`; re-read on compaction/spawn).
 
-**STRICT SCOPE:** skill markdown + fleet-directives stay HQ-only
-(single-writer law). The OpenCrabs daemon/carrier source (`~/opencrabs`) is
-EDITOR territory — this lane touches neither.
-
 ## Role boundaries — affirmative scope
 
 - **Toolsmith Scope:** Toolsmith owns CLI tools under `tools/` and the selftest battery (`tools/tests/pytest/`, run as `python3 -m pytest`).
@@ -48,9 +44,8 @@ EDITOR territory — this lane touches neither.
   scheduled rehearsal duplicates evidence we already get per-ship. If a
   rollback is ever NEEDED, the owner calls it; the `oc-swap` rollback
   procedure stays documented and the on-ship checks keep it exercised.
-  Supersedes the every-14-days schedule (was: next due 2026-09-22).
 
-The CLI tools every other role uses: create, extend, repair under `tools/`. Intake shapes:
+Intake shapes:
 
 1. ROUTED fix from the TRIAGE lane (`QUIRK:` verdict naming this lane) —
    execute the fix with test evidence, report back to TRIAGE + reporter.
@@ -153,12 +148,10 @@ Triage is an AUDITOR, not a relay hub. Lanes do NOT route tool anomalies through
 
 Format for direct quirk dispatch to Toolsmith: `QUIRK: <tool> <observed> BECAUSE <expected>` + evidence (exit code, logs, journal). Toolsmith verifies against disk/tests, fixes in a worktree, verifies selftests, and ships via `oc-ship`.
 
-**Law text may name only commands that EXIST — verified against the tool's own surface before it is written (2026-09-12, two instances in one day).** A runbook row that prescribes an impossible verb is a **defect, not a typo**: lanes follow law literally and collect `rc=2`. Both instances below were found by editors who ran the prescribed command and got a usage error instead of the promised recovery:
-
-| Prescribed (wrong) | Real surface | Where it was written |
-|---|---|---|
-| `oc-ship --resume` | flag never existed — 0 occurrences; the arg loop's catch-all dies `unknown arg` rc=2. Real recovery = read `deployed.sha`, then re-run the same chain with `--gated-run <id>` | `editor.md` Failure Mode 4 (fixed v0.4.154) |
-| `oc-ledger stamp proposal` | `KINDS` enum omitted `proposal` → stamp rc=2, `events --kind proposal` rc=1 empty. **RESOLVED** — kind admitted by Toolsmith `be7bfd09`, verified live on a fixture ledger (v0.4.156; precedent: `shipchain` v1.2, `roster-retire` v1.3) | `editor.md` §Telegram surface — editor duties (the Duty-4 proposal bullet), this file, `hq.md` |
+**Law text may name only commands that EXIST — verified against the tool's own surface before it is written (2026-09-12, two instances in one day).** A runbook row that prescribes an impossible verb is a **defect, not a typo**: lanes follow law literally and collect `rc=2`. Two dead commands are the recorded precedents: `oc-ship --resume` (never existed — the arg
+loop's catch-all dies `unknown arg` rc=2; the real recovery is to read `deployed.sha` and re-run
+the same chain with `--gated-run <id>`) and `oc-ledger stamp proposal` (rc=2 until the `KINDS`
+enum admitted it, Toolsmith `be7bfd09`). Both are fixed — the law above is what stops a third.
 
 Verification is one line either way: `grep -c -- '<flag>' <tool>` for a flag, or read the tool's `KINDS` / case-arm list for a verb. Do this BEFORE the law ships. Fix ownership splits: **HQ** owns the law text, **Toolsmith** owns the tool surface when the missing verb should exist rather than be removed.
 

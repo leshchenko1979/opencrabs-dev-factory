@@ -323,9 +323,10 @@ HQ retains watch and governance authority only:
 - **Rulings**: Rule on non-trivial merge blockers or semantic conflicts escalated by Triage.
 - **Parity verification**: Ensure carrier proof-dispatch runs clean after rebase cutover.
 
-## Detached command execution (background: true)
+## Detached command execution
 
-Long-running commands (>60s, test batteries, carrier/CI waits, heavy audits) MUST run detached via the bash tool parameter `background: true`.
+Canonical: `fleet-directives.md §CI-wait discipline & actor attribution` W1–W3. The four bullets
+below are the HQ-specific reads.
 
 - **Auto-resume & injection:** The daemon tracks detached executions natively and auto-resumes the session upon process completion.
 - **Terminal state:** CI waits must gate completion on terminal state (`completed` status; `success`/`failure` conclusion).
@@ -339,9 +340,7 @@ predicate is a `kind=note` row whose text BEGINS `<version> ACCEPTED`** — the 
 `^v[0-9]+\.[0-9]+\.[0-9]+ ACCEPTED`, taken as the MAX `n`.
 
 **The close form is `oc-ledger stamp note "v<version> ACCEPTED"`, NOT
-`oc-ledger stamp review-battery`.** This section prescribed the `review-battery` form until
-v0.4.243, and following it literally FAILED to reset the counter while the stamp itself returned
-success — a green receipt on a boundary that never moved (found by Duty 4, 2026-09-22: the prose was stale, the tool was right).
+`oc-ledger stamp review-battery`** — the latter does not reset the counter.
 
 **The close is TWO receipted steps, in this order, and the second one is printed.** (1)
 `oc-ledger stamp note "v<version> ACCEPTED — cycle <id> closed"`; (2) `oc-ledger cadence`

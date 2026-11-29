@@ -23,7 +23,10 @@ this PR is the ONE sanctioned exception (owner-named groups only).
 #       tools/state/oc-ledger mode --factory opencrabs-dev
 #     rc 0 = a declaration was printed. rc 1 = NO readable declaration (fail closed).
 #     rc 2 = usage error (the verb REFUSES an unscoped read, because one shared ledger
-#     lets another factory's row outrank yours on recency alone).
+#     lets another factory's row outrank yours on recency alone). **THE REFUSAL IS THE
+#     FEATURE — never "fix" it back to a bare `oc-ledger mode`:** an unscoped read is
+#     exactly how the meta-factory's `MODE: FACTORY-PAUSED` row won on recency. Pass
+#     `--factory`; do not widen the verb.
 #     ANY value outside {FORK-STANDING, UPSTREAM-ON-REQUEST, DEGRADED, HIGH-TRUST}, or
 #     any non-zero rc, means FORK-STANDING — nothing is filed. Say so explicitly:
 #       harvest: unknown MODE value '<v>' (row n=<n>) — failing closed to FORK-STANDING

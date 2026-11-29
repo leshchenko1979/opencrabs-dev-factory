@@ -340,13 +340,10 @@ change only on census evidence + owner word (ship-time fold, §FAMILY: META).
      "200 matches shown, 201 total" for a pattern whose true count is higher), so
      report "≥N (grep saturated)" or count with `grep -c` on a fixed corpus, never
      a bare "N rows" read off a truncated display.
-     **The old `grep -i 'retract\|reject'` query is RETIRED** — measured
-     in the c29 census (2026-11-19, over the then-current 15,749 events; kept as
-     the retirement rationale, NOT re-derivable — the ledger has grown since and
-     the denominator is gone): it MISSED **97 of the 103** correction rows
-     (**94.2%**), while **63** of its own 248 hits were mechanical
-     `LEG1 gate resume rejected` rows. Noisy and lossy in one query; the
-     vocabulary above is the predicate that isolates the subject. Owed to
+     **The old `grep -i 'retract\|reject'` query is RETIRED** — it MISSED **97 of
+     the 103** correction rows (**94.2 %**), while **63** of its own 248 hits were
+     mechanical `LEG1 gate resume rejected` rows. Noisy and lossy in one query;
+     the vocabulary above is the predicate that isolates the subject. Owed to
      Toolsmith: `oc-ledger corrections` phantom — the verb does not exist
      today (the tool has no such subcommand); it would print
      `n · ts · supersedes:<n|—> · verbatim`, rc 1 `NO-CORRECTIONS`, and the
