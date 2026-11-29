@@ -518,7 +518,10 @@ JSON
   printf '{"schema_version":1,"cycle_id":"x","status":"IN_PROGRESS","stray":"z"}\n' > "$VC/state.json"
   printf '{"required":["schema_version","cycle_id","status"]}\n' > "$VCR/review-cycle.schema.json"
   bash "$ME" validate "$VC" --json >"$VOUT2" 2>/dev/null
-  python3 -c "import json,sys; d=json.load(open('$VOUT2')); sys.exit(0 if d['unknown']==['stray'] else 1)" && P=$((P+1)) || { F=$((F+1)); echo "  FAIL rp - validate-json-object" >&2; }
+  # ARM-D: the path rides sys.argv, never interpolated into the -c body —
+  # a fixture path containing a quote or a space would break the code, and a
+  # test whose failure depends on where its temp dir landed is a load sensor.
+  python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d["unknown"]==["stray"] else 1)' "$VOUT2" && P=$((P+1)) || { F=$((F+1)); echo "  FAIL rp - validate-json-object" >&2; }
   # \$OC_REVIEW_SCHEMA is honoured when --schema is absent (the CI-shaped path).
   OC_REVIEW_SCHEMA="$VCR/review-cycle.schema.json" bash "$ME" validate "$VC" >/dev/null 2>&1; chk "validate-env-schema" 5 $?
   # --help must LIST the verb: a prose cross-reference is not documentation

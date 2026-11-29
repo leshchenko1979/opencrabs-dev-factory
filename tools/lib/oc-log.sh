@@ -114,18 +114,7 @@ oc_log_init() {
   # also a live bug -- oc_log_extra is guarded by OC_LOG_ENABLED, which is
   # still unset there, so a fresh shell dropped the marker silently.)
   if [ "${OC_LOG_FIXTURE:-0}" = "1" ]; then oc_log_extra "fixture" "1"; fi
-  # #253: when this invocation runs with OC_LOG_FIXTURE=1 it DECLARES itself a
-  # fixture in the row's extra, so a census over tools.log can exclude test
-  # traffic by construction instead of guessing from the args spelling. The
-  # declaration is an env hook (OC_LOG_FIXTURE), NOT a behaviour change: with
-  # the hook unset the lib is byte-for-byte the pre-#253 lib. Deliberate order:
-  # the hook fires AFTER the suppression branch, so a suppressed invocation
-  # (no row at all) is also unmarked -- a marker on a row that does not exist
-  # is meaningless, and suppression always wins. A row written WITHOUT the
-  # hook but with selftest-shaped args is exactly the pre-#253 class the
-  # marker exists to end. (First cut had the hook BEFORE the branch; that was
-  # also a live bug -- oc_log_extra is guarded by OC_LOG_ENABLED, which is
-  # still unset there, so a fresh shell dropped the marker silently.)  OC_LOG_START="$(date +%s.%N)"
+  OC_LOG_START="$(date +%s.%N)"
   oc_log_flood_guard
   # Signal honesty (#74, A3-lane report 2026-09-03): an async kill left $? at
   # the last COMPLETED command (usually 0), so the EXIT trap journaled an

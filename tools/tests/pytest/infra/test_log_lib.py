@@ -26,9 +26,16 @@ exit "$rc"
 
 
 @pytest.fixture
-def demo(scratch):
-    """The oc-demo fixture — a tool that only logs."""
-    d = scratch.path / "loglib"
+def demo(scratch, request):
+    """The oc-demo fixture — a tool that only logs.
+
+    ONE DIRECTORY PER TEST, not per worker. ``scratch`` is a per-worker root
+    (#171), so a fixed subdirectory let two tests share one ``tools.log`` and
+    the second one counted the first one's leftover rows -- "expected 2 lines,
+    got 3", failing or passing with the worker assignment. Naming the test in
+    the path is what makes the row count a property of THIS test alone."""
+    d = scratch.path / ("loglib-" + re.sub(r"[^A-Za-z0-9_]+", "_",
+                                          request.node.name))
     (d / "lib").mkdir(parents=True, exist_ok=True)
     (d / "lib" / "oc-log.sh").write_text(
         (cf.TOOLS_DIR / "lib" / "oc-log.sh").read_text())
@@ -99,6 +106,36 @@ def test_oc_log_sh_row_shape_and_suppression(demo, run_tool):
              env=_log_env(log, OC_TOOLS_NOLOG="1"))
     assert len(log.read_text().splitlines()) == 2, "env suppression failed"
 
+
+def test_oc_log_sh_row_secs_is_measured_not_zero(scratch, run_tool):
+    """A row's `secs` must be a MEASUREMENT. `oc_log_init` sets
+    OC_LOG_START, and `oc_log_finish` falls back to the end time when it is
+    unset -- so a swallowed assignment yields secs=0.0 on EVERY row and the
+    log silently reports every tool as instantaneous. A slept tool
+    discriminates the two: only a real start stamp can exceed zero."""
+    d = scratch.path / "secslib"
+    (d / "lib").mkdir(parents=True, exist_ok=True)
+    (d / "lib" / "oc-log.sh").write_text(
+        (cf.TOOLS_DIR / "lib" / "oc-log.sh").read_text())
+    exe = d / "oc-slow"
+    exe.write_text("""#!/usr/bin/env bash
+set -u
+source "$(dirname "$0")/lib/oc-log.sh"
+oc_log_init "oc-slow" "$@"
+trap 'oc_log_finish $?' EXIT
+sleep 0.4
+exit 0
+""")
+    exe.chmod(0o755)
+    log = d / "slow.log"
+    res = run_tool([str(exe), "0"], timeout=60,
+                   env=_log_env(log))
+    assert res.rc == 0, res.combined
+    rows = [json.loads(x) for x in log.read_text().splitlines() if x.strip()]
+    assert len(rows) == 1, rows
+    assert rows[0]["secs"] >= 0.3, (
+        "secs=%r: the start stamp was never set, so every row reports 0.0"
+        % (rows[0]["secs"],))
 
 def test_oc_log_sh_bare_selftest_is_tool_scoped(demo, run_tool):
     """M2-21: a bare `selftest` subcommand suppresses ONLY for a declared tool,
