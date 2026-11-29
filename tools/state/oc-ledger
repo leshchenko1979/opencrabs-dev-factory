@@ -256,7 +256,7 @@ die() { echo "oc-ledger: $2" >&2; exit "$1"; }
 parse_global() { # fills LEDGER, strips global flags, leaves subcommand args
   while [ $# -gt 0 ]; do
     case "$1" in
-      --ledger) LEDGER="${2:-}"; [ -n "$LEDGER" ] || die 2 "--ledger needs a path"; shift 2 ;;
+      --ledger) [ $# -ge 2 ] || die 2 "--ledger needs a path"; LEDGER="$2"; [ -n "$LEDGER" ] || die 2 "--ledger needs a path"; shift 2 ;;
       # factory #213: the deliberate override for the worktree guard. Spelled as a
       # flag AND an env var (OC_LEDGER_ALLOW_WORKTREE=1) because a lane re-running
       # a refused command needs the cheapest possible fix path, and the guard's
@@ -1342,6 +1342,51 @@ _issue_ref_has() { # $1=text $2=issue number -> rc 0 when <text> references that
   case " $(printf '%s' "$toks" | tr '\n' ' ') " in *" $2 "*) return 0 ;; esac
   return 1
 }
+_claim_asserts_own_landing() { # $1 = the claim text; rc 0 = it asserts ITS OWN landing
+  # #232: a claim row that ALSO reports its own merge. Measured live: events.jsonl
+  # n=20367 (the ONLY row in the 20xxx range naming 1097 or drop-heal) reads
+  #   "claim #1097 — ... merged to fork main via oc-build ship"
+  # and grep finds NO shipchain, swap-result or receipt row for 1097 anywhere. A
+  # reader cannot tell whether fork main carries 9d231b68e; the only evidence is
+  # the claim's prose about itself, which is exactly the class the CHAIN- rows
+  # exist to prevent (v0.4.339 §#219: a GREEN build is not a deployed box).
+  #
+  # THE DISCRIMINATOR, and why a bare keyword match is not one. Three of the 996
+  # live claim rows carry a landing phrase; only ONE is a self-assertion. The
+  # other two cite somebody ELSE's landing while explaining themselves:
+  #   n=14036  "CLAIM #747 — ... after the leg-T guard landed in #751 ..."
+  #   n=15777  "CLAIM #821 — ... (shipped in #819)"
+  # In both, the phrase's own window names an issue that is NOT the claimed
+  # target, so it is CONTEXT, not a claim about #747/#821 — the #329 lesson ("a
+  # `what` is a SENTENCE; the issues it cites while explaining itself are not
+  # claims") applied to a second predicate. Refusing those would redden two
+  # honest rows out of three hits, which is how a guard earns a --force flag.
+  #
+  # So: a landing phrase REFUSES only when nothing in its own neighbourhood
+  # attributes it to a different issue AND the text names no CHAIN- id. A claim
+  # that names its chain is pointing AT the evidence, which is the goal.
+  #
+  # LIMIT, stated rather than hidden: the neighbourhood is a +/-120 char window,
+  # so an author who cites an unrelated issue right beside a self-merge assertion
+  # slips through. Deliberate — the alternative reddens the two honest rows above.
+  [ -n "${1:-}" ] || return 1
+  printf '%s' "$1" | python3 -c '
+import sys, re
+w = sys.stdin.read()
+if re.search(r"CHAIN-[0-9a-f]+", w):
+    sys.exit(1)                      # it names its chain: that IS the evidence
+PH = re.compile(r"(?i)\b(?:merged|landed|shipped|pushed)\s+(?:to|into|on|in)\b")
+head = w.split("\u2014")[0]
+own = set(re.findall(r"#([0-9]+)", head))
+for m in PH.finditer(w):
+    win = w[max(0, m.start() - 120):m.end() + 120]
+    foreign = set(re.findall(r"#([0-9]+)", win)) - own
+    if not foreign:
+        sys.exit(0)
+sys.exit(1)
+'
+}
+
 _primary_issue_tokens() { # $1=text -> the issue(s) the text CLAIMS, one per line
   # #329: the WRITE-time counterpart of the scan-time predicate. `stamp claim`
   # persists this as the row's structured `issues` field, so a claim's target is
@@ -1406,7 +1451,7 @@ _by_uuid_shaped_unresolvable() { # $1=value; prints a warning to stderr if unres
 
 cmd_stamp() {
   case "${1:-}" in -h|--help) echo "usage: oc-ledger stamp <kind> \"<what>\" [--by <actor>] [--factory <key>] [--what <text>|--what-file <path>|--what-stdin] [--allow-unattributed] [--allow-no-ref]"; exit 0 ;; esac
-  local kind="" what="" by="" by_explicit=0 allow_unattr=0 allow_noref=0 what_file="" what_stdin=0 factory=""
+  local kind="" what="" by="" by_explicit=0 allow_unattr=0 allow_noref=0 allow_merged=0 what_file="" what_stdin=0 factory=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --by) [ $# -ge 2 ] || { echo "oc-ledger: --by needs a value" >&2; exit 2; }; by=""$2""; by_explicit=1; shift 2 ;;
@@ -1418,6 +1463,7 @@ cmd_stamp() {
       --factory=*) factory="${1#*=}"; shift ;;
       --allow-unattributed) allow_unattr=1; shift ;;
       --allow-no-ref) allow_noref=1; shift ;;
+      --allow-merged-prose) allow_merged=1; shift ;;
       --what) what="${2:-}"; [ -n "$what" ] || die 2 "--what needs a value"; shift 2 ;;
       --what-file) what_file="${2:-}"; [ -n "$what_file" ] || die 2 "--what-file needs a path"; shift 2 ;;
       --what-stdin) what_stdin=1; shift ;;
@@ -1489,6 +1535,14 @@ cmd_stamp() {
     esac
   fi
 
+  # #232: LANDING IS A CHAIN ROW, NEVER CLAIM PROSE. Placed with the other
+  # claim-row refusals because cmd_claim DELEGATES here — so `oc-ledger claim` and
+  # a direct `stamp claim` are covered by one gate, and no second writer can
+  # reintroduce the shape. The predicate (and the reason it is not a bare keyword
+  # match) lives in _claim_asserts_own_merge above.
+  if [ "$kind" = "claim" ] && [ "$allow_merged" = 0 ] && _claim_asserts_own_landing "$what"; then
+    die 2 "stamp: REFUSED — this claim asserts its OWN merge (\"merged to\" / \"landed on\" / \"shipped in\") with no CHAIN- id, and a claim row is not evidence that anything landed (#232). Measured live: events.jsonl n=20367 claimed #1097 \"merged to fork main via oc-build ship\" and grep finds NO shipchain, swap-result or receipt row for 1097 anywhere — the only evidence was the claim's prose about itself, which is the class the CHAIN- rows exist to prevent. Fix: claim the issue, ship it, and let the chain write its own rows; if this really is a post-hoc record of a landing, cite the chain id or pass --allow-merged-prose. (what=${what:0:80})"
+  fi
   # A LANDED row is a closing row: it is supposed to address the issue it lands,
   # so a ref-less one closes NOTHING while reporting success. Measured
   # 2026-09-25: `stamp done "592 landed: b9ee661cc"` returned "read-back ok"
@@ -3652,6 +3706,45 @@ EOF
   bash "$ME" sync --version 0.4.9 --catch-up --why "selftest catch-up jump" >/dev/null 2>&1; chk "sync-catchup-happy" 0 $?
   chk "sync-catchup-event" "true" "$(jq -r '[.events[] | select(.kind == "skill-bump")] | last | .what | contains("catch-up from 0.4.7 (skipped 0.4.8)")' "$OC_LEDGER")"
   chk "sync-catchup-heal" "true" "$(jq '(.current_skill_version == "0.4.9") and (.meta.current_skill_version == "0.4.9") and (.meta.skill_version == "0.4.9")' "$OC_LEDGER")"
+  # ---- #188: the skill-bump row and its meta fields are ONE act --------------
+  # Issue #188 measured (2026-11-25): n=18161 stamped v0.4.335 while the meta
+  # fields said 0.4.334 — check-version reported MISMATCH and the next honest
+  # sync was forced onto --catch-up, whose audit text then published "skipped
+  # 0.4.335" about a version that HAD shipped. Mechanism (found in this lane):
+  # sync's program appends ONE event AND mutates meta, which matched the old
+  # true-append predicate's length/prefix test — cat >> events.jsonl ran and the
+  # meta half was dropped with rc 0. Factory #193 (08b9c90ea, 2026-11-28) fixed
+  # the predicate; these arms pin the INVARIANT so the class cannot come back.
+  # The suite's own sync legs run LEGACY mode (a workers-ledger.json dict), so
+  # the JSONL branch — the one the defect ate — is exercised HERE, in the shape
+  # the live record was in: events.jsonl + workers.json sidecar.
+  local _s188="$T/state188"
+  mkdir -p "$_s188" "$_s188/skill/tools/tests"
+  printf '{"n":1,"t":"2026-01-01T00:00:00Z","by":"seed","kind":"note","what":"seed"}\n' > "$_s188/events.jsonl"
+  printf '{"workers":[],"current_skill_version":"0.4.8","meta":{"current_skill_version":"0.4.8","skill_version":"0.4.8"},"updated_at":"2026-01-01T00:00:00Z"}' > "$_s188/workers.json"
+  printf 'name: fixture\nversion: 0.4.9\n---\n# fixture\n' > "$_s188/skill/SKILL.md"
+  printf '# fixture changelog\n## v0.4.9 — bump\nreceipt\n' > "$_s188/skill/CHANGELOG.md"
+  mkrcpt "$_s188/skill/tools/tests/battery-last.json" "$PWD"
+  OC_LEDGER="$_s188/events.jsonl" OC_DEV_STATE="$_s188" OC_SKILL_DIR="$_s188/skill" \
+    OC_SHIP_AUDIT_CHAIN=0 OC_LEDGER_LOCK_WAIT=2 OC_LEDGER_PUSH_TIMEOUT=1 OC_LEDGER_PUSH_MIN=1 OC_LEDGER_GIT_TAIL_WAIT=5 \
+      bash "$ME" sync --version 0.4.9 --why "#188 invariant: bump row and meta land together" >/dev/null 2>&1
+  local _bumpv _bumpjson
+  _bumpjson="$(jq -s '[.[] | select(.kind == "skill-bump")] | last // empty' "$_s188/events.jsonl" 2>/dev/null)"
+  _bumpv="$(printf '%s' "$_bumpjson" | jq -r 'if . == "" then "" else ((.what // "") | capture("^v(?<v>[0-9]+\\.[0-9]+\\.[0-9]+) ").v // "") end' 2>/dev/null)"
+  # the bump row EXISTS in the JSONL record (the mode the defect ate)…
+  chkeq "sync-jsonl-bump-row-present" "0.4.9" "$_bumpv"
+  # …and ALL THREE meta fields say the SAME version — check-version is the cheap
+  # "is the tree consistent" read, and it must answer ok after every sync.
+  chkeq "sync-jsonl-meta-lands-with-the-bump-row" "0.4.9" "$(jq -r '.current_skill_version // ""' "$_s188/workers.json")"
+  chkeq "sync-jsonl-meta-current-lands" "0.4.9" "$(jq -r '.meta.current_skill_version // ""' "$_s188/workers.json")"
+  chkeq "sync-jsonl-meta-skill-lands" "0.4.9" "$(jq -r '.meta.skill_version // ""' "$_s188/workers.json")"
+  OC_LEDGER="$_s188/events.jsonl" OC_SKILL_DIR="$_s188/skill" bash "$ME" check-version >/dev/null 2>&1
+  chk "sync-jsonl-check-version-agrees" 0 $?
+  # GUARD, static: the shipped true-append predicate must test non-event state.
+  # This is #193's clause; if a later edit drops it, the n=18161 class is back
+  # (bump row appended, meta silently dropped, rc 0). Reading the predicate from
+  # the SHIPPED tool keeps this leg honest when the tool is reformatted.
+  if grep -q 'and ($new_rest == $old_rest)' "$ME"; then ok; else bad "sync-jsonl-append-predicate-proves-non-event-state"; fi
   # 22c (factory #224): the skip note is a DURABLE PROVENANCE CLAIM written into
   # the event, and every later audit reads it as fact. It used to be built by
   # pure arithmetic on meta.skill_version — a MUTABLE scalar carried in
@@ -4123,6 +4216,322 @@ EOF
   bash "$ME" promote not-a-uuid editor >/dev/null 2>&1; chk "is-uuid-promote-shape-rc2" 2 $?
   bash "$ME" retire not-a-uuid >/dev/null 2>&1; chk "is-uuid-retire-shape-rc2" 2 $?
   chk "ack-vprefix-normalized" "0.4.3" "$(jq -r '.workers[0].last_acked.version' "$OC_LEDGER")"
+  # ---- #209: a flag as the LAST argument DIES, never HANGS -------------------
+  # `shift 2` is ATOMIC in bash: with fewer than two positional parameters left
+  # it returns non-zero and shifts NOTHING, so `while [ $# -gt 0 ]` re-reads the
+  # same flag forever. Measured before this fix: `oc-ledger ack --at` (flag last)
+  # exited 124 under `timeout 8`, printed nothing, and left the ledger untouched;
+  # `claim --what` / `claim --by` / `claim --issue` hung the same way. The arm is
+  # BEHAVIOURAL — it asserts each verb RETURNS rather than matching a guard's
+  # spelling — so a future parser written in another shape is still covered.
+  local _hang="" _pair _hv _hf _hrc
+  for _pair in ack:--at claim:--by claim:--issue claim:--what claim:--ref \
+               stamp:--by stamp:--what stamp:--what-file stamp:--factory \
+               fixture:--n fixture:--t fixture:--kind fixture:--by \
+               sync:--version sync:--why enroll:--topic enroll:--feature \
+               promote:--topic promote:--feature retire:--why retire:--topic \
+               migrate:--to migrate:--source claim-ref:--max-age-d confirm:--gh \
+               lessons:--kind lessons:--class roster:--role duplicates:--kind \
+               events:--n events:--kind events:--actor events:--since \
+               workers:--uuid worker:--uuid mode:--factory; do
+    _hv="${_pair%%:*}"; _hf="${_pair#*:}"
+    timeout 5 bash "$ME" "$_hv" "$_hf" >/dev/null 2>&1; _hrc=$?
+    [ "$_hrc" -ne 124 ] || _hang="$_hang $_hv $_hf"
+  done
+  timeout 5 bash "$ME" --ledger >/dev/null 2>&1; _hrc=$?
+  [ "$_hrc" -ne 124 ] || _hang="$_hang --ledger"
+  chkeq "flag-without-value-never-hangs" "" "$_hang"
+  # the rc and the message, not just "it returned": a valueless flag is a USAGE
+  # error that NAMES the flag, so a scripted caller sees the cause in one line.
+  _ack_at_out="$(timeout 5 bash "$ME" ack --at 2>&1 >/dev/null)"; _hrc=$?
+  chk "ack-at-novalue-rc2" 2 "$_hrc"
+  case "$_ack_at_out" in *"--at needs a value"*) ok ;; *) bad "ack-at-novalue-names-flag ($_ack_at_out)" ;; esac
+  _claim_by_out="$(timeout 5 bash "$ME" claim --issue 12 --by 2>&1 >/dev/null)"; _hrc=$?
+  chk "claim-by-novalue-rc2" 2 "$_hrc"
+  case "$_claim_by_out" in *"--by needs a value"*) ok ;; *) bad "claim-by-novalue-names-flag ($_claim_by_out)" ;; esac
+  # The STATIC half, so the next parser cannot reintroduce the shape outside the
+  # verb list above: every `--flag)` arm that does `shift 2` must carry its arity
+  # guard on the SAME line (`[ $# -ge 2 ]` or a `[ -n "${2..."` non-empty test
+  # before the shift). One unguarded arm is a hang for whoever types the flag
+  # last, and a hang is the worst failure shape: no output, no rc, no record.
+  local _unguarded
+  _unguarded="$(awk '
+      /^[[:space:]]*--[a-z-]+[)|]/ && /shift 2/ {
+        # guarded forms: the arity test `[ $# -ge 2 ]`, or a non-empty test on
+        # the value that was just read (`[ -n "$x" ]`) — both refuse BEFORE the
+        # shift, so neither can spin the enclosing `while [ $# -gt 0 ]`.
+        if (index($0, "[ $# -ge 2 ]") == 0 && index($0, "[ -n \"$") == 0) {
+          printf "%s:%d ", FILENAME, FNR
+        }
+      }' "$ME")"
+  chkeq "every-shift-2-flag-arm-has-an-arity-guard" "" "$_unguarded"
+  # ---- #236: ENROLL IS THE FIRST ROW OF A WORKER'S LIFE ----------------------
+  # Measured live (events.jsonl n=20367 / n=20368): a claim by
+  # 43e4d31a-db23-4d95-8206-22f393a742ac at 16:28:15Z and that SAME uuid's enroll
+  # at 16:31:12Z. For three minutes the ledger holds a claim by a worker that is
+  # not on the roster yet, so the identical row reads as unauthorized to a
+  # consumer that looks inside the window and as fine to one that looks after it
+  # — the row's MEANING depends on the clock. The arms assert the OUTCOME (rc, a
+  # message that names the remedy, and that a refusal writes nothing), never the
+  # guard's spelling, so a rewritten gate stays covered.
+  cat > "$T/r236.json" <<'R236JSON'
+{"current_skill_version":"0.4.1","workers":[
+ {"uuid":"23600000-0000-4000-8000-000000000001","role":"editor","topic_id":1,"state":"ACTIVE"},
+ {"uuid":"2360aaaa-0000-4000-8000-000000000001","role":"twin","topic_id":2,"state":"ACTIVE"},
+ {"uuid":"2360aaaa-0000-4000-8000-000000000002","role":"twin2","topic_id":3,"state":"ACTIVE"}],"events":[]}
+R236JSON
+  local _r236="$T/r236.json" _r236_err _r236_rc _r236_n _r236_out
+  _r236() { env -u OC_ACTOR -u OPENCRABS_SESSION_ID OC_LEDGER="$T/r236.json" bash "$ME" "$@"; }
+  _r236_n="$(jq '.events|length' "$_r236")"
+  # (a) an actor with NO roster row is REFUSED, and the refusal is a usage error
+  # (rc 2), not a warning and not a silent write.
+  _r236 claim --issue 1097 --by 23699999-0000-4000-8000-000000000009 --what probe \
+    >/dev/null 2>"$T/r236.err"; _r236_rc=$?
+  chk "claim-unrostered-actor-refused-rc2" 2 "$_r236_rc"
+  _r236_err="$(cat "$T/r236.err")"
+  # (b) the refusal NAMES `oc-ledger enroll`: a caller told only "not rostered"
+  # has to guess the remedy, and naming the remedy is the whole point of #236.
+  case "$_r236_err" in
+    *"oc-ledger enroll"*) ok ;;
+    *) bad "claim-unrostered-refusal-names-enroll ($_r236_err)" ;;
+  esac
+  # (c) …and names the ACTOR, or the caller cannot tell WHICH id is unenrolled.
+  case "$_r236_err" in
+    *23699999-0000-4000-8000-000000000009*) ok ;;
+    *) bad "claim-unrostered-refusal-names-uuid ($_r236_err)" ;;
+  esac
+  # (d) a refusal leaves NO partial state — the write is what must not happen.
+  chkeq "claim-unrostered-writes-nothing" "$_r236_n" "$(jq '.events|length' "$_r236")"
+  # (e) the enrolled actor still claims: the gate must not cost a legitimate lane
+  # its write, which is the failure mode that would make this fix unshippable.
+  _r236 claim --issue 1097 --by 23600000-0000-4000-8000-000000000001 --what rostered \
+    >/dev/null 2>&1; _r236_rc=$?
+  chk "claim-rostered-actor-rc0" 0 "$_r236_rc"
+  chkeq "claim-rostered-actor-wrote-one-row" "1" "$(jq '.events|length' "$_r236")"
+  # (f) M2-3: a bare 8-char prefix that names EXACTLY ONE worker is rostered —
+  # 8 live rows carry such a prefix whose full uuid IS enrolled, and refusing
+  # them would re-break the census fix this predicate deliberately mirrors.
+  _r236 claim --issue 1098 --by 23600000 --what prefix >/dev/null 2>&1; _r236_rc=$?
+  chk "claim-unique-prefix-actor-rc0" 0 "$_r236_rc"
+  # (g) …but an AMBIGUOUS prefix is UNDECIDABLE, which is a different verdict
+  # from "no row" and must not borrow its remedy: telling the caller to
+  # `enroll 2360aaaa` would send them to fix a fragment of two live workers.
+  _r236 claim --issue 1099 --by 2360aaaa --what ambiguous >/dev/null 2>"$T/r236.amb"; _r236_rc=$?
+  chk "claim-ambiguous-prefix-refused-rc2" 2 "$_r236_rc"
+  case "$(cat "$T/r236.amb")" in
+    *PREFIX*) ok ;;
+    *) bad "claim-ambiguous-prefix-says-prefix ($(cat "$T/r236.amb"))" ;;
+  esac
+  # (h) a LABEL is not an enrollable actor — `enroll` hard-requires a uuid shape
+  # (`_is_uuid`), so refusing a label here would prescribe a remedy that cannot
+  # be followed. derive_by already stamps it 'unrostered-actor <label>' and
+  # WARNs; this gate must not dress that up as a fixable ordering fault.
+  _r236 claim --issue 1100 --by hq --what label >/dev/null 2>&1; _r236_rc=$?
+  chk "claim-label-actor-not-refused" 0 "$_r236_rc"
+  # (i) the audited escape hatch: a caller who genuinely must claim unrostered
+  # states WHY, and the reason is required (a bare flag is a usage error, #209).
+  _r236 claim --issue 1101 --by 23699999-0000-4000-8000-000000000009 --allow-unrostered \
+    >/dev/null 2>&1; chk "claim-allow-unrostered-needs-reason-rc2" 2 $?
+  _r236 claim --issue 1101 --by 23699999-0000-4000-8000-000000000009 --what hatch \
+    --allow-unrostered "migrating a lane" >/dev/null 2>&1; _r236_rc=$?
+  chk "claim-allow-unrostered-rc0" 0 "$_r236_rc"
+  # ---- #231: ONE ISSUE, ONE OWNER -------------------------------------------
+  # Measured live (events.jsonl n=20362 / n=20364): two lanes stamped an OPEN
+  # claim on fork #1074 four minutes apart and no release row exists — the losing
+  # claimant's chain died at n=20384 ("FAIL rc=5 — chain exited non-zero") and its
+  # claim was never touched. `claims 1074` therefore answers with TWO owners, and
+  # the arbitration lived only in a timestamp-ordered reading of shipchain rows.
+  # The arms assert the OUTCOME: a second open claim is refused, the refusal names
+  # the holder and the remedy, --supersede releases the displaced lane with a real
+  # closing row, and the record ends with exactly ONE owner.
+  cat > "$T/r231.json" <<'R231JSON'
+{"current_skill_version":"0.4.1","workers":[
+ {"uuid":"23100000-0000-4000-8000-000000000001","role":"editor","topic_id":1,"state":"ACTIVE"},
+ {"uuid":"23100000-0000-4000-8000-000000000002","role":"toolsmith","topic_id":2,"state":"ACTIVE"}],"events":[]}
+R231JSON
+  local _r231="$T/r231.json" _A231="23100000-0000-4000-8000-000000000001" _B231="23100000-0000-4000-8000-000000000002"
+  local _r231_rc _r231_err
+  # $1 = actor, then the verb args. The actor travels INSIDE the helper: an
+  # `OC_ACTOR=x func` prefix would be stripped by the `env -u OC_ACTOR` that keeps
+  # the ambient environment out of these legs.
+  _r231() { local _act="$1"; shift; env -u OC_ACTOR -u OPENCRABS_SESSION_ID OC_ACTOR="$_act" OC_LEDGER="$T/r231.json" bash "$ME" "$@"; }
+  # read-only sibling: no actor to inject, so $1 is the verb (the actor-consuming
+  # form above would swallow `claims` as an actor name and dispatch on `1074`).
+  _r231q() { env -u OC_ACTOR -u OPENCRABS_SESSION_ID OC_LEDGER="$T/r231.json" bash "$ME" "$@"; }
+  _r231 "$_A231" claim --issue 1074 --what "first owner" >/dev/null 2>&1
+  chk "claim-first-owner-rc0" 0 $?
+  # (a) the SECOND lane is refused — this is the whole defect.
+  _r231 "$_B231" claim --issue 1074 --what "second owner" >/dev/null 2>"$T/r231.err"
+  _r231_rc=$?
+  chk "claim-second-owner-refused-rc2" 2 "$_r231_rc"
+  _r231_err="$(cat "$T/r231.err")"
+  # (b) the refusal NAMES the holder: an arbitration that hides the other side is
+  # not an arbitration, and the caller cannot name a uuid it was never shown.
+  case "$_r231_err" in
+    *"$_A231"*) ok ;;
+    *) bad "claim-second-refusal-names-holder ($_r231_err)" ;;
+  esac
+  # (c) …and names the remedy, both halves of it (the flag, and the diagnosis
+  # verb that tells a takeover apart from a takeover of a LIVE lane).
+  case "$_r231_err" in
+    *"--supersede"*) ok ;;
+    *) bad "claim-second-refusal-names-supersede ($_r231_err)" ;;
+  esac
+  case "$_r231_err" in
+    *"claims 1074 --stall"*) ok ;;
+    *) bad "claim-second-refusal-names-stall ($_r231_err)" ;;
+  esac
+  # (d) the refusal wrote NOTHING — the second claim must not exist even briefly.
+  chkeq "claim-second-owner-writes-nothing" "1" "$(jq '[.events[]|select(.kind=="claim")]|length' "$_r231")"
+  # (e) a lane re-claiming its OWN issue is a REFRESH, not a conflict: resumed
+  # lanes re-stamp constantly, and refusing them would break every resume.
+  _r231 "$_A231" claim --issue 1074 --what "refresh by same owner" >/dev/null 2>&1
+  chk "claim-same-owner-refresh-rc0" 0 $?
+  # (f) --supersede naming a lane that holds NOTHING is refused: accepting it
+  # would let a caller silence the gate with a well-formed lie, and the
+  # arbitration would look recorded while being empty.
+  _r231 "$_B231" claim --issue 1074 --what "fake takeover" --supersede 99999999 >/dev/null 2>&1
+  chk "claim-supersede-non-holder-rc2" 2 $?
+  chkeq "claim-supersede-non-holder-writes-nothing" "2" "$(jq '[.events[]|select(.kind=="claim")]|length' "$_r231")"
+  # (g) the real takeover: refused WITHOUT the flag, accepted WITH it, and the
+  # displaced lane's release is a REAL closing row authored by that lane — so the
+  # canonical predicate (oc_claims signal 1) reads it and every existing consumer
+  # sees the release, with no new event kind.
+  _r231 "$_B231" claim --issue 1074 --what "takeover" --supersede "editor $_A231" >/dev/null 2>&1
+  _r231_rc=$?
+  chk "claim-supersede-holder-rc0" 0 "$_r231_rc"
+  chkeq "claim-supersede-writes-release-row" "1" "$(jq --arg u "editor $_A231" '[.events[]|select(.kind=="unclaim")|select(.by==$u)]|length' "$_r231")"
+  # (h) THE POINT: exactly one owner remains, and it is the new claimant. Before
+  # this fix this line answered with two.
+  chkeq "claim-supersede-leaves-one-owner" "1" "$(_r231q claims 1074 2>/dev/null | grep -c .)"
+  chkeq "claim-supersede-owner-is-the-new-claimant" "true" "$(_r231q claims 1074 2>/dev/null | grep -qF "$_B231" && echo true || echo false)"
+  # (i) --stall reports the chain state so a dead chain is VISIBLE rather than
+  # reconstructed by hand. The live shape is reproduced verbatim from
+  # events.jsonl n=20369/n=20384: the FAIL row carries no `issue=` (0 of 22 live
+  # FAIL rows do), so the issue is recoverable only through the chain's START row.
+  cat > "$T/r231stall.json" <<'R231STALL'
+{"current_skill_version":"0.4.1","workers":[
+ {"uuid":"23100000-0000-4000-8000-000000000003","role":"editor","topic_id":3,"state":"ACTIVE"}],"events":[
+ {"n":1,"t":"2026-11-28T14:17:00Z","by":"editor 23100000-0000-4000-8000-000000000003","kind":"claim","what":"CLAIM #1074","issues":[1074]},
+ {"n":2,"t":"2026-11-28T17:33:09Z","by":"ops-editor","kind":"shipchain","what":"[CHAIN-abc12345-20261128T173251Z] START sha=ea1e991d brant/1074-markdown-graph priority=low nice=19 ioprio=idle priority_applied=renice+ionice issue=1074 pid=3821267"},
+ {"n":3,"t":"2026-11-28T17:34:12Z","by":"ops-editor","kind":"shipchain","what":"[CHAIN-abc12345-20261128T173251Z] FAIL rc=5 — chain exited non-zero"}]}
+R231STALL
+  local _stall_out
+  _stall_out="$(OC_LEDGER="$T/r231stall.json" bash "$ME" claims 1074 --stall 2>/dev/null)"; _r231_rc=$?
+  chk "claims-stall-rc0" 0 "$_r231_rc"
+  case "$_stall_out" in
+    *STALLED*) ok ;;
+    *) bad "claims-stall-sees-the-dead-chain ($_stall_out)" ;;
+  esac
+  # …and the DEFAULT output is unchanged: every consumer parses those three TSV
+  # columns, so the diagnostic must never leak into it.
+  chkeq "claims-stall-does-not-pollute-default-output" "1" "$(OC_LEDGER="$T/r231stall.json" bash "$ME" claims 1074 2>/dev/null | grep -c .)"
+  chkeq "claims-stall-default-has-three-columns" "3" "$(OC_LEDGER="$T/r231stall.json" bash "$ME" claims 1074 2>/dev/null | head -1 | awk -F'\t' '{print NF}')"
+  OC_LEDGER="$T/r231stall.json" bash "$ME" claims --stall >/dev/null 2>&1
+  chk "claims-stall-needs-an-issue-rc2" 2 $?
+  # ---- #237: `show <n>` CARRIES THE REVERSE SUPERSESSION EDGE ----------------
+  # The law's writer half ("name the n you supersede") was checkable; the reader
+  # half was not — nothing answered "which rows correct THIS n?", so every reader
+  # kept the reverse index in their head. show <n> answers it in one pass. The
+  # fixture exercises ALL THREE spellings and the two traps I hit building it:
+  # n=1 looks FORWARD (a row may reference a future n — later-only must not let
+  # it annotate backwards), n=2 says "supersedes" with no n= (the EDGELESS
+  # correction), n=3 uses the law's bracket form, n=7 is the forward target.
+  cat > "$T/r237.json" <<'R237'
+{"workers":[],"events":[
+ {"n":1,"t":"2026-09-03T19:26:22Z","kind":"claim","by":"w1","what":"first row, fine (plan: supersedes n=7 next)"},
+ {"n":2,"t":"2026-09-03T19:27:22Z","kind":"claim","by":"w1","what":"correction: this supersedes the earlier finding, but I forgot the n="},
+ {"n":3,"t":"2026-09-03T19:28:22Z","kind":"claim","by":"w1","what":"retract n=2 result; supersedes: [n=1] because the earlier row had the wrong branch"},
+ {"n":7,"t":"2026-09-03T19:29:22Z","kind":"claim","by":"w1","what":"the successor work, not yet referenced from above"}]}
+R237
+  local _s237 _s237err
+  _s237="$(OC_LEDGER="$T/r237.json" bash "$ME" show 1 2>/dev/null)"
+  chk "show-target-row-rc0" 0 $?
+  # the EDGE ON STDOUT: row 3 corrects row 1 via the bracket spelling, and the
+  # edge names the CORRECTING row (n=3), not the captured target (n=1) — the
+  # first join draft printed the raw target union and answered the wrong
+  # question ("what does 1 point at" instead of "what points at 1").
+  case "$_s237" in
+    *"→ superseded by n=3"*) ok ;;
+    *) bad "show-names-the-correcting-row ($_s237)" ;;
+  esac
+  # later-only: row 1 announces a FUTURE supersession (n=7). A scanner without
+  # the later-only cut would annotate n=7 with row 1 — a correction cannot
+  # arrive from its own past.
+  chkeq "show-later-only-no-backward-edge" "[]" "$(OC_LEDGER="$T/r237.json" bash "$ME" show 7 --json 2>/dev/null | jq -c '.superseded_by')"
+  # always-an-array, and the CONTAINMENT join: row 2 merely NAMES n=1 as its
+  # target without being about row 2 — show 2 must be [], not [1] (the bare
+  # union of later rows' captured targets).
+  chkeq "show-unsuperseded-edge-is-empty-array" "[]" "$(OC_LEDGER="$T/r237.json" bash "$ME" show 2 --json 2>/dev/null | jq -c '.superseded_by')"
+  # the writer half, made visible: a row that SAYS supersedes but names no n= is
+  # an EDGELESS correction — NOTE on stderr, rc unchanged.
+  _s237err="$(OC_LEDGER="$T/r237.json" bash "$ME" show 2 2>&1 >/dev/null)"
+  case "$_s237err" in
+    *EDGELESS*) ok ;;
+    *) bad "show-edgeless-correction-note ($_s237err)" ;;
+  esac
+  # a missing row is a VERDICT (rc 1), not an empty ledger: the reader must be
+  # told the n does not exist, with the remedy in the same breath.
+  OC_LEDGER="$T/r237.json" bash "$ME" show 999 >/dev/null 2>&1
+  chk "show-missing-row-is-a-verdict-rc1" 1 $?
+  # the verb is DISPATCHED, not a phantom: --verbs lists it (the #184 lesson —
+  # a row name that does not dispatch is a lie in the table).
+  case "$(bash "$ME" --verbs 2>/dev/null)" in
+    *show*) ok ;;
+    *) bad "verbs-lists-show" ;;
+  esac
+  # ---- #232: LANDING IS A CHAIN ROW, NEVER CLAIM PROSE -----------------------
+  # Measured live: events.jsonl n=20367 is the ONLY row in the 20xxx range naming
+  # 1097 or drop-heal, and it reads "claim #1097 — ... merged to fork main via
+  # oc-build ship". grep finds NO shipchain, swap-result or receipt row for 1097
+  # anywhere, so the only evidence the work landed was the claim's prose about
+  # itself — the class the CHAIN- rows exist to prevent. The arms assert BOTH
+  # halves of the discriminator: the self-assertion is refused, and the two
+  # honest rows that merely CITE another issue's landing still pass (a guard that
+  # reddens those is a guard lanes route around).
+  cat > "$T/r232.json" <<'R232JSON'
+{"current_skill_version":"0.4.1","workers":[
+ {"uuid":"23200000-0000-4000-8000-000000000001","role":"editor","topic_id":1,"state":"ACTIVE"}],"events":[]}
+R232JSON
+  local _r232="$T/r232.json" _A232="23200000-0000-4000-8000-000000000001" _r232_err
+  _r232() { local _act="$1"; shift; env -u OC_ACTOR -u OPENCRABS_SESSION_ID OC_ACTOR="$_act" OC_LEDGER="$T/r232.json" bash "$ME" "$@"; }
+  # (a) the live row, verbatim from n=20367.
+  _r232 "$_A232" claim --issue 1097 --what "drop-heal fix implemented in worktree /root/oc-work/1097-drop-heal, commit 9d231b68e, gate run 46162806765 GREEN (both blocking jobs success), merged to fork main via oc-build ship" >/dev/null 2>"$T/r232.err"
+  chk "claim-self-merge-refused-rc2" 2 $?
+  _r232_err="$(cat "$T/r232.err")"
+  # (b) the refusal explains WHY (a claim row is not evidence) and names a remedy
+  # the caller can actually execute.
+  case "$_r232_err" in
+    *"not evidence that anything landed"*) ok ;;
+    *) bad "claim-self-merge-says-why ($_r232_err)" ;;
+  esac
+  case "$_r232_err" in
+    *"--allow-merged-prose"*) ok ;;
+    *) bad "claim-self-merge-names-hatch ($_r232_err)" ;;
+  esac
+  chkeq "claim-self-merge-writes-nothing" "0" "$(jq '.events|length' "$_r232")"
+  # (c) the two HONEST live shapes: each cites another issue's landing as context,
+  # so neither is an assertion about its own target. Measured n=14036 / n=15777.
+  _r232 "$_A232" claim --issue 747 --what "oc-harvest-sweep selftest: the old inline arm asserted only the all-green path, so legs T, E, U were uncontrolled. Only became decisive after the leg-T guard landed in #751." >/dev/null 2>&1
+  chk "claim-cited-landing-not-refused-14036" 0 $?
+  _r232 "$_A232" claim --issue 821 --what "strip the operator-only tool namespace from the cron delivery envelope (shipped in #819)" >/dev/null 2>&1
+  chk "claim-cited-landing-not-refused-15777" 0 $?
+  # (d) a claim that NAMES its chain is pointing at the evidence — allowed.
+  _r232 "$_A232" claim --issue 900 --what "merged to fork main via [CHAIN-abc12345-20261128T173251Z]" >/dev/null 2>&1
+  chk "claim-with-chain-id-allowed" 0 $?
+  # (e) the hatch the refusal names must be REACHABLE FROM THE VERB THAT NAMES IT:
+  # cmd_stamp always accepted it, cmd_claim did not, so following the message
+  # verbatim produced a second refusal (the flag fell into the prose and tripped
+  # the same guard). Measured during this fix.
+  _r232 "$_A232" claim --issue 1098 --what "merged to fork main, post-hoc record" --allow-merged-prose >/dev/null 2>&1
+  chk "claim-allow-merged-prose-hatch-rc0" 0 $?
+  # (f) the guard is scoped to CLAIM rows: a `done` row is the closing row, and
+  # reporting the landing is exactly its job.
+  _r232 "$_A232" stamp done "#902 merged to fork main via oc-build ship" >/dev/null 2>&1
+  chk "done-row-may-report-merge-rc0" 0 $?
+  # (g) the plain claim is untouched — the guard must not cost a normal claim.
+  _r232 "$_A232" claim --issue 901 --what "plain work" >/dev/null 2>&1
+  chk "claim-plain-prose-rc0" 0 $?
   # M2-4 (2026-09-12): ack is IDEMPOTENT per (uuid, version), mirroring sync's
   # dup guard. `oc-drift-check --ack` DELEGATES here, so one adoption that both
   # drift-checked and acked wrote two byte-identical rows seconds apart (lane
@@ -5103,6 +5512,12 @@ DOMEOF
   # #294 — i.e. the claim landed on the WRONG issue, and oc-commit derived
   # Issue-Ref #294 from it and posted a comment onto a finished issue.
   local W8="88888888-3333-4444-5555-666666666666"
+  # #236: this fixture used to CLAIM FROM A UUID WITH NO ROSTER ROW — the very
+  # ordering the new gate refuses (a claim stamped before its own enroll). So the
+  # fixture enrolls first, exactly as a lane must, and drops the probe row after
+  # its block (the $WH idiom below) so the roster-count legs further down still
+  # see the roster they were written against.
+  bash "$ME" enroll "$W8" claimfixprobe --topic 44 >/dev/null 2>&1; chk "claim-issue-fixture-enroll-rc0" 0 $?
   OC_ACTOR="$W8" bash "$ME" claim --issue 299 --what "fixed #294 (superseded), now claiming #299" >/dev/null 2>&1
   chk "claim-issue-flag-wins-rc" 0 $?
   chk "claim-issue-flag-wins-target" "[299]" "$(jq -c --arg u "$W8" '[.events[] | select((.by // "") | contains($u))][-1].issues // null' "$OC_LEDGER")"
@@ -5115,6 +5530,7 @@ DOMEOF
   # (the suppression is still correct in the one case it was written for).
   OC_ACTOR="$W8" bash "$ME" claim --issue 297 --what "CLAIM #297 — already led" >/dev/null 2>&1
   chk "claim-issue-leading-cluster-verbatim" "CLAIM #297 — already led" "$(jq -r --arg u "$W8" '[.events[] | select((.by // "") | contains($u)) | select(.what | contains("already led"))][0].what' "$OC_LEDGER")"
+  jq --arg u "$W8" '.workers |= map(select(.uuid != $u))' "$OC_LEDGER" > "$T/w8.json" && mv "$T/w8.json" "$OC_LEDGER"
   # #335: `claim-ref --open` — the ref a consumer may safely ACT on. W2's #999
   # claim is CLOSED by this point (the confirm verb above appended a closing
   # event), so the plain form still answers while --open must refuse.
@@ -5124,12 +5540,14 @@ DOMEOF
   bash "$ME" claim-ref "$W2" --bogus >/dev/null 2>&1; chk "claim-ref-unknown-flag-rc2" 2 $?
   bash "$ME" claim-ref --open >/dev/null 2>&1; chk "claim-ref-open-no-uuid-rc2" 2 $?
   local WC="cccccccc-3333-4444-5555-666666666666"
+  bash "$ME" enroll "$WC" claimrefprobe --topic 45 >/dev/null 2>&1; chk "claim-ref-open-fixture-enroll-rc0" 0 $?
   OC_ACTOR="$WC" bash "$ME" claim --issue 5555 --what "fixture open for --open" >/dev/null 2>&1
   chk "claim-ref-open-live-rc" 0 $?
   chk "claim-ref-open-live-value" "5555" "$(bash "$ME" claim-ref "$WC" --open 2>/dev/null)"
   OC_ACTOR="$WC" bash "$ME" stamp done "done #5555 — fixture release" >/dev/null 2>&1
   bash "$ME" claim-ref "$WC" --open >/dev/null 2>&1; chk "claim-ref-open-released-rc3" 3 $?
   chk "claim-ref-plain-ignores-closure" "5555" "$(bash "$ME" claim-ref "$WC" 2>/dev/null)"
+  jq --arg u "$WC" '.workers |= map(select(.uuid != $u))' "$OC_LEDGER" > "$T/wc.json" && mv "$T/wc.json" "$OC_LEDGER"
   # #492: `claim-ref --open` resolves the NEWEST STILL-OPEN claim row, not the
   # newest row. Fixture: $WO claims #8801 and leaves it open, then claims #8802,
   # which a done row CLOSES. The newest row is therefore closed while an older
@@ -5903,6 +6321,21 @@ MODEUNATTR
   bash "$ME" --verbs > "$T/verbs.out" 2>/dev/null; chk "verbs-flag-rc0" 0 $?
   chk "verbs-flag-contains-stamp" "true" "$(grep -qw stamp "$T/verbs.out" && echo true || echo false)"
   chk "verbs-flag-contains-roster" "true" "$(grep -qw roster "$T/verbs.out" && echo true || echo false)"
+  # ---- #184: --verbs must not advertise a verb the DISPATCHER refuses -------
+  # The discovery surface and the dispatch table are two lists of the same fact,
+  # and nothing held them together: `roster-repair` sat in --verbs while the
+  # dispatcher answered `unknown verb` rc 2, because `repair` is a SUBCOMMAND of
+  # `roster`. A caller following the tool's own list hit a refusal — the same
+  # defect as a register row that omits a verb, arriving through the other end.
+  # The arm asks the dispatcher, per token, so it also catches a token that is
+  # well-spelled but not wired.
+  local _phantom="" _v
+  for _v in $(bash "$ME" --verbs 2>/dev/null); do
+    case "$(bash "$ME" "$_v" --help 2>&1)" in
+      *"unknown verb"*) _phantom="$_phantom $_v" ;;
+    esac
+  done
+  chkeq "verbs-lists-no-undispatchable-token" "" "$_phantom"
   out="$(bash "$ME" roster-enroll 2>&1 || true)"
   chk "suggest-roster-enroll" "true" "$(oc_has "$out" "did you mean 'enroll'?" && echo true || echo false)"
   out="$(bash "$ME" roster-amend 2>&1 || true)"
@@ -6761,18 +7194,98 @@ sys.exit(3)
   return $_purc
 }
 
+_claim_actor_on_roster() { # $1 = actor as it would be stamped (may be empty)
+  # #236: THE PREDICATE. "Does this actor have a roster row?" — asked at claim
+  # time, which is the one moment the answer is still actionable.
+  #
+  # WHY A GATE AND NOT A WARNING. Measured live (events.jsonl n=20367/20368):
+  # claim by 43e4d31a-db23-4d95-8206-22f393a742ac at 16:28:15Z, its own enroll
+  # at 16:31:12Z. For three minutes the ledger records a claim by a worker that
+  # does not exist yet. A consumer reading the roster inside that window sees an
+  # unauthorized claim; one reading it a second later sees a fine one — the row's
+  # MEANING depends on when you look. `derive_by` cannot fix this: it is called
+  # to COMPOSE an attribution and its whole documented posture (M2-3, M2-24) is
+  # WARN-never-refuse, because 64 of 86 sentinel rows belong to uuids that are
+  # rostered TODAY. So the refusal lives here, ahead of the write.
+  #
+  # RETURN 0 = the actor is accounted for (or cannot be judged here) — let the
+  # claim proceed. RETURN 1 = uuid-shaped actor with no roster row — refuse.
+  #
+  # The four ways this returns 0 without a roster hit are deliberate, and each
+  # one is a case where a refusal would be a LIE rather than a verdict:
+  local a="${1:-}" tail hit
+  # (1) NO ACTOR AT ALL. `derive_by` owns that path and stamps the loud
+  #     "(unattributed — pass --by or export OC_ACTOR)". A missing actor is a
+  #     different defect; answering it with "run enroll" would send the caller
+  #     to enroll nothing.
+  [ -n "$a" ] || return 0
+  # (2) Composed `role uuid` form — what derive_by emits (M2-24) and the obvious
+  #     reading of `roster --live` TSV. Judge the TRAILING token, as M2-24 does.
+  case "$a" in *\ *) tail="${a##* }" ;; *) tail="$a" ;; esac
+  # (3) A LABEL is not an enrollable actor: `enroll` hard-requires a uuid shape
+  #     (`_is_uuid`), so "oc-ledger enroll <label>" is a remedy that CANNOT be
+  #     followed. derive_by already stamps a label as 'unrostered-actor <label>'
+  #     and WARNs; this gate must not dress that up as a fixable ordering fault.
+  case "$tail" in *[!0-9a-fA-F-]*) return 0 ;; esac
+  # (4) Shorter than 4 chars: derive_by's M2-3 branch refuses to resolve these,
+  #     so "no roster row" is not a reachable verdict for the predicate — the
+  #     lookup simply cannot answer, and an unanswerable lookup is not a miss.
+  [ "${#tail}" -ge 4 ] || return 0
+  tail="$(printf '%s' "$tail" | tr 'A-F' 'a-f')"   # uuids are lowercase (M2-3)
+  # (5) Unreadable ledger: a broken file must not be reported as a bad actor.
+  ledger_ok || return 0
+  # EXACT match, then UNIQUE PREFIX — the same two lookups, in the same order,
+  # that derive_by makes, for the same measured reason: 8 live rows carry a bare
+  # 8-char prefix whose full uuid IS rostered, and every one resolves to exactly
+  # ONE worker. An AMBIGUOUS prefix is NOT a hit: two workers sharing it make the
+  # actor undecidable, and a gate that guessed would authorize the wrong lane.
+  # Both legs read a COUNT rather than using `jq -e`: with -e a jq ERROR exits
+  # non-zero and would be indistinguishable from "no match" — the exact trap
+  # derive_by:1120 records ("an unresolvable lookup read as unrostered"). A
+  # failing read returns here instead of refusing.
+  hit="$(jq_ledger -r --arg u "$tail" '[.workers[] | select(((.uuid // "") | tostring) == $u)] | length' 2>/dev/null)" || return 0
+  [ "${hit:-0}" -gt 0 ] 2>/dev/null && return 0
+  hit="$(jq_ledger -r --arg p "$tail" '[.workers[] | select(((.uuid // "") | tostring) | startswith($p))] | length' 2>/dev/null)" || return 0
+  case "${hit:-0}" in
+    1) return 0 ;;
+    0) : ;;
+    # MORE THAN ONE ROW SHARES THE PREFIX: the actor is UNDECIDABLE, which is a
+    # different verdict from "no row" and must not borrow its remedy. Telling
+    # the caller to `enroll cccccccc` when cccccccc is a fragment of two live
+    # workers would send them to fix something that is not broken. rc 2 is this
+    # helper's own code (not the CLI's) and the gate renders it separately.
+    *) return 2 ;;
+  esac
+  # `.state` is deliberately NOT consulted: #236 asks whether a row EXISTS. A
+  # RETIRED row still exists, and turning retirement into a claim refusal would
+  # silently rewrite the meaning of `retire` (which has its own verb and law).
+  return 1
+}
+
 cmd_claim() { # oc-ledger claim [<uuid>] <issue-number|#N> [text...] | oc-ledger claim --issue <N> [--what <text>]
-  case "${1:-}" in -h|--help) echo "usage: oc-ledger claim [<uuid>] <issue-number|#N> [text...] | oc-ledger claim --issue <N> [--what <text>]"; exit 0 ;; esac
-  local by="" issue="" what=""
+  case "${1:-}" in -h|--help) echo "usage: oc-ledger claim [<uuid>] <issue-number|#N> [text...] | oc-ledger claim --issue <N> [--what <text>] [--supersede <uuid>] [--allow-unrostered <reason>] [--allow-merged-prose]"; exit 0 ;; esac
+  local by="" issue="" what="" allow_unrostered="" supersede="" allow_merged_prose=0
   while [ $# -gt 0 ]; do
     case "$1" in
-      # #209: an UNGUARDED `shift 2` with one argument left fails rc 1 and consumes
-      # nothing, so the enclosing `while [ $# -gt 0 ]` spins forever. All three of
-      # these hung; `claim --what`, `claim --issue` and `claim --by` each needed a
-      # caller-side `timeout` to escape. Guarded like every sibling parser.
+      # #209: the same atomic-`shift 2` trap as `ack --at`. Each of these was
+      # `${2:-}` + `shift 2` with no arity guard, so `claim --what` (flag last)
+      # hung forever instead of dying rc 2. Guard the arity before the read.
       --by|--session|--actor) [ $# -ge 2 ] || die 2 "claim: --by needs a value (uuid or 8-char prefix)"; by="$2"; shift 2 ;;
       --issue|--ref) [ $# -ge 2 ] || die 2 "claim: --issue needs a value (numeric issue ref)"; issue="$2"; shift 2 ;;
       --what|--note|--task|--title) [ $# -ge 2 ] || die 2 "claim: --what needs a value (the claim text)"; what="$2"; shift 2 ;;
+      # #236 escape hatch, audited like `--allow-rewritten-lineage`: a caller who
+      # genuinely must claim for a uuid that has no roster row states WHY, and
+      # the reason travels in the refusal's place rather than being invisible.
+      --allow-unrostered) [ $# -ge 2 ] || die 2 "claim: --allow-unrostered needs a reason"; allow_unrostered="$2"; shift 2 ;;
+      # #231: the ARBITRATION flag. One issue has one owner; a second claimant
+      # either names who it is displacing or is refused. See the gate below.
+      --supersede) [ $# -ge 2 ] || die 2 "claim: --supersede needs the uuid of the claimant it displaces"; supersede="$2"; shift 2 ;;
+      # #232: the hatch the refusal NAMES must be reachable from the verb that
+      # names it. cmd_stamp has accepted --allow-merged-prose since the guard
+      # landed; cmd_claim did not, so a lane following the message verbatim got a
+      # SECOND refusal (the flag fell into `what` prose and tripped the same
+      # guard). A remedy a caller cannot execute is not a remedy.
+      --allow-merged-prose) allow_merged_prose=1; shift ;;
       -h|--help) echo "usage: oc-ledger claim [<uuid>] <issue-number|#N> [text...] | oc-ledger claim --issue <N> [--what <text>]"; exit 0 ;;
       *)
         if [ -z "$issue" ] && [[ "$1" =~ ^[0-9a-fA-F-]{36}$ ]]; then
@@ -6810,8 +7323,112 @@ cmd_claim() { # oc-ledger claim [<uuid>] <issue-number|#N> [text...] | oc-ledger
   else
     full_what="CLAIM #$issue"
   fi
+  # ---- #236: ENROLL IS THE FIRST ROW OF A WORKER'S LIFE ----------------------
+  # Placed AFTER the issue is known and BEFORE the write, so a refusal leaves
+  # no partial state. The refusal NAMES `oc-ledger enroll`: an actor told only
+  # "not rostered" has to guess the remedy, and the remedy is the point of the
+  # issue. Predicate and rationale live in `_claim_actor_on_roster` above.
+  if [ -z "$allow_unrostered" ]; then
+    local _actor="${by:-${OC_ACTOR:-${OPENCRABS_SESSION_ID:-}}}" _cand
+    _claim_actor_on_roster "$_actor"; local _gate=$?
+    if [ "$_gate" -ne 0 ]; then
+      case "$_actor" in *\ *) _cand="${_actor##* }" ;; *) _cand="$_actor" ;; esac
+      _cand="$(printf '%s' "$_cand" | tr 'A-F' 'a-f')"
+      if [ "$_gate" -eq 2 ]; then
+        die 2 "claim: REFUSED — '${_cand}' is a PREFIX shared by more than one roster row, so the actor is undecidable and the claim would be unattributable (#236). Pass the FULL uuid, or a prefix long enough to name exactly one worker: oc-ledger roster | grep ${_cand} . Deliberate unrostered claim: --allow-unrostered \"<reason>\"."
+      fi
+      die 2 "claim: REFUSED — '${_cand}' has no roster row, and ENROLL IS THE FIRST ROW OF A WORKER'S LIFE (#236): a claim stamped before its own enroll is unattributable for the window between them (measured live: claim n=20367 at 16:28:15Z, enroll n=20368 at 16:31:12Z). Fix: oc-ledger enroll ${_cand} <role> [--topic N]   then re-run this claim. Deliberate unrostered claim: --allow-unrostered \"<reason>\"."
+    fi
+  fi
+  # ---- #231: ONE ISSUE, ONE OWNER -------------------------------------------
+  # Measured live (events.jsonl n=20362 / n=20364): two lanes stamped an open
+  # claim on fork #1074 four minutes apart, and NOTHING in the record says which
+  # one owns it. No release row exists -- the losing claimant's chain died at
+  # n=20384 ("FAIL rc=5 — chain exited non-zero") and the row was never touched,
+  # so `claims 1074` answers with two owners and the arbitration lives only in a
+  # timestamp-ordered reading of shipchain rows. A lane that consults `claims` to
+  # avoid duplicate work gets an unresolvable conflict; the claimant that LOST is
+  # still, on the record, holding the issue.
+  #
+  # So a second open claim on an issue is REFUSED unless the caller names who it
+  # is displacing with --supersede <uuid>. The displaced lane's release row is
+  # written first (a real `unclaim` addressed to #N, authored by that lane), so
+  # the record keeps the arbitration instead of it living in a human's memory.
+  #
+  # WHY RELEASE FIRST. The release is the row that HEALS the record; the claim is
+  # the row that adds a holder. If the claim then fails (ledger write error, lock
+  # timeout) the issue is momentarily FREE, which is a recoverable, visible state
+  # a lane re-claims in one command. Claiming first would leave two owners again
+  # on any failure -- i.e. it would restore the exact defect on the error path.
+  #
+  # A lane re-claiming its OWN issue is not a conflict (claims are refreshed
+  # constantly: a resumed lane re-stamps, and #209/#335 fixtures do it), so only a
+  # DIFFERENT actor's open claim counts as a conflict.
+  local _holders=""
+  _claim_open_holders() { # $1 = issue number -> "<uuid>\t<t>" per OPEN claim by ANOTHER actor
+    _prepare_unified || die 3 "claim: cannot load ledger"
+    python3 -c '
+import sys, os, json
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.join(sys.argv[3], "lib"))
+import oc_claims as oc
+try:
+    with open(sys.argv[1]) as f:
+        events = json.load(f).get("events", [])
+except Exception as e:
+    sys.stderr.write("claim: cannot read ledger: %s\n" % e)
+    sys.exit(3)
+seen = set()
+for c in oc.open_claims(events, sys.argv[2]):
+    if oc.actor_match(sys.argv[4], c["by"]):
+        continue                      # my own claim: a refresh, not a conflict
+    if c["by"] in seen:
+        continue                      # a lane may hold several open rows on one
+    seen.add(c["by"])                 # issue (a refresh); it is still ONE owner
+    sys.stdout.write("%s\t%s\n" % (c["by"], c["t"]))
+' "$_UNIFIED" "$issue" "$_OC_DIR" "${by:-${OC_ACTOR:-${OPENCRABS_SESSION_ID:-}}}"
+    local _rc=$?
+    _cleanup_unified
+    return $_rc
+  }
+  _holders="$(_claim_open_holders "$issue")" || die 3 "claim: cannot determine whether #$issue is already claimed"
+  if [ -n "$_holders" ]; then
+    # The holder list is printed in FULL: an arbitration that hides the other
+    # side is not an arbitration, and the caller has to be able to see WHICH uuid
+    # to name (a lane commonly holds a composed 'role uuid' form, and the uuid is
+    # the tail).
+    if [ -z "$supersede" ]; then
+      printf '%s\n' "oc-ledger: claim: REFUSED — #$issue already has an OPEN claim (#231). One issue, one owner:" >&2
+      printf '%s\n' "$_holders" | while IFS="$(printf '\t')" read -r _h_by _h_t; do
+        printf '  %s  (claimed %s)\n' "$_h_by" "$_h_t" >&2
+      done
+      die 2 "claim: #$issue is already claimed. If you are taking it over, name who you are displacing: --supersede <uuid>. If that lane's ship chain died, its claim is STALLED — check with: oc-ledger claims $issue --stall"
+    fi
+    # --supersede must name an ACTUAL holder. A uuid that holds nothing releases
+    # nothing, and accepting it would let a caller silence the gate with a
+    # well-formed lie -- the arbitration would look recorded and be empty.
+    _sup_tail="$supersede"; case "$_sup_tail" in *\ *) _sup_tail="${_sup_tail##* }" ;; esac
+    _sup_hit=""
+    while IFS="$(printf '\t')" read -r _h_by _h_t; do
+      case "$_h_by" in
+        *"$_sup_tail"*) _sup_hit="$_h_by" ;;
+      esac
+    done <<SUPEOF
+$_holders
+SUPEOF
+    [ -n "$_sup_hit" ] || die 2 "claim: --supersede '$supersede' does not hold an OPEN claim on #$issue, so there is nothing to displace. Current holder(s): $(printf '%s' "$_holders" | cut -f1 | tr '\n' ' ')"
+    # The release row: a real closing row, authored by the DISPLACED lane and
+    # addressed to #N, so the canonical predicate (oc_claims signal 1 and 2)
+    # reads it without any new kind and every existing consumer sees the release.
+    local _me="${by:-${OC_ACTOR:-${OPENCRABS_SESSION_ID:-}}}" _me_tail
+    case "$_me" in *\ *) _me_tail="${_me##* }" ;; *) _me_tail="$_me" ;; esac
+    cmd_stamp unclaim "#$issue — superseded by ${_me_tail:-the new claimant}" --by "$_sup_hit" >/dev/null 2>&1 \
+      || die 4 "claim: wrote nothing — could not release #$issue from '$_sup_hit' (the supersede row failed); re-run, the issue is unchanged"
+    printf '%s\n' "oc-ledger: superseded $_sup_hit's claim on #$issue (release row stamped)" >&2
+  fi
   local stamp_args=("claim" "$full_what")
   [ -n "$by" ] && stamp_args+=(--by "$by")
+  [ "$allow_merged_prose" = 1 ] && stamp_args+=(--allow-merged-prose)
   cmd_stamp "${stamp_args[@]}"
 }
 
@@ -6986,12 +7603,26 @@ cmd_claims() { # oc-ledger claims [<N>] — dispatch=verify-unclaimed backend (#
   # was forever-False; only one asked WHO wrote the closing row, so a foreign
   # lane's prose mention of `#N` released a live claim — #305) and disagreed
   # about the same ledger.
-  case "${1:-}" in -h|--help) echo "usage: oc-ledger claims [<issue-number|#N>]"; exit 0 ;; esac
+  local stall=0
+  case "${1:-}" in -h|--help) echo "usage: oc-ledger claims [<issue-number|#N>] [--stall]"; exit 0 ;; esac
   local target=""
-  if [ -n "${1:-}" ]; then
-    target="${1#\#}"
-    case "$target" in ''|*[!0-9]*) die 2 "claims: issue number must be numeric (got '$1')" ;; esac
-  fi
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      # #231: --stall answers "is this claim ALIVE or ORPHANED?" from the chain
+      # receipts. The default output is unchanged (three TSV columns) because
+      # every consumer parses it; the diagnostic is opt-in for exactly that
+      # reason. A dead chain leaves its claimant holding an issue nobody is
+      # working, and before this flag the only way to see it was to read
+      # shipchain rows in timestamp order by hand (the c30 H-3 finding).
+      --stall) stall=1; shift ;;
+      -*) die 2 "claims: unknown flag '$1' (usage: oc-ledger claims [<issue-number|#N>] [--stall])" ;;
+      *)
+        target="${1#\#}"
+        case "$target" in ''|*[!0-9]*) die 2 "claims: issue number must be numeric (got '$1')" ;; esac
+        shift ;;
+    esac
+  done
+  [ "$stall" = 0 ] || [ -n "$target" ] || die 2 "claims: --stall needs an issue number (usage: oc-ledger claims <N> --stall)"
   ledger_ok || die 3 "ledger missing or unparseable: $LEDGER"
 
   _prepare_unified || die 3 "claims: cannot load ledger"
@@ -7017,7 +7648,80 @@ for claim in oc.open_claims(events, sys.argv[2] or None):
 ' "$_UNIFIED" "$target" "$_OC_DIR"
   local _purc=$?
   _cleanup_unified
-  exit $_purc
+  [ "$_purc" -eq 0 ] || exit $_purc
+  [ "$stall" = 1 ] || exit 0
+  _claims_stall_report "$target"
+  exit $?
+}
+
+_claims_stall_report() { # $1 = issue number. Read-only; prints one verdict per open claim.
+  # #231 second half. A `CHAIN-… FAIL rc≠0` row does NOT carry `issue=` (measured:
+  # 0 of 22 FAIL rows in the live record do) — the chain's issue is named only by
+  # its START row. So the mapping has to be reconstructed: chain id -> issue from
+  # any row that carries `issue=`, then the newest FAIL per chain, then whether
+  # that chain is the one that currently holds the claim.
+  #
+  # The verdict is REPORTED, never written. Auto-closing on a FAIL would be
+  # wrong: the live record shows the same issue re-chained minutes later
+  # (#1074: CHAIN-ea1e991d FAIL rc=5 at n=20384, CHAIN-5f37e8f4 pre-flight ok at
+  # n=20386), so a FAIL is a RETRY event, not an abandonment. What is missing is
+  # not a closure but the ABILITY TO SEE that the holder's chain is dead -- which
+  # is what made the c30 finding need a hand grep.
+  _prepare_unified || die 3 "claims --stall: cannot load ledger"
+  python3 -c '
+import sys, os, json, re
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.join(sys.argv[3], "lib"))
+import oc_claims as oc
+try:
+    with open(sys.argv[1]) as f:
+        events = json.load(f).get("events", [])
+except Exception as e:
+    sys.stderr.write("claims --stall: cannot read ledger: %s\n" % e)
+    sys.exit(3)
+iss = int(sys.argv[2])
+CID = re.compile(r"\[(CHAIN-[0-9a-f]+-[0-9]{8}T[0-9]{6}Z)\]")
+chain_issue, last_state = {}, {}
+for e in events:
+    w = str(e.get("what") or "")
+    m = CID.search(w)
+    if not m:
+        continue
+    cid = m.group(1)
+    mi = re.search(r"\bissue=(\d+)", w)
+    if mi:
+        chain_issue.setdefault(cid, int(mi.group(1)))
+    # Only rows whose TEXT is about the chain state, and only the LAST one wins.
+    if re.search(r"\]\s*START\b", w):
+        last_state[cid] = ("START", w)
+    elif re.search(r"\]\s*FAIL\b", w) or " FAILED " in w:
+        last_state[cid] = ("FAIL", w)
+    elif re.search(r"\]\s*(?:PASS|DONE|SHIPPED|COMPLETE)\b", w, re.I):
+        last_state[cid] = ("OK", w)
+mine = [c for c in oc.open_claims(events, iss)]
+if not mine:
+    sys.stdout.write("stall: no open claim on #%d — nothing to judge\n" % iss)
+    sys.exit(0)
+chains = [c for c, i in chain_issue.items() if i == iss]
+if not chains:
+    for c in mine:
+        sys.stdout.write("stall: %s — NO chain receipt for #%d; the claim has never been shipped\n" % (c["by"], iss))
+    sys.exit(0)
+newest = max(chains, key=lambda c: (last_state.get(c, ("", ""))[1], c))
+state, row = last_state.get(newest, ("NONE", ""))
+for c in mine:
+    if state == "FAIL":
+        sys.stdout.write("stall: %s — STALLED, its newest chain %s ended FAIL (%s)\n" % (c["by"], newest, row[:120]))
+        sys.stdout.write("stall: the claim is still OPEN on the record; take it over with: oc-ledger claim --issue %d --supersede %s\n" % (iss, c["by"]))
+    elif state == "OK":
+        sys.stdout.write("stall: %s — LIVE, its newest chain %s completed\n" % (c["by"], newest))
+    else:
+        sys.stdout.write("stall: %s — UNKNOWN, newest chain %s last state is %s\n" % (c["by"], newest, state))
+sys.exit(0)
+' "$_UNIFIED" "$1" "$_OC_DIR"
+  local _src=$?
+  _cleanup_unified
+  return $_src
 }
 cmd_sweep_closed_claims() { # oc-ledger sweep-closed-claims [--dry-run]
   # Release OPEN claim rows whose issue is CLOSED on a home tracker and OPEN on
@@ -7762,6 +8466,100 @@ cmd_events() { # oc-ledger events|tail [--n N] [--kind K] [--actor U] [--since T
   exit 0
 }
 
+# ---- show --------------------------------------------------------------------
+cmd_show() { # oc-ledger show <n> [--json] — ONE row, whole text, plus the
+  # REVERSE SUPERSESSION EDGE (#237, c30 J-4). hq.md's law says the reverse index
+  # is a TOOL obligation, not a discipline: "oc-ledger should annotate every read
+  # of a superseded row with `→ superseded by n=<x>`, so the correction reaches
+  # the reader wherever the claim is read. Until it lands, the writer carries the
+  # burden: ... when you quote an old row, grep for a later row naming it first."
+  # That hand grep is T3 — an instruction to hold a reverse index in the reader's
+  # head, in a store the reader cannot enumerate. Measured live: 27 rows carry a
+  # `supersedes … n=<x>` edge (n=1495 supersedes n=1491, n=1755 supersedes
+  # n=1749, ...), and before this verb the ONLY way to see them was that grep.
+  #
+  # The verb itself is also a ghost being retired: the dispatcher refused `show`
+  # ("did you mean 'events'") while oc-ship's help AND the hq.md law both name
+  # `oc-ledger show <n>` — the same phantom-verb family as `roster` and `tail`.
+  #
+  # READ-ONLY: no lock, no mutation, never journals a write. ONE jq pass over
+  # ledger_load (the ONE reader, #156): find the row, scan every LATER row for
+  # `supersedes … n=<x>`, collect the x's that name THIS row. Later-only is the
+  # semantics of a correction — a row cannot be superseded by its own past, and
+  # an earlier row's `supersedes n=<smaller>` must not annotate a newer row.
+  # The prose form (`supersedes n=1491`) and the law's bracket form
+  # (`supersedes: [n=1491]`) are BOTH accepted: the corpus carries only the prose
+  # form today (27/27), and a scanner that missed the law's own spelling would
+  # strand the rows written after the law.
+  case "${1:-}" in -h|--help) echo "usage: oc-ledger show <n> [--json]   (--json adds superseded_by: [n,...])"; exit 0 ;; esac
+  [ -n "${1:-}" ] || die 2 "usage: oc-ledger show <n> [--json]"
+  case "$1" in *[!0-9]*|'') die 2 "show: n must be a positive integer (got '$1')" ;; esac
+  [ "$1" -ge 1 ] || die 2 "show: n must be >= 1 (got '$1')"
+  local target="$1"
+  shift
+  local json=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --json) json=1; shift ;;
+      *) die 2 "show: unknown arg '$1' (usage: oc-ledger show <n> [--json])" ;;
+    esac
+  done
+  ledger_ok || die 3 "ledger missing or unparseable: $LEDGER"
+  local out rc
+  # -s FIRST: ledger_load in JSONL mode streams one object per line, and
+  # `.events | to_entries` would run PER ROW (`null has no keys` x8815 — the
+  # reproduce that cost an hour). Slurped, it is one document with .events.
+  out="$(ledger_load | jq -s -c --argjson target "$target" '
+    def n_n:    (.n // .seq // .id // 0);
+    def n_what: ((.what // .text // .summary // .note // .detail // .event
+                  // .action // .directive // .details // "") | tostring);
+    def sids: [match("\\bsupersedes?[^\\n]{0,40}?n\\s*=\\s*([0-9]+)"; "gi")
+               | .captures[0].string | tonumber];
+    (add.events // []) as $ev
+    | ($ev | to_entries) as $rows
+    | ([ $rows[] | select((.value | n_n) == $target) | .key ] | .[0]) as $ti
+    | if $ti == null then {"found": false}
+      else
+        ($rows[$ti].value) as $row
+        | {found: true,
+           row: $row,
+           superseded_by: ([$rows[]
+                             | select((.key > $ti)
+                                      and ((.value | n_what | sids) | index($target)))
+                             | (.value | n_n)] | unique | sort)}
+      end')"
+  rc=$?
+  [ $rc -eq 0 ] || die 3 "show: jq failed (rc $rc) — ledger unreadable or query error"
+  case "$out" in
+    *'"found":false'*)
+      echo "show: no event n=$target — a missing row is a VERDICT, not an empty ledger; list candidates with: oc-ledger events --n 20" >&2
+      exit 1 ;;
+  esac
+  if [ "$json" -eq 1 ]; then
+    # superseded_by is ALWAYS present in --json: an empty array is the visible
+    # shape of "this row has not been corrected", a fact, not an absence.
+    printf '%s\n' "$out" | jq '.row + {superseded_by: .superseded_by}'
+  else
+    printf '%s\n' "$out" | jq -r '.row | [ ((.n // .seq // .id // 0) | tostring),
+                                        (((.t // .ts // .at // "?") | tostring)),
+                                        (((.kind // .type // .event // .ev // "?") | tostring)),
+                                        (((.by // .actor // .role // .who // "-") | tostring)),
+                                        (((.what // .text // .summary // .note // .detail // .event // .action // .directive // .details // "?") | tostring)) ] | @tsv'
+    # the edge, ON STDOUT: the law's own wording, so a reader who quotes the row
+    # sees the correction whether it arrived through a pipe, a tee, or an eye.
+    printf '%s\n' "$out" | jq -r '.superseded_by[] | "→ superseded by n=\(.)"'
+    # the writer half, made checkable: a row that SAYS "supersedes" but names no
+    # n= is an EDGELESS correction — the law's writer half ("put the superseded n
+    # in the correcting row's text") was skipped. stderr, one line, no rc change.
+    local _sh_says _sh_ids
+    _sh_says="$(printf '%s' "$out" | jq -r '.row | ((.what // .text // "") | tostring | test("supersedes"; "i"))')"
+    _sh_ids="$(printf '%s' "$out" | jq -r '.row | ((.what // .text // "") | tostring | [match("\\bsupersedes?[^\\n]{0,40}?n\\s*=\\s*([0-9]+)"; "gi") | .captures[0].string] | length)')"
+    [ "$_sh_says" = "true" ] && [ "${_sh_ids:-0}" = "0" ] && \
+      echo "show: NOTE — this row says 'supersedes' but names no n=, so it is an EDGELESS correction (law: put the superseded n in the correcting row's text)" >&2
+  fi
+  exit 0
+}
+
 # ---- lock-free streaming dumps (#177) ----------------------------------------
 # The seven direct readers needed only: the workers list, one worker by uuid,
 # every event (optionally filtered), and a syntax check. These verbs take NO
@@ -8080,7 +8878,7 @@ cmd_mode() {
 
 # ---- dispatch -----------------------------------------------------------------
 parse_global "$@"
-case "${1:-}" in -h|--help) echo "usage: oc-ledger <stamp|fixture|sync|check-version|law-digest|cadence|ack|enroll|promote|retire|commit-pending|confirm|migrate|claim|claim-ref|claims|lessons|roster|events|tail|duplicates|mode|workers|worker|ok> | [selftest|--selftest]"; exit 0 ;; esac
+case "${1:-}" in -h|--help) echo "usage: oc-ledger <stamp|fixture|sync|check-version|law-digest|cadence|ack|enroll|promote|retire|commit-pending|confirm|migrate|claim|claim-ref|claims|lessons|roster|events|tail|show|duplicates|mode|workers|worker|ok> | [selftest|--selftest]"; exit 0 ;; esac
 if [ "$SELFTEST" -eq 1 ]; then
   # (#722) `selftest --help` must be a READ. parse_global consumes the bare
   # `selftest` token as a GLOBAL flag, so the dispatcher's own `selftest)` arm is
@@ -8139,6 +8937,7 @@ case "$sub" in
       cmd_roster "${rest[@]+"${rest[@]}"}"
     fi ;;
   events|tail) cmd_events "${rest[@]+"${rest[@]}"}" ;;
+  show) cmd_show "${rest[@]+"${rest[@]}"}" ;;
   workers) cmd_workers "${rest[@]+"${rest[@]}"}" ;;
   worker) cmd_worker "${rest[@]+"${rest[@]}"}" ;;
   ok) cmd_ok "${rest[@]+"${rest[@]}"}" ;;
@@ -8146,12 +8945,18 @@ case "$sub" in
   mode) cmd_mode "${rest[@]+"${rest[@]}"}" ;;
   selftest) cmd_selftest; exit $? ;;   # unreachable: parse_global sets SELFTEST=1 above
   --verbs)
-    echo "stamp fixture sync check-version law-digest cadence ack enroll promote retire commit-pending confirm migrate claim claim-ref claims sweep-closed-claims lessons roster roster-repair events tail workers worker ok duplicates mode"
+    # #184: `roster-repair` used to be listed here and does NOT dispatch — it is
+    # `roster repair`, a SUBCOMMAND, and `oc-ledger roster-repair` is rc 2
+    # `unknown verb`. A discovery surface that advertises a verb the dispatcher
+    # refuses is the same defect as a register row that omits one: the caller
+    # follows the list and hits a refusal. `roster` is the registered name; the
+    # subcommand is documented in `roster --help` and in the RC-CONTRACT row.
+    echo "stamp fixture sync check-version law-digest cadence ack enroll promote retire commit-pending confirm migrate claim claim-ref claims sweep-closed-claims lessons roster events tail show workers worker ok duplicates mode"
     exit 0
     ;;
   *)
     case "$sub" in
-      note|show|list) die 2 "unknown verb '$sub' — did you mean 'events' or 'stamp note'?" ;;
+      note|list) die 2 "unknown verb '$sub' — did you mean 'events' or 'stamp note'? ('show' is now real: oc-ledger show <n>)" ;;
       append|add|entry|record) die 2 "unknown verb '$sub' — did you mean 'stamp'?" ;;
       roster-enroll) die 2 "unknown verb '$sub' — did you mean 'enroll'?" ;;
       roster-amend|roster-update) die 2 "unknown verb '$sub' — did you mean 'promote' or 'enroll'?" ;;
@@ -8159,7 +8964,7 @@ case "$sub" in
       kinds) die 2 "unknown verb '$sub' — kinds are listed in --help" ;;
       push-mirror) die 2 "unknown verb '$sub' — did you mean 'sync' or 'commit-pending'?" ;;
       version-publish) die 2 "unknown verb '$sub' — did you mean 'sync --version <v>'?" ;;
-      *) die 2 "unknown verb '$sub' — usage: oc-ledger <stamp|fixture|sync|check-version|law-digest|cadence|ack|enroll|promote|retire|commit-pending|confirm|migrate|claim|claim-ref|claims|lessons|roster|events|tail|duplicates|mode|workers|worker|ok> | --verbs | --selftest" ;;
+      *) die 2 "unknown verb '$sub' — usage: oc-ledger <stamp|fixture|sync|check-version|law-digest|cadence|ack|enroll|promote|retire|commit-pending|confirm|migrate|claim|claim-ref|claims|lessons|roster|events|tail|show|duplicates|mode|workers|worker|ok> | --verbs | --selftest" ;;
     esac
     ;;
 esac

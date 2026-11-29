@@ -226,6 +226,101 @@ def test_die_code_scan_can_fire():
         "the scanner cannot fire: dropping rc 7 from the cell reported %r, not "
         "[7]" % (undocumented,))
 
+# --- #184/§47: the register row must name every verb the tool DISCOVERS ----
+# Two lanes built this guard independently and BOTH are kept: the
+# PARAMETRIZED leg reads every tool's own `--verbs` (b1-ledger's #184/#237
+# work); the oc-ledger-specific legs and the #248 usage!=2 legs after it are
+# b1-ship's. Neither subsumes the other.
+
+# --- §47: the register row must name every verb the tool DISCOVERS ----------
+
+# #184: the row for `oc-ledger` predated the `mode` verb, and nothing noticed —
+# both completeness guards key on TOOLS, not verbs, so a row that exists but
+# predates a verb passes every one of them. `mode` was documented by hand in
+# 6c6657a2d, but the GUARD the issue asked for was never built, and by the time
+# it was written three more verbs had drifted out of the row (`cadence`,
+# `commit-pending`, `ok`) — the exact class the missing leg exists to catch.
+#
+# The leg reads the tool's OWN discoverability surface (`--verbs`) rather than a
+# list kept here: a hand-kept list in the battery is a second register that
+# drifts from the first, which is the defect the single-register rule forbids.
+VERB_TOOLS = ("oc-ledger",)
+
+def _verbs(path, timeout):
+    """The verbs the tool itself prints for `--verbs`, or None if it has none."""
+    import subprocess
+    r = subprocess.run([str(path), "--verbs"], capture_output=True, text=True,
+                       timeout=timeout)
+    if r.returncode != 0 or not r.stdout.strip():
+        return None
+    return r.stdout.split()
+
+def _full_verdict_cell(row):
+    """The VERDICT cell (index 4 of 7), split on UNESCAPED pipes only.
+
+    ``_verdict_cell`` above splits on every ``|``, which is correct for the
+    ``/ N`` code scan (the codes sit before the first escaped pipe) but
+    TRUNCATES a cell that embeds ``\\|`` in a flag list — the oc-ledger cell
+    does, in its `events` row. A verb-name scan over the truncated slice would
+    report ~20 verbs as unregistered on a perfectly good row, so this leg
+    needs the whole cell. The §44 scanner already proves the escape form is
+    what the table uses.
+    """
+    cells = re.split(r"(?<!\\)\|", row)
+    assert len(cells) == 7, "row does not split into 5 cells: %r" % (len(cells),)
+    return cells[4].strip()
+
+def _named_tokens(cell):
+    """Every identifier appearing inside a code span of the verdict cell."""
+    toks = set()
+    for span in re.findall(r"`([^`]*)`", cell):
+        toks.update(t for t in re.split(r"[^A-Za-z0-9_-]+", span) if t)
+    return toks
+
+@pytest.mark.parametrize("tool", VERB_TOOLS)
+def test_register_row_names_every_discovered_verb(tool):
+    """#184: a verb the tool ships but the register never names is unfindable."""
+    path = cf.TOOLS_DIR / "state" / tool
+    verbs = _verbs(path, timeout=60)
+    assert verbs, "%s: --verbs printed nothing — the scan is not reading it" % tool
+    assert "stamp" in verbs and "mode" in verbs, \
+        "%s: --verbs read %r — not the verb list" % (tool, verbs)
+    cell = _full_verdict_cell(_row_for(tool))
+    unregistered = [v for v in verbs if v not in _named_tokens(cell)]
+    assert not unregistered, (
+        "%s ships verb(s) its register row never names (#184): %s — a caller "
+        "obeying the register cannot find them, and the completeness guards "
+        "key on TOOLS, so nothing else reddens"
+        % (tool, unregistered))
+
+def test_verb_scan_can_fire():
+    """POSITIVE control: strip a real verb's span from a COPY of the cell.
+
+    A scanner that reports nothing is indistinguishable from a complete
+    register, and this one is a set-difference — the shape that silently
+    reports [] when its extractor breaks.
+
+    The verb removed is `mode`, the one #184 was actually filed about. The
+    control deletes the WHOLE code span that documents it, not a slice up to
+    the next backtick: `cadence` was tried first and failed for an instructive
+    reason — the token also occurs inside a selftest leg NAME
+    (`cadence-counts-after-close`), so a slice-edit left the token set intact
+    and the control could not distinguish a working scanner from a broken one.
+    `mode` is asserted to live in exactly one span for the same reason.
+    """
+    cell = _full_verdict_cell(_row_for("oc-ledger"))
+    spans = [sp for sp in re.findall(r"`([^`]*)`", cell)
+             if "mode" in re.split(r"[^A-Za-z0-9_-]+", sp)]
+    assert len(spans) == 1, \
+        "the control needs `mode` in exactly ONE span, found %d: %r" % (
+            len(spans), spans)
+    stripped = cell.replace("`%s`" % spans[0], "", 1)
+    assert "mode" not in _named_tokens(stripped), \
+        "the control edit did not remove `mode` from the token set"
+    verbs = _verbs(cf.TOOLS_DIR / "state" / "oc-ledger", timeout=60)
+    assert "mode" in [v for v in verbs if v not in _named_tokens(stripped)], \
+        "the scanner cannot fire: dropping a verb from the cell reported nothing"
+
 
 # --- #184: a row must name every verb the tool advertises ---------------------
 # The completeness guards above key on TOOLS, not VERBS, so a row that exists but
@@ -267,20 +362,28 @@ def test_every_advertised_verb_is_named_in_its_row():
         "RC-CONTRACT row (#184): %s" % (len(missing), missing))
 
 
-def test_verb_scan_can_fire():
+def test_oc_ledger_verb_scan_can_fire():
     """POSITIVE control: strip a real verb from a COPY of the row and the same
     predicate must report it. Without this, the leg above passes on a scanner
     that cannot see anything — the exact failure that let #184 through."""
     row = _row_for("oc-ledger")
-    assert "roster repair" in row, \
-        "canary verb absent — pick another; the control would prove nothing"
-    stripped = row.replace("roster repair", "")
+    # The canary must be a verb whose name appears in the row ONLY as the verb.
+    # `roster repair` is a SUBCOMMAND: the merged row also carries the
+    # hyphenated `roster-repair` (b1-ledger's #233 segment), so stripping the
+    # spaced form leaves the token behind and the control proves nothing.
+    # `cadence` is advertised, appears once, and is not a substring of another
+    # advertised verb — assert that before relying on it.
     verbs = _advertised_verbs("tools/state/oc-ledger")
+    canary = "cadence"
+    assert canary in verbs, "canary %r not advertised — pick another" % canary
+    assert canary in row, \
+        "canary verb absent from the row — pick another; the control would prove nothing"
+    stripped = row.replace(canary, "")
     missing = sorted(v for v in verbs
                      if v not in stripped and v.replace("-", " ") not in stripped)
-    assert "roster-repair" in missing, (
-        "the verb scanner cannot fire: dropping `roster repair` from the cell "
-        "did not report it (got %r)" % (missing,))
+    assert canary in missing, (
+        "the verb scanner cannot fire: dropping %r from the cell did not report "
+        "it (got %r)" % (canary, missing))
 
 # --- §47: the usage≠2 legacy list must agree with the tool's own row --------
 
