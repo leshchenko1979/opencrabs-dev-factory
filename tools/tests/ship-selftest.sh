@@ -3450,6 +3450,103 @@ DRIVER
   rm -rf "$T/state/.git"
   printf '%s\n' "$FSHA" > "$T/ship-sha"
 
+  # ---- #149: the state-gc trigger must be BYTE-aware, not count-only --------
+  # THE DEFECT this arm exists for: `oc_ship_state_gc` ran a bare
+  # `git gc --auto --quiet` and stamped "ok" on its rc 0. `--auto` is gated on
+  # the LOOSE OBJECT COUNT (gc.auto, default 6700) and never on bytes, so a repo
+  # that grows by a few LARGE blobs per commit never reaches the gate while .git
+  # grows without bound — and rc 0 from --auto means "decided there was nothing
+  # to do", so "ok" was indistinguishable from "did not run". The live ledger
+  # state repo is exactly that shape (measured 2026-11-29: 1,875 loose objects
+  # holding 421 MiB, 21 consecutive "ok (0s)" receipts while .git hit 531 MB).
+  #
+  # The fixture below is the same shape at 1/1000 the size: a handful of LARGE
+  # blobs, so loose COUNT stays far below gc.auto while loose BYTES are over the
+  # threshold. Under the old code this arm reclaims nothing; the negative control
+  # right beside it proves that by running the old primitive on an identical tree.
+  _GC149="$T/gc149"
+  mkdir -p "$_GC149/repo"
+  git init -q "$_GC149/repo"
+  git -C "$_GC149/repo" config user.email t@t
+  git -C "$_GC149/repo" config user.name t
+  git -C "$_GC149/repo" config gc.autoDetach false
+  # 8 x ~400 KB blobs = ~3 MiB loose in ~10 objects: bytes over, count under.
+  python3 - "$_GC149/repo" <<'PY149' 2>/dev/null || true
+import os, sys
+d = sys.argv[1]
+for i in range(8):
+    with open(os.path.join(d, "blob%d" % i), "wb") as fh:
+        fh.write(os.urandom(400000))
+PY149
+  git -C "$_GC149/repo" add . >/dev/null 2>&1
+  git -C "$_GC149/repo" commit -qm base >/dev/null 2>&1
+  _n0="$(git -C "$_GC149/repo" count-objects -v 2>/dev/null | awk '/^count:/{print $2}')"
+  _k0="$(git -C "$_GC149/repo" count-objects -v 2>/dev/null | awk '/^size:/{print $2}')"
+  # The fixture must actually have the shape the arm claims, or the arm is vacuous.
+  if [ -n "$_k0" ] && [ "$_k0" -ge 2048 ] && [ -n "$_n0" ] && [ "$_n0" -lt 6700 ]; then
+    ok "gc149-fixture-shape ($_n0 objs / $_k0 KiB: bytes over, count under)"
+  else
+    bad "gc149-fixture-shape (need >=2048 KiB and <6700 objs, got ${_n0:-none} objs / ${_k0:-none} KiB)"
+  fi
+
+  # NEGATIVE CONTROL: the OLD primitive on an identical tree must NOT reclaim.
+  # Without this, the arm below could pass on any gc at all and prove nothing.
+  cp -a "$_GC149/repo" "$_GC149/ctl"
+  git -C "$_GC149/ctl" gc --auto --quiet >/dev/null 2>&1
+  _kctl="$(git -C "$_GC149/ctl" count-objects -v 2>/dev/null | awk '/^size:/{print $2}')"
+  if [ -n "$_kctl" ] && [ "$_kctl" -ge 2048 ]; then
+    ok "gc149-control: bare 'gc --auto' reclaims NOTHING here ($_kctl KiB unchanged)"
+  else
+    bad "gc149-control: 'gc --auto' reclaimed on this fixture (${_kctl:-none} KiB), so the arm cannot discriminate"
+  fi
+
+  # THE ARM: the runner as shipped, with the byte threshold lowered to 1 MiB.
+  awk '/cat > "\$runner" <<.EOS./{f=1;next} /^EOS$/{f=0} f' "$SELF" > "$_GC149/runner.sh"
+  chmod +x "$_GC149/runner.sh"
+  if [ -s "$_GC149/runner.sh" ]; then
+    OC_SHIP_STATE_GC_STATE="$_GC149/repo" \
+    OC_SHIP_STATE_GC_LOG="$_GC149/gc.log" \
+    OC_SHIP_STATE_GC_MIN_MIB=1 \
+    OC_SHIPCHAIN_LEDGER="$_GC149/chain.log" \
+      bash "$_GC149/runner.sh" >/dev/null 2>&1
+    _k1="$(git -C "$_GC149/repo" count-objects -v 2>/dev/null | awk '/^size:/{print $2}')"
+    _r1="$(grep -o 'state-gc ok (.*' "$_GC149/gc.log" 2>/dev/null | head -1)"
+    if [ -n "$_k1" ] && [ "$_k1" -lt 512 ] && [ -n "$_k0" ] && [ "$_k0" -ge 2048 ]; then
+      ok "gc149-reclaims-on-bytes ($_k0 -> $_k1 KiB)"
+    else
+      bad "gc149-reclaims-on-bytes (want ${_k0:-?} -> <512 KiB, got ${_k1:-none} KiB; receipt: ${_r1:-none})"
+    fi
+    # The receipt must NAME what it reclaimed — a bare "ok (Ns)" is the vacuous
+    # form this change removes, and it must never come back through this door.
+    case "$_r1" in
+      *reclaimed*) ok "gc149-receipt-names-the-reclaim" ;;
+      *) bad "gc149-receipt-names-the-reclaim (got: ${_r1:-none})" ;;
+    esac
+  else
+    bad "gc149-runner-extracted (awk found no runner heredoc in \$SELF)"
+  fi
+
+  # A below-threshold repo must say SKIPPED with its numbers, never "ok".
+  mkdir -p "$_GC149/tiny"
+  git init -q "$_GC149/tiny"
+  git -C "$_GC149/tiny" config user.email t@t
+  git -C "$_GC149/tiny" config user.name t
+  echo tiny > "$_GC149/tiny/f"
+  git -C "$_GC149/tiny" add f >/dev/null 2>&1
+  git -C "$_GC149/tiny" commit -qm base >/dev/null 2>&1
+  OC_SHIP_STATE_GC_STATE="$_GC149/tiny" \
+  OC_SHIP_STATE_GC_LOG="$_GC149/tiny.log" \
+  OC_SHIP_STATE_GC_MIN_MIB=64 \
+  OC_SHIPCHAIN_LEDGER="$_GC149/tiny-chain.log" \
+    bash "$_GC149/runner.sh" >/dev/null 2>&1
+  _rt="$(cat "$_GC149/tiny.log" 2>/dev/null | head -1)"
+  case "$_rt" in
+    *"state-gc skipped (below threshold"*) ok "gc149-below-threshold-says-skipped" ;;
+    *"state-gc ok"*) bad "gc149-below-threshold-says-skipped (said ok while doing nothing: $_rt)" ;;
+    *) bad "gc149-below-threshold-says-skipped (got: ${_rt:-none})" ;;
+  esac
+  rm -rf "$_GC149"
+
   # ---- #205 P3: `--in-flight` --------------------------------------------------
   # The defect: nothing answered "what is shipping right now". Chains are
   # transient systemd units (gc'd on exit) or bare process trees, so

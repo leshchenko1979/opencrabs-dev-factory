@@ -1656,16 +1656,31 @@ oc_ship_leg_sweep() {
   return 0
 }
 
-# #177: git gc --auto on the state repo, only after a successful swap, and
+# #177: housekeeping on the state repo, only after a successful swap, and
 # only AFTER SHIP-LOCK has been released. Ship #1 held the lock across a
 # synchronous `git gc` for 28 minutes (16:31-16:59 MSK). Not a cron or a
 # timer. The job is launched detached (setsid, else nohup) at idle I/O
 # priority and is non-fatal: a failed or skipped gc does not fail the ship.
 # A second launch while one is still running is skipped (flock on
-# $STATE_DIR/state-gc.lock; git also has gc.pid). The child stamps
-# "state-gc ok|FAILED (<N>s)" via oc-ledger --by "${OC_ACTOR:-oc-ship}"
-# (or appends OC_SHIPCHAIN_LEDGER in selftest) and always writes
-# $STATE_DIR/state-gc.log.
+# $STATE_DIR/state-gc.lock; git also has gc.pid). The child stamps a receipt
+# via oc-ledger --by "${OC_ACTOR:-oc-ship}" (or appends OC_SHIPCHAIN_LEDGER in
+# selftest) and always writes $STATE_DIR/state-gc.log.
+#
+# #149: THE TRIGGER IS BYTE-AWARE, AND THAT IS THE FIX. This used to run a bare
+# `git gc --auto --quiet` and stamp "state-gc ok" on its rc 0. But `--auto` is
+# gated on LOOSE OBJECT COUNT (`gc.auto`, default 6700) and NEVER on bytes, so
+# a repo that grows by a few large blobs per commit stays far below the count
+# gate while its .git grows without bound. The ledger state repo is exactly
+# that shape: one ~3 MB `events.jsonl` snapshot per stamp. Measured 2026-11-29
+# on the live state repo: 1,875 loose objects (28% of the 6,700 gate) holding
+# 421 MiB, of which 412 MiB was 473 successive events.jsonl snapshots -- and
+# state-gc.log carried 21 consecutive "ok (0s)" lines over four days while .git
+# reached 531 MB. rc 0 from --auto means "decided there was nothing to do", so
+# the receipt could not be told apart from "did not run": the guard was green
+# and vacuous, which this fleet forbids. The runner now reads `count-objects`
+# and repacks when loose COUNT clears gc.auto OR loose BYTES clear a threshold
+# (OC_SHIP_STATE_GC_MIN_MIB, default 64), reports what it reclaimed, and says
+# "skipped (below threshold: ...)" instead of "ok" when it does nothing.
 oc_ship_state_gc() {
   if ! git -C "$STATE_DIR" rev-parse --git-dir >/dev/null 2>&1; then
     return 0
@@ -1694,23 +1709,85 @@ state="${OC_SHIP_STATE_GC_STATE:?}"
 log="${OC_SHIP_STATE_GC_LOG:?}"
 printf '%s\n' "$$" > "$state/state-gc.pid"
 start="$(date +%s)"
-if command -v ionice >/dev/null 2>&1; then
-  if command -v nice >/dev/null 2>&1; then
-    ionice -c3 nice -n 19 git -C "$state" gc --auto --quiet
-  else
-    ionice -c3 git -C "$state" gc --auto --quiet
-  fi
-elif command -v nice >/dev/null 2>&1; then
-  nice -n 19 git -C "$state" gc --auto --quiet
-else
-  git -C "$state" gc --auto --quiet
+
+# (#149) BYTE-AWARE TRIGGER. `git gc --auto` is gated on the LOOSE OBJECT COUNT
+# (`gc.auto`, default 6700) and never on bytes, so a repo that grows by a few
+# LARGE blobs per commit sits far below the count gate while .git grows without
+# bound. The ledger state repo is exactly that: one ~3 MB events.jsonl snapshot
+# per stamp. Measured 2026-11-29 live: 1,875 loose objects (28% of the gate)
+# holding 421 MiB -- 412 MiB of it 473 successive events.jsonl snapshots -- and
+# state-gc.log held 21 consecutive "ok (0s)" lines over four days while .git
+# reached 531 MB. rc 0 from --auto means "decided there was nothing to do", so
+# the old receipt could not be told apart from "did not run". Decide on the
+# measurements instead, and report what was actually reclaimed.
+co="$(git -C "$state" count-objects -v 2>/dev/null)"
+loose_n="$(printf '%s\n' "$co" | awk '/^count:/{print $2}')"
+loose_kib="$(printf '%s\n' "$co" | awk '/^size:/{print $2}')"
+[ -n "$loose_n" ] || loose_n=0
+[ -n "$loose_kib" ] || loose_kib=0
+auto_n="$(git -C "$state" config --get gc.auto 2>/dev/null)"
+[ -n "$auto_n" ] || auto_n=6700
+min_mib="${OC_SHIP_STATE_GC_MIN_MIB:-64}"
+case "$min_mib" in ''|*[!0-9]*) min_mib=64 ;; esac
+min_kib=$(( min_mib * 1024 ))
+
+run_gc=0
+why=""
+if [ "$auto_n" = "0" ]; then
+  # `gc.auto=0` is git's documented "disable automatic housekeeping". Honour the
+  # operator's explicit choice rather than overriding it with the byte gate --
+  # but SAY so in the receipt, because a silent disable is the same vacuous
+  # green in a different costume.
+  why=""
+elif [ "$loose_n" -ge "$auto_n" ]; then
+  run_gc=1; why="loose ${loose_n} objs >= gc.auto ${auto_n}"
+elif [ "$loose_kib" -ge "$min_kib" ]; then
+  run_gc=1; why="loose ${loose_kib} KiB >= ${min_mib} MiB"
 fi
-rc=$?
-dur=$(( $(date +%s) - start ))
-if [ "$rc" -eq 0 ]; then
-  msg="state-gc ok (${dur}s)"
+
+if [ "$auto_n" = "0" ]; then
+  msg="state-gc skipped (gc.auto=0: automatic housekeeping disabled by config; ${loose_n} loose objs / ${loose_kib} KiB unreclaimed)"
+  rc=0
+elif [ "$run_gc" = "0" ]; then
+  # NOT "ok": nothing was attempted, and saying ok here is the vacuous green
+  # this change exists to remove. Name the numbers so the skip is auditable.
+  msg="state-gc skipped (below threshold: ${loose_n} loose objs / ${loose_kib} KiB; gc.auto=${auto_n}, min=${min_mib} MiB)"
+  rc=0
 else
-  msg="state-gc FAILED (${dur}s)"
+  # `gc`, not `gc --auto`: --auto re-applies the very count gate just overridden.
+  # Bounded by timeout so a huge repo cannot repeat ship #1's 28-minute hold;
+  # `timeout` is not on every host, so the bound is best-effort, never fatal.
+  to="${OC_SHIP_STATE_GC_TIMEOUT:-900}"
+  case "$to" in ''|*[!0-9]*) to=900 ;; esac
+  _to=""
+  if command -v timeout >/dev/null 2>&1; then _to="timeout $to"; fi
+  if command -v ionice >/dev/null 2>&1; then
+    if command -v nice >/dev/null 2>&1; then
+      ionice -c3 nice -n 19 $_to git -C "$state" gc --quiet
+    else
+      ionice -c3 $_to git -C "$state" gc --quiet
+    fi
+  elif command -v nice >/dev/null 2>&1; then
+    nice -n 19 $_to git -C "$state" gc --quiet
+  else
+    $_to git -C "$state" gc --quiet
+  fi
+  rc=$?
+fi
+dur=$(( $(date +%s) - start ))
+if [ "$run_gc" = "1" ]; then
+  co2="$(git -C "$state" count-objects -v 2>/dev/null)"
+  after_kib="$(printf '%s\n' "$co2" | awk '/^size:/{print $2}')"
+  [ -n "$after_kib" ] || after_kib=0
+  after_n="$(printf '%s\n' "$co2" | awk '/^count:/{print $2}')"
+  [ -n "$after_n" ] || after_n=0
+  rec_kib=$(( loose_kib - after_kib ))
+  [ "$rec_kib" -lt 0 ] && rec_kib=0
+  if [ "$rc" -eq 0 ]; then
+    msg="state-gc ok (${dur}s, reclaimed $(( rec_kib / 1024 )) MiB, loose ${loose_kib} -> ${after_kib} KiB / ${loose_n} -> ${after_n} objs; trigger: ${why})"
+  else
+    msg="state-gc FAILED (${dur}s, rc=${rc}; trigger: ${why})"
+  fi
 fi
 printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$msg" >> "$log"
 # Prefer the chain journal file in selftest; otherwise stamp the ledger
@@ -1725,6 +1802,11 @@ EOS
   chmod +x "$runner" || true
   export OC_SHIP_STATE_GC_STATE="$STATE_DIR"
   export OC_SHIP_STATE_GC_LOG="$logfile"
+  # (#149) thresholds travel to the detached child through the environment; the
+  # selftest overrides them so it can exercise the reclaim path on a tiny
+  # fixture instead of seeding 64 MiB of loose objects.
+  export OC_SHIP_STATE_GC_MIN_MIB="${OC_SHIP_STATE_GC_MIN_MIB:-64}"
+  export OC_SHIP_STATE_GC_TIMEOUT="${OC_SHIP_STATE_GC_TIMEOUT:-900}"
 
   local launched=0
   if command -v setsid >/dev/null 2>&1; then
