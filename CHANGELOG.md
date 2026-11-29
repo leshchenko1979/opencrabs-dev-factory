@@ -1,5 +1,61 @@
 # Changelog — opencrabs-dev
 
+## v0.4.353 — the selftest harness stops depending on each tree's own copy of the guard (#234, #235, #239, #244)
+
+**Bundled commits:** `19dea60dd` (#234), `1d789a3bc` (#235), `0b35f2f49` (#239), `c9736a238` (harness `OC_GH`), `73bbc3c2b` (#244) and this bump.
+
+### The harness half of the #240 guard (`c9736a238`)
+
+`oc-smoke`'s `do_selftest()` has pinned `OC_GH=/bin/false` since v0.4.350, but that
+protects only a tree whose own copy of `oc-smoke` already carries the fix. A
+worktree that predates it has no guard at all — and `oc-smoke` is hardcoded at
+`tools/test_tool_wrappers.py:110`, so any tree running the battery reaches the
+armed leg. Measured 2026-11-29: **16 of 18 worktrees were armed**, and one had
+already closed a live factory issue twice.
+
+`run_selftest()` now sets `OC_GH=/bin/false` by default, so the protection is a
+property of the harness rather than of each tool's copy. `/bin/false` rather than
+an unset variable: a tool shelling out to `gh` fails closed, and the close lib
+refuses on a non-zero gh, so a lost in-tool guard degrades to "cannot reach a
+board" instead of "closes an unrelated live issue". A leg that genuinely needs a
+gh seam passes its own `OC_GH` via `env=` and overrides the default.
+
+Discriminating pair, one tree with the in-tool guard stripped: tool run directly
+→ `GH-CALLED: issue view 900002`; the same tool via a pytest leg → zero calls.
+
+### #234 — a bump row's pass count names the tree it graded
+
+`battery-last.json` carried `head_sha: null`, so a sync stamped a pass count that
+could not be tied to any tree. The receipt now records `head_sha`, and this bump's
+own receipt reads `pass: 548, fail: 0, head_sha: 73bbc3c2b`.
+
+### #235 — `sync --why` refuses a token
+
+One-word `--why` values were accepted, so the bump rationale could read "fix".
+A token floor now rejects them; the row is the durable record of WHY, and a
+one-word entry is not an answer.
+
+### #239 — rc 7 (stray-guard) is in the contract
+
+`sync`'s rc 7 existed in code and was absent from the RC-CONTRACT register row and
+the tool header, so a caller reading the contract could not know the state existed.
+Both now carry it, and a leg holds them to it.
+
+### #244 — the timeout guard stops measuring a character window
+
+`test_run_selftest_defaults_to_the_selftest_timeout` asserted
+`"timeout=bound" in tail[:1500]` — a byte offset, not a semantic boundary. The
+#240 comment above `timeout=bound` pushed the string past 1500 and turned the
+battery RED while `conftest.py:713` was intact the whole time. That is the
+guard-disarmed-by-the-act-that-silences-it shape: any comment added above the line
+defeats a fixed offset.
+
+Slices to the end of `_call` instead. Neuter control: `timeout=bound` →
+`timeout=1800` FAILS, restored PASSES.
+
+**Battery: 548 passed, 0 failed.** Selftest 779 passed (from the cluster's own
+verification).
+
 ## v0.4.352 — the tools.log census recipes join on the retired-name table (#242)
 
 **Bundled commits:** `fc5bcc87b` (the fix), `6d5ae97c6` (battery receipt) and this bump.
