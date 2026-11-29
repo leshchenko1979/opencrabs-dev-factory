@@ -209,8 +209,19 @@ Recipes (verified live):
 # failing invocations (note: rc≠0 is often a VERDICT, not a crash —
 # oc-drift-check 1 = DRIFT, oc-ledger law-digest 1 = digest drift; filter .tool first)
 jq -Rr 'fromjson? | select(.exit!=0) | [.ts,.tool,.exit,.args] | @tsv' tools.log
-# usage per tool
-jq -Rr 'fromjson? | .tool' tools.log | sort | uniq -c | sort -rn
+# usage per tool — JOINED THROUGH THE RETIRED-NAME TABLE ABOVE (#242).
+# The bare `jq -Rr 'fromjson? | .tool' tools.log | sort | uniq -c | sort -rn`
+# is WRONG here: the log is append-only, so a retired name keeps every row it
+# ever wrote. Measured 2026-11-29: that form printed 14,523 of 98,076 rows
+# (14.81%) under names this file declares retired, with oc-prchecks at 5,891
+# against its live successor oc-gate at 369 — a 16x error that HIDES the tool
+# actually running. Use `tools/lib/oc-census-join.sh` (same dir as this doc's
+# sibling tools); it reads the table above as its single source of truth:
+#   bash tools/lib/oc-census-join.sh [tools.log]
+# It prints one line per TOOL, retired names folded into their successor, and
+# names with NO successor bucketed as `<retired> <name>` rather than merged into
+# a live tool (oc-deploy SPLIT into four, so no single successor is honest).
+# Update the table above when a tool is renamed; never patch the join.
 # newest line
 tail -1 tools.log | jq -c .
 ```
