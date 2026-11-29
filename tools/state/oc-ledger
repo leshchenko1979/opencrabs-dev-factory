@@ -3949,6 +3949,57 @@ R231STALL
   chkeq "claims-stall-default-has-three-columns" "3" "$(OC_LEDGER="$T/r231stall.json" bash "$ME" claims 1074 2>/dev/null | head -1 | awk -F'\t' '{print NF}')"
   OC_LEDGER="$T/r231stall.json" bash "$ME" claims --stall >/dev/null 2>&1
   chk "claims-stall-needs-an-issue-rc2" 2 $?
+  # ---- #237: `show <n>` CARRIES THE REVERSE SUPERSESSION EDGE ----------------
+  # The law's writer half ("name the n you supersede") was checkable; the reader
+  # half was not — nothing answered "which rows correct THIS n?", so every reader
+  # kept the reverse index in their head. show <n> answers it in one pass. The
+  # fixture exercises ALL THREE spellings and the two traps I hit building it:
+  # n=1 looks FORWARD (a row may reference a future n — later-only must not let
+  # it annotate backwards), n=2 says "supersedes" with no n= (the EDGELESS
+  # correction), n=3 uses the law's bracket form, n=7 is the forward target.
+  cat > "$T/r237.json" <<'R237'
+{"workers":[],"events":[
+ {"n":1,"t":"2026-09-03T19:26:22Z","kind":"claim","by":"w1","what":"first row, fine (plan: supersedes n=7 next)"},
+ {"n":2,"t":"2026-09-03T19:27:22Z","kind":"claim","by":"w1","what":"correction: this supersedes the earlier finding, but I forgot the n="},
+ {"n":3,"t":"2026-09-03T19:28:22Z","kind":"claim","by":"w1","what":"retract n=2 result; supersedes: [n=1] because the earlier row had the wrong branch"},
+ {"n":7,"t":"2026-09-03T19:29:22Z","kind":"claim","by":"w1","what":"the successor work, not yet referenced from above"}]}
+R237
+  local _s237 _s237err
+  _s237="$(OC_LEDGER="$T/r237.json" bash "$ME" show 1 2>/dev/null)"
+  chk "show-target-row-rc0" 0 $?
+  # the EDGE ON STDOUT: row 3 corrects row 1 via the bracket spelling, and the
+  # edge names the CORRECTING row (n=3), not the captured target (n=1) — the
+  # first join draft printed the raw target union and answered the wrong
+  # question ("what does 1 point at" instead of "what points at 1").
+  case "$_s237" in
+    *"→ superseded by n=3"*) ok ;;
+    *) bad "show-names-the-correcting-row ($_s237)" ;;
+  esac
+  # later-only: row 1 announces a FUTURE supersession (n=7). A scanner without
+  # the later-only cut would annotate n=7 with row 1 — a correction cannot
+  # arrive from its own past.
+  chkeq "show-later-only-no-backward-edge" "[]" "$(OC_LEDGER="$T/r237.json" bash "$ME" show 7 --json 2>/dev/null | jq -c '.superseded_by')"
+  # always-an-array, and the CONTAINMENT join: row 2 merely NAMES n=1 as its
+  # target without being about row 2 — show 2 must be [], not [1] (the bare
+  # union of later rows' captured targets).
+  chkeq "show-unsuperseded-edge-is-empty-array" "[]" "$(OC_LEDGER="$T/r237.json" bash "$ME" show 2 --json 2>/dev/null | jq -c '.superseded_by')"
+  # the writer half, made visible: a row that SAYS supersedes but names no n= is
+  # an EDGELESS correction — NOTE on stderr, rc unchanged.
+  _s237err="$(OC_LEDGER="$T/r237.json" bash "$ME" show 2 2>&1 >/dev/null)"
+  case "$_s237err" in
+    *EDGELESS*) ok ;;
+    *) bad "show-edgeless-correction-note ($_s237err)" ;;
+  esac
+  # a missing row is a VERDICT (rc 1), not an empty ledger: the reader must be
+  # told the n does not exist, with the remedy in the same breath.
+  OC_LEDGER="$T/r237.json" bash "$ME" show 999 >/dev/null 2>&1
+  chk "show-missing-row-is-a-verdict-rc1" 1 $?
+  # the verb is DISPATCHED, not a phantom: --verbs lists it (the #184 lesson —
+  # a row name that does not dispatch is a lie in the table).
+  case "$(bash "$ME" --verbs 2>/dev/null)" in
+    *show*) ok ;;
+    *) bad "verbs-lists-show" ;;
+  esac
   # ---- #232: LANDING IS A CHAIN ROW, NEVER CLAIM PROSE -----------------------
   # Measured live: events.jsonl n=20367 is the ONLY row in the 20xxx range naming
   # 1097 or drop-heal, and it reads "claim #1097 — ... merged to fork main via
@@ -7708,6 +7759,100 @@ cmd_events() { # oc-ledger events|tail [--n N] [--kind K] [--actor U] [--since T
   exit 0
 }
 
+# ---- show --------------------------------------------------------------------
+cmd_show() { # oc-ledger show <n> [--json] — ONE row, whole text, plus the
+  # REVERSE SUPERSESSION EDGE (#237, c30 J-4). hq.md's law says the reverse index
+  # is a TOOL obligation, not a discipline: "oc-ledger should annotate every read
+  # of a superseded row with `→ superseded by n=<x>`, so the correction reaches
+  # the reader wherever the claim is read. Until it lands, the writer carries the
+  # burden: ... when you quote an old row, grep for a later row naming it first."
+  # That hand grep is T3 — an instruction to hold a reverse index in the reader's
+  # head, in a store the reader cannot enumerate. Measured live: 27 rows carry a
+  # `supersedes … n=<x>` edge (n=1495 supersedes n=1491, n=1755 supersedes
+  # n=1749, ...), and before this verb the ONLY way to see them was that grep.
+  #
+  # The verb itself is also a ghost being retired: the dispatcher refused `show`
+  # ("did you mean 'events'") while oc-ship's help AND the hq.md law both name
+  # `oc-ledger show <n>` — the same phantom-verb family as `roster` and `tail`.
+  #
+  # READ-ONLY: no lock, no mutation, never journals a write. ONE jq pass over
+  # ledger_load (the ONE reader, #156): find the row, scan every LATER row for
+  # `supersedes … n=<x>`, collect the x's that name THIS row. Later-only is the
+  # semantics of a correction — a row cannot be superseded by its own past, and
+  # an earlier row's `supersedes n=<smaller>` must not annotate a newer row.
+  # The prose form (`supersedes n=1491`) and the law's bracket form
+  # (`supersedes: [n=1491]`) are BOTH accepted: the corpus carries only the prose
+  # form today (27/27), and a scanner that missed the law's own spelling would
+  # strand the rows written after the law.
+  case "${1:-}" in -h|--help) echo "usage: oc-ledger show <n> [--json]   (--json adds superseded_by: [n,...])"; exit 0 ;; esac
+  [ -n "${1:-}" ] || die 2 "usage: oc-ledger show <n> [--json]"
+  case "$1" in *[!0-9]*|'') die 2 "show: n must be a positive integer (got '$1')" ;; esac
+  [ "$1" -ge 1 ] || die 2 "show: n must be >= 1 (got '$1')"
+  local target="$1"
+  shift
+  local json=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --json) json=1; shift ;;
+      *) die 2 "show: unknown arg '$1' (usage: oc-ledger show <n> [--json])" ;;
+    esac
+  done
+  ledger_ok || die 3 "ledger missing or unparseable: $LEDGER"
+  local out rc
+  # -s FIRST: ledger_load in JSONL mode streams one object per line, and
+  # `.events | to_entries` would run PER ROW (`null has no keys` x8815 — the
+  # reproduce that cost an hour). Slurped, it is one document with .events.
+  out="$(ledger_load | jq -s -c --argjson target "$target" '
+    def n_n:    (.n // .seq // .id // 0);
+    def n_what: ((.what // .text // .summary // .note // .detail // .event
+                  // .action // .directive // .details // "") | tostring);
+    def sids: [match("\\bsupersedes?[^\\n]{0,40}?n\\s*=\\s*([0-9]+)"; "gi")
+               | .captures[0].string | tonumber];
+    (add.events // []) as $ev
+    | ($ev | to_entries) as $rows
+    | ([ $rows[] | select((.value | n_n) == $target) | .key ] | .[0]) as $ti
+    | if $ti == null then {"found": false}
+      else
+        ($rows[$ti].value) as $row
+        | {found: true,
+           row: $row,
+           superseded_by: ([$rows[]
+                             | select((.key > $ti)
+                                      and ((.value | n_what | sids) | index($target)))
+                             | (.value | n_n)] | unique | sort)}
+      end')"
+  rc=$?
+  [ $rc -eq 0 ] || die 3 "show: jq failed (rc $rc) — ledger unreadable or query error"
+  case "$out" in
+    *'"found":false'*)
+      echo "show: no event n=$target — a missing row is a VERDICT, not an empty ledger; list candidates with: oc-ledger events --n 20" >&2
+      exit 1 ;;
+  esac
+  if [ "$json" -eq 1 ]; then
+    # superseded_by is ALWAYS present in --json: an empty array is the visible
+    # shape of "this row has not been corrected", a fact, not an absence.
+    printf '%s\n' "$out" | jq '.row + {superseded_by: .superseded_by}'
+  else
+    printf '%s\n' "$out" | jq -r '.row | [ ((.n // .seq // .id // 0) | tostring),
+                                        (((.t // .ts // .at // "?") | tostring)),
+                                        (((.kind // .type // .event // .ev // "?") | tostring)),
+                                        (((.by // .actor // .role // .who // "-") | tostring)),
+                                        (((.what // .text // .summary // .note // .detail // .event // .action // .directive // .details // "?") | tostring)) ] | @tsv'
+    # the edge, ON STDOUT: the law's own wording, so a reader who quotes the row
+    # sees the correction whether it arrived through a pipe, a tee, or an eye.
+    printf '%s\n' "$out" | jq -r '.superseded_by[] | "→ superseded by n=\(.)"'
+    # the writer half, made checkable: a row that SAYS "supersedes" but names no
+    # n= is an EDGELESS correction — the law's writer half ("put the superseded n
+    # in the correcting row's text") was skipped. stderr, one line, no rc change.
+    local _sh_says _sh_ids
+    _sh_says="$(printf '%s' "$out" | jq -r '.row | ((.what // .text // "") | tostring | test("supersedes"; "i"))')"
+    _sh_ids="$(printf '%s' "$out" | jq -r '.row | ((.what // .text // "") | tostring | [match("\\bsupersedes?[^\\n]{0,40}?n\\s*=\\s*([0-9]+)"; "gi") | .captures[0].string] | length)')"
+    [ "$_sh_says" = "true" ] && [ "${_sh_ids:-0}" = "0" ] && \
+      echo "show: NOTE — this row says 'supersedes' but names no n=, so it is an EDGELESS correction (law: put the superseded n in the correcting row's text)" >&2
+  fi
+  exit 0
+}
+
 # ---- lock-free streaming dumps (#177) ----------------------------------------
 # The seven direct readers needed only: the workers list, one worker by uuid,
 # every event (optionally filtered), and a syntax check. These verbs take NO
@@ -8026,7 +8171,7 @@ cmd_mode() {
 
 # ---- dispatch -----------------------------------------------------------------
 parse_global "$@"
-case "${1:-}" in -h|--help) echo "usage: oc-ledger <stamp|fixture|sync|check-version|law-digest|cadence|ack|enroll|promote|retire|commit-pending|confirm|migrate|claim|claim-ref|claims|lessons|roster|events|tail|duplicates|mode|workers|worker|ok> | [selftest|--selftest]"; exit 0 ;; esac
+case "${1:-}" in -h|--help) echo "usage: oc-ledger <stamp|fixture|sync|check-version|law-digest|cadence|ack|enroll|promote|retire|commit-pending|confirm|migrate|claim|claim-ref|claims|lessons|roster|events|tail|show|duplicates|mode|workers|worker|ok> | [selftest|--selftest]"; exit 0 ;; esac
 if [ "$SELFTEST" -eq 1 ]; then
   # (#722) `selftest --help` must be a READ. parse_global consumes the bare
   # `selftest` token as a GLOBAL flag, so the dispatcher's own `selftest)` arm is
@@ -8069,6 +8214,7 @@ case "$sub" in
       cmd_roster "${rest[@]+"${rest[@]}"}"
     fi ;;
   events|tail) cmd_events "${rest[@]+"${rest[@]}"}" ;;
+  show) cmd_show "${rest[@]+"${rest[@]}"}" ;;
   workers) cmd_workers "${rest[@]+"${rest[@]}"}" ;;
   worker) cmd_worker "${rest[@]+"${rest[@]}"}" ;;
   ok) cmd_ok "${rest[@]+"${rest[@]}"}" ;;
@@ -8082,12 +8228,12 @@ case "$sub" in
     # refuses is the same defect as a register row that omits one: the caller
     # follows the list and hits a refusal. `roster` is the registered name; the
     # subcommand is documented in `roster --help` and in the RC-CONTRACT row.
-    echo "stamp fixture sync check-version law-digest cadence ack enroll promote retire commit-pending confirm migrate claim claim-ref claims sweep-closed-claims lessons roster events tail workers worker ok duplicates mode"
+    echo "stamp fixture sync check-version law-digest cadence ack enroll promote retire commit-pending confirm migrate claim claim-ref claims sweep-closed-claims lessons roster events tail show workers worker ok duplicates mode"
     exit 0
     ;;
   *)
     case "$sub" in
-      note|show|list) die 2 "unknown verb '$sub' — did you mean 'events' or 'stamp note'?" ;;
+      note|list) die 2 "unknown verb '$sub' — did you mean 'events' or 'stamp note'? ('show' is now real: oc-ledger show <n>)" ;;
       append|add|entry|record) die 2 "unknown verb '$sub' — did you mean 'stamp'?" ;;
       roster-enroll) die 2 "unknown verb '$sub' — did you mean 'enroll'?" ;;
       roster-amend|roster-update) die 2 "unknown verb '$sub' — did you mean 'promote' or 'enroll'?" ;;
@@ -8095,7 +8241,7 @@ case "$sub" in
       kinds) die 2 "unknown verb '$sub' — kinds are listed in --help" ;;
       push-mirror) die 2 "unknown verb '$sub' — did you mean 'sync' or 'commit-pending'?" ;;
       version-publish) die 2 "unknown verb '$sub' — did you mean 'sync --version <v>'?" ;;
-      *) die 2 "unknown verb '$sub' — usage: oc-ledger <stamp|fixture|sync|check-version|law-digest|cadence|ack|enroll|promote|retire|commit-pending|confirm|migrate|claim|claim-ref|claims|lessons|roster|events|tail|duplicates|mode|workers|worker|ok> | --verbs | --selftest" ;;
+      *) die 2 "unknown verb '$sub' — usage: oc-ledger <stamp|fixture|sync|check-version|law-digest|cadence|ack|enroll|promote|retire|commit-pending|confirm|migrate|claim|claim-ref|claims|lessons|roster|events|tail|show|duplicates|mode|workers|worker|ok> | --verbs | --selftest" ;;
     esac
     ;;
 esac
