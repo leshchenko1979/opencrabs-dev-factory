@@ -58,3 +58,56 @@ def test_status_bad_wait_dies_before_side_effects(run_tool, scratch):
     left = sorted(p.name for p in sd.iterdir())
     assert left in ([], ["oc-deploy-shadow.log"]), (
         "bad --wait wrote state before validating: %s" % left)
+
+# --- #167: the SOURCED-ONLY body refuses standalone execution ----------------
+#
+# ``tools/tests/deploy-selftest.sh`` is the BODY of the deploy suite and its
+# only supported entry is ``selftest()`` (tools/lib/oc-deploy-lib.sh), which
+# loads the four stage tools' functions FIRST and only then sources this file.
+# Executed directly, no function is defined: the first ``post_verify`` call dies
+# "command not found" (rc 127, non-fatal), and the next read of ``$PV_MATCH``
+# dies under ``set -u`` with ``PV_MATCH: unbound variable`` — a red that
+# describes the INVOCATION, not the code. This leg pins the guard that turns
+# that ghost into a named refusal, and it REDDENS the moment the guard is
+# removed (rc goes back to 1 with the unbound-variable message).
+SELFTEST_BODY = cf.PYTEST_DIR.parents[0] / "deploy-selftest.sh"
+
+def test_deploy_selftest_body_refuses_standalone_execution(scratch):
+    """``bash tools/tests/deploy-selftest.sh`` must die rc 3 and NAME the entry.
+
+    rc 3, not rc 1: a refused invocation is not a test verdict, so it must not
+    be readable as "the deploy suite failed". The message must name the real
+    entry — a bare "sourced only" leaves the reader where they started.
+    """
+    assert SELFTEST_BODY.is_file(), "missing suite body: %s" % SELFTEST_BODY
+    import subprocess
+    r = subprocess.run(["bash", str(SELFTEST_BODY)],
+                       capture_output=True, text=True, timeout=120,
+                       cwd=str(scratch.path))
+    assert r.returncode == 3, (
+        "standalone execution exited rc=%s (want 3 — a REFUSED invocation, not a "
+        "verdict); stderr tail:\n%s" % (r.returncode, r.stderr[-600:]))
+    assert "SOURCED-ONLY" in r.stderr, (
+        "the refusal does not say SOURCED-ONLY:\n%s" % r.stderr[-600:])
+    assert "--selftest" in r.stderr, (
+        "the refusal does not name the supported entry (--selftest):\n%s"
+        % r.stderr[-600:])
+    assert "PV_MATCH" not in r.stderr, (
+        "the standalone run still reached the body (PV_MATCH: unbound variable) "
+        "— the guard is not at the top:\n%s" % r.stderr[-600:])
+
+def test_the_guard_does_not_fire_when_the_body_is_sourced(scratch):
+    """POSITIVE CONTROL: a sourced body must not see the refusal at all.
+
+    Without this, a guard that refused EVERY invocation would satisfy the leg
+    above and break the only supported entry. The guard is the body's first
+    executable statement, so a false positive would print within milliseconds;
+    the bound exists only to stop the suite, not to time the guard.
+    """
+    import subprocess
+    r = subprocess.run(
+        ["bash", "-c", '. "$1"', "_", str(SELFTEST_BODY)],
+        capture_output=True, text=True, timeout=5, cwd=str(scratch.path))
+    assert "SOURCED-ONLY" not in r.stderr, (
+        "the guard fired on a SOURCED body — the supported entry is broken:\n%s"
+        % r.stderr[-600:])

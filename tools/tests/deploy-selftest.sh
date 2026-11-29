@@ -23,6 +23,28 @@
 # Extraction is verifiable by PASS COUNT: the battery's deploy-selftest section
 # must report the same number of passing arms before and after.
 # =============================================================================
+# =============================================================================
+# STANDALONE EXECUTION IS REFUSED (#167) — and this guard is the reason.
+#
+# The header above says SOURCED-ONLY, and it was true; but a file named and
+# shaped like a suite invites `bash tools/tests/deploy-selftest.sh`, and doing so
+# used to burn a full diagnosis cycle on a ghost: the body runs with NO function
+# defined, so the first `post_verify` call dies "command not found" (rc 127,
+# non-fatal — the suite has no `set -e`), and the next read of `$PV_MATCH` then
+# dies under `set -u` with `PV_MATCH: unbound variable`. The red described the
+# INVOCATION, never the code: the same 2,500-line body passes 537/0 through
+# `tools/ship/oc-deploy --selftest`.
+#
+# `[ "$0" = "$BASH_SOURCE" ]` is the discriminator: under `.`-source $0 stays the
+# SOURCING script while BASH_SOURCE is this file, so the two differ; executed
+# directly they are equal. `return 3` is the sourced form (it would be a syntax
+# error at top level, hence the `2>/dev/null ||` fallback to `exit 3`) — the same
+# shape `tools/lib/oc-deploy-lib.sh` uses. rc 3, not 1: a REFUSED invocation is
+# not a test verdict, and the exit code has to say so.
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+  printf '%s\n' "deploy-selftest.sh is SOURCED-ONLY — run via: tools/ship/oc-build --selftest (or any stage tool: oc-swap/oc-fanout/oc-status --selftest)." >&2
+  return 3 2>/dev/null || exit 3
+fi
   # M2-21 (2026-09-12): hermetic by construction, NOT by argv shape. The fixture
   # children below (`ship --sha <temp-repo HEAD> --execute`) inherit this and stay
   # out of the production tools.log even if the shared predicate regresses.
