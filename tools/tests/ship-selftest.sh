@@ -1515,7 +1515,47 @@ EOF
   RCPT_JOB_CONC="skipped"; gate_receipt 11111 "$FSHA"; unset RCPT_JOB_CONC
   RC=0; OUT="$(OC_GH="$T/fake-gh" run_chain --sha "$FSHA" --branch feat --gated-sha "$FSHA" 2>&1)" || RC=$?
   check_rc "receipt-no-success-job-refused" "$RC" 4
-  case "$OUT" in *"rc 5"*) ok "receipt-no-success-job-names-its-class" ;; *) bad "receipt-no-success-job-names-its-class: $OUT" ;; esac
+  case "$OUT" in *"rc 10"*) ok "receipt-no-success-job-names-its-class" ;; *) bad "receipt-no-success-job-names-its-class: $OUT" ;; esac
+  case "$OUT" in *"not one of them concluded success"*) ok "receipt-no-success-job-says-why" ;;
+                 *) bad "receipt-no-success-job-says-why: $OUT" ;; esac
+  # (h2) MISSING BLOCKING JOB: the receipt carries NO job at all. This is a
+  #      DIFFERENT state from (h) — there a job existed and was skipped; here
+  #      nothing in the receipt attests that any job ran, so the GREEN has no
+  #      job behind it. It shares rc 5 with (h) because both mean "no job
+  #      evidence", but the message must NAME which one, or a lane cannot tell
+  #      a corrupt receipt from a skipped gate job.
+  jq 'del(.jobs)' "$T/state/oc-deploy/journal/gate-11111.json" > "$T/rcpt-nojobs.json" \
+    && mv "$T/rcpt-nojobs.json" "$T/state/oc-deploy/journal/gate-11111.json"
+  RC=0; OUT="$(OC_GH="$T/fake-gh" run_chain --sha "$FSHA" --branch feat --gated-sha "$FSHA" 2>&1)" || RC=$?
+  check_rc "receipt-missing-blocking-job-refused" "$RC" 4
+  case "$OUT" in *"rc 5"*) ok "receipt-missing-blocking-job-names-its-class" ;; *) bad "receipt-missing-blocking-job-names-its-class: $OUT" ;; esac
+  case "$OUT" in *"NO job at all"*) ok "receipt-missing-blocking-job-says-which-state" ;;
+                 *) bad "receipt-missing-blocking-job-says-which-state: $OUT" ;; esac
+  # (h3) SELF-CONTRADICTORY RECEIPT: verdict says GREEN, and a job inside it
+  #      says failure. The writer derives both fields from the same job list, so
+  #      oc-gate cannot produce this — it is a corrupt/hand-assembled receipt,
+  #      and a green over a failed job is exactly the false green the check
+  #      exists to refuse. DISTINCT code (rc 9), because the remedy is "re-run
+  #      the gate", not "the gate job was skipped".
+  gate_receipt 11111 "$FSHA"
+  jq '.jobs += [{"name":"PR-lane gates ('"$FSHA"')","conclusion":"failure"}]' \
+    "$T/state/oc-deploy/journal/gate-11111.json" > "$T/rcpt-failed.json" \
+    && mv "$T/rcpt-failed.json" "$T/state/oc-deploy/journal/gate-11111.json"
+  RC=0; OUT="$(OC_GH="$T/fake-gh" run_chain --sha "$FSHA" --branch feat --gated-sha "$FSHA" 2>&1)" || RC=$?
+  check_rc "receipt-non-success-conclusion-refused" "$RC" 4
+  case "$OUT" in *"rc 9"*) ok "receipt-non-success-conclusion-names-its-class" ;; *) bad "receipt-non-success-conclusion-names-its-class: $OUT" ;; esac
+  case "$OUT" in *"non-success conclusion"*) ok "receipt-non-success-conclusion-says-why" ;;
+                 *) bad "receipt-non-success-conclusion-says-why: $OUT" ;; esac
+  # CONTROL: an ADVISORY job (conclusion neutral) beside a successful gate job
+  # is NOT a contradiction — the carrier adds non-blocking jobs by design. If
+  # this arm reddened, the rc-9 guard would be refusing every real receipt.
+  gate_receipt 11111 "$FSHA"
+  jq '.jobs += [{"name":"PR-lane all-features tests (non-blocking)","conclusion":"neutral"}]' \
+    "$T/state/oc-deploy/journal/gate-11111.json" > "$T/rcpt-neutral.json" \
+    && mv "$T/rcpt-neutral.json" "$T/state/oc-deploy/journal/gate-11111.json"
+  RC=0; OUT="$(OC_GH="$T/fake-gh" run_chain --sha "$FSHA" --branch feat --gated-sha "$FSHA" 2>&1)" || RC=$?
+  check_rc "receipt-advisory-neutral-job-control" "$RC" 0
+  gate_receipt 11111 "$FSHA"
   # (i) THE PASSING JOB MUST NAME THE SHA: a success for some other commit is
   #     not evidence about this one (#631 measured what a loose name match costs).
   RCPT_JOB_SHA="2222222222222222222222222222222222222222"; gate_receipt 11111 "$FSHA"; unset RCPT_JOB_SHA

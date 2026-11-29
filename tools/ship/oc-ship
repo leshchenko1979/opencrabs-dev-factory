@@ -1012,10 +1012,15 @@ EOF
 #   2  malformed / wrong schema      -> corrupt receipt; re-run oc-gate
 #   3  tested_sha != the sha shipped  -> the green was about a DIFFERENT commit
 #   4  verdict is not GREEN          -> nothing to carry forward
-#   5  no job reached `success`      -> a SKIPPED gate job is a false green
+#   5  MISSING BLOCKING JOB          -> the receipt lists NO job at all, so
+#                                       nothing in it attests the gate ran
 #   6  stale beyond the budget       -> re-gate
 #   7  no successful job NAMES $2    -> the passing job does not prove this sha
 #   8  earned on a DIFFERENT carrier -> re-gate against the carrier you ship on
+#   9  a job with a NON-SUCCESS conclusion sits inside a GREEN receipt -> the
+#      receipt contradicts itself; a false green, not a verdict to carry
+#  10  jobs exist but NONE concluded `success` (all skipped/neutral) -> a
+#      SKIPPED gate job is not evidence, and rc 5 already means "no job at all"
 shipchain_gate_receipt_check() { # $1=run_id $2=sha_about_to_ship
   local rid="${1:-}" want="${2:-}" rp schema tested verdict nsucc ts maxage now age _n _named _carrier _want_carrier
   GATE_RECEIPT_WHY=""
@@ -1031,15 +1036,36 @@ shipchain_gate_receipt_check() { # $1=run_id $2=sha_about_to_ship
   [ "$tested" = "$want" ] || { GATE_RECEIPT_WHY="receipt tested $tested but this chain ships $want"; return 3; }
   verdict="$(jq -r '.verdict // ""' "$rp" 2>/dev/null || true)"
   [ "$verdict" = "GREEN" ] || { GATE_RECEIPT_WHY="receipt verdict is '${verdict:-none}', not GREEN"; return 4; }
-  # A GREEN receipt must still show a job that ACTUALLY PASSED. `blocking` is
-  # derived in the writer as "conclusion is not success/skipped/neutral", so a
-  # GREEN receipt legitimately carries ZERO blocking jobs — "no blocking job"
-  # therefore cannot be the discriminator here, and asserting it would refuse
-  # every valid receipt. The discriminator is a job whose conclusion is
-  # literally `success`: a run whose gate job was SKIPPED produces no such job,
-  # and carrying THAT forward is the false green this check exists to refuse.
+  # A GREEN receipt must still show the BLOCKING JOB that produced the green.
+  # Three states are distinct and are NOT collapsed here, because the remedy
+  # differs per state:
+  #   * `.jobs` absent or empty            -> rc 5 MISSING BLOCKING JOB. Nothing
+  #     in the receipt attests that any job ran, so the verdict has no job
+  #     behind it at all. (An ADOPTED receipt legitimately carries `jobs: []` —
+  #     but it is refused on `verdict` at rc 4 first, so it never reaches here.)
+  #   * a job whose conclusion is a real failure inside a GREEN receipt
+  #                                        -> rc 9 SELF-CONTRADICTORY. The
+  #     writer derives `verdict` from the same job list, so this shape cannot
+  #     come from the writer: it is a corrupt or hand-assembled receipt, and a
+  #     green over a failed job is exactly the false green this check forbids.
+  #   * jobs present, none with conclusion=success (all skipped/neutral)
+  #                                        -> rc 5. A SKIPPED gate job is not
+  #     evidence, and "skipped" is how a required job silently does nothing.
+  # `blocking` (as the writer derives it) is NOT the discriminator: a GREEN
+  # receipt legitimately carries zero BLOCKING jobs, so asserting one would
+  # refuse every valid receipt. The discriminator is a job whose conclusion is
+  # literally `success`.
+  njobs="$(jq -r '[.jobs[]?] | length' "$rp" 2>/dev/null || true)"
+  [ "${njobs:-0}" -gt 0 ] 2>/dev/null \
+    || { GATE_RECEIPT_WHY="receipt lists NO job at all — missing blocking job: nothing in it attests the gate ran"; return 5; }
+  nfail="$(jq -r '[.jobs[]? | select(.conclusion != "success" and .conclusion != "skipped" and .conclusion != "neutral")] | length' "$rp" 2>/dev/null || true)"
+  if [ "${nfail:-0}" -gt 0 ] 2>/dev/null; then
+    _failed_names="$(jq -r '[.jobs[]? | select(.conclusion != "success" and .conclusion != "skipped" and .conclusion != "neutral") | "\\(.name)=\\(.conclusion)"] | join(", ")' "$rp" 2>/dev/null || true)"
+    GATE_RECEIPT_WHY="receipt says GREEN but carries non-success conclusion(s): ${_failed_names:-<unnamed>}"
+    return 9
+  fi
   nsucc="$(jq -r '[.jobs[]? | select(.conclusion == "success")] | length' "$rp" 2>/dev/null || true)"
-  [ "${nsucc:-0}" -gt 0 ] 2>/dev/null || { GATE_RECEIPT_WHY="receipt lists no job with conclusion=success (a skipped gate job is not evidence)"; return 5; }
+  [ "${nsucc:-0}" -gt 0 ] 2>/dev/null || { GATE_RECEIPT_WHY="receipt lists no job with conclusion=success (a skipped gate job is not evidence)"; return 10; }
   # ...and that passing job must NAME the sha, read with the SAME parser the
   # adoption gate uses. A second job-name parser here would be a second thing to
   # rot, and #631 already measured what a loose one costs.
@@ -2696,6 +2722,9 @@ else
        die "gate receipt REFUSES this chain (rc 3): ${GATE_RECEIPT_WHY}. A patch-id carry-forward invalidates the receipt BY DESIGN — re-run the gate on ${GATE_RECEIPT_SHA}, then re-arm with --gated-run <new id>." 4 ;;
     1) die "gate receipt REFUSES this chain (rc 1): ${GATE_RECEIPT_WHY}. The gate run was resolved but nothing on disk says which sha it verified — re-run oc-gate for ${GATE_RECEIPT_SHA} (it writes the receipt), then re-arm with --gated-run <id>." 4 ;;
     8) die "gate receipt REFUSES this chain (rc 8): ${GATE_RECEIPT_WHY}. The verdict is about this sha but was earned on another carrier, so it says nothing about the workflow this chain will run — gate ${GATE_RECEIPT_SHA} on the carrier you are shipping, then re-arm with --gated-run <new id>." 4 ;;
+    9) die "gate receipt REFUSES this chain (rc 9): ${GATE_RECEIPT_WHY}. A GREEN verdict over a job that did not succeed is a SELF-CONTRADICTORY receipt, not a green — the writer derives both fields from the same job list, so this one was not written by oc-gate. Re-run the gate so it writes a receipt from the run it actually read, then re-arm with --gated-run <new id>." 4 ;;
+    10) die "gate receipt REFUSES this chain (rc 10): ${GATE_RECEIPT_WHY}. The receipt lists jobs but not one of them concluded success, so nothing in it attests a test actually PASSED — a skipped required job is the classic false green. Re-run the gate so the blocking job really runs, then re-arm with --gated-run <new id>." 4 ;;
+    5) die "gate receipt REFUSES this chain (rc 5): ${GATE_RECEIPT_WHY}. MISSING BLOCKING JOB: a receipt with no job in it cannot attest that the gate ran, however GREEN its verdict field reads. Re-run oc-gate so it writes the job list it actually read, then re-arm with --gated-run <new id>." 4 ;;
     *) die "gate receipt REFUSES this chain (rc ${GATE_RECEIPT_RC}): ${GATE_RECEIPT_WHY}" 4 ;;
   esac
 fi
