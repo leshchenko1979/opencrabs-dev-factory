@@ -427,7 +427,7 @@ fork-namespaced head does not exist there (2026-09-05 #1392 404 incident).
 ## Upstream PR filing — base CI gate pre-claim (Duty-4 proposal, theme-1 lane, owner-approved 2026-09-06) [LANE]
 
 Before filing an upstream PR, read base-main CI gate state with the owning
-tool rather than polling by hand (lens J): `tools/harvest/oc-pr-fault-scope
+tool rather than polling by hand (lens J / F28): `tools/harvest/oc-pr-fault-scope
 <pr#> --run <id>` returns **IN-SCOPE** (the PR owns the failure) or
 **BASE-FAULT** (zero intersection — do NOT chase), and `tools/harvest/oc-harvest-sweep`
 runs the mechanical pre-gate legs. Pre-claim any OWNERLESS red files by
