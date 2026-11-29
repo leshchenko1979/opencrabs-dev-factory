@@ -48,18 +48,31 @@ build/carrier surface, and the daemon facts.
   Copy one to `/tmp` and the import resolves under `/tmp/...` and fails with no hint that the
   location is the problem. Run it from a checkout — with the skill dir as cwd.
 - Checkout `~/opencrabs`: remote **`origin`** = fork `leshchenko1979/opencrabs`
-  (push target) · remote **`adolfousier`** = sync source (upstream).
+  (push target) · remote **`adolfousier`** = sync source, whose URL points at the REAL
+  upstream **`opencrabs/opencrabs`**. The remote NAME is historical and deliberately
+  kept: 71 tracking branches and `tools/harvest/oc-upstream-delta`'s `UP_REMOTE`
+  constant bind it, so the name is load-bearing and the URL is the part that must be
+  right. **The old repo MOVED to the `opencrabs` org, and a fork reclaimed the name
+  `adolfousier/opencrabs` on 2026-10-26, which broke GitHub's redirect** — until
+  2026-11-29 that remote answered with the FORK (frozen 2026-11-17 at `6cf615f9`,
+  641 commits behind) while every lane believed it was fetching upstream. Repointed
+  and verified: `adolfousier/main` = `216e7f92b` = the org's own head, and the fork's
+  `main` is a strict ANCESTOR of it, so nothing was ever lost by ignoring the fork.
 - **`gh` in `~/opencrabs` defaults to UPSTREAM — `-R` is MANDATORY (2026-09-22).**
   The fork remote carries NO `gh-resolved` key while `remote.adolfousier.gh-resolved
-  base` does, so gh's resolver selects upstream `opencrabs/opencrabs` for ANY command
-  run from that directory without `-R` / `--repo`. It fails SILENTLY in both directions:
-  a number that exists upstream returns a REAL but WRONG issue, one that does not 404s
-  and reads as "no such issue", and a write (`gh issue close` / `comment` / `edit`)
-  lands on the OWNER'S UPSTREAM REPO. Measured 2026-09-22 from that cwd: unscoped
-  `gh issue list --state open` → 9 (upstream), `-R leshchenko1979/opencrabs` → 144;
-  `gh issue view 340` 404s unscoped and resolves scoped. Every prescribed `gh` command
-  in this corpus already carries `-R` (14 sites) — this bullet states the RULE they
-  follow. The environment fix (`gh repo set-default`) rewrites shared repo config and
+  base` does, so gh's resolver selects upstream for ANY command run from that
+  directory without `-R` / `--repo`. **What "upstream" RESOLVES to changed on
+  2026-11-29, and the failure mode changed with it:** it used to be the dead fork, so
+  an unscoped `gh issue list` returned **0** — a SILENT FALSE NEGATIVE that read as
+  "there are no issues", not as "wrong repo". It now resolves to the real
+  `opencrabs/opencrabs`, whose open issues are a REAL but WRONG answer for fork work.
+  Both are the wrong repo, so the RULE is unchanged: a write (`gh issue close` /
+  `comment` / `edit`) lands on the OWNER'S UPSTREAM REPO. Measured 2026-09-22 from
+  that cwd: unscoped `gh issue list --state open` → 9 (upstream),
+  `-R leshchenko1979/opencrabs` → 144; `gh issue view 340` 404s unscoped and resolves
+  scoped. Every prescribed `gh` command in this corpus already carries `-R` (14 sites)
+  — this bullet states the RULE they follow. The environment fix (`gh repo
+  set-default`) rewrites shared repo config and
   is the OWNER's call, never a lane's.
 - **A `--branch` filter and a `headSha` scan are BLIND to a PR-lane sha BY
   CONSTRUCTION (editor lane 95bec69b + triage, 2026-09-27 — three lanes, one day,
