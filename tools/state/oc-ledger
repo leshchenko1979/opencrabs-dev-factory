@@ -397,18 +397,98 @@ worktree_ledger_refusal() { # $1 = verb name; dies rc 7 when the ledger would fo
   die 7 "ledger: refusing to use a forked ledger from a linked worktree (factory #213)"
 }
 
+# ledger_ok — the CHEAP append gate (#177).
+# In JSONL mode it validates the TAIL of the record, not the whole file. A stamp
+# appends ONE line; what it must know before appending is that the record exists
+# and that its last line is not a torn half-row (which is exactly what a killed
+# append leaves behind). Asking that question with `jq -e -c .` over the entire
+# stream cost ~350 ms on a 4.6 MB record — on EVERY write — to re-answer a
+# question the reader already answers properly: `ledger_load` is the ONE reader,
+# and it still validates the WHOLE stream (with jq's own "at line N") before any
+# verb acts on the record. So no read path lost its corruption check.
+# The rc contract is preserved EXACTLY: `jq -e` exits 4 on empty input and 5 on
+# a malformed value, so an empty record still reads as "unparseable" (rc 3 at
+# every `ledger_ok || die 3` site) and a torn last line still fails. A MISSING
+# record fails on the `[ -f ]` test (rc 1) instead of jq's rc 2 — both non-zero,
+# both die 3 at the call sites.
+# `oc-ledger ok` — whose whole stated job IS the full syntax check — calls
+# ledger_ok_full() below, so the operator-facing verdict did not get weaker.
 ledger_ok() {
+  if _jsonl_mode; then
+    local ev; ev="$(_JSONL_EVENTS)"
+    [ -f "$ev" ] || return 1
+    tail -n 1 "$ev" | jq -e -c . >/dev/null 2>&1; return $?
+  fi
+  [ -f "$LEDGER" ] && jq -e . "$LEDGER" >/dev/null 2>&1
+}
+
+# ledger_ok_full — the WHOLE-record syntax check, for `oc-ledger ok` (#177).
+# Kept separate from ledger_ok so the verb that exists to answer "is every row in
+# this record parseable" does not inherit the stamp path's tail-only gate.
+ledger_ok_full() {
   if _jsonl_mode; then jq -e -c . "$(_JSONL_EVENTS)" >/dev/null 2>&1; return $?; fi
   [ -f "$LEDGER" ] && jq -e . "$LEDGER" >/dev/null 2>&1
 }
+# next_n — the next row number, or rc 3 (#177). The ONLY sanctioned way to read
+# max_n. Call it as:   n="$(next_n)" || die 3 "$_NEXT_N_ERR"
+#
+# WHY THE GUARD LIVES AT THE CALL SITE. The obvious-looking
+# `n=$(( $(max_n) + 1 ))` is NOT guardable: a `die`/`return` inside a command
+# substitution sets only THAT subshell's rc, the substitution expands to the
+# EMPTY string, and bash then evaluates `$(( "" + 1 ))` as **1**. Measured on
+# this box: a record with a corrupt MIDDLE row (tail still well-formed, so the
+# cheap ledger_ok gate passes) was handed n=1 — a duplicate of the live first
+# row — while the guard "ran" and reported nothing. `die` inside the subshell
+# cannot help either: it exits the subshell, not the verb (rc 4 from the
+# downstream jq, with an empty n). So next_n SIGNALS on rc, and the caller —
+# where `die` genuinely stops the verb — refuses.
+_NEXT_N_ERR="REFUSED — the ledger record does not parse, so n cannot be allocated (a guessed n collides with live rows). Run: oc-ledger ok"
+next_n() {
+  local m
+  m="$(max_n)" || return 3
+  [ -n "$m" ] || return 3
+  printf '%s\n' "$(( m + 1 ))"
+}
+
 # #149: in JSONL mode `n` is allocated from the RECORD, never from the view.
 # The view is gitignored once cut over, so a fresh clone has none — and a
 # max_n() that read a missing view would answer 0 and hand the next writer
 # n=1, colliding with every live row. Nulls stay null (spec trap 1): `.n // 0`
 # ignores them for the MAX but never rewrites them.
+# #177: `reduce inputs` STREAMS the record instead of slurping it into one array.
+# `jq -s` built a 20k-element array first (O(n) memory, and a second full pass
+# over the parsed values); the reduce folds each row as it arrives, so peak
+# memory is one row. Measured on the 4.59 MB / 20 010-row record: 156 ms -> 119 ms,
+# and the gap widens with the record because only the slurp path allocates.
 max_n() {
   if _jsonl_mode; then
-    jq -s '([.[] | .n // 0] | max // 0)' "$(_JSONL_EVENTS)" 2>/dev/null || echo 0
+    # Seeded at NULL, not 0, so the fold reproduces `max` EXACTLY: a record whose
+    # every `n` is negative still yields that negative maximum (and hence the
+    # same next n the slurp allocated) instead of being clamped up to 0. That
+    # quirk is pre-existing and belongs to whoever owns row-number sanity — a
+    # perf change must not quietly redefine it. `// 0` at the end covers the
+    # empty record, where `max` of an empty array is null and the slurp
+    # answered 0.
+    local ev out
+    ev="$(_JSONL_EVENTS)"
+    # A record that will not PARSE must never be read as "no rows". The slurp
+    # this replaced answered `|| echo 0` on a jq failure, and #177 made
+    # ledger_ok tail-only, so a record with a CORRUPT MIDDLE row (tail still
+    # well-formed) would sail past the gate, fail here, and be handed n=1 —
+    # colliding with every live row. Measured on a 3-row fixture with a torn
+    # middle: old refused rc 3, the tail-only gate + `|| echo 0` wrote a
+    # duplicate `{"n":1}`. So refuse, with the same rc the full-file gate used
+    # to give. This costs NO extra pass: n comes from the record, so the record
+    # is parsed here regardless — which is exactly why the redundant full-file
+    # ledger_ok pass was the one to drop.
+    if ! out="$(jq -n 'reduce inputs as $i (null;
+             if . == null then ($i.n // 0)
+             elif ($i.n // 0) > . then ($i.n // 0)
+             else . end) // 0' "$ev" 2>/dev/null)"; then
+      echo "oc-ledger: max_n REFUSED — the record does not parse ($ev); refusing to allocate n (a wrong n collides with live rows). Run: oc-ledger ok" >&2
+      return 3   # empty stdout + rc 3; callers MUST use next_n, not $(max_n)
+    fi
+    printf '%s\n' "$out"
     return 0
   fi
   jq '([.events[]? | .n // 0] | max // 0)' "$LEDGER"
@@ -1037,6 +1117,32 @@ jq_ledger() {
   fi
 }
 
+# jq_roster — run jq against the ROSTER ONLY (#177).
+#
+# The roster (who is enrolled, in what role) lives in workers.json in JSONL mode
+# and inside the compact dict in legacy mode. Answering a roster question through
+# jq_ledger meant slurping the WHOLE record: `ledger_load` validates every line
+# and then `jq -s --slurpfile` builds the unified dict, so ONE roster lookup cost
+# two full-file passes, and `derive_by` makes up to THREE of them per stamp
+# (plus one more in `_by_uuid_shaped_unresolvable`) — on the hottest write path
+# in the tool, to answer a question about a 40 KB file.
+#
+# The caller's program is written against the SAME shape in both modes: a dict
+# carrying `.workers[]`. workers.json IS that dict minus `.events` (migrate
+# installs exactly `del(.events)`), and a missing workers.json answers
+# `{"workers":[]}` — the same empty roster the unified dict yields there
+# (`.workers` null, so every `.workers[]` lookup finds nothing), which keeps the
+# `unrostered-actor` sentinel downstream byte-identical.
+jq_roster() {
+  local wf
+  if _jsonl_mode; then
+    wf="$(_JSONL_WORKERS)"
+    if [ -f "$wf" ]; then jq "$@" "$wf"; return $?; fi
+    printf '{"workers":[]}\n' | jq "$@"; return $?
+  fi
+  jq "$@" "$LEDGER"
+}
+
 # _prepare_unified / _cleanup_unified — for python or jq programs that need a
 # filesystem path to the unified dict (not a pipe).
 _prepare_unified() {
@@ -1229,7 +1335,7 @@ derive_by() { # default stamp attribution (v0.4.58, Duty-4 IDEA from lane 7e1ebb
   local uuid="${OC_ACTOR:-${OPENCRABS_SESSION_ID:-}}" hit
   if [ -n "$uuid" ] && { [ -f "$LEDGER" ] || _jsonl_mode; }; then
     uuid="$(printf '%s' "$uuid" | tr 'A-F' 'a-f')"   # M2-3: uuids are lowercase; an UPPERCASE actor could never match
-    hit="$(jq_ledger -r --arg u "$uuid" '[.workers[] | select(.uuid==$u)][0] | if . == null then "" else (.role + " " + .uuid) end' 2>/dev/null || true)"
+    hit="$(jq_roster -r --arg u "$uuid" '[.workers[] | select(.uuid==$u)][0] | if . == null then "" else (.role + " " + .uuid) end' 2>/dev/null || true)"
     if [ -n "$hit" ]; then echo "$hit"; return; fi
     # M2-3 (census 2026-09-12): the lookup above is an EXACT compare, so a uuid
     # FRAGMENT can never match — and 8 live rows carry a bare 8-char prefix
@@ -1253,7 +1359,7 @@ derive_by() { # default stamp attribution (v0.4.58, Duty-4 IDEA from lane 7e1ebb
           # `2>/dev/null` below turns that ERROR into an empty hit, i.e. an
           # unresolvable lookup read as "unrostered". Caught by the battery,
           # 237/2, on the first run of this branch.
-          hit="$(jq_ledger -r --arg p "$uuid" '[.workers[] | select((.uuid // "") | startswith($p))] | if length == 1 then (.[0].role + " " + .[0].uuid) else "" end' 2>/dev/null || true)"
+          hit="$(jq_roster -r --arg p "$uuid" '[.workers[] | select((.uuid // "") | startswith($p))] | if length == 1 then (.[0].role + " " + .[0].uuid) else "" end' 2>/dev/null || true)"
           if [ -n "$hit" ]; then echo "$hit"; return; fi
         fi
         ;;
@@ -1291,7 +1397,7 @@ derive_by() { # default stamp attribution (v0.4.58, Duty-4 IDEA from lane 7e1ebb
           *[!0-9a-f-]*) : ;;   # tail is not a uuid/fragment -> a LABEL, keep the sentinel
           *)
             if [ "${#_cb_tail}" -ge 4 ]; then
-              hit="$(jq_ledger -r --arg p "$_cb_tail" '[.workers[] | select((.uuid // "") | startswith($p))] | if length == 1 then (.[0].role + " " + .[0].uuid) else "" end' 2>/dev/null || true)"
+              hit="$(jq_roster -r --arg p "$_cb_tail" '[.workers[] | select((.uuid // "") | startswith($p))] | if length == 1 then (.[0].role + " " + .[0].uuid) else "" end' 2>/dev/null || true)"
               if [ -n "$hit" ]; then echo "$hit"; return; fi
             fi
             ;;
@@ -1442,7 +1548,7 @@ _by_uuid_shaped_unresolvable() { # $1=value; prints a warning to stderr if unres
   esac
   [ "${#cand}" -ge 4 ] || return 0
   local hit
-  hit="$(jq_ledger -r --arg p "$cand" '[.workers[] | select((.uuid // "") | startswith($p))] | if length >= 1 then "y" else "" end' 2>/dev/null || true)"
+  hit="$(jq_roster -r --arg p "$cand" '[.workers[] | select((.uuid // "") | startswith($p))] | if length >= 1 then "y" else "" end' 2>/dev/null || true)"
   [ -n "$hit" ] && return 0
   printf '%s\n' "oc-ledger: WARNING — --by '$v' is UUID-SHAPED but resolves to NO roster worker; the row is stamped VERBATIM and is indistinguishable from a legitimate attribution." >&2
   printf '%s\n' "  A hand-assembled uuid (remembered prefix + invented tail) is the usual cause. Fix: copy the uuid from a LIVE read — oc-ledger roster --live, or \$OPENCRABS_SESSION_ID. A genuine label is fine as-is (it carries a non-hex char)." >&2
@@ -1566,7 +1672,7 @@ cmd_stamp() {
     esac
   fi
   _stamp_locked() {
-    local n t; n=$(( $(max_n) + 1 )); t="$(now_iso)"
+    local n t; n="$(next_n)" || die 3 "$_NEXT_N_ERR"; t="$(now_iso)"
     # #329: a claim records its TARGETS as structured data. The prose is what a
     # human reads; `issues` is what the scanner keys on, so the target is a fact
     # recorded at write time rather than an inference re-made from the sentence
@@ -2262,7 +2368,7 @@ cmd_sync() {
     fi
   fi
   _sync_locked() {
-    local n t dup; n=$(( $(max_n) + 1 )); t="$(now_iso)"
+    local n t dup; n="$(next_n)" || die 3 "$_NEXT_N_ERR"; t="$(now_iso)"
     # idempotent re-sync: a skill-bump event for this version already present
     # (e.g. re-running after a failed git leg) → fields refreshed, NO dup event
     dup="$(jq_ledger --arg v "$v" '[.events[]? | select(.kind == "skill-bump" and ((.what // "") | startswith("v" + $v + " ")))] | length')"
@@ -2671,7 +2777,7 @@ cmd_ack() {
   jq_ledger -e --arg u "$uuid" '.workers[]? | select(.uuid == $u)' >/dev/null 2>&1 \
     || die 3 "ack: unknown uuid $uuid — roster discovery first (Duty 2), or: oc-ledger enroll"
   _ack_locked() {
-    local n t dup; n=$(( $(max_n) + 1 )); t="$(now_iso)"
+    local n t dup; n="$(next_n)" || die 3 "$_NEXT_N_ERR"; t="$(now_iso)"
     # M2-4 (2026-09-12): idempotent re-ack, mirroring _sync_locked's dup guard.
     # An ack of a (uuid, version) already ON RECORD is not new information — the
     # roster's last_acked already says it. It fired in the wild because
@@ -2760,7 +2866,7 @@ cmd_enroll() {
       ;;
   esac
   _enroll_locked() {
-    local n t; n=$(( $(max_n) + 1 )); t="$(now_iso)"
+    local n t; n="$(next_n)" || die 3 "$_NEXT_N_ERR"; t="$(now_iso)"
     atomic_jq --arg u "$uuid" --arg r "$role" --arg tp "$topic" --arg f "$feature" --arg n "$n" --arg t "$t" \
       '.workers += [{uuid: $u, role: $r, topic_id: (if $tp == "-" then null else ($tp|tonumber) end),
                      feature: $f, confirmed: false, first_seen: $t, last_acked: null, notes: [], events: []}]
@@ -2825,7 +2931,7 @@ cmd_promote() { # promote <uuid> <new-role> [--topic N] [--feature X] — update
   fi
   [ -n "$changes" ] || die 2 "promote: nothing to change (role/topic/feature all unchanged)"
   _promote_locked() {
-    local n t; n=$(( $(max_n) + 1 )); t="$(now_iso)"
+    local n t; n="$(next_n)" || die 3 "$_NEXT_N_ERR"; t="$(now_iso)"
     local tid="null"
     [ -n "$topic" ] && [ "$topic" != "-" ] && tid="$topic"
     atomic_jq --arg u "$uuid" --arg r "$role" --arg f "$feature" --arg n "$n" --arg t "$t" \
@@ -2946,7 +3052,7 @@ cmd_retire() { # retire <uuid> [--topic N] [--role R] [--why TEXT] — REMOVE on
   cur_feature="$(jq_ledger -r --argjson i "$idx" '.workers[$i].feature // "-"')"
   cur_confirmed="$(jq_ledger -r --argjson i "$idx" '(.workers[$i].confirmed // false) | tostring')"
   _retire_locked() {
-    local n t; n=$(( $(max_n) + 1 )); t="$(now_iso)"
+    local n t; n="$(next_n)" || die 3 "$_NEXT_N_ERR"; t="$(now_iso)"
     atomic_jq --argjson i "$idx" --arg u "$uuid" --arg r "$cur_role" --arg tp "$cur_topic" \
       --arg f "$cur_feature" --arg c "$cur_confirmed" --arg w "$why" \
       --arg n "$n" --arg t "$t" \
@@ -7014,6 +7120,43 @@ M149EOF
   chk "r177-stamp-jsonl-no-view-file" 1 "$([ ! -e "$R177/noview/workers-ledger.json" ] && echo 1 || echo 0)"
   chk "r177-stamp-jsonl-appended" 2 "$(wc -l < "$R177/noview/events.jsonl" | tr -d ' ')"
 
+  # ---- #177 cheap append gate: what it must still REFUSE ---------------------
+  # The stamp gate now validates only the TAIL (a full `jq -e` pass over a 4.6 MB
+  # record cost ~350 ms per append, and `ledger_load` is the ONE reader that
+  # validates the whole stream anyway). These arms pin the rc contract that
+  # bought: every unparseable shape still refuses, and — the trap that the
+  # tail-only gate OPENS — a record whose middle row is corrupt must not be
+  # handed n=1. `n=$(( $(max_n) + 1 ))` cannot catch that: a `die`/`return`
+  # inside a command substitution sets only that subshell's rc, the value
+  # expands to empty, and bash evaluates `$(( "" + 1 ))` as 1 — measured, it
+  # wrote a duplicate {"n":1} over a 3-row fixture. next_n + a call-site guard
+  # is the fix; these arms are what keeps it fixed.
+  mkdir -p "$R177/gate"
+  _gate() { # $1=fixture name, $2=record body, $3=want rc, $4=want line count after
+    local g="$R177/gate/$1"
+    mkdir -p "$g"
+    printf '%s' "$2" > "$g/events.jsonl"
+    printf '%s' '{"workers":[]}' > "$g/workers.json"
+    OC_NO_FLOODGUARD=1 OC_LEDGER="$g/events.jsonl" OC_DEV_STATE="$g" OC_SKILL_DIR="$R177/gate" \
+      bash "$ME" stamp note "gate probe" --allow-unattributed >/dev/null 2>&1
+    chk "r177-gate-$1-rc" "$3" $?
+    chk "r177-gate-$1-lines" "$4" "$(wc -l < "$g/events.jsonl" | tr -d ' ')"
+  }
+  _gate empty '' 3 0
+  # no trailing newline after the torn fragment, so this fixture is 1 NEWLINE and
+  # 2 rows — `wc -l` counts newlines, and the point of the arm is that the count
+  # did not grow.
+  _gate torn-tail '{"n":1,"t":"2026-01-01T00:00:00Z","by":"hq","kind":"note","what":"a"}
+{"n":2,"torn' 3 1
+  _gate mid-torn '{"n":1,"t":"2026-01-01T00:00:00Z","by":"hq","kind":"note","what":"a"}
+{"n":2,"broken
+{"n":3,"t":"2026-01-01T00:02:00Z","by":"hq","kind":"note","what":"c"}
+' 3 3
+  # and the gate still ADMITS a good record, so the refusals above are not vacuous
+  _gate good '{"n":7,"t":"2026-01-01T00:00:00Z","by":"hq","kind":"note","what":"a"}
+' 0 2
+  chk "r177-gate-good-next-n" 8 "$(tail -1 "$R177/gate/good/events.jsonl" | jq -r '.n')"
+
   echo "oc-ledger selftest: PASS=$P FAIL=$F"
   [ "$F" -eq 0 ]
 }
@@ -7540,7 +7683,7 @@ cmd_confirm() { # oc-ledger confirm <uuid> [--gh <cmd>] — verify the worker's
   _confirm_locked() {
     # D-2: the top-level .events row is the one cmd_claims SCANS — without it
     # `confirm` flips .confirmed but the claim still reads OPEN forever.
-    n=$(( $(max_n) + 1 ))
+    n="$(next_n)" || die 3 "$_NEXT_N_ERR"
     atomic_jq --arg u "$uuid" --arg t "$t" --arg i "$issue" --arg by "$by" --arg n "$n" \
       '(.workers[] | select(.uuid==$u) | .confirmed) = true
        | (.workers[] | select(.uuid==$u) | .events) += [{t: $t, kind: "confirm", issue: ("#"+$i)}]
@@ -8247,7 +8390,7 @@ cmd_roster_repair() { # roster repair [--check|--repair] [--json] [--why TEXT]
     # record, never an ack.
     local g
     g="$(printf '%s' "$rep" | jq -c '[.[] | select((.voided_by|length) == 0)]')"
-    local n t; n=$(( $(max_n) + 1 )); t="$(now_iso)"
+    local n t; n="$(next_n)" || die 3 "$_NEXT_N_ERR"; t="$(now_iso)"
     atomic_jq --argjson g "$g" --arg n "$n" --arg t "$t" --arg why "$why" \
       '.workers += [ $g[] | {uuid: .uuid, role: .role, topic_id: null,
                               feature: ("recovered: " + .said + " [enroll n=" + (.n|tostring) + "]"),
@@ -8640,13 +8783,17 @@ _events_dump() { # kind actor since json jsonl full all
   exit 0
 }
 
-cmd_ok() { # oc-ledger ok — syntax check, no lock, no slurp of the view
+cmd_ok() { # oc-ledger ok — FULL-record syntax check, no lock, no slurp of the view
   case "${1:-}" in
     -h|--help) echo "usage: oc-ledger ok"; echo "Exit: 0 readable / 3 missing or unparseable"; exit 0 ;;
     "") ;;
     *) die 2 "ok: unknown arg '$1' (usage: oc-ledger ok)" ;;
   esac
-  ledger_ok || die 3 "ok: ledger missing or unparseable: $LEDGER"
+  # #177: this verb's ENTIRE job is the whole-record verdict, so it uses
+  # ledger_ok_full — the cheap tail-only gate `ledger_ok` would report "ok" for a
+  # record whose middle row is torn, which is precisely the answer `ok` exists to
+  # refuse. Still no slurp: `jq -e -c .` streams and stops at the first bad row.
+  ledger_ok_full || die 3 "ok: ledger missing or unparseable: $LEDGER"
   echo "ok"
   exit 0
 }
