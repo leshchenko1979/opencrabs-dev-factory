@@ -15,7 +15,7 @@ globs:
   - ~/.opencrabs/profiles/*/skills/opencrabs-dev/**
   - ~/.opencrabs/profiles/*/opencrabs-dev/**
   - ~/.opencrabs/profiles/*/projects/opencrabs-dev/**
-version: 0.4.354
+version: 0.4.355
 author: leshchenko1979
 metadata:
   tags: [opencrabs, rust, ci, quick-build, binary-swap, worktree, session-notify]
@@ -274,7 +274,7 @@ Upstream movement is WATCHED and ABSORBED on a schedule per the matrix below:
 - CONSENT REGISTER — **Never rule from codified memory — grep the live record (chat / ledger) before denying any permission** (v0.4.17, 2026-08-26). Deploy consent RETIRED 2026-08-28: GREEN carrier run + artifact verify IS the authorization. APPROVAL above governs everything owner-gated.
   - **UPSTREAM FILING IS AN EXCEPTION, NEVER A GOAL (owner 2026-11-12).** The fork has diverged and will keep diverging: **keeping a change on the fork is the normal, finished state** — not "degraded", not a backlog, not debt. **The retired vocabulary (`DEGRADED` / `HIGH-TRUST`) must not be reintroduced** in a report, a ruling or a commit message.
     Two states, ONE declared current, switchable by the OWNER's word alone: **FORK-STANDING** (default — nothing is filed; not filing is normal) or **UPSTREAM-ON-REQUEST** (only the NAMED groups are filed; the owner's request names the group, reply or positive reaction; silence is NOT consent; an unnamed change is never filed). CI gate, smoke rubric, atomicity and rollback are unchanged in both.
-    **CURRENT STATE: FORK-STANDING.** Resolution is LIVE, never remembered — the newest `MODE:` row is the authority. **No `MODE:` row ⇒ FORK-STANDING** — fail closed, because the closed direction is "nothing is filed" and an unapproved filing is a public act. **A legacy `MODE:` row reads FORWARD, never backwards** — an unrecognised or retired value is interpreted in the direction that files NOTHING (fail closed), never as a standing permission to file. **The read form and the switch stamp are `harvest.md` §Phase 7 step 0a's** — it is the procedure, this is the law.
+    **CURRENT STATE: FORK-STANDING.** Resolution is LIVE, never remembered — the newest `MODE:` row **stamped for THIS factory** is the authority: read it with `oc-ledger mode --factory <key>`, which REFUSES an unscoped read (rc 2) because a foreign factory's row outranks yours on recency alone. **A `MODE:`-prefixed note that names no filing state is NOT a mode declaration** — the meta-factory's `MODE: FACTORY-PAUSED` (n=17127, a CRON-PAUSE order, owner 2026-11-17) is the live example: it declares no filing state, so it resolves to FORK-STANDING exactly like any other unrecognised value, and the append-only row is NAMED and left unaltered — never re-stamped to fit a grammar it was not written in. **No `MODE:` row ⇒ FORK-STANDING** — fail closed, because the closed direction is "nothing is filed" and an unapproved filing is a public act. **A legacy `MODE:` row reads FORWARD, never backwards** — an unrecognised or retired value is interpreted in the direction that files NOTHING (fail closed), never as a standing permission to file. **The read form and the switch stamp are `harvest.md` §Phase 7 step 0a's** — it is the procedure, this is the law.
 - ROLE-SCOPED BROADCASTS: messages reach non-owning roles ONLY when tagged
   [ALL]; otherwise send strictly to the owning role. CC-everyone is noise.
 - ONE formal SMOKE verdict per editor-feature lane: exactly one PASS/FAIL;

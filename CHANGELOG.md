@@ -1,5 +1,44 @@
 # Changelog — opencrabs-dev
 
+## v0.4.355 — MODE register: `FACTORY-PAUSED` is a cron order, not a filing state (#185 leg 2)
+
+**Bundled commits:** this bump (single change) + `e14062110` (#184's doc half —
+`commit-pending` and `roster-repair` registered in the RC-CONTRACT verb row, plus a
+leg that catches the NEXT unregistered verb; landed by another lane before this bump).
+
+### The question, and why it is not a third state
+
+#185 leg 2 asks whether `MODE: FACTORY-PAUSED` (ledger n=17127) is a legal third
+filing state or a row to re-stamp. Read from the row's own text it is neither: the
+owner order it records is *"This project (meta factory) is being put on pause.
+Disable its crons"* — an OPERATIONAL pause, executed by setting 11 `factory-*` jobs
+`enabled=0`. It says nothing about whether anything may be filed upstream, and it
+was stamped with a `MODE:` prefix because that is the ledger's declaration
+vocabulary, not because it declared a mode.
+
+Making it a third filing state would conflate two axes: a paused factory still has
+a filing mode, and that mode is whatever its own `MODE:` row says. So the register
+now names it as a **non-filing declaration** on the MODE axis — it resolves the
+filing gate to FORK-STANDING (nothing filed), which is also the fail-closed default,
+so the explicit reading and the default agree. The append-only row is NAMED and
+left unaltered; nothing is re-stamped to fit a grammar it was not written in.
+
+### The stale premise this corrects
+
+#185 measured `grep -rn 'FACTORY-PAUSED'` over the skill tree as **0 hits**. That is
+no longer true and was not true at filing either — `harvest.md:28,34` name the token,
+and `CHANGELOG.md:606,608,684` document the incident. What was missing was not a hit
+but a RULING: the token appeared only as a historical hazard, never as a value a
+reader could resolve. That is now in §CONSENT REGISTER.
+
+### The scoped read is law, not just procedure
+
+The register said *"the newest `MODE:` row is the authority"* while the shipped verb
+REFUSES an unscoped read (rc 2, the #220 fix). Law and procedure disagreed, and the
+law's version was the unsafe one: on a shared ledger a foreign factory's row outranks
+yours on recency alone — which is exactly how n=17127 was returned as opencrabs-dev's
+ruling. §CONSENT REGISTER now names `oc-ledger mode --factory <key>` as the read.
+
 ## v0.4.354 — `roster repair`: a voided enrollment is not a missing one (#233)
 
 **Bundled commits:** this bump (single change).
