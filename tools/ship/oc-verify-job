@@ -68,10 +68,17 @@ usage() { # C-#3: --help/-h answers 0 on STDOUT; a usage error keeps this tool's
 }
 
 selftest() {
-  local passed=0 total=15 rc d perr jout
+  local passed=0 total=16 rc d perr jout
   d="$(mktemp -d)"
   # gh is stubbed on PATH: the stub picks its payload from the --json value the
   # tool asks for, so every gate below runs with no network and no remote.
+  #
+  # #258 SEAM, and the regression it caused: this tool now binds `OC_GH` like its
+  # siblings do, and the BATTERY exports `OC_GH=/bin/false` as a fail-closed
+  # default (conftest.py:709). A PATH-only stub therefore stopped being reached —
+  # the tool bound /bin/false and five legs went red while the same selftest
+  # passed 15/15 standalone. The stub must be bound through the SAME seam the
+  # tool reads, so OC_GH is pointed at it for the whole run and restored after.
   mkdir -p "$d/bin"
   printf '%s\n' '#!/bin/sh' \
     '[ "${STUB_VIEW_FAIL:-0}" = "1" ] && [ "$1" = run ] && [ "$2" = view ] && exit 1' \
@@ -87,6 +94,13 @@ selftest() {
     'exit 0' > "$d/bin/gh"
   python3 -c 'import os,sys; os.chmod(sys.argv[1],0o755)' "$d/bin/gh" 2>/dev/null \
     || chmod +x "$d/bin/gh"
+  # Bind the stub through the seam the tool actually reads, and put it back on
+  # exit so the selftest cannot leak an override into the caller's environment.
+  local _gh_prev="${OC_GH-}" _gh_prev_set="${OC_GH+1}"
+  export OC_GH="$d/bin/gh"
+  _st_restore_gh() {
+    if [ -n "$_gh_prev_set" ]; then export OC_GH="$_gh_prev"; else unset OC_GH; fi
+  }
 
   local ref="aaaaaaaabbbbbbbbccccccccddddddddeeeeeeee"
   local head="ffffffffffffffffffffffffffffffffffffffff"   # carrier tip, never identity
@@ -179,6 +193,17 @@ selftest() {
   [ "$rc" = 0 ] && grep -qF "\"embed_sha\": \"$ref\"" <<< "$jout" \
     && grep -qF '"embed_features": "telegram,code-graph"' <<< "$jout" && passed=$((passed+1))
 
+  # (16) OC_GH IS HONOURED, and the honouring is what the legs above rely on.
+  #      The stub is reachable ONLY through OC_GH here: PATH is stripped of it,
+  #      so a tool that ignored the seam would run a bare `gh`, fail to resolve
+  #      the run and exit 5 -- this leg would then see rc 5 instead of rc 0.
+  jout="$(PATH="/usr/bin:/bin" OC_GH="$d/bin/gh" STUB_VIEW="{\"status\":\"completed\",\"conclusion\":\"success\",\"displayTitle\":\"ship\",\"headSha\":\"$head\",\"name\":\"ship\"}" \
+    STUB_JOBS="{\"jobs\":[{\"name\":\"ship / Linux amd64 ($ref)\",\"conclusion\":\"success\"}]}" \
+    "$0" "$run" "$ref" --json 2>&1)"
+  rc=$?
+  [ "$rc" = 0 ] && grep -qF '"verified": true' <<< "$jout" && passed=$((passed+1))
+
+  _st_restore_gh
   rm -rf "$d"
   if [ "$passed" = "$total" ]; then
     echo "selftest OK: $passed/$total cases (no network)"
