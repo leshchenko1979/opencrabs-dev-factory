@@ -84,6 +84,81 @@ and `oc-ledger events --n` / the `oc-gate` budgets are unchanged. Only
 | oc-wt | 0 | 2 | 0 ok / 3 path-exists-dirty / 4 index-failed / 5 repo-branch-missing / 6 behind-base · Worktree manager. `add` creates at `$HOME/opencrabs-wt/<task>` (configurable via `OC_WT_BASE`); every verb RESOLVES a task through `lib/oc-wt-resolve.sh` — ONE predicate shared with `oc-start` (#429: the resolution is PARTITIONED — the canonical base by a 3-name ladder `$WT_BASE/<task>`, `$WT_BASE/oc-wt-<task>`, legacy `$HOME/oc-wt-<task>`, and every OTHER base by registry over the rows `list` reads). Column 1 of `list` is therefore exactly the task name `remove` accepts. · **T-4 `--adopt`:** `add <task> <branch> --adopt` attaches to the tree that is already there (rc 0, `STARTED ... (adopted, nothing created)`). It sits FIRST in `add`, before prune/fetch/branch-validation/behind-base, because that gate guards CREATION and adoption creates nothing; what it DOES verify is the two things a blind "it exists, fine" would miss — the path is a worktree of THIS repo, and it carries the branch asked for (rc 3 on a plain directory, a detached HEAD, or a wrong branch; rc 5 when no tree exists; each names its own remedy). The non-`--adopt` path-exists message now names `--adopt` instead of only `remove it first`. Selftest 32 -> 37 legs. | — |
 | oc-vendor-drift | 0 | 2 | 0 every entry IN_SYNC / 1 DRIFTED or LOCAL_MISSING / 2 usage (bad manifest) / 3 UPSTREAM_UNREACHABLE (nothing comparable) · **#700 (2026-09-29, toolsmith; owner order "remove your own open questions implementation and fully adopt the meta factory's one"): the drift guard that makes the adoption a CONTRACT instead of a one-off copy.** The register (`tools/state/oc-questions` + `oc-questions-render.mjs`) is now the meta factory's own code, flattened from `TEMPLATE/tools/questions`; a copy with no guard silently re-forks, which is exactly how this fleet drifted from 242 KB upstream into a 222 KB fork. A `diff` is the WRONG instrument here: it reports drift on the three lines that MUST differ and says nothing when upstream moves. The guard instead (1) strips a DECLARED delta per side — ours derives the deployment name, theirs hardcodes it, so an entry may carry `match_upstream` — then compares whole normalised files; (2) records the upstream REF and reports `+UPSTREAM_MOVED` as an ADVISORY (moving upstream is not drift; comparing against a stale ref silently is); (3) returns rc 3, never green, when the upstream is unreadable, because "could not check" and "clean" must not be the same verdict. **The three declared delta lines are the deployment name only** (`PROG = os.path.basename(sys.argv[0])`, the sibling renderer path derived from `PROG`, and `USAGE = PROG + ...`) — our file must be named `oc-questions` because the vpn backend resolver globs `*/oc-questions` and requires EXACTLY ONE match. Renderer: byte-identical, 0 delta. **TWO DEFECTS IN THE GUARD ITSELF, both found by running it and both now mutation-proven controls:** (a) the MOVED advisory compared a 40-char head against the recorded ref as raw strings, so a 12-char ref naming origin/main's OWN commit reported movement that had not happened; the ref is resolved to a full sha first. (b) delta patterns were matched with `search()` — as PREFIXES — so any edit AFTER the declared part of a delta line was stripped and the file read IN_SYNC; measured live, appending a comment to the PROG line left the guard GREEN, i.e. it could not see an edit to the very line it exists to watch. Now whole-line (`fullmatch`), and the manifest patterns are generated from the actual bytes rather than hand-written. Reverting either fix reddens exactly its own leg and nothing else. `--selftest` = 8 offline legs against a scratch upstream (declared-delta-only IN_SYNC; one byte outside -> DRIFTED; edit after a delta line -> DRIFTED; open-ended pattern still matches one line only; absent file -> LOCAL_MISSING; unresolvable ref -> rc 3; short-form ref naming HEAD -> no advisory; older ref -> advisory fires). Battery section 83 drives it; when the upstream repo is absent the leg emits a DISCLOSED SKIP rather than a green, since the guard's whole contract is that unreachable is not clean. | — |
 
+## RETIRED & ALIASED tool names — a `tools.log` key is a NAME, not a live tool (C-1, v0.4.348)
+
+The unified log is append-only, so it keeps a key for every name ever invoked. **A key in
+`tools.log` proves a tool RAN; it proves nothing about whether that tool still exists.** On the
+live log (98,047 lines, measured 2026-11-29) **18 keys name no executable on disk**; each is mapped
+below to what replaced it, or recorded as retired-with-nothing-now. Every row was established from
+git history (`--diff-filter=R` / `-D`), never from prose — a rename and a deletion are different
+facts and only history tells them apart.
+
+**This table deliberately does not begin its rows with `| oc-`.** Two battery scanners key on that
+exact prefix — §44's six-pipe check and §45's phantom-row check (`_enumerate_rows`,
+`tools/tests/pytest/tools/test_rc_contract.py`) — and a retired name is by definition not a
+register row. Wrapping each name in backticks keeps both scanners blind to this section while
+leaving it greppable.
+
+| retired name | log rows | first seen | last seen | successor / disposition |
+|---|---|---|---|---|
+| `oc-prchecks` | 5891 | 2026-08-29T22:05:26Z | 2026-11-22T01:59:36Z | **RENAMED → `oc-gate`** (`tools/harvest/oc-prchecks` → `tools/harvest/oc-gate`) |
+| `oc-deploy` | 3049 | 2026-08-28T21:54:04Z | 2026-11-24T10:43:02Z | **SPLIT, then the shim DELETED** — the 2,768-line monolith became a 176-line routing shim plus `oc-build` / `oc-swap` / `oc-fanout` / `oc-status` over `tools/lib/oc-deploy-lib.sh` (#139); the shim itself was removed by `3ec197585` (#168 cut 5). **No single successor** |
+| `oc-ship-chain` | 1565 | 2026-09-10T14:49:10Z | 2026-11-22T05:41:35Z | **RENAMED → `oc-ship`** |
+| `oc-waiter` | 939 | 2026-09-02T01:18:08Z | 2026-09-11T07:53:05Z | **RETIRED — nothing now** (stub deleted, `fbc9b6789`, #737) |
+| `oc-artifact-verify` | 848 | 2026-08-29T01:01:43Z | 2026-11-22T01:38:10Z | **RENAMED → `oc-verify-artifact`** |
+| `oc-carrier-features` | 726 | 2026-08-28T21:30:33Z | 2026-11-23T19:43:15Z | **RENAMED → `oc-features`** |
+| `oc-seal-state` | 515 | 2026-08-29T01:01:44Z | 2026-11-22T01:38:17Z | **RENAMED → `oc-seal`** |
+| `oc-order-validate` | 384 | 2026-08-28T21:54:21Z | 2026-11-23T19:43:21Z | **RENAMED → `oc-verify-order`** |
+| `oc-ship-audit` | 275 | 2026-08-31T11:56:44Z | 2026-10-05T00:56:42Z | **RENAMED → `oc-audit-ship`** |
+| `oc-index-worktree` | 122 | 2026-08-29T00:51:15Z | 2026-09-13T19:13:41Z | **RETIRED — nothing now** (`fd00376e0`) |
+| `oc-job-verify` | 116 | 2026-09-01T14:23:04Z | 2026-11-19T14:21:50Z | **RENAMED → `oc-verify-job`** |
+| `oc-skew-scan` | 37 | 2026-08-28T22:17:21Z | 2026-10-01T22:26:49Z | **RETIRED — nothing now** (`ff8204c33`, #177) |
+| `oc-ping-proof` | 31 | 2026-08-28T22:19:50Z | 2026-11-22T14:39:15Z | **RETIRED — nothing now** (`ff8204c33`, #177) |
+| `oc-toolaccum` | 13 | 2026-09-01T14:23:04Z | 2026-09-07T15:58:14Z | **RETIRED — nothing now** (`a227aa285`, v0.4.110, owner GO) |
+| `oc-ci-parity` | 2 | 2026-09-01T14:23:03Z | 2026-09-01T14:32:36Z | **RETIRED — superseded by the runbook diff check** (`b05a493df`, v0.4.116 C-H2) |
+| `oc-watchdog-check` | 1 | 2026-08-28T22:22:57Z | 2026-08-28T22:22:57Z | **RETIRED — a pure passthrough to `oc-deploy watch`, zero added logic** (`9ffdd2a84`). Its cadence now calls `oc-status` directly |
+| `oc-post-receipts` | 9 | 2026-09-27T06:32:21Z | 2026-11-27T18:44:35Z | **ARCHIVED, and still being invoked by hand.** The ONLY retired name still on disk, at `tools/archive/oc-post-receipts`. No cron entry and no caller anywhere under `tools/` — yet its newest row is 2026-11-27, so something outside the tree runs it. Archived is not the same as stopped |
+
+### LOG-KEY VIOLATION — `questions` (968 rows) is not a retired tool
+
+The 18th dead key is **not a tool**: `questions` (968 rows, first `2026-09-26T22:24:54Z`, last
+`2026-11-29T09:50:27Z` — still writing today) is a **log-key leak from an older revision of the
+questions register**. The current code pins the key as a constant, `LOG_TOOL = "oc-questions"`
+(`tools/state/oc-questions:41`), with a T-2 comment stating the reason in as many words: *"the
+unified-log `tool` field is a KEY, so a copy invoked through a symlink called `questions` would
+otherwise write a row no register can attribute."* The leaking rows are identifiable without
+guessing — they carry **no `pid` field at all**, while the current writer always emits `pid`
+(`:1152`) — so the producer is a stale copy, not the register. Live `oc-questions` rows number
+**3,665** under the correct key.
+
+**Do not add `questions` to this table as a retired tool, and do not add it to the register.** It is
+a violation of the `tool`-is-a-KEY contract, and the remediation is to find and update the stale
+copy (routed to the questions register's owner), not to document the leak as a tool.
+
+### Zero log rows is NOT "never ran" — four register rows, and only two of them are exempt by design
+
+`oc-base-red`, `oc-fmt`, `oc-mutate` and `oc-poll` have register rows and **zero** rows in
+`tools.log`. That is a property of the INSTRUMENT, not of the tools: none of the four calls
+`oc_log`/`oc_log_init` at all, so none can ever appear in the unified log no matter how often it
+runs. Two distinct reasons, and conflating them is the error:
+
+- **Library-resident by declaration** — `oc-base-red` (`tools/lib/`) and `oc-mutate` (`tools/tests/`).
+  Both sit in a directory the coverage scanner skips, and both are listed in the test's
+  `LIB_RESIDENT` set, so their rows are deliberate. `oc-mutate`'s only `tools.log` reference is a
+  *fixture* export into a sandbox (`tools/tests/oc-mutate:168`), never its own emission.
+- **Live executables that simply do not log** — `oc-fmt` (`tools/git/`) and `oc-poll`
+  (`tools/state/`). Both are enumerated by the coverage scanner and both carry register rows, so
+  they are NOT phantom; they are real tools with no log instrumentation. **A future audit that
+  reads "0 log rows" as "retired" would delete a live tool** — this is the rule-7 shape: a zero is
+  worth only what the instrument can see.
+
+### One thing this section must NOT do
+
+The **kind-directory enumeration** (the one-level-per-function grouping of `tools/`) has exactly ONE
+home: `SKILL.md` §Canonical tooling. This section names directories only where a single retired tool
+physically lives; it never re-states the group list, because a second copy drifts the moment a group
+is added.
+
 ## Carrier CI lane map — one `workflow_call` body behind two thin shells (v0.4.233, 2026-09-21)
 
 The carrier branch `ci/quick-build-linux` carries **three** workflow files where it used to carry two. Both lane entry points are now thin callers of one shared body:
