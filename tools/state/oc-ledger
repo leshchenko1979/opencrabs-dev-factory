@@ -1913,12 +1913,20 @@ EOF
 # the coverage boundary — #47's own failure class, reintroduced by a rename.
 # The battery's #47 legs caught both directions (UNDECLARED + PHANTOM); this is
 # the tool-side follow-up to a law-side move, not a change of intent.
+# 2026-11-29 (deslop pass, downstream item 5): the set was stale in the SAME
+# direction again — `reference-backstops.md` and `reference-upstream-refs.md`
+# both exist in the skill tree and NEITHER was named here, so a declaration in
+# either was outside the coverage boundary: #47's failure class, reintroduced by
+# a rename. Found by diffing `ls *.md` against this array; `CHANGELOG.md` and
+# `README.md` are the only other unlisted files and both are excluded above by
+# design, so the two names below are the whole gap.
 LAW_FILES=(
   SKILL.md editor.md editor-ship.md editor-smoke.md hq.md triage.md
   toolsmith.md harvest.md
   fleet-directives.md upstream-merge-runbook.md review-lenses.md
   session-notify.md environment.md s2-swap-journal-spec.md
   reference-glossary.md reference-tools.md
+  reference-backstops.md reference-upstream-refs.md
 )
 law_digest() {
   local f h out=""
@@ -3714,9 +3722,10 @@ ACKEOF
   export STATE_TRACKED_PATHS STATE_TRACKED_GLOB
   # LAW_FILES is a multi-line ARRAY assignment, so it cannot be eval'd by grep
   # like the two lists. The fixture declares its OWN one-entry corpus: pointing
-  # SKILL_DIR at a temp dir while leaving LAW_FILES at the real 16 names made
-  # arm (a) pass VACUOUSLY (every path missing -> empty bullet -> SKIP branch,
-  # which is not the case under test).
+  # SKILL_DIR at a temp dir while leaving LAW_FILES at the real corpus (16 names
+  # then, 18 after the 2026-11-29 addition) made arm (a) pass VACUOUSLY (every
+  # path missing -> empty bullet -> SKIP branch, which is not the case under
+  # test).
   _corpus='LAW_FILES=(SKILL.md)'
   _aout="$(SKILL_DIR="$T/auditskill" bash -c "$_corpus"'; . '"$T"'/auditfn.sh; state_tracked_audit' 2>&1)"
   grep -q 'SKIPPED' <<< "$_aout" && ok || bad "state-tracked-audit-skip-note"
