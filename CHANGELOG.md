@@ -1,5 +1,57 @@
 # Changelog — opencrabs-dev
 
+## v0.4.350 — `oc-smoke --selftest` could close real tracker issues (#240)
+
+**Bundled commits:** `a407a3d22` (the fix) and this bump.
+
+The selftest was live-destructive. Test 6 omitted `OC_GH`, so `GH_BIN="${OC_GH:-gh}"`
+resolved to the **real** `gh`, its `--probe` succeeded, `--close` is the DEFAULT on
+PASS, and it named a live issue number — so it closed factory #238 at 10:54:56Z with a
+receipt whose every element was false: a sha that does not exist, a run id two months
+stale, and a `done` row never written. It did it a second time at 11:17:15Z.
+
+**Not a one-off.** The battery runs this file, and `run_selftest()` passes only
+`OC_DEPLOY_STATE_DIR`, so **every battery run re-closed it** — including one from my own
+sub-agent's worktree.
+
+The seam that missed it is structural, and it is the reason this went unnoticed: an
+existing fixture variable sandboxed the *ledger* for free (`oc-ledger` resolves its
+store from `OC_DEPLOY_STATE_DIR`), but `gh` has no such indirection, so its seam must be
+set explicitly. The old code set `OC_GH` only from test 8 onward, leaving tests 2–7 live.
+
+**The fix, four parts:**
+
+1. `export OC_GH=/bin/false` at the top of `do_selftest()`, before the first arm, beside
+   `OC_FORK_REPO`. `/bin/false` on purpose: it fails **closed**, so an arm that loses its
+   own `OC_GH=` leaves the issue OPEN instead of destroying it.
+2. A throwaway `HOME` in the same block, so the close lib never reads or writes the
+   operator's config.
+3. Test 6's fixture number moved to `900002` — the 900000+ band, which no live tracker
+   can hold. It is the one arm that can drive close-on-PASS, so it can no longer name a
+   real issue.
+4. `deployed.meta.json`'s `run_id:34917665398` — a **real** 2026-09-15 factory build —
+   replaced by the sentinel `0`. A fixture verdict quoting a live run id is what made the
+   false receipt look authoritative.
+
+**The control the file lacked.** Selftest 48 → 51: a leg asserting the seam is installed
+and fails closed, a sentinel leg, and a **neuter control** — a copy with the guard line
+deleted, in a hermetic tools tree, run with a recording `gh` first on PATH, must *reach*
+the seam. Without that half the guard leg would pass on a tool whose close path never
+runs at all, the same blind spot #68's arm set exists to avoid.
+
+The hermetic copy cost four attempts and is worth recording: it must live at
+`<x>/tools/smoke/oc-smoke` or `SCRIPT_DIR` resolves nowhere (`oc_log_init: command not
+found` before any arm), and the oc-root bootstrap walk **refuses a symlinked `lib/`** —
+the tree needs real directories with symlinked *files*.
+
+**Verified:** 51 passed / 0 failed; a recording stub on PATH records **zero** `gh` calls
+through both the direct selftest and the battery path (previously one real `issue view
+238`, against both boards). Battery 542 passed / 0 failed. #238 remains OPEN.
+
+**Not done:** the other ~40 fixture numbers (235–257, 260–271, 2461–2464) are still real.
+They cannot reach the tracker today — FAIL probe, `--no-ledger`, `--no-close`, or a
+sandboxed `gh` — but that was equally true of test 6 until it wasn't.
+
 ## v0.4.349 — `sync --catch-up` derives its skip set from the event stream (#224)
 
 **Bundled commits:** `886c40e78` (the fix) and this bump.
