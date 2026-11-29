@@ -1,5 +1,108 @@
 # Changelog — opencrabs-dev
 
+## v0.4.342 — `oc-ledger mode` scoped and its grammar enforced (#220), plus the deslop pass
+
+**Bundled commits (Completion Formula — every commit this bump publishes is named):**
+`73b8b9ac4` · `d967860b0` · `637302d74` · `2c7ce43b7` · `41973f63a`.
+
+### #220 — `oc-ledger mode` answered a question the ledger did not answer
+
+Two halves of one defect. **(a)** The declaration predicate was
+`^MODE:[ ]+[A-Z][A-Z0-9_-]*` — ANY uppercase token counted, so a row reading
+`MODE: FACTORY-PAUSED` was returned as the ruling with **rc 0** and the consumer had no arm
+for that value. **(b)** The read was UNSCOPED, so a foreign factory's row won on recency
+alone. Both historical MODE rows (`n=9802 DEGRADED`, `n=17127 FACTORY-PAUSED`) carry an
+identical `by: "hq 0117dd29-…"`, so `by` could never have discriminated them — the scoping
+needed a field that did not exist.
+
+**Grammar ENFORCED (`73b8b9ac4`).** Exactly four values are declarations: `FORK-STANDING`,
+`UPSTREAM-ON-REQUEST`, and the LEGACY `DEGRADED` / `HIGH-TRUST` (a live row carries
+`MODE: DEGRADED`; enforcing the current two-value grammar must not retroactively void it).
+A scoped row whose token is out of grammar is REFUSED — rc 1, nothing on stdout, and the row
+is **NAMED** on stderr with its `n`, timestamp, factory and token. It does not fall back to
+an older readable row: the unregistered token may be a real restriction nobody wrote into the
+grammar.
+
+**Scope (`--factory <key>`).** Candidacy is limited to rows carrying that field. The field is
+NEW: no historical row has one, so under `--factory` a declaration row with **no** factory is
+neither a candidate nor a blocker — each is NAMED on stderr with its `n` and the verb falls
+through to the normal no-declaration path (rc 1, fail closed). Silently dropping them would
+hide a restriction; treating them as blockers would make `--factory` permanently unable to
+answer. `stamp` gained `--factory` (both `--factory X` and `--factory=X`), written into the
+row in BOTH the JSONL and legacy branches and **omitted entirely** when not given — absent,
+never `factory: ""`.
+
+**An UNSCOPED read is refused, rc 2, and the refusal NAMES `--factory`.** That is the chosen
+default: the unscoped read IS the defect, and refusing broke nothing.
+
+**rc contract, stated explicitly:** `0` declaration printed · `1` no declaration **or**
+refused (fail closed: FORK-STANDING) · `2` usage — includes the unscoped refusal and a
+valueless `--factory` · `3` ledger unreadable.
+
+**Tests — `tools/tests/pytest/tools/test_ledger_mode_scope.py`, 13 legs** over temp fixtures
+in both storage shapes (the JSONL record and the legacy single file), because `cmd_stamp` has
+two write branches and only the JSONL one is live. Every guard was **neuter-verified** — the
+guard was broken in the tool and the matching leg reddened, then the tool restored
+byte-identically:
+
+| Guard broken | Leg that reddened |
+|---|---|
+| `def scoped: true` | foreign-row-not-a-candidate (`rc=1, want 0`) **and** unattributable (`assert 0 == 1`) |
+| `def is_valid: true` | out-of-grammar (`rc=0, want 1`) |
+| grammar cut to the two current values | both legacy legs (`rc=1, want 0`) |
+| unscoped refusal deleted | unscoped (`rc=1, want 2`) |
+| `def unattrib: false` | unattributable (`stderr does not name n=9802`) |
+| factory dropped from BOTH stamp branches | round-trip (`factory is None, want 'opencrabs-dev'`) |
+| `{factory: $fac}` always written | no-factory-key (`wrote factory=''`) |
+| `--factory=` arm deleted from `stamp` | equals-form stamp (`rc=2`) |
+| `--factory=` arm deleted from `mode` | equals-form read (`rc=2, want 0`) |
+| valueless `--factory` swallowed | missing-value (`rc=1, want 2`) |
+
+**`oc-ledger`'s OWN selftest was 10-red against the new contract — 731 PASS / 10 FAIL.** Its
+mode arms invoked the verb unscoped and its declaration fixtures carried no factory, so the
+refusal and the unattributable path both fired where the arms asserted a declaration. The
+fixture now stamps `factory` on the declaration rows, the arms are scoped, and **20 new arms**
+cover the new contract (unscoped refusal naming the flag, foreign row not a candidate,
+out-of-grammar refusal naming row + token, legacy values read forward, unattributable row
+named not returned, `stamp --factory` in both spellings, and the absent-not-empty key).
+**PASS=761 FAIL=0**, rc 0. *This was a real ship blocker: the selftest is what proves the
+tool, and it was red.*
+
+**`d967860b0` — the 156g mode legs in `tools/tests/deploy-selftest.sh`.** That file is the
+only suite that runs `oc-ledger mode` against a real record-only state dir, and both of its
+156g call sites were unscoped — leg (1) would have read rc 2 where it asserts rc 1 and leg (2)
+would never have seen a declaration. **The pytest battery would NOT have caught this**
+(`deploy-selftest.sh` runs under `oc-build --selftest`, not pytest), so the gate would have
+come back GREEN with two production legs broken. Found by sweeping the tree for callers of the
+verb — the work order's premise that "no live caller exists" was false.
+
+### The deslop pass — three commits, law tree only
+
+`637302d74` applied a verified cut list across 14 law files (−140 net) and `2c7ce43b7` +
+`41973f63a` finished the remaining files (hq/triage/upstream-merge-runbook/review-lenses/
+toolsmith/harvest). Prose that restated a rule owned elsewhere is now a pointer; correction
+narrative that CHANGELOG already carries is gone from the always-loaded files. Two findings
+were RETRACTED as false positives during the pass rather than applied (an `hq.md` pointer that
+the report had resolved against the wrong root — `/root/oc-work/…` exists), which is recorded
+so the next pass does not re-raise them. `2c7ce43b7` also carries the one **law** change this
+pass needed: `harvest.md` step 0a now states **THE REFUSAL IS THE FEATURE** for the unscoped
+`mode` read, because without it the next lane "fixes" the refusal back into existence and the
+meta-factory's `FACTORY-PAUSED` row wins on recency again.
+
+### Also in this bump
+
+* `tools/tests/negctl-307-mutation-guard.sh` — finished parent-lane work left uncommitted
+  (#215): EMPTY `OC_HARVEST_MOCK_PRS` / `OC_HARVEST_MOCK_HIERARCHY` fixtures for every selftest
+  the guard runs (89 → 29 gh calls per dispatch selftest), and §4 reusing §1's baseline census
+  output with the rc carried in `census_base_rc` so a §1 failure still fails §4 rather than
+  being masked by the output file existing. Committed in `73b8b9ac4` — leaving it dirty would
+  have made this sync's stray-guard refuse.
+* `tools/docs/RC-CONTRACT.md` — the `oc-ledger` row gains the `mode [--json] --factory <key>`
+  entry with the enforced grammar, the scoping rule and the 0/1/2/3 contract, and `stamp`'s
+  usage line gains `[--factory <key>]`.
+* **Battery: 542 passed / 0 failed** (529 at v0.4.341 + the 13 new legs), stamped to
+  `tools/tests/battery-last.json` by a real full run at 2026-11-29T07:46:16Z.
+
 ## v0.4.341 — c30: twelve review findings landed, all twelve in the law tree
 
 **What changed.** The `20261128-c30` cycle raised 95 findings (24 HIGH / 49 MED / 22 LOW)
