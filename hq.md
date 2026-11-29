@@ -108,6 +108,16 @@ Bump propagation mechanics (B-F4 v0.4.96 — moved out of the table cell):
 1. **Publish the version to the ledger: `oc-ledger sync --version <v> [--why <provenance>]` — and READ its rc.** The skill-repo commit/tag is NOT the version-published event; only `sync` mints the `skill-bump` row AND the three registry fields (`current_skill_version`, `meta.current_skill_version`, `meta.skill_version`) in one flock'd atomic write. A commit without a sync leaves the registry reading the PREVIOUS version while lanes ack the new one — the fleet is on `<v>` and the ledger still says `<v-1>`. `sync` is battery-gated and refuses `rc 7` on unrelated dirty paths (stray-guard, v0.4.157); **a refusal writes NOTHING and is silent unless someone reads rc/stderr**, so a bump that ships law text + a fanout brief and never reads the sync's rc has minted NO version-published event. Origin: v0.4.164 shipped its law text and its fanout brief and 27 lanes acked it with no `skill-bump` row (reported first-hand by lanes `530c29ec` + `facd50af`). **The consumer half (Reviewer-J inverse, v0.4.165):** `oc-ledger check-version` — rc 1 when any of the three fields disagrees with `SKILL.md` — is a pure function of on-disk state and had NO actor assigned to it. On the Duty-3/4 cadence READ it, and treat `rc=1` as a bump-propagation failure to heal with `oc-ledger sync --version <SKILL.md version>`, not as a worker defect.
 2. Commit BOTH git repos — skill-dir: one commit per bump; state-dir: one
    commit per ledger stamp, inside the same flock as the write (git-history regime).
+   **The bump is ONE commit, not two** (factory #159, measured 2026-11-29): the
+   implementation, the `SKILL.md` `version:` line and the `CHANGELOG.md` `## v<v>`
+   entry ride the SAME commit. Nothing enforces an ordering ritual — `sync`'s two
+   doc gates are CONTENT checks on files (`grep -Eq` against `SKILL.md` and
+   `CHANGELOG.md`), with no `git log`/HEAD comparison anywhere in `cmd_sync`, and
+   the sync's own commit leg no-ops on a clean tree (#467) — so a separate
+   changelog-only commit and CI cycle is a process convention lanes invented, not
+   a gate. Proof: `tools/tests/pytest/tools/test_sync_one_commit.py` syncs a
+   tree whose single commit carries all three paths, rc 0, and asserts the two
+   existence refusals (rc 6, naming CHANGELOG.md / SKILL.md) still fire.
 3. TOOL-written stamps (oc-swap swap-execute etc.) are committed by the
    HOSTING session — the turn that observes the stamp — bundling its adjacent
    stamp if both are pending.
