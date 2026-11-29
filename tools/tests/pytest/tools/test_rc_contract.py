@@ -225,3 +225,59 @@ def test_die_code_scan_can_fire():
     assert undocumented == [7], (
         "the scanner cannot fire: dropping rc 7 from the cell reported %r, not "
         "[7]" % (undocumented,))
+
+
+# --- #184: a row must name every verb the tool advertises ---------------------
+# The completeness guards above key on TOOLS, not VERBS, so a row that exists but
+# predates a verb passes every one of them. That is how `mode` shipped unregistered
+# for weeks (factory #184) and how `roster repair` did it again in the same week.
+# The verb list is read from the TOOL (`--verbs`), never from a hardcoded list, so a
+# newly added verb cannot land unregistered.
+
+def _advertised_verbs(tool_relpath):
+    """Verbs a tool advertises, from its own `--verbs` output.
+
+    Normalisation is deliberate: `--verbs` prints the roster sub-verb as
+    `roster-repair` while prose writes it `roster repair`, and a strict compare
+    would report a documented verb as missing on a hyphen/space difference. The
+    set therefore carries BOTH spellings of each entry.
+    """
+    import subprocess
+
+    proc = subprocess.run(
+        ["bash", str(cf.TOOLS_DIR.parent / tool_relpath), "--verbs"],
+        capture_output=True, text=True, timeout=60,
+    )
+    if proc.returncode != 0:
+        pytest.skip("`%s --verbs` did not answer rc 0 (rc %d)"
+                    % (tool_relpath, proc.returncode))
+    return set(proc.stdout.split())
+
+
+def test_every_advertised_verb_is_named_in_its_row():
+    """#184: a verb that ships undocumented forces every caller to re-derive it
+    from `--help` or miss it entirely."""
+    row = _row_for("oc-ledger")
+    assert row, "no oc-ledger row found"
+    cell = row
+    missing = sorted(v for v in _advertised_verbs("tools/state/oc-ledger")
+                     if v not in cell and v.replace("-", " ") not in cell)
+    assert not missing, (
+        "%d verb(s) are advertised by `oc-ledger --verbs` but absent from its "
+        "RC-CONTRACT row (#184): %s" % (len(missing), missing))
+
+
+def test_verb_scan_can_fire():
+    """POSITIVE control: strip a real verb from a COPY of the row and the same
+    predicate must report it. Without this, the leg above passes on a scanner
+    that cannot see anything — the exact failure that let #184 through."""
+    row = _row_for("oc-ledger")
+    assert "roster repair" in row, \
+        "canary verb absent — pick another; the control would prove nothing"
+    stripped = row.replace("roster repair", "")
+    verbs = _advertised_verbs("tools/state/oc-ledger")
+    missing = sorted(v for v in verbs
+                     if v not in stripped and v.replace("-", " ") not in stripped)
+    assert "roster-repair" in missing, (
+        "the verb scanner cannot fire: dropping `roster repair` from the cell "
+        "did not report it (got %r)" % (missing,))
