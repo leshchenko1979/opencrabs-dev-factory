@@ -1354,6 +1354,8 @@ fi
 # across LEG3/LEG4 and a queued chain can wait minutes.
 # Overrides: OC_SHIPCHAIN_UNIT (default opencrabs-ops.service) ·
 # OC_SHIPCHAIN_IN_UNIT_CGROUP (auto|1|0 — test hook; auto inspects /proc/self/cgroup) ·
+# OC_SHIPCHAIN_CGROUP_FILE (default /proc/self/cgroup — test seam, so the
+# predicate can be exercised against a real cgroup line without building one) ·
 # OC_SHIPCHAIN_SELFTEST (1 = the selftest exports it, so `auto` resolves to 0 and
 # the selftest never depends on the host's cgroup; detach tests set =1 explicitly)
 # OC_SHIPCHAIN_DETACH_CMD (default `systemd-run --user --scope --collect`; MUST
@@ -1362,7 +1364,7 @@ fi
 # OC_SHIPCHAIN_DETACHED (loop guard) ·
 # OC_SHIPCHAIN_LOG (where the detached re-exec binds stdout+stderr; default
 # /tmp/oc-ship-detached-<pid>.log).
-shipchain_in_bounce_cgroup() { # rc 0 = this process IS inside the unit's cgroup
+shipchain_in_bounce_cgroup() { # rc 0 = this process sits in a cgroup a launcher may collect
   local unit="${OC_SHIPCHAIN_UNIT:-opencrabs-ops.service}" cg dflt=auto
   # SELFTEST HERMETICITY (2026-09-12): under `auto` this reads the HOST's
   # /proc/self/cgroup, so the selftest's result depended on WHERE it ran.
@@ -1377,9 +1379,30 @@ shipchain_in_bounce_cgroup() { # rc 0 = this process IS inside the unit's cgroup
     1) return 0 ;;
     0) return 1 ;;
   esac
-  [ -r /proc/self/cgroup ] || return 1
-  cg="$(cat /proc/self/cgroup 2>/dev/null || true)"
+  # factory #211: the predicate knew exactly ONE cgroup. It answered 0 only for
+  # the daemon's unit, so a chain launched from ANY OTHER transient scope — a
+  # tool call's `run-<uuid>.scope`, which is the COMMON case for an agent-driven
+  # ship — declined to detach and stayed in the launcher's cgroup. When that
+  # scope was collected the whole group took SIGTERM and the chain exited rc=143
+  # with its commit already ff-merged onto main: a landed-but-unshipped tip and
+  # nothing announcing it (CHAIN-07b4649f, 2026-11-28). The mechanism below was
+  # never the problem — `shipchain_ensure_detached` already re-execs under
+  # `systemd-run --user --scope --collect` and binds stdio to a file; only the
+  # TRIGGER was too narrow, which is the same failure class one launcher over.
+  #
+  # The rule is now "a cgroup I do not own", expressed as the two shapes that can
+  # collect us: the daemon's unit (a swap restart tears it down) and any
+  # transient `run-*.scope` (the launcher's own teardown). Matching is anchored
+  # on the PATH SEGMENT, so a unit merely named `...-run-foo.scope` in another
+  # slice cannot be mistaken for one, and a user's own session slice
+  # (`user@1000.service`, `session-3.scope`) is deliberately NOT matched: that
+  # is where an ordinary interactive chain legitimately lives, and detaching
+  # from it would buy a scope creation per ship for no protection.
+  local cgfile="${OC_SHIPCHAIN_CGROUP_FILE:-/proc/self/cgroup}"
+  [ -r "$cgfile" ] || return 1
+  cg="$(cat "$cgfile" 2>/dev/null || true)"
   case "$cg" in *"/$unit"|*"/$unit/"*) return 0 ;; esac
+  case "$cg" in */run-*.scope|*/run-*.scope/*) return 0 ;; esac
   return 1
 }
 
@@ -1387,7 +1410,7 @@ shipchain_ensure_detached() { # re-exec outside the bounce cgroup (argv from ORI
   [ "${OC_SHIPCHAIN_DETACHED:-0}" = "1" ] && return 0   # already detached (loop guard)
   shipchain_in_bounce_cgroup || return 0
   local cmd="${OC_SHIPCHAIN_DETACH_CMD:-systemd-run --user --scope --collect}"
-  echo "oc-ship: chain is INSIDE ${OC_SHIPCHAIN_UNIT:-opencrabs-ops.service}'s cgroup — a swap's restart would SIGKILL it mid-leg, truncating the run with NO failure report (LAW 17, defect #21). Re-executing outside the unit via: $cmd" >&2
+  echo "oc-ship: chain is INSIDE a cgroup its launcher owns (${OC_SHIPCHAIN_UNIT:-opencrabs-ops.service}, or a transient run-*.scope) — that cgroup's teardown SIGKILLs the chain mid-leg, truncating the run with NO failure report (LAW 17, defects #21/#211). Re-executing outside it via: $cmd" >&2
   # Bind stdio to a FILE. The scope is what survives the cgroup teardown; the
   # launching tool call still owns the pipes, so an unredirected re-exec dies
   # EPIPE on its first stderr write (see the block comment above).
