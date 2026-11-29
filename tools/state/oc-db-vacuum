@@ -111,6 +111,9 @@ def measure(con, db_path):
             row = con.execute(sql).fetchone()
             info[key] = row[0] if row else None
         except sqlite3.Error as exc:
+            text = str(exc).lower()
+            if "locked" in text or "busy" in text:
+                raise LockBusy("cannot read %s: %s" % (key, exc))
             die("cannot read %s: %s (rc 3)" % (key, exc), 3)
     try:
         info["bytes"] = os.path.getsize(db_path)
@@ -188,7 +191,20 @@ def run_vacuum(db_path, pages, budget_s, apply_mode, quiet, json_mode):
     readonly = not apply_mode
     con = connect(db_path, readonly)
     try:
-        before = measure(con, db_path)
+        try:
+            before = measure(con, db_path)
+        except LockBusy as exc:
+            # A busy DB is the daemon WORKING, which the contract calls rc 1
+            # REFUSED — never rc 3 "unreadable". The file opened and answered;
+            # only the lock was unavailable.
+            reason = "the daemon holds the write lock (%s)" % exc
+            if json_mode:
+                print(json.dumps({"verdict": "REFUSED", "rc": 1,
+                                  "reason": reason}, indent=2))
+            else:
+                sys.stderr.write("%s: REFUSED — %s; nothing written (rc 1)\n"
+                                 % (PROG, reason))
+            return 1
 
         if json_mode or not quiet:
             pass  # the receipt is printed below, after the work
@@ -366,11 +382,50 @@ def _fixture_no_autovacuum(path, rows=200, payload=20000):
     return path
 
 
-def _run(argv):
+class LockBusy(RuntimeError):
+    """The DB is BUSY, not unreadable — a contract distinction, not a nuance.
+
+    `RC-CONTRACT.md` gives this tool rc 1 for "the daemon holds the write lock"
+    and rc 3 only for "unreadable". A `PRAGMA` that returns SQLITE_BUSY/LOCKED
+    has read the file fine; it could not get the lock. Reporting it as rc 3
+    tells an operator the DB is broken when the daemon is merely working, and
+    it made the concurrency leg fail with "cannot read page_count: database is
+    locked (rc 3)" — measured 2026-11-29, 1 of 8 concurrent runs.
+    """
+
+class HostResourceExhausted(RuntimeError):
+    """The BOX refused us a process; the tool under test never got to answer.
+
+    Distinguishing this from a tool defect is the whole point: a pids-cgroup
+    limit is a property of the host's load, and reporting it as a FAIL says the
+    tool is broken when the instrument simply could not run. Measured
+    2026-11-29 under 8 concurrent battery workers on a scope with pids.max=64:
+    three legs failed with `BlockingIOError: [Errno 11] Resource temporarily
+    unavailable` — none of them reached the tool.
+    """
+
+
+def _run(argv, _attempts=5):
     import subprocess
-    proc = subprocess.run([sys.executable, os.path.abspath(__file__)] + argv,
-                          capture_output=True, text=True)
-    return proc.returncode, proc.stdout, proc.stderr
+    import time
+    last = None
+    for attempt in range(_attempts):
+        try:
+            proc = subprocess.run(
+                [sys.executable, os.path.abspath(__file__)] + argv,
+                capture_output=True, text=True)
+            return proc.returncode, proc.stdout, proc.stderr
+        except (BlockingIOError, OSError) as exc:
+            # EAGAIN on fork/exec: the cgroup's pids budget is spent. Back off
+            # and retry — the siblings finish in seconds — and only if every
+            # attempt is refused does this become a named host condition.
+            last = exc
+            if getattr(exc, "errno", None) not in (11, None):
+                raise
+            time.sleep(0.25 * (attempt + 1))
+    raise HostResourceExhausted(
+        "could not fork a child in %d attempts (%s) — the host's pids budget is "
+        "exhausted, so this leg did not run" % (_attempts, last))
 
 
 def selftest():
@@ -383,6 +438,12 @@ def selftest():
             results.append((name, True, fn() or ""))
         except AssertionError as exc:
             results.append((name, False, str(exc)))
+        except HostResourceExhausted as exc:
+            # A THIRD verdict, never a pass and never a defect: the box would
+            # not give us a process, so this leg has no opinion about the tool.
+            # Counted separately and appended AFTER the pass/fail prefix, so
+            # every existing parser still matches `selftest: N passed, M failed`.
+            results.append((name, None, str(exc)))
         except Exception as exc:  # noqa: BLE001
             results.append((name, False, "%s: %s" % (type(exc).__name__, exc)))
 
@@ -440,6 +501,7 @@ def selftest():
             # passing vacuously — a guard that can silently not run is worse than
             # no guard.
             import threading
+            import time
             landed = False
             for attempt in range(6):
                 # A big fixture and a MULTI-STEP vacuum: the tool commits and
@@ -451,9 +513,15 @@ def selftest():
                 freed_by_peer = [0]
 
                 def free_pages(path):
-                    # Loop with retries: each DELETE needs the write lock, which
-                    # the vacuum holds only for the duration of one step.
-                    for _ in range(40):
+                    # Each DELETE needs the write lock, which the vacuum holds
+                    # only for the duration of one step. The peer YIELDS between
+                    # deletes: a tight 40-iteration burst monopolises the lock
+                    # under load, so every vacuum invocation answers REFUSED and
+                    # the race can never land (measured 2026-11-29: 5 of 8
+                    # concurrent runs failed that way, with the peer holding and
+                    # the tool correctly refusing). Yielding gives both sides
+                    # windows, which is what this leg needs to observe.
+                    for _ in range(60):
                         try:
                             c = sqlite3.connect(path, timeout=2.0)
                             c.execute("DELETE FROM t WHERE rowid % 7 = 0 "
@@ -463,13 +531,37 @@ def selftest():
                             freed_by_peer[0] += 1
                         except sqlite3.Error:
                             pass
+                        time.sleep(0.01)
 
                 t = threading.Thread(target=free_pages,
                                      args=(db,), daemon=True)
                 t.start()
-                rc, out, err = _run(["--db", db, "--apply", "--pages", "200",
-                                     "--json"])
-                t.join(timeout=20)
+                # A REFUSAL IS NOT A LEG FAILURE HERE. This leg DELIBERATELY
+                # races a peer that holds the write lock, and the tool's correct
+                # answer to that is rc 1 REFUSED — the very behaviour
+                # st_refuses_under_write_lock asserts on purpose. Under load the
+                # peer's 40-iteration loop widens that window: measured
+                # 2026-11-29, 6 of 8 concurrent runs failed on this line with a
+                # REFUSED verdict and NO Errno 11 anywhere.
+                #
+                # The retry is on the INVOCATION, not on the attempt: burning a
+                # race attempt per refusal starved the 6-attempt budget and the
+                # leg then failed with "the race never landed", which is a
+                # second, wrong diagnosis. The peer is left running across the
+                # retries so the contention that makes the race land is kept.
+                rc = out = err = None
+                for _ in range(12):
+                    rc, out, err = _run(["--db", db, "--apply", "--pages", "200",
+                                         "--json"])
+                    if not (rc == 1 and "write lock" in (out + err).lower()):
+                        break
+                    time.sleep(0.05)
+                t.join(timeout=30)
+                if rc == 1 and "write lock" in (out + err).lower():
+                    # A lost race, not a defect: the peer held the lock through
+                    # every window. Move to the next attempt rather than
+                    # asserting the tool is broken.
+                    continue
                 assert rc == 0, "apply failed: rc %d %s%s" % (rc, out, err)
                 payload = json.loads(out)
                 got = payload["reclaimed_pages"]
@@ -502,6 +594,32 @@ def selftest():
             blob = (out + err).lower()
             assert "auto_vacuum" in blob, "refusal does not name the mode: %r" % (out + err)
             assert "rebuild" in blob, "refusal does not name the real remedy: %r" % (out + err)
+
+        def st_busy_read_is_rc1_refused_not_rc3():
+            # CONTRACT DEFECT, measured 2026-11-29: a PRAGMA that returns
+            # SQLITE_BUSY was reported as rc 3 "unreadable", while
+            # RC-CONTRACT.md gives rc 1 for "the daemon holds the write lock"
+            # and reserves rc 3 for a DB that cannot be read at all. An
+            # operator reading rc 3 goes hunting for corruption while the
+            # daemon is merely working.
+            #
+            # An EXCLUSIVE holder makes the busy deterministic — no race, so
+            # this leg is a proof rather than a coin flip.
+            db = _fixture(os.path.join(root, "busyread.db"))
+            holder = sqlite3.connect(db, timeout=1.0)
+            holder.execute("BEGIN EXCLUSIVE")
+            try:
+                rc, out, err = _run(["--db", db, "--json"])
+                blob = (out + err)
+                assert rc == 1, \
+                    "a busy read must be rc 1 REFUSED, got %d: %s" % (rc, blob)
+                assert "REFUSED" in blob, \
+                    "the receipt does not say REFUSED: %r" % (blob,)
+                assert "rc 3" not in blob, \
+                    "a busy read still reports the unreadable code: %r" % (blob,)
+            finally:
+                holder.execute("ROLLBACK")
+                holder.close()
 
         def st_refuses_under_write_lock():
             # Hold the write lock from another connection, exactly as the live
@@ -573,14 +691,102 @@ def selftest():
         leg("usage-rc2", st_usage_rc2)
         leg("missing-db-rc3", st_missing_db_rc3)
         leg("no-cp-primitive", st_no_cp_primitive)
+
+        def st_fork_refusal_is_a_named_skip():
+            """#196 class: a pids-cgroup refusal must NOT read as a tool defect.
+
+            The mechanism is driven directly — subprocess.run is stubbed to raise
+            EAGAIN — so this arm cannot pass merely because the box happened to
+            be quiet. Both directions are asserted: the refusal retries, and a
+            PERSISTENT refusal becomes HostResourceExhausted (which leg() renders
+            as SKIP), never a silent success and never a FAIL.
+            """
+            import subprocess as _sp
+            real = _sp.run
+            calls = [0]
+
+            def flaky(*a, **k):
+                calls[0] += 1
+                if calls[0] < 3:
+                    raise BlockingIOError(11, "Resource temporarily unavailable")
+                return real(*a, **k)
+
+            _sp.run = flaky
+            try:
+                rc, out, err = _run(["--help"])
+            finally:
+                _sp.run = real
+            assert calls[0] == 3, (
+                "the retry did not fire: subprocess.run was called %d time(s), "
+                "expected 3 (two refusals then a success)" % calls[0])
+            assert rc in (0, 2), "after a successful retry the tool must answer, got rc=%r" % (rc,)
+
+            # and a PERSISTENT refusal must surface as the named host condition
+            def always(*a, **k):
+                raise BlockingIOError(11, "Resource temporarily unavailable")
+
+            _sp.run = always
+            try:
+                try:
+                    _run(["--help"])
+                except HostResourceExhausted as exc:
+                    assert "pids budget" in str(exc), (
+                        "the refusal must NAME the exhausted budget, got %r" % (str(exc),))
+                else:
+                    raise AssertionError(
+                        "a persistent fork refusal did not raise HostResourceExhausted — "
+                        "it would have been reported as a tool defect")
+            finally:
+                _sp.run = real
+
+            # and leg() must render it as SKIP, counted separately from pass/fail
+            probe = []
+            def _leg(n, f):
+                try:
+                    probe.append((n, True, f() or ""))
+                except AssertionError as exc:
+                    probe.append((n, False, str(exc)))
+                except HostResourceExhausted as exc:
+                    probe.append((n, None, str(exc)))
+                except Exception as exc:  # noqa: BLE001
+                    probe.append((n, False, "%s: %s" % (type(exc).__name__, exc)))
+            _leg("boom", lambda: (_ for _ in ()).throw(
+                HostResourceExhausted("host refused")))
+            _leg("genuine", lambda: (_ for _ in ()).throw(AssertionError("real bug")))
+            _leg("good", lambda: None)
+            verdicts = {n: ok for n, ok, _ in probe}
+            assert verdicts["boom"] is None, (
+                "a host refusal was recorded as %r — SKIP must be None, not a pass "
+                "and not a failure" % (verdicts["boom"],))
+            assert verdicts["genuine"] is False, "a real assertion failure became a SKIP"
+            assert verdicts["good"] is True, "a passing leg did not record True"
+
+        leg("fork-refusal-is-a-named-skip", st_fork_refusal_is_a_named_skip)
+        leg("busy-read-is-rc1-refused-not-rc3",
+            st_busy_read_is_rc1_refused_not_rc3)
     finally:
         shutil.rmtree(root, ignore_errors=True)
 
-    passed = sum(1 for _, ok, _ in results if ok)
+    passed = sum(1 for _, ok, _ in results if ok is True)
+    skipped = sum(1 for _, ok, _ in results if ok is None)
     for name, ok, detail in results:
-        print(("ok   %s" % name) if ok else ("FAIL %s :: %s" % (name, detail)))
-    print("\nPASS=%d FAIL=%d" % (passed, len(results) - passed))
-    return 0 if passed == len(results) else 1
+        if ok is True:
+            print("ok   %s" % name)
+        elif ok is None:
+            print("SKIP %s :: %s" % (name, detail))
+        else:
+            print("FAIL %s :: %s" % (name, detail))
+    line = "\nPASS=%d FAIL=%d" % (passed, len(results) - passed - skipped)
+    if skipped:
+        line += " SKIP=%d" % skipped
+    print(line)
+    if passed == 0:
+        # Every leg skipped, or the list was empty. Exiting 0 here would let a
+        # selftest that proved NOTHING read as a pass — the exact vacuity this
+        # file refuses elsewhere (see st_reclaimed_count_is_never_negative).
+        print("VACUOUS — no leg actually ran; refusing to report success")
+        return 1
+    return 0 if passed + skipped == len(results) else 1
 
 
 def _sha(path):
