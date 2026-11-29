@@ -908,21 +908,11 @@ _cleanup_unified() {
   return 0
 }
 
-# ledger_write_view — retired in #177. The view is no longer written.
-# the same filesystem, spec trap 6): a consumer reading mid-rewrite must never
-# see truncated JSON. $1 = a file holding the already-unified dict.
-ledger_write_view() { # $1 = path to the unified dict; rc 4 on failure
-  local src="$1" sd; sd="$(STATE_DIR)"
-  jq -e . "$src" >/dev/null 2>&1 || return 4
-  local tmp; tmp="$(mktemp "$sd/.view.XXXXXX")" || return 4
-  if ! cp "$src" "$tmp" 2>/dev/null || ! mv "$tmp" "$LEDGER" 2>/dev/null; then
-    rm -f "$tmp"; return 4
-  fi
-  return 0
-}
-
 atomic_jq() { # $@ = full jq invocation (--arg triples + program); exit 3 parse / 4 write-fail; live untouched on fail
   local sd; sd="$(STATE_DIR)"
+  # The temp MUST live in $sd, not ${TMPDIR:-/tmp} (spec trap 6): the write ends in a
+  # rename, and rename(2) is only atomic within one filesystem — a consumer reading
+  # mid-rewrite must never see truncated JSON.
   sweep_stale_temps "$sd"
   _OC_TMP="$(mktemp "$sd/.ledger.XXXXXX")" || { _OC_TMP=""; return 4; }
   local tmp="$_OC_TMP"
