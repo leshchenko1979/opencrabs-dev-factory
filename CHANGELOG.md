@@ -1,5 +1,58 @@
 # Changelog — opencrabs-dev
 
+## v0.4.344 — deslop pass 6: the four provenance records the applier withheld, relocated here
+
+**Bundled commits:** none — this commit is self-contained; the four cuts and this
+entry landed together.
+
+The 2026-11-29 deslop campaign withheld four findings because their provenance
+tokens had **zero** hits in this file. The cut rule requires the record to exist
+here *before* the law text that cites it may be cut — otherwise the cut destroys
+history instead of relocating it. This entry is that record. In every case the cut
+sentence was a measurement narrative appended to a rule that stands complete
+without it; the rule text is unchanged except where noted, and the numbers now
+live in the biography rather than in a law file every lane loads.
+
+### `editor.md` — the `Z`-suffix sweep control pair
+
+Cut: *"Measured: a `Z`-keyed duplicate-send sweep returned 0 rows, 0 pairs for a
+day carrying 9,322 `Telegram send ok` rows; the positive control was msg pair
+`96574`/`96575` at `03:56:45` (the measured 81 ms double-post, #826)."*
+The rule it served — a zero-count log sweep must be validated against a
+known-positive control from the same file — is unchanged. The day's `9,322`
+`Telegram send ok` rows are already recorded in this file; the control pair is
+`96574`/`96575` at `03:56:45`, the 81 ms double-post filed as #826.
+
+### `editor.md` — the LEG5 guarded/unguarded contrast
+
+Rewritten to keep the lesson and drop the incident identifiers: the pre-split
+monolith's LEG5 wait was UNGUARDED (empty conclusion ⇒ `ship-wait-red` + `die 6`)
+while `oc-ship`'s is guarded. The run that demonstrated it was `44332662723` — a
+chain stopped `rc=4 CARRIER-RED` naming a run that had already concluded `success`
+at 15:20:20Z and was logged at 15:20:22Z. The contrast is what the rule teaches;
+the run id and clock pairing were the incident record and are held here.
+
+### `editor-ship.md` — the wrong-bus near-miss
+
+Cut: the `Measured 2026-11-19:` sentence demonstrating the user-bus/system-bus
+divergence on `at-spi-dbus-bus.service` (`--user` → `active`; system → `inactive`,
+rc=4), and the near-miss on `oc-ship-809-164927` where the chain plus its
+`oc-build ship --wait 2700` child were alive and the ship completed normally. The
+rule — read the user bus with `systemctl --user is-active`, confirm with `ps` — is
+complete without the demonstration.
+
+### `editor-ship.md` — the retracted `--test-threads` justification
+
+Cut: the history of a retired law — a default-thread full gate cancelled at
+`2722 s` (fork run `38799188468`) and the same input passing at 1884 s with
+`--test-threads 2` (fork run `38806046232`). The file itself says *"The history is
+not an invocation"*; this entry is where that history now lives, so the prohibition
+stands lean and the record is not lost.
+
+**Safety audit:** no `never`/`must`/`only` clause was removed by any of the four
+cuts — each removed sentence was measurement narration following a complete rule.
+Fence parity on both files unchanged (`editor.md` 0, `editor-ship.md` 4).
+
 ## v0.4.343 — three doc commits that no version carried, and the correction one of them published
 
 **Bundled commits (Completion Formula — every commit this bump publishes is named):**
