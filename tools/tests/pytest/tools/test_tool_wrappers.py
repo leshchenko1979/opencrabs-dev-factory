@@ -108,6 +108,12 @@ TOOLS = [
     ("oc-claims-single-source", 120),   #   3.6 s
     ("oc-start",                300),   #  14.8 s
     ("oc-smoke",                300),   #  37.3 s
+    # #190: both carry hermetic offline fixture suites (17 and 11 legs) and a
+    # deliberate concurrency race in the vacuum's receipt leg. Bounds carry the
+    # same ~4x headroom as their neighbours: measured 12-14 s quiet each, and the
+    # vacuum leg retries up to 6 times to make its race land.
+    ("oc-db-verify",            180),   #  13.0 s
+    ("oc-db-vacuum",            180),   #  12.0 s
     # -- slow: minutes, not seconds. Deselected by -m "not slow" -----------
     # oc-notify-fanout belongs HERE, not with the fast tools: 266 s standalone
     # and 223 s under load, i.e. SLOWER than oc-gate. A 300 s bound would be

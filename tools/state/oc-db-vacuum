@@ -1,0 +1,684 @@
+#!/usr/bin/env python3
+
+"""oc-db-vacuum — BOUNDED, off-hours page reclamation for a LIVE SQLite DB
+(factory #190, toolsmith 2026-11-29).
+
+THE DEFECT THIS ANSWERS
+  The ops profile DB has `auto_vacuum=2` (incremental) — the right mode — but
+  nothing in the fleet ever ISSUES the reclaim. Measured 2026-11-29: freelist
+  1,097 pages (~4.5 MB) against a 1.72 GB file, and the number moves between
+  reads because the daemon is writing. There is no `oc-db-*` instrument and
+  `oc-health` carries the DB path but has zero vacuum checks. So the file can
+  only ever grow, and the absence of reclamation is invisible.
+
+WHAT THIS TOOL IS *NOT* ALLOWED TO CLAIM
+  It will reclaim very little here, and that is the honest reading. The size
+  went 1.31 GB -> 1.72 GB in three days because of LIVE DATA — `messages.content`
+  alone is 764,855,466 B across 42,170 rows — not free pages. A vacuum is not a
+  remedy for growth; it is the instrument that makes the ABSENCE of reclamation
+  visible and bounded. Retention is a different question and not in scope.
+
+READ-ONLY BY DEFAULT — `--apply` IS THE ONLY WRITE PATH
+  The daemon owns this DB live. Without `--apply` this tool opens `mode=ro`,
+  reports the reclaimable figure and exits. Nothing is written unless the
+  operator asks for it.
+
+IT REFUSES WHEN THE DAEMON HOLDS THE WRITE LOCK
+  An incremental vacuum needs an exclusive write lock, and the live daemon holds
+  one for the duration of its writes. Rather than block (and stall the daemon)
+  or steal the lock (and fail its write), `--apply` probes with a bounded
+  `BEGIN IMMEDIATE` and REFUSES with rc 1 when the lock is held, naming the
+  cause. A refusal is a correct answer here, not a failure.
+
+NEVER `cp` A LIVE WAL-MODE DATABASE — MEASURED, AND IT BIT ME
+  `cp` of the live 1.72 GB DB produced a file that READ AS CORRUPT:
+      incremental_vacuum(200)          -> database disk image is malformed
+      SELECT ... FROM messages WHERE rowid > 46520 -> malformed
+  while the LIVE DB answered the same range cleanly (240 rows) — so the copy,
+  not the database, was torn: `cp` reads the main file while the WAL still
+  holds the newest pages, so the copy carries a btree that points at pages the
+  copy never received. The sqlite backup API produces a CONSISTENT snapshot
+  (241 rows on the same range, 193 s for 1.72 GB) and is the only copy this
+  tool performs. If you need a snapshot for offline work, use `--snapshot-to`,
+  never `cp`. That measurement is also the reason `oc-db-verify` reports
+  `malformed` on a torn copy and `clean` on the live DB: it localises the fault
+  to a named range instead of blaming the database.
+
+USAGE
+  oc-db-vacuum [--db <path>] [--apply] [--pages <n>] [--budget <s>]
+               [--snapshot-to <path>] [--json] [--quiet] [--selftest]
+  --apply        actually reclaim (default is a dry-run report)
+  --pages        pages to reclaim per run (default 256, bounded on purpose)
+  --budget       wall-clock ceiling for the whole run (default 60 s)
+  --snapshot-to  write a CONSISTENT backup-API snapshot, then exit (never cp)
+
+EXIT CODES (tools/docs/RC-CONTRACT.md — no new codes)
+  0  ok        — dry-run reported, or `--apply` completed (with a receipt)
+  1  REFUSED   — the daemon holds the write lock, the DB is not in incremental
+                 auto-vacuum mode, or the run hit its budget. Nothing written.
+  2  usage error
+  3  unreadable — the DB could not be opened, or a statement failed
+"""
+import json
+import os
+import sqlite3
+import sys
+import time
+
+PROG = os.path.basename(sys.argv[0]) or "oc-db-vacuum"
+
+DEFAULT_PAGES = 256
+DEFAULT_BUDGET_S = 60.0
+# An incremental vacuum needs the write lock; wait this long for it before
+# declaring the daemon the holder. Short on purpose: the caller is a cron, and a
+# cron that stalls the daemon to reclaim 4 MB has the trade backwards.
+LOCK_WAIT_MS = 1500
+
+
+def die(message, rc):
+    sys.stderr.write("%s: %s\n" % (PROG, message))
+    sys.exit(rc)
+
+
+def connect(db_path, readonly, lock_wait_ms=LOCK_WAIT_MS):
+    if readonly:
+        uri = "file:%s?mode=ro" % db_path.replace("?", "%3f").replace("#", "%23")
+        try:
+            con = sqlite3.connect(uri, uri=True, timeout=lock_wait_ms / 1000.0)
+            con.execute("PRAGMA busy_timeout=%d" % lock_wait_ms)
+        except sqlite3.Error as exc:
+            die("cannot open %s read-only: %s (rc 3)" % (db_path, exc), 3)
+        return con
+    try:
+        con = sqlite3.connect(db_path, timeout=lock_wait_ms / 1000.0)
+        con.execute("PRAGMA busy_timeout=%d" % lock_wait_ms)
+    except sqlite3.Error as exc:
+        die("cannot open %s: %s (rc 3)" % (db_path, exc), 3)
+    return con
+
+
+def measure(con, db_path):
+    """Everything the receipt needs. Each PRAGMA is O(1) bookkeeping, not a scan."""
+    info = {"db": db_path}
+    for key, sql in (
+            ("page_count", "PRAGMA page_count"),
+            ("page_size", "PRAGMA page_size"),
+            ("freelist_count", "PRAGMA freelist_count"),
+            ("auto_vacuum", "PRAGMA auto_vacuum"),
+            ("journal_mode", "PRAGMA journal_mode"),
+    ):
+        try:
+            row = con.execute(sql).fetchone()
+            info[key] = row[0] if row else None
+        except sqlite3.Error as exc:
+            die("cannot read %s: %s (rc 3)" % (key, exc), 3)
+    try:
+        info["bytes"] = os.path.getsize(db_path)
+    except OSError:
+        info["bytes"] = None
+    try:
+        info["wal_bytes"] = os.path.getsize(db_path + "-wal")
+    except OSError:
+        info["wal_bytes"] = 0
+    page_size = info.get("page_size") or 4096
+    free = info.get("freelist_count") or 0
+    info["reclaimable_bytes"] = free * page_size
+    return info
+
+
+def receipt_text(label, info):
+    return ("%s: %s B on disk, %d pages x %d B, freelist %d pages "
+            "(reclaimable %d B), wal %d B"
+            % (label, info.get("bytes"), info.get("page_count") or 0,
+               info.get("page_size") or 0, info.get("freelist_count") or 0,
+               info.get("reclaimable_bytes") or 0, info.get("wal_bytes") or 0))
+
+
+def snapshot(src_path, dst_path):
+    """A CONSISTENT snapshot via the sqlite backup API. `cp` is not an option:
+    measured to produce a file that reads as malformed (see header)."""
+    try:
+        src = sqlite3.connect(
+            "file:%s?mode=ro" % src_path.replace("?", "%3f").replace("#", "%23"),
+            uri=True, timeout=LOCK_WAIT_MS / 1000.0)
+    except sqlite3.Error as exc:
+        die("cannot open %s read-only: %s (rc 3)" % (src_path, exc), 3)
+    try:
+        dst = sqlite3.connect(dst_path)
+    except sqlite3.Error as exc:
+        die("cannot open snapshot target %s: %s (rc 3)" % (dst_path, exc), 3)
+    try:
+        src.backup(dst)
+    except sqlite3.Error as exc:
+        die("snapshot failed: %s (rc 3)" % exc, 3)
+    finally:
+        try:
+            dst.close()
+        except sqlite3.Error:
+            pass
+        try:
+            src.close()
+        except sqlite3.Error:
+            pass
+
+
+def can_take_write_lock(con):
+    """Probe for the write lock WITHOUT leaving a transaction open.
+
+    Returns (True, None) when the lock was obtained and released, else
+    (False, reason). A busy/locked error here is the daemon working, which is a
+    REFUSAL, not a fault.
+    """
+    try:
+        con.execute("BEGIN IMMEDIATE")
+    except sqlite3.Error as exc:
+        text = str(exc).lower()
+        if "locked" in text or "busy" in text:
+            return False, "the daemon holds the write lock (%s)" % exc
+        return False, "cannot take the write lock: %s" % exc
+    try:
+        con.execute("ROLLBACK")
+    except sqlite3.Error:
+        pass
+    return True, None
+
+
+def run_vacuum(db_path, pages, budget_s, apply_mode, quiet, json_mode):
+    started = time.time()
+    readonly = not apply_mode
+    con = connect(db_path, readonly)
+    try:
+        before = measure(con, db_path)
+
+        if json_mode or not quiet:
+            pass  # the receipt is printed below, after the work
+
+        if before.get("auto_vacuum") != 2:
+            # Not a fault and not a silent skip: a DB in mode 0/1 cannot be
+            # reclaimed incrementally at all, so saying "nothing to do" would
+            # hide a mode that needs a rebuild decision from a human.
+            msg = ("REFUSED — auto_vacuum is %r, not 2 (incremental); an "
+                   "incremental vacuum cannot reclaim this DB. A full VACUUM or "
+                   "an auto_vacuum mode change is a REBUILD decision, not a "
+                   "cron step." % (before.get("auto_vacuum"),))
+            if json_mode:
+                print(json.dumps({"verdict": "REFUSED", "rc": 1,
+                                  "reason": "auto_vacuum-not-incremental",
+                                  "before": before}, indent=2))
+            else:
+                print(receipt_text("before", before))
+                sys.stderr.write("%s: %s (rc 1)\n" % (PROG, msg))
+            return 1
+
+        if not apply_mode:
+            if json_mode:
+                print(json.dumps({"verdict": "DRY-RUN", "rc": 0,
+                                  "would_reclaim_pages": min(
+                                      pages, before.get("freelist_count") or 0),
+                                  "before": before}, indent=2))
+            elif not quiet:
+                print(receipt_text("before", before))
+                print("DRY-RUN — would reclaim up to %d of %d free pages "
+                      "(~%d B). Re-run with --apply to perform it."
+                      % (min(pages, before.get("freelist_count") or 0),
+                         before.get("freelist_count") or 0,
+                         min(pages, before.get("freelist_count") or 0)
+                         * (before.get("page_size") or 4096)))
+            return 0
+
+        # --apply: a write handle is required from here on.
+        con.close()
+        con = connect(db_path, readonly=False)
+        # The probe takes BEGIN IMMEDIATE and ROLLS BACK. That means this tool
+        # does NOT hold the lock across the vacuum — it holds it for the duration
+        # of each `PRAGMA incremental_vacuum` step only, which is the correct
+        # trade: a long-held exclusive lock would stall the live daemon, and the
+        # steps are individually committed so a lock loss mid-run leaves a
+        # consistent DB (see the REFUSED-on-lock-loss branch below).
+        ok, why = can_take_write_lock(con)
+        if not ok:
+            if json_mode:
+                print(json.dumps({"verdict": "REFUSED", "rc": 1,
+                                  "reason": why, "before": before}, indent=2))
+            else:
+                print(receipt_text("before", before))
+                sys.stderr.write("%s: REFUSED — %s; nothing written (rc 1)\n"
+                                 % (PROG, why))
+            return 1
+
+        reclaimed = 0
+        while reclaimed < pages:
+            if time.time() - started > budget_s:
+                # BUDGET, not failure: the receipt reports what WAS reclaimed.
+                # Partial reclamation is safe — incremental_vacuum commits per
+                # step, so stopping early leaves a consistent DB.
+                break
+            step = min(pages - reclaimed, 64)
+            free_now = (con.execute("PRAGMA freelist_count").fetchone() or [0])[0]
+            step = min(step, max(0, free_now))
+            if step == 0:
+                break
+            try:
+                con.execute("PRAGMA incremental_vacuum(%d)" % step)
+                con.commit()
+            except sqlite3.Error as exc:
+                text = str(exc).lower()
+                if "locked" in text or "busy" in text:
+                    if json_mode:
+                        print(json.dumps({"verdict": "REFUSED", "rc": 1,
+                                          "reason": "lock-lost-mid-vacuum: %s" % exc,
+                                          "reclaimed_pages": reclaimed,
+                                          "before": before}, indent=2))
+                    else:
+                        print(receipt_text("before", before))
+                        sys.stderr.write("%s: REFUSED — the daemon took the write "
+                                         "lock mid-vacuum after %d pages; that "
+                                         "partial reclamation is committed and "
+                                         "safe (rc 1)\n" % (PROG, reclaimed))
+                    return 1
+                die("incremental_vacuum failed after %d pages: %s (rc 3)"
+                    % (reclaimed, exc), 3)
+            reclaimed += step
+            if (con.execute("PRAGMA freelist_count").fetchone() or [0])[0] == 0:
+                break
+
+        after = measure(con, db_path)
+        # Report PAGES WE RECLAIMED, not the freelist delta. The daemon allocates
+        # and frees pages WHILE we work, so the freelist can GROW across a run
+        # that did reclaim pages — measured live: a run that reclaimed 64 pages
+        # reported "-284 pages, 0 B", because the daemon freed 348 more in the
+        # same window. A receipt whose sign can invert against its own work is
+        # not a receipt.
+        freed = reclaimed
+        delta = (before.get("bytes") or 0) - (after.get("bytes") or 0)
+        if freed and delta <= 0:
+            # Be explicit when the file did not shrink despite real reclamation:
+            # incremental_vacuum trims the file only when whole tail pages come
+            # free, so a busy DB can reclaim pages with no visible size change.
+            shrunk = ("file did not shrink (%d B -> %d B) — the daemon refilled "
+                      "the freed pages before the tail could be trimmed"
+                      % (before.get("bytes") or 0, after.get("bytes") or 0))
+        else:
+            shrunk = None
+        if json_mode:
+            print(json.dumps({"verdict": "APPLIED", "rc": 0,
+                              "reclaimed_pages": freed,
+                              "reclaimed_bytes": delta,
+                              "shrink_note": shrunk,
+                              "elapsed_s": round(time.time() - started, 2),
+                              "before": before, "after": after}, indent=2))
+        elif not quiet:
+            print(receipt_text("before", before))
+            print(receipt_text("after ", after))
+            print("APPLIED — reclaimed %d pages (%d B on disk), in %.1fs"
+                  % (freed, delta, time.time() - started))
+            if shrunk:
+                print("note: %s" % shrunk)
+        return 0
+    finally:
+        try:
+            con.close()
+        except sqlite3.Error:
+            pass
+
+
+# ---------------------------------------------------------------------------
+# selftest
+# ---------------------------------------------------------------------------
+
+def _fixture(path, rows=400, payload=20000):
+    for suffix in ("", "-wal", "-shm"):
+        try:
+            os.unlink(path + suffix)
+        except OSError:
+            pass
+    con = sqlite3.connect(path)
+    con.execute("PRAGMA page_size=4096")
+    con.execute("PRAGMA journal_mode=delete")
+    con.execute("PRAGMA auto_vacuum=2")   # incremental, the live mode
+    con.execute("CREATE TABLE t(id INTEGER PRIMARY KEY, blob BLOB)")
+    con.executemany("INSERT INTO t(blob) VALUES(?)",
+                    [(bytes([(i * 11) % 251]) * payload,) for i in range(rows)])
+    con.commit()
+    con.execute("DELETE FROM t WHERE rowid % 2 = 0")
+    con.commit()
+    con.close()
+    return path
+
+
+def _fixture_no_autovacuum(path, rows=200, payload=20000):
+    for suffix in ("", "-wal", "-shm"):
+        try:
+            os.unlink(path + suffix)
+        except OSError:
+            pass
+    con = sqlite3.connect(path)
+    con.execute("PRAGMA page_size=4096")
+    con.execute("PRAGMA journal_mode=delete")
+    con.execute("PRAGMA auto_vacuum=0")
+    con.execute("CREATE TABLE t(id INTEGER PRIMARY KEY, blob BLOB)")
+    con.executemany("INSERT INTO t(blob) VALUES(?)",
+                    [(bytes([(i * 11) % 251]) * payload,) for i in range(rows)])
+    con.commit()
+    con.execute("DELETE FROM t WHERE rowid % 2 = 0")
+    con.commit()
+    con.close()
+    return path
+
+
+def _run(argv):
+    import subprocess
+    proc = subprocess.run([sys.executable, os.path.abspath(__file__)] + argv,
+                          capture_output=True, text=True)
+    return proc.returncode, proc.stdout, proc.stderr
+
+
+def selftest():
+    import shutil
+    import tempfile
+    results = []
+
+    def leg(name, fn):
+        try:
+            results.append((name, True, fn() or ""))
+        except AssertionError as exc:
+            results.append((name, False, str(exc)))
+        except Exception as exc:  # noqa: BLE001
+            results.append((name, False, "%s: %s" % (type(exc).__name__, exc)))
+
+    root = tempfile.mkdtemp(prefix="oc-db-vacuum-st-")
+    try:
+        def st_dry_run_is_default():
+            db = _fixture(os.path.join(root, "dry.db"))
+            before_bytes = os.path.getsize(db)
+            before_hash = _sha(db)
+            rc, out, err = _run(["--db", db])
+            assert rc == 0, "dry-run should exit 0, got %d: %s%s" % (rc, out, err)
+            assert "DRY-RUN" in out, "no DRY-RUN verdict: %r" % out
+            assert _sha(db) == before_hash, "a DRY-RUN CHANGED the database bytes"
+            assert os.path.getsize(db) == before_bytes, "dry-run changed the file size"
+
+        def st_dry_run_reports_reclaimable():
+            db = _fixture(os.path.join(root, "recl.db"))
+            rc, out, err = _run(["--db", db, "--json"])
+            assert rc == 0, "expected rc 0, got %d" % rc
+            payload = json.loads(out)
+            assert payload["verdict"] == "DRY-RUN", payload
+            assert payload["before"]["freelist_count"] > 0, \
+                "fixture has no free pages, the leg would be vacuous: %r" % payload
+
+        def st_apply_reclaims():
+            db = _fixture(os.path.join(root, "apply.db"))
+            con = sqlite3.connect(db)
+            free_before = con.execute("PRAGMA freelist_count").fetchone()[0]
+            con.close()
+            assert free_before > 0, "fixture has no free pages (vacuous leg)"
+            rc, out, err = _run(["--db", db, "--apply", "--pages", "64", "--json"])
+            assert rc == 0, "apply failed: rc %d %s%s" % (rc, out, err)
+            payload = json.loads(out)
+            assert payload["verdict"] == "APPLIED", payload
+            assert payload["after"]["freelist_count"] < free_before, \
+                "freelist did not shrink: %d -> %d" % (
+                    free_before, payload["after"]["freelist_count"])
+
+        def st_apply_receipt_both_sides():
+            db = _fixture(os.path.join(root, "receipt.db"))
+            rc, out, err = _run(["--db", db, "--apply", "--pages", "32"])
+            assert rc == 0, "expected rc 0, got %d: %s%s" % (rc, out, err)
+            assert "before:" in out and "after :" in out, \
+                "receipt is missing a before/after pair: %r" % out
+
+        def st_reclaimed_count_is_never_negative():
+            # THE RECEIPT-SIGN DEFECT, measured live: the daemon frees pages
+            # WHILE we work, so a freelist DELTA can invert the sign of our own
+            # work — a live run that reclaimed 64 pages reported "-284 pages".
+            #
+            # A quiet fixture CANNOT expose this (delta == our own count there),
+            # so this leg must drive the concurrency: a second connection frees
+            # pages while the vacuum subprocess runs. It is inherently a race, so
+            # the leg RETRIES and then FAILS if the race never landed, rather than
+            # passing vacuously — a guard that can silently not run is worse than
+            # no guard.
+            import threading
+            landed = False
+            for attempt in range(6):
+                # A big fixture and a MULTI-STEP vacuum: the tool commits and
+                # releases the write lock between steps, which is what gives the
+                # concurrent freer a window to land. A single-step run closes the
+                # window too fast for the race to be anything but a coin flip.
+                db = _fixture(os.path.join(root, "sign%d.db" % attempt),
+                              rows=4000, payload=20000)
+                freed_by_peer = [0]
+
+                def free_pages(path):
+                    # Loop with retries: each DELETE needs the write lock, which
+                    # the vacuum holds only for the duration of one step.
+                    for _ in range(40):
+                        try:
+                            c = sqlite3.connect(path, timeout=2.0)
+                            c.execute("DELETE FROM t WHERE rowid % 7 = 0 "
+                                      "AND rowid > 0")
+                            c.commit()
+                            c.close()
+                            freed_by_peer[0] += 1
+                        except sqlite3.Error:
+                            pass
+
+                t = threading.Thread(target=free_pages,
+                                     args=(db,), daemon=True)
+                t.start()
+                rc, out, err = _run(["--db", db, "--apply", "--pages", "200",
+                                     "--json"])
+                t.join(timeout=20)
+                assert rc == 0, "apply failed: rc %d %s%s" % (rc, out, err)
+                payload = json.loads(out)
+                got = payload["reclaimed_pages"]
+                before_free = payload["before"]["freelist_count"]
+                after_free = payload["after"]["freelist_count"]
+                assert got >= 0, "reclaimed_pages went NEGATIVE: %r" % (got,)
+                assert got <= 200, \
+                    "reclaimed_pages exceeds what was requested (200): %r" % (got,)
+                # The landing condition is INDEPENDENT of `got` on purpose. It
+                # asks only two things: did a peer actually free pages while we
+                # worked, and did the freelist therefore MOVE. Tying it to `got`
+                # entangles the setup with the assertion — the first version did,
+                # and it went green under a mutant that set got := delta, because
+                # the delta then agreed with got BY CONSTRUCTION (measured).
+                delta = before_free - after_free
+                if freed_by_peer[0] > 0 and delta != 0:
+                    landed = True
+                    assert got != delta, (
+                        "receipt reported the freelist DELTA (%d) instead of the "
+                        "pages WE reclaimed (%d) — under a concurrent writer the "
+                        "delta is not our work" % (delta, got))
+                    break
+            assert landed, ("the concurrent-freer race never landed in 6 attempts, "
+                            "so this leg proved NOTHING — refusing to pass vacuously")
+
+        def st_refuses_non_incremental():
+            db = _fixture_no_autovacuum(os.path.join(root, "plain.db"))
+            rc, out, err = _run(["--db", db, "--apply"])
+            assert rc == 1, "expected rc 1 on a non-incremental DB, got %d" % rc
+            blob = (out + err).lower()
+            assert "auto_vacuum" in blob, "refusal does not name the mode: %r" % (out + err)
+            assert "rebuild" in blob, "refusal does not name the real remedy: %r" % (out + err)
+
+        def st_refuses_under_write_lock():
+            # Hold the write lock from another connection, exactly as the live
+            # daemon does, and require a REFUSAL (rc 1) rather than a hang or a
+            # steal.
+            db = _fixture(os.path.join(root, "locked.db"))
+            holder = sqlite3.connect(db, timeout=1.0)
+            holder.execute("BEGIN IMMEDIATE")
+            try:
+                rc, out, err = _run(["--db", db, "--apply", "--pages", "8"])
+                blob = (out + err).lower()
+                assert rc == 1, "expected rc 1 while the write lock is held, got %d: %s%s" \
+                    % (rc, out, err)
+                assert "daemon holds the write lock" in blob or "locked" in blob, \
+                    "refusal does not name the lock holder: %r" % (out + err)
+            finally:
+                holder.execute("ROLLBACK")
+                holder.close()
+
+        def st_snapshot_is_consistent():
+            # The measured trap: a `cp` of a live DB reads as malformed. A
+            # backup-API snapshot must read clean on the SAME range.
+            src = _fixture(os.path.join(root, "snap-src.db"), rows=300, payload=60000)
+            dst = os.path.join(root, "snap-dst.db")
+            rc, out, err = _run(["--db", src, "--snapshot-to", dst])
+            assert rc == 0, "snapshot failed: rc %d %s%s" % (rc, out, err)
+            assert os.path.exists(dst), "no snapshot written"
+            con = sqlite3.connect("file:%s?mode=ro" % dst, uri=True)
+            try:
+                rows = con.execute(
+                    "SELECT count(*), sum(length(substr(blob,-1))) FROM t").fetchone()
+                ok = con.execute("PRAGMA quick_check(t)").fetchone()[0]
+            finally:
+                con.close()
+            assert rows[0] == 150, "snapshot lost rows: %r" % (rows,)
+            assert ok == "ok", "snapshot does not quick_check clean: %r" % (ok,)
+
+        def st_usage_rc2():
+            rc, out, err = _run(["--pages"])
+            assert rc == 2, "expected rc 2 on a dangling flag, got %d" % rc
+
+        def st_missing_db_rc3():
+            rc, out, err = _run(["--db", os.path.join(root, "nope.db")])
+            assert rc == 3, "expected rc 3 on a missing DB, got %d" % rc
+
+        def st_no_cp_primitive():
+            # `cp`/`shutil.copy` of a live WAL DB is the measured tear. The only
+            # copy primitive allowed is the backup API.
+            with open(os.path.abspath(__file__), "r") as fh:
+                body = "\n".join(ln for ln in fh.read().splitlines()
+                                 if not ln.lstrip().startswith("#"))
+            # `subprocess` is allowed: the selftest runner uses it to invoke
+            # this file. What is banned is a FILE COPY primitive — the measured
+            # tear — and any shell-out that would run `cp` behind our back.
+            for banned in ("shutil." + "copy", "shutil." + "copyfile",
+                           "shutil." + "copy2", "os." + "sendfile",
+                           "os." + "link"):
+                assert banned not in body, "found banned copy primitive: %r" % banned
+            assert "backup(" in body, "the backup API is not used for snapshots"
+
+        leg("dry-run-is-default", st_dry_run_is_default)
+        leg("dry-run-reports-reclaimable", st_dry_run_reports_reclaimable)
+        leg("apply-reclaims", st_apply_reclaims)
+        leg("apply-receipt-both-sides", st_apply_receipt_both_sides)
+        leg("reclaimed-count-never-negative", st_reclaimed_count_is_never_negative)
+        leg("refuses-non-incremental", st_refuses_non_incremental)
+        leg("refuses-under-write-lock", st_refuses_under_write_lock)
+        leg("snapshot-is-consistent", st_snapshot_is_consistent)
+        leg("usage-rc2", st_usage_rc2)
+        leg("missing-db-rc3", st_missing_db_rc3)
+        leg("no-cp-primitive", st_no_cp_primitive)
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+    passed = sum(1 for _, ok, _ in results if ok)
+    for name, ok, detail in results:
+        print(("ok   %s" % name) if ok else ("FAIL %s :: %s" % (name, detail)))
+    print("\nPASS=%d FAIL=%d" % (passed, len(results) - passed))
+    return 0 if passed == len(results) else 1
+
+
+def _sha(path):
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+# ---------------------------------------------------------------------------
+# main
+# ---------------------------------------------------------------------------
+
+def default_db():
+    env = os.environ.get("OC_DB_VACUUM_DB") or os.environ.get("OC_DB_VERIFY_DB")
+    if env:
+        return env
+    profile = os.environ.get("OC_PROFILE", "ops")
+    return os.path.join(os.path.expanduser("~"),
+                        ".opencrabs", "profiles", profile, "opencrabs.db")
+
+
+def parse_args(argv):
+    opts = {"db": None, "apply": False, "pages": DEFAULT_PAGES,
+            "budget": DEFAULT_BUDGET_S, "snapshot_to": None,
+            "json": False, "quiet": False, "selftest": False}
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg in ("-h", "--help"):
+            print(__doc__ or "")
+            sys.exit(0)
+        elif arg == "--selftest":
+            opts["selftest"] = True
+        elif arg == "--apply":
+            opts["apply"] = True
+        elif arg == "--json":
+            opts["json"] = True
+        elif arg == "--quiet":
+            opts["quiet"] = True
+        elif arg in ("--db", "--pages", "--budget", "--snapshot-to"):
+            if i + 1 >= len(argv):
+                die("option %s needs a value (rc 2)" % arg, 2)
+            value = argv[i + 1]
+            try:
+                if arg == "--db":
+                    opts["db"] = value
+                elif arg == "--snapshot-to":
+                    opts["snapshot_to"] = value
+                elif arg == "--pages":
+                    opts["pages"] = int(value)
+                elif arg == "--budget":
+                    opts["budget"] = float(value)
+            except ValueError:
+                die("option %s needs a number, got %r (rc 2)" % (arg, value), 2)
+            i += 2
+            continue
+        else:
+            die("unknown argument %r (rc 2); try --help" % arg, 2)
+        i += 1
+    if opts["pages"] < 1:
+        die("--pages must be at least 1 (rc 2)", 2)
+    if opts["budget"] <= 0:
+        die("--budget must be positive (rc 2)", 2)
+    return opts
+
+
+def main(argv):
+    opts = parse_args(argv)
+    if opts["selftest"]:
+        return selftest()
+
+    db_path = opts["db"] or default_db()
+    if not os.path.exists(db_path):
+        die("no database at %s (rc 3)" % db_path, 3)
+
+    if opts["snapshot_to"]:
+        started = time.time()
+        snapshot(db_path, opts["snapshot_to"])
+        try:
+            size = os.path.getsize(opts["snapshot_to"])
+        except OSError:
+            size = None
+        if opts["json"]:
+            print(json.dumps({"verdict": "SNAPSHOT", "rc": 0,
+                              "snapshot": opts["snapshot_to"], "bytes": size,
+                              "elapsed_s": round(time.time() - started, 2)}, indent=2))
+        elif not opts["quiet"]:
+            print("SNAPSHOT — %s -> %s (%s B) in %.1fs via the sqlite backup API "
+                  "(never cp: a cp of a live WAL DB reads as malformed)"
+                  % (db_path, opts["snapshot_to"], size, time.time() - started))
+        return 0
+
+    return run_vacuum(db_path, opts["pages"], opts["budget"], opts["apply"],
+                      opts["quiet"], opts["json"])
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -158,6 +158,11 @@
 #   4 write-fail (live file untouched) · 5 battery gate · 6 version mismatch ·
 #   7 stray-guard (a bump commit would absorb unrelated dirty paths — commit
 #     them first, or re-run with --allow-sweep to consent to the sweep).
+#     ALSO (factory #213) a forked ledger: a read/write from a LINKED WORKTREE
+#     of the live state repo is refused, because the record is TRACKED and
+#     `git worktree add` forks it silently. The refusal names the forked dir
+#     and the main repo; opt in with OC_LEDGER_ALLOW_WORKTREE=1 or the global
+#     --allow-worktree-ledger. Read-only projections are not guarded.
 # Kinds (frozen v1; v1.1 adds claim; v1.2 adds shipchain; v1.3 adds
 #   roster-retire): ruling idea idea-verdict design-feedback design-locked
 #   review-battery incident note ack roster-enroll roster-retire claim confirm
@@ -252,6 +257,11 @@ parse_global() { # fills LEDGER, strips global flags, leaves subcommand args
   while [ $# -gt 0 ]; do
     case "$1" in
       --ledger) LEDGER="${2:-}"; [ -n "$LEDGER" ] || die 2 "--ledger needs a path"; shift 2 ;;
+      # factory #213: the deliberate override for the worktree guard. Spelled as a
+      # flag AND an env var (OC_LEDGER_ALLOW_WORKTREE=1) because a lane re-running
+      # a refused command needs the cheapest possible fix path, and the guard's
+      # refusal names both.
+      --allow-worktree-ledger) OC_LEDGER_ALLOW_WORKTREE=1; export OC_LEDGER_ALLOW_WORKTREE; shift ;;
       selftest|--selftest) SELFTEST=1; shift ;;
       *) break ;;
     esac
@@ -319,6 +329,74 @@ is_live_state_dir() { # $1 = candidate dir; rc 0 = it IS the live state dir
 # The sites keep their OWN failure modes: this is a predicate, not a behaviour
 # helper, so a guard still skips and a precondition still aborts.
 _is_git_repo() { git -C "${1:-}" rev-parse --git-dir >/dev/null 2>&1; }
+
+# --- factory #213: the ledger FORKS at `git worktree add` ---------------------
+# The record is TRACKED (`events.jsonl` + `workers.json` in the live state repo,
+# measured 2026-11-29: 8814 rows, 21336 commits, 529 MB `.git`). A tracked file
+# is CHECKED OUT per worktree, so `git worktree add` hands the new worktree its
+# own copy frozen at the branch point — a valid-looking ledger from the past, and
+# a writer appends to a fork that never reaches the shared record.
+#
+# Measured repro (throwaway repo, three commands):
+#   git worktree add wt; echo row2 >> state/events.jsonl; git -C state commit
+#   -> main 2 rows, wt 1 row, and NOTHING says the wt copy is stale.
+# Live incident the issue cites: a merged lane's leftover `wt-150` held 437 rows
+# while main held 584 — twelve days behind and indistinguishable from current.
+#
+# THE PREDICATE IS "WHOSE worktree", NOT "is this the live path". The measured
+# fork lives at a DIFFERENT path than the live state dir, so an exemption that
+# asked `is_live_state_dir "$STATE_DIR"` would answer FALSE on the very case the
+# guard exists for. What identifies the fork is the git COMMON dir it shares
+# with the live repo, and that is readable without a subprocess:
+#   worktree/.git is a FILE holding `gitdir: <main>/.git/worktrees/<name>`
+#   strip `/worktrees/<name>` -> <main>/.git -> compare <main> to $LIVE_STATE_DIR
+# Two small local reads (one `-f` test, one file read) and a string strip. No
+# git, no network: this runs on every guarded verb's hot path.
+#
+# Scope is deliberately NARROW — it refuses only a worktree OF THE LIVE STATE
+# REPO. Every battery fixture builds its own throwaway repo (main root is
+# $T/state, never $LIVE_STATE_DIR), so all 792 selftest arms and every pytest
+# sandbox stay lawful with no exemption at all. A guard that refused in every
+# worktree would break `git70`'s state-commit arms, which exist to prove the
+# state tail WORKS in a worktree — a different question, still lawful.
+#
+# Refusal is rc 7, the SAME code as the sync stray-guard (`:2155`) and for the
+# same reason: "this write would fork/absorb something it must not, commit it
+# properly or opt in". No new exit code, no new contract row.
+_OC_WT_FORK_MAIN=""   # set by the predicate when it fires, for the message
+_wt_forks_live_ledger() { # $1 = state dir; rc 0 = it is a worktree of the LIVE repo
+  local sd="${1:-}" gf gd
+  _OC_WT_FORK_MAIN=""
+  [ -n "$sd" ] || return 1
+  gf="$sd/.git"
+  # `-f` (not `-d`) is the whole test: a linked worktree's .git is a file.
+  [ -f "$gf" ] || return 1
+  gd="$(sed -n '1s/^gitdir: //p' "$gf" 2>/dev/null)" || return 1
+  [ -n "$gd" ] || return 1
+  case "$gd" in */worktrees/*) ;; *) return 1 ;; esac   # a submodule has no /worktrees/
+  gd="${gd%%/worktrees/*}"                              # -> <main>/.git
+  _OC_WT_FORK_MAIN="${gd%/.git}"
+  # Compare PHYSICAL paths so a symlinked profile dir cannot slip past.
+  local a b
+  a="$(cd "$_OC_WT_FORK_MAIN" 2>/dev/null && pwd -P)" || return 1
+  b="$(cd "$LIVE_STATE_DIR" 2>/dev/null && pwd -P)" || return 1
+  [ -n "$a" ] && [ -n "$b" ] && [ "$a" = "$b" ]
+}
+worktree_ledger_refusal() { # $1 = verb name; dies rc 7 when the ledger would fork
+  [ "${OC_LEDGER_ALLOW_WORKTREE:-0}" = "1" ] && return 0
+  _wt_forks_live_ledger "$(STATE_DIR)" || return 0
+  echo "oc-ledger: REFUSED — this '$1' would read/write a FORKED ledger." >&2
+  echo "oc-ledger:   ledger dir : $(STATE_DIR)" >&2
+  echo "oc-ledger:   main repo  : $_OC_WT_FORK_MAIN" >&2
+  echo "oc-ledger:   this is a LINKED WORKTREE of the live state repo, so its events.jsonl" >&2
+  echo "oc-ledger:   is a checkout frozen at the branch point — rows written here never reach" >&2
+  echo "oc-ledger:   the shared record, and rows read here are silently behind it." >&2
+  echo "oc-ledger:   Fix: run the verb in the MAIN checkout ($LIVE_STATE_DIR)." >&2
+  echo "oc-ledger:   If this fork is deliberate: OC_LEDGER_ALLOW_WORKTREE=1, or put --allow-worktree-ledger" >&2
+  echo "oc-ledger:   BEFORE the verb (it is a global flag: oc-ledger --allow-worktree-ledger $1 ...)." >&2
+  die 7 "ledger: refusing to use a forked ledger from a linked worktree (factory #213)"
+}
+
 ledger_ok() {
   if _jsonl_mode; then jq -e -c . "$(_JSONL_EVENTS)" >/dev/null 2>&1; return $?; fi
   [ -f "$LEDGER" ] && jq -e . "$LEDGER" >/dev/null 2>&1
@@ -6233,6 +6311,73 @@ EOF
 
   rm -rf "$W70"
 
+  # ---- factory #213: the ledger FORKS at `git worktree add` -----------------
+  # The record is TRACKED, so every worktree gets its own frozen copy. The guard
+  # refuses when the ledger's STATE DIR is a LINKED WORKTREE OF THE LIVE STATE
+  # REPO. `LIVE_STATE_DIR` is spelled from $HOME at script load (`:304`), so each
+  # arm launches a CHILD with HOME pointed at a throwaway root — the guard can be
+  # exercised end-to-end without any test-only seam in the tool itself.
+  #
+  # Arm 1 is a CONTROL and not ceremony: the whole predicate is "worktree/.git is
+  # a FILE, main/.git is a DIRECTORY". A fixture that failed to build a linked
+  # worktree would leave .git a directory, the predicate would answer "not a
+  # worktree", and every refusal arm below would pass for the WRONG REASON (the
+  # verb would refuse or succeed on some other ground entirely).
+  W213="$(mktemp -d)"
+  _live213="$W213/.opencrabs/profiles/ops/opencrabs-dev"
+  mkdir -p "$_live213"
+  printf '{"current_skill_version":"0.4.1","meta":{"skill_version":"0.4.1"},"updated_at":"2026-01-01T00:00:00Z","workers":[],"events":[{"n":1,"t":"2026-01-01T00:00:00Z","kind":"note","by":"t","what":"main row"}]}\n' > "$_live213/events.jsonl"
+  printf '{"workers":[]}\n' > "$_live213/workers.json"
+  for _r in "$_live213"; do
+    git -C "$_r" init -q 2>/dev/null
+    git -C "$_r" config user.email t@t; git -C "$_r" config user.name t; git -C "$_r" config commit.gpgsign false
+    git -C "$_r" add -A; git -C "$_r" commit -q -m base
+  done
+  git -C "$_live213" worktree add -q "$W213/wt213" -b wt213lane >/dev/null 2>&1
+  chk "wt213-control-main-git-is-a-directory" "dir" \
+    "$([ -d "$_live213/.git" ] && echo dir || echo other)"
+  chk "wt213-control-worktree-git-is-a-file" "file" \
+    "$([ -f "$W213/wt213/.git" ] && [ ! -d "$W213/wt213/.git" ] && echo file || echo other)"
+  # 2-5: the four REFUSAL arms. Each names the verb, so a guard wired to the
+  # wrong verb set reddens the arm that verb owns rather than a generic one.
+  _w213() { HOME="$W213" OC_LEDGER="$W213/wt213/events.jsonl" OC_ACTOR=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee bash "$ME" "$@" 2>&1; }
+  _o="$(_w213 stamp note "forked write")"; _rc=$?
+  chk "wt213-stamp-refused" 7 "$_rc"
+  case "$_o" in *"$W213/wt213"*) ok ;; *) bad "wt213-stamp-names-the-fork: $_o" ;; esac
+  _o="$(_w213 tail --n 3)"; chk "wt213-tail-refused" 7 $?
+  _o="$(_w213 commit-pending)"; chk "wt213-commit-pending-refused" 7 $?
+  _o="$(_w213 sync --version 0.4.9 --why "wt213 probe phrase")"; chk "wt213-sync-refused" 7 $?
+  # 6-7: POSITIVE controls. Without these a guard that refused EVERYWHERE would
+  # score 4/4 above and ship. (6) the MAIN checkout still writes. (7) a worktree
+  # of a SCRATCH repo is LAWFUL — that is the git70 shape (`:5643`), which exists
+  # to prove the state commit tail WORKS in a worktree; a guard that widened to
+  # every worktree would break a different, still-valid guarantee.
+  _o="$(HOME="$W213" OC_LEDGER="$_live213/events.jsonl" OC_ACTOR=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee bash "$ME" stamp note "main write" 2>&1)"; _rc=$?
+  chk "wt213-main-checkout-still-writes" 0 "$_rc"
+  S213="$W213/scratch-repo"; mkdir -p "$S213"
+  printf '{"current_skill_version":"0.4.1","workers":[],"events":[{"n":1,"t":"2026-01-01T00:00:00Z","kind":"note","by":"t","what":"s"}]}\n' > "$S213/events.jsonl"
+  git -C "$S213" init -q 2>/dev/null
+  git -C "$S213" config user.email t@t; git -C "$S213" config user.name t; git -C "$S213" config commit.gpgsign false
+  git -C "$S213" add -A; git -C "$S213" commit -q -m base
+  git -C "$S213" worktree add -q "$W213/scratch-wt" -b swt >/dev/null 2>&1
+  _o="$(HOME="$W213" OC_LEDGER="$W213/scratch-wt/events.jsonl" OC_ACTOR=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee bash "$ME" stamp note "scratch worktree write" 2>&1)"; _rc=$?
+  chk "wt213-scratch-worktree-still-lawful" 0 "$_rc"
+  # 8: the deliberate override. Both spellings, because the refusal names both.
+  _o="$(HOME="$W213" OC_LEDGER_ALLOW_WORKTREE=1 OC_LEDGER="$W213/wt213/events.jsonl" OC_ACTOR=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee bash "$ME" stamp note "override write" 2>&1)"; _rc=$?
+  chk "wt213-env-override-permits" 0 "$_rc"
+  _o="$(HOME="$W213" OC_LEDGER="$W213/wt213/events.jsonl" OC_ACTOR=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee bash "$ME" --allow-worktree-ledger stamp note "flag override write" 2>&1)"; _rc=$?
+  chk "wt213-flag-override-permits" 0 "$_rc"
+  # 9: READ-ONLY projections are NOT guarded — a lane resolving a role from a
+  # worktree is lawful, and refusing it would be a guard that costs more than the
+  # defect. This arm pins the boundary so a future widening reddens.
+  _o="$(HOME="$W213" OC_LEDGER="$W213/wt213/events.jsonl" bash "$ME" roster 2>&1)"; _rc=$?
+  [ "$_rc" != 7 ] && ok || bad "wt213-read-only-verbs-not-guarded: rc=$_rc"
+  # 10: --help is exempt, or a lane could not read the remedy from the tool that
+  # refused it.
+  _o="$(_w213 stamp --help)"; _rc=$?
+  chk "wt213-help-exempt-from-guard" 0 "$_rc"
+  rm -rf "$W213"
+
   # ---- #149: migrate legacy ledger -> JSONL (P2) ---------------------------
   # Every arm runs in a SCRATCH dir via OC_DEV_STATE/OC_LEDGER. Arm 1 exists
   # because the first scratch run of this verb silently migrated the LIVE state
@@ -7945,6 +8090,22 @@ if [ "$SELFTEST" -eq 1 ]; then
   cmd_selftest; exit $?
 fi
 sub="${ARGS[0]:-}"; rest=("${ARGS[@]:1}")
+# factory #213: a WORKTREE OF THE LIVE STATE REPO must not read or write the
+# ledger. Placed HERE, before dispatch, so no verb can forget it — a guard
+# installed inside each cmd_* would be a guard with N homes and N chances to rot.
+# `--help` is exempt: refusing it would leave a lane unable to read the remedy
+# from the very tool that refused it.
+case "$sub" in
+  stamp|fixture|sync|ack|enroll|promote|retire|commit-pending|claim|confirm|migrate|events|tail)
+    case "${rest[0]:-}" in
+      -h|--help) ;;
+      *) worktree_ledger_refusal "$sub" ;;
+    esac ;;
+  roster)
+    case "${rest[0]:-}" in
+      repair) worktree_ledger_refusal "roster repair" ;;
+    esac ;;
+esac
 case "$sub" in
   stamp) cmd_stamp "${rest[@]+"${rest[@]}"}" ;;
   fixture) cmd_fixture "${rest[@]+"${rest[@]}"}" ;;
