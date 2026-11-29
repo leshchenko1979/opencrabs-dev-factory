@@ -36,5 +36,17 @@ oc_decode_job_sha_any() {
   local s
   s="$(oc_decode_job_embed "${1:-}" 2>/dev/null | cut -d'|' -f1)"
   [ -n "$s" ] && { printf '%s' "$s"; return 0; }
-  printf '%s\n' "${1:-}" | sed -nE 's/.*\(([0-9a-f]{40})\).*/\1/p'
+  # Bare gate form, INCLUDING a mode suffix after the sha (factory #160). The
+  # carrier renders five real shapes inside the same parentheses —
+  #   "(<sha> — FIX MODE)", " — LOCK REGEN", " — LOCK UPDATE",
+  #   " — SWAP MODE", " — FAST"
+  # — so requiring `sha` to be immediately followed by `)` decoded EMPTY on
+  # exactly the gated modes that carry a suffix. In a gate-mode run the
+  # build job is skipped and PR-lane gates is the only sha-carrying job, so
+  # that empty decode surfaced as a false REF-MISMATCH (rc 4) in
+  # oc-verify-job / oc-verify-artifact and an unattributable run in oc-fanout.
+  # Take the first 40-hex token INSIDE the parenthesised group; a group with
+  # no 40-hex still decodes empty (fail-closed, never a wrong sha).
+  printf '%s\n' "${1:-}" | sed -nE 's/.*\(([^)]*)\).*/\1/p' \
+    | grep -oE '[0-9a-f]{40}' | head -1 || true
 }
