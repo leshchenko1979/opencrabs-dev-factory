@@ -36,7 +36,12 @@ new `oc-ship` exit code.
 **The ledger's hot path (#177).** `oc-ledger stamp` did ~10 full-file passes over the
 JSONL per 200-byte append. Now one, with the JSON view off the append path. Measured
 2626.0 ms → 597.5 ms median, **4.39×**, outputs byte-identical (20,011 rows /
-4,594,547 B, zero duplicates, zero gaps). The neuter that mattered: disabling the
+4,594,547 B, zero duplicates, zero gaps).
+
+Regime, because a latency figure without one is not evidence: the live ledger
+store (20,011 rows / 4.4 MB), 15 `jq` calls per append, single process, no
+concurrent battery on the box, same tree both sides. This is a small-payload
+class — a figure from a 100k-row store would not transfer to it and vice versa. The neuter that mattered: disabling the
 tail gate left all 918 legacy arms green, which is how the untested JSONL branch
 surfaced.
 
