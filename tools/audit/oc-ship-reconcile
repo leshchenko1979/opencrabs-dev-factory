@@ -29,8 +29,33 @@ WHOLE. Truncating either side to 8 chars lets a sibling sha that merely
 shares 8 hex characters match, which launders a real gap into a confident
 OK -- the worst failure this tool can have, because it is silent.
 
-`--selftest` drives 14 offline legs over SYNTHETIC fixture journals in a temp
-dir plus a temp git repo, and never reads the live journal.
+THREE coverage tests, and the third one answers a DIFFERENT question
+(factory #282). Tests 1-2 ask "is this SHA on the deployed line?"; patch-id
+asks "is this CHANGE on it?". A commit preserved through a rewrite or a
+cherry-pick is the same change under a different sha, so tests 1-2 read it as
+a gap while the code is on main and in the deployed binary. That is
+OK_PATCH_ID_EQUIVALENT, and it is deliberately NOT folded into
+OK_SUPERSEDED: superseded means a LATER landing carried this one forward
+(ancestry), patch-id means the identical change is already in the deployed
+range under another sha (content). They can both be true of the same chain and
+they send a reader to different places.
+
+The patch-id test FAILS CLOSED, exactly like the ancestry test: an absent
+object, an ambiguous prefix, or a commit with no patch at all (empty, or a
+merge) is "git could not tell me", which is not evidence of deployment, so
+the chain keeps whatever verdict the earlier tests gave it.
+
+The diff options are PINNED for a reason that is not tidiness: `git patch-id`
+hashes the diff TEXT, so `diff.noprefix`, `diff.mnemonicPrefix` and
+`diff.context` each move the id (measured 2026-11-30: `diff.noprefix=true`
+takes c0eb3e810 from 1f5e13be... to 42474b4d...). Pinning makes the id this
+tool reports the canonical one -- the same number a human gets from
+`git show <sha> | git patch-id --stable` -- so a verdict can be re-checked by
+hand. That matters: the census behind #282 was re-checked exactly this way and
+one of its two "genuine loss" chains turned out to be a false positive.
+
+`--selftest` drives 21 offline legs over SYNTHETIC fixture journals in a temp
+dir plus two temp git repos, and never reads the live journal.
 
 Usage:
   oc-ship-reconcile [--journal PATH] [--deployed-sha PATH] [--json]
@@ -102,6 +127,131 @@ def is_ancestor(repo, sha, ref):
         return False
     return None
 
+# ------------------------------------------------------------ patch-id test
+# COVERAGE TEST 3 (factory #282). Tests 1-2 match a SHA; this matches the
+# CHANGE. `git patch-id` hashes the diff text, so a commit that survived a
+# rebase, an amend, a squash-and-split or a cherry-pick keeps its identity
+# under a new sha -- and without this test that chain reads GAP while the code
+# sits on main and in the deployed binary.
+#
+# THE OPTIONS ARE PINNED, and that is load-bearing rather than fussy:
+# patch-id hashes the diff TEXT, so host config moves it. Measured 2026-11-30
+# on c0eb3e810: default 1f5e13be..., `diff.noprefix=true` 42474b4d.... Pinning
+# to the default shape means the id this tool compares is the id a human gets
+# from `git show <sha> | git patch-id --stable`, so any verdict here can be
+# re-checked by hand instead of trusted.
+_PATCHID_CFG = ['-c', 'diff.noprefix=false', '-c', 'diff.mnemonicPrefix=false',
+                '-c', 'diff.renames=true', '-c', 'core.abbrev=40']
+_PATCHID_OPTS = ['--no-color', '--no-ext-diff', '--no-textconv',
+                 '--no-renames', '--no-show-signature', '-U3']
+_PATCHID_TIMEOUT = 25
+# A cap on the deployed-range walk. The range is bounded by what was actually
+# deployed, so this only bites on a pathological history; when it does, the
+# index is PARTIAL and the test must not read a miss as a definite no.
+PATCHID_SCAN_LIMIT = 20000
+
+def commit_patch_id(repo, sha):
+    """`git show <sha> | git patch-id --stable` -> the id, or None.
+
+    None means "git could not answer", which the caller treats as a FAIL
+    CLOSED: an unreadable object is not evidence that the change was
+    deployed. Three ways that happens, all of them real:
+      * the object is absent from this clone (a shallow or partial fetch);
+      * the sha prefix is AMBIGUOUS -- `git show dead` exits 128, not 0;
+      * the commit has NO PATCH -- an empty commit or a merge prints nothing,
+        and an empty string is not a patch-id (matching empty against empty
+        would call every empty commit equivalent to every other one).
+    """
+    import subprocess
+    try:
+        show = subprocess.run(
+            ['git', '-C', repo] + _PATCHID_CFG + ['show'] + _PATCHID_OPTS + [sha],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            timeout=_PATCHID_TIMEOUT)
+        if show.returncode != 0 or not show.stdout:
+            return None
+        pid = subprocess.run(
+            ['git', '-C', repo, 'patch-id', '--stable'],
+            input=show.stdout, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, timeout=_PATCHID_TIMEOUT)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if pid.returncode != 0:
+        return None
+    for line in pid.stdout.decode('utf-8', 'replace').splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and len(parts[0]) == 40:
+            return parts[0]
+    return None
+
+def deployed_patch_ids(repo, ref):
+    """{patch-id: commit} for every non-merge commit reachable from `ref`.
+
+    Returns (index, complete). `complete` is False when the walk was capped or
+    git failed part-way, because a PARTIAL index must not turn a miss into a
+    definite "not deployed" -- that is the fail-closed direction.
+
+    One `git log -p` piped into one `git patch-id` rather than a subprocess per
+    commit: measured at 6,096 commits / ~13 s on the live fork, where a
+    per-commit loop would be ~6,000 forks.
+    """
+    import subprocess
+    if not ref:
+        return {}, False
+    try:
+        log = subprocess.run(
+            ['git', '-C', repo] + _PATCHID_CFG + ['log', '-p', '--no-merges',
+             '--format=commit %H'] + _PATCHID_OPTS +
+            ['-n', str(PATCHID_SCAN_LIMIT), ref],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            timeout=max(_PATCHID_TIMEOUT, 180))
+        if log.returncode != 0:
+            return {}, False
+        pid = subprocess.run(
+            ['git', '-C', repo, 'patch-id', '--stable'],
+            input=log.stdout, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=max(_PATCHID_TIMEOUT, 180))
+    except (OSError, subprocess.SubprocessError):
+        return {}, False
+    if pid.returncode != 0:
+        return {}, False
+    index = {}
+    for line in pid.stdout.decode('utf-8', 'replace').splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and len(parts[0]) == 40:
+            index.setdefault(parts[0], parts[1])
+    # `-n` caps the COMMITS read, so completeness is measured on the commits
+    # actually walked, not on the index size: two commits sharing a patch-id
+    # (a cherry-pick inside the range) collapse to one key, and an index-size
+    # test would then call a TRUNCATED walk complete. Counting the `commit <sha>`
+    # headers the format emits is exact and costs nothing.
+    walked = sum(1 for ln in log.stdout.decode('utf-8', 'replace').splitlines()
+                 if ln.startswith('commit '))
+    return index, walked < PATCHID_SCAN_LIMIT
+
+def patch_id_equivalent(repo, sha, index):
+    """The DIFFERENT deployed commit carrying `sha`'s change, or None.
+
+    None covers every path that is not positive evidence of content identity:
+    the object is absent, the sha is ambiguous, the commit has no patch, or no
+    other commit in the index shares its id. The caller keeps whatever verdict
+    the earlier tests gave the chain, so all of those FAIL CLOSED -- an
+    unanswerable test never clears a chain.
+
+    The self-match guard is not paranoia: a commit is trivially equivalent to
+    ITSELF, so without it every landing whose sha merely resolves inside the
+    deployed range would be relabelled OK_PATCH_ID_EQUIVALENT -- hiding the
+    very gap tests 1-2 exist to find.
+    """
+    pid = commit_patch_id(repo, sha)
+    if pid is None:
+        return None
+    hit = index.get(pid)
+    if hit is None or hit.startswith(sha):
+        return None
+    return hit
+
 
 def parse_ts(s):
     if not s:
@@ -162,13 +312,49 @@ def build_chains(rows):
     return chains
 
 
-def reconcile(chains, deployed_marker, in_flight_hours, repo=None, now=None):
+def _uncovered(chain, cutoff, note):
+    """The tail of the ladder: IN_FLIGHT or GAP, and nothing else.
+
+    One home because the patch-id arm reaches it on a MISS and the no-patchid
+    path reaches it directly, and two copies of a ladder tail drift. `note` is
+    None when the patch-id test did not run or answered cleanly; otherwise it
+    names WHY the test could not clear the chain, so a GAP is never read as a
+    measured absence when it was a blind scan.
+    """
+    if chain['last'] and chain['last'] > cutoff:
+        return 'IN_FLIGHT', 'landed recently; chain may still be running'
+    if note:
+        return 'GAP', ('landed, never deployed, chain is old (%s -- not proof '
+                       'the change is absent)' % note)
+    return 'GAP', 'landed, never deployed, chain is old'
+
+def reconcile(chains, deployed_marker, in_flight_hours, repo=None, now=None,
+              patchid=False):
     now = now or datetime.now(timezone.utc)
     cutoff = now - timedelta(hours=in_flight_hours)
 
     all_swapped = []
     for c in chains.values():
         all_swapped.extend(c['swapped'])
+
+    # COVERAGE TEST 3's index, built ONCE and lazily: only a chain that survives
+    # tests 1-2 needs it, and on the live fork the walk is ~13 s. Building it
+    # eagerly would tax every run -- including the selftest's no-ancestry legs --
+    # for a verdict most chains never reach.
+    _pid_cache = {}
+
+    def pid_index():
+        """(index, complete) -- memoised, built at most once per run.
+
+        A CAPPED walk keeps its index rather than being thrown away: a HIT in
+        a partial index is still positive proof (the change demonstrably IS in
+        the deployed range), and only a MISS is inconclusive. Discarding the
+        index would trade a real clear for a false GAP, which is not the safe
+        direction -- it is just the opposite error.
+        """
+        if 'index' not in _pid_cache:
+            _pid_cache['index'] = deployed_patch_ids(repo, deployed_marker)
+        return _pid_cache['index']
 
     results = []
     for c in chains.values():
@@ -191,12 +377,33 @@ def reconcile(chains, deployed_marker, in_flight_hours, repo=None, now=None):
             # A LATER chain deployed a descendant: the code IS in production.
             verdict = 'OK_SUPERSEDED'
             detail = 'ancestor of the live deployed sha'
-        elif c['last'] and c['last'] > cutoff:
-            verdict = 'IN_FLIGHT'
-            detail = 'landed recently; chain may still be running'
+        elif patchid and repo and deployed_marker:
+            # COVERAGE TEST 3: the same CHANGE is in the deployed range under a
+            # different sha (a rewrite or cherry-pick). NOT folded into
+            # OK_SUPERSEDED -- that says a later landing carried this sha
+            # forward, this says the content is already there. Distinct
+            # questions, distinct verdicts.
+            index, complete = pid_index()
+            twin = patch_id_equivalent(repo, landed, index) if index else None
+            if twin:
+                verdict = 'OK_PATCH_ID_EQUIVALENT'
+                detail = ('same change as deployed commit %s (different sha: '
+                          'rewritten or cherry-picked)' % twin[:9])
+            else:
+                # FAIL CLOSED: an unanswerable or capped test never clears a
+                # chain, and the detail names WHICH it was so a reader does not
+                # take a blind scan for a measured absence. A hit above is
+                # proof either way, which is why only this branch consults
+                # `complete`.
+                if not index:
+                    note = 'patch-id test unavailable'
+                elif not complete:
+                    note = 'patch-id scan capped'
+                else:
+                    note = None
+                verdict, detail = _uncovered(c, cutoff, note)
         else:
-            verdict = 'GAP'
-            detail = 'landed, never deployed, chain is old'
+            verdict, detail = _uncovered(c, cutoff, None)
 
         dropped = None
         if verdict == 'GAP' and repo:
@@ -254,27 +461,69 @@ def _git(repo, *args):
 
 
 def _mk_repo(tmp):
-    """Temp repo with an ancestor, a tip, and an ORPHAN commit.
+    """Temp repo with an ancestor, a tip, an orphan, and a REWRITE TWIN.
 
-    Returns (repo, tip40, ancestor40, orphan40).  The orphan matters: an
-    UNKNOWN sha would make git fail, is_ancestor() return None, and the GAP
-    leg would then be exercising "git could not answer" rather than "git said
-    no".  The orphan makes a real False.
+    Returns (repo, tip40, ancestor40, orphan40, twin40, orig40).
+
+    * ``orph`` matters: an UNKNOWN sha would make git fail and is_ancestor()
+      return None, so the GAP leg would be exercising "git could not answer"
+      rather than "git said no". The orphan carries a REAL patch on a branch
+      off the main line, so it is a genuine False for BOTH coverage tests --
+      its patch-id is computable and simply is not in the deployed range.
+    * ``orig``/``twin`` are the #282 shape: the SAME change committed twice
+      under different shas and different messages. ``orig`` is on the deployed
+      line (reachable from tip); ``twin`` is on a branch off ``anc`` and is
+      therefore NOT an ancestor of tip, so tests 1-2 both say "no" while the
+      content is demonstrably deployed. That pair is what makes the patch-id
+      leg about content identity rather than about ancestry again.
+    * The commits carry real file content, not ``--allow-empty``: an empty
+      commit has NO patch-id (git prints nothing), so an empty-commit fixture
+      would make the fail-closed path fire for every chain and the legs would
+      be asserting the wrong thing.
     """
     repo = os.path.join(tmp, 'repo')
     os.makedirs(repo)
     if _git(repo, 'init', '-q').returncode != 0:
         raise RuntimeError('git init failed in fixture repo')
-    _git(repo, 'commit', '-q', '--allow-empty', '-m', 'c1')
+    base = os.path.join(repo, 'base.txt')
+    with open(base, 'w') as fh:
+        fh.write(''.join('line %d\n' % i for i in range(1, 11)))
+    _git(repo, 'add', 'base.txt')
+    _git(repo, 'commit', '-q', '-m', 'c1 base')
     anc = _git(repo, 'rev-parse', 'HEAD').stdout.strip()
-    _git(repo, 'commit', '-q', '--allow-empty', '-m', 'c2')
+    branch = _git(repo, 'rev-parse', '--abbrev-ref', 'HEAD').stdout.strip()
+
+    def _rewrite_line5(msg):
+        with open(base) as fh:
+            body = fh.read()
+        with open(base, 'w') as fh:
+            fh.write(body.replace('line 5\n', 'line five, rewritten\n'))
+        _git(repo, 'add', 'base.txt')
+        _git(repo, 'commit', '-q', '-m', msg)
+        return _git(repo, 'rev-parse', 'HEAD').stdout.strip()
+
+    orig = _rewrite_line5('c2 change line 5')          # ON the deployed line
+    with open(os.path.join(repo, 'other.txt'), 'w') as fh:
+        fh.write('unrelated tip content\n')
+    _git(repo, 'add', 'other.txt')
+    _git(repo, 'commit', '-q', '-m', 'c3 tip')
     tip = _git(repo, 'rev-parse', 'HEAD').stdout.strip()
+
+    _git(repo, 'checkout', '-q', '-b', 'twin', anc)
+    twin = _rewrite_line5('c2 change line 5 (rewritten message)')
+
     _git(repo, 'checkout', '-q', '--orphan', 'side')
-    _git(repo, 'commit', '-q', '--allow-empty', '-m', 'side')
+    with open(os.path.join(repo, 'side.txt'), 'w') as fh:
+        fh.write('a change that never reached the deployed line\n')
+    _git(repo, 'add', 'side.txt')
+    _git(repo, 'commit', '-q', '-m', 'side')
     orph = _git(repo, 'rev-parse', 'HEAD').stdout.strip()
-    if not (len(tip) == 40 and len(anc) == 40 and len(orph) == 40):
+
+    _git(repo, 'checkout', '-q', branch)
+    shas = (tip, anc, orph, twin, orig)
+    if not all(len(s) == 40 for s in shas):
         raise RuntimeError('fixture repo did not yield 40-hex shas')
-    return repo, tip, anc, orph
+    return (repo,) + shas
 
 
 def _write_journal(path, rows):
@@ -297,7 +546,7 @@ def selftest():
 
     tmp = tempfile.mkdtemp(prefix='oc-ship-reconcile-selftest-')
     try:
-        repo, tip, anc, orph = _mk_repo(tmp)
+        repo, tip, anc, orph, twin, orig = _mk_repo(tmp)
 
         # Synthetic shas in the PRODUCTION shape: 9-char landings, 40-char swaps.
         OWN40 = 'aaaa1111a' + 'f' * 31
@@ -315,6 +564,7 @@ def selftest():
         TRP = 'CHAIN-trap-20260105T000000Z'
         COL = 'CHAIN-collide-20260105T000000Z'
         SIB = 'CHAIN-sibling-20260105T000000Z'
+        TWN = 'CHAIN-twin-20260105T000000Z'
 
         rows = [
             # landed AND swapped by its own chain
@@ -353,6 +603,13 @@ def selftest():
             (FIXTURE_TS, COL, 'DONE'),
             (FIXTURE_TS, SIB, 'START sha=%s' % SIB40),
             (FIXTURE_TS, SIB, 'DONE SWAPPED sha=%s' % SIB40),
+            # #282: landed the REWRITTEN commit (twin).  It is NOT an ancestor
+            # of the marker -- a rebase put the same change on the deployed line
+            # under `orig` -- so tests 1-2 both miss it and only the patch-id
+            # test can see that the content shipped.
+            (FIXTURE_TS, TWN, 'START sha=%s' % twin),
+            (FIXTURE_TS, TWN, 'LEG3 ff-merge ok fork-main=%s' % twin[:9]),
+            (FIXTURE_TS, TWN, 'DONE'),
         ]
         jpath = os.path.join(tmp, 'events.jsonl')
         _write_journal(jpath, rows)
@@ -417,10 +674,10 @@ def selftest():
             _rep = {}
         ck('census: the terminal-less chain is counted and REPORTED',
            _rc6 == 0
-           and _rep.get('chains_total') == 10
+           and _rep.get('chains_total') == 11
            and _rep.get('chains_with_no_terminal_row') == 1
-           and _rep.get('terminal_row_rate') == round(1 - 1 / 10, 4),
-           'total=%r no_terminal=%r rate=%r rc=%d (want 1 of 10)'
+           and _rep.get('terminal_row_rate') == round(1 - 1 / 11, 4),
+           'total=%r no_terminal=%r rate=%r rc=%d (want 1 of 11)'
            % (_rep.get('chains_total'),
               _rep.get('chains_with_no_terminal_row'),
               _rep.get('terminal_row_rate'), _rc6))
@@ -500,6 +757,166 @@ def selftest():
            'sibling=%s landing=%s verdict=%s'
            % (SIB40, COL40[:9], vof(COL)))
 
+        # ---- legs 15-21: the patch-id coverage test (factory #282) ----------
+        # These legs are the whole point of the issue, so each one names a
+        # DIFFERENT failure mode rather than restating the same happy path.
+        # The verdict is reached through reconcile() with patchid=True, and the
+        # no-patchid twin is asserted alongside it: a leg that only ever runs
+        # with the arm enabled cannot tell "the arm decided" from "something
+        # else did".
+        res_pid = reconcile(chains, tip, 4.0, repo=repo, now=FIXTURE_NOW,
+                            patchid=True)
+        res_off = reconcile(chains, tip, 4.0, repo=repo, now=FIXTURE_NOW,
+                            patchid=False)
+
+        # ---- leg 15: the verdict FIRES --------------------------------------
+        # TWN landed `twin`, which is NOT an ancestor of the marker (tests 1-2
+        # both say no), yet its change is in the deployed range as `orig`.
+        ck('rewritten landing, content deployed under another sha -> '
+           'OK_PATCH_ID_EQUIVALENT',
+           vof(TWN, res_pid) == 'OK_PATCH_ID_EQUIVALENT'
+           and vof(TWN, res_off) == 'GAP',
+           'with-patch-id=%s without=%s (without MUST be GAP, or the arm is '
+           'not what decided)' % (vof(TWN, res_pid), vof(TWN, res_off)))
+
+        # ---- leg 16: distinct from OK_SUPERSEDED ----------------------------
+        # The two verdicts answer different questions, so the SAME chain must
+        # not drift between them: ANC is an ancestor (superseded) and stays
+        # that way with the patch-id test ON, and the two verdict strings are
+        # different constants.
+        ck('OK_PATCH_ID_EQUIVALENT is NOT folded into OK_SUPERSEDED',
+           vof(ANC, res_pid) == 'OK_SUPERSEDED'
+           and vof(TWN, res_pid) == 'OK_PATCH_ID_EQUIVALENT'
+           and 'OK_PATCH_ID_EQUIVALENT' != 'OK_SUPERSEDED'
+           and vof(ANC, res_pid) != vof(TWN, res_pid),
+           'ancestor-chain=%s content-chain=%s (ancestry must win for a real '
+           'ancestor: it says MORE about how the code got there)'
+           % (vof(ANC, res_pid), vof(TWN, res_pid)))
+
+        # ---- leg 17: FAILS CLOSED on an absent object -----------------------
+        # COL40 lands a sha this clone does not have. `git show` exits 128, so
+        # the test cannot answer -- and an unanswerable test is NOT evidence of
+        # deployment, so the chain keeps its GAP. A tool that treated "no
+        # patch-id" as "equivalent" would clear every gap whose object had been
+        # garbage-collected.
+        _absent = '9' * 40
+        ck('patch-id test FAILS CLOSED: an absent object is not a deployment',
+           commit_patch_id(repo, _absent) is None
+           and vof(COL, res_pid) == 'GAP'
+           and vof(GAP, res_pid) == 'GAP',
+           'absent-patch-id=%r col=%s gap=%s'
+           % (commit_patch_id(repo, _absent), vof(COL, res_pid),
+              vof(GAP, res_pid)))
+
+        # ---- leg 18: a commit is NOT equivalent to ITSELF -------------------
+        # `orig` IS in the deployed index, and its own id maps straight back to
+        # it. A self-match would relabel it -- and, by extension, every landing
+        # whose sha resolves inside the deployed range -- as equivalent.
+        _idx, _ = deployed_patch_ids(repo, tip)
+        ck('self-match is refused: a commit is not its own twin',
+           orig in _idx.values()
+           and patch_id_equivalent(repo, orig, _idx) is None,
+           'orig-in-index=%s self-equivalent=%r (must be None)'
+           % (orig in _idx.values(), patch_id_equivalent(repo, orig, _idx)))
+
+        # ---- leg 19: the diff options are PINNED ---------------------------
+        # patch-id hashes the diff TEXT, so a host's `diff.noprefix=true` moves
+        # the id (measured 2026-11-30 on c0eb3e810: 1f5e13be -> 42474b4d).
+        # Both sides of the comparison are produced by this tool, so a moved id
+        # would still match itself -- but the id would no longer be the one a
+        # human gets from `git show <sha> | git patch-id --stable`, and the
+        # verdict would stop being re-checkable by hand. That is exactly how
+        # #282's census went wrong, so it is pinned.
+        _canon = commit_patch_id(repo, orig)
+        _git(repo, 'config', 'diff.noprefix', 'true')
+        try:
+            _hostile = commit_patch_id(repo, orig)
+        finally:
+            _git(repo, 'config', '--unset', 'diff.noprefix')
+        ck('patch-id is CONFIG-IMMUNE (diff.noprefix cannot move it)',
+           _canon is not None and _canon == _hostile,
+           'canonical=%r under diff.noprefix=true=%r' % (_canon, _hostile))
+
+        # ---- leg 20: no patch (empty commit / merge) is not a patch-id ------
+        # git prints NOTHING for an empty commit, and an empty string is not an
+        # id: matching empty against empty would call every empty commit
+        # equivalent to every other one, which on a real journal means every
+        # --allow-empty housekeeping commit clears every other.
+        _git(repo, 'checkout', '-q', '-b', 'empty-side', anc)
+        _git(repo, 'commit', '-q', '--allow-empty', '-m', 'empty housekeeping')
+        _empty = _git(repo, 'rev-parse', 'HEAD').stdout.strip()
+        _git(repo, 'checkout', '-q', '-')
+        ck('a commit with NO patch yields no patch-id (never matches empty)',
+           commit_patch_id(repo, _empty) is None,
+           'empty-commit patch-id=%r (must be None)'
+           % (commit_patch_id(repo, _empty),))
+
+        # ---- leg 22: the -U3 CONTEXT boundary is a KNOWN limit, pinned ------
+        # MEASURED ON LIVE DATA, and it is why this tool does not claim to
+        # catch every rewrite: patch-id hashes the diff text INCLUDING context,
+        # so a change re-landed onto a different base keeps its +/- lines but
+        # not its id. Live example (2026-11-30): 36560407d's content IS on main
+        # as 31248f054 -- identical added/removed lines across all 6 files --
+        # yet their -U3 ids are 743d1244 vs 414a2779, and only the -U0 ids
+        # agree (both f8795cb7).
+        #
+        # The DEFAULT (-U3) is kept deliberately: it is what a human gets from
+        # `git show <sha> | git patch-id --stable`, and a false OK is the worst
+        # failure this tool can have, so the conservative id is the right one.
+        # This leg exists so nobody "fixes" the miss by switching to -U0
+        # without meeting the false-OK trade first -- and so the limitation is
+        # visible as a tested fact rather than discovered as a surprise.
+        _git(repo, 'checkout', '-q', '-b', 'ctx', anc)
+        _cbase = os.path.join(repo, 'base.txt')
+        with open(_cbase) as fh:
+            _b = fh.read()
+        with open(_cbase, 'w') as fh:
+            fh.write(_b.replace('line 2\n', 'line two, other change\n'))
+        _git(repo, 'add', 'base.txt')
+        _git(repo, 'commit', '-q', '-m', 'c-ctx unrelated preceding change')
+        with open(_cbase) as fh:
+            _b = fh.read()
+        with open(_cbase, 'w') as fh:
+            fh.write(_b.replace('line 5\n', 'line five, rewritten\n'))
+        _git(repo, 'add', 'base.txt')
+        _git(repo, 'commit', '-q', '-m', 'c2 change line 5 (different context)')
+        _ctx = _git(repo, 'rev-parse', 'HEAD').stdout.strip()
+        _git(repo, 'checkout', '-q', '-')
+
+        def _pid_u0(sha):
+            sh = _git(repo, 'show', '--no-color', '--no-ext-diff',
+                      '--no-renames', '-U0', '--format=', sha)
+            import subprocess
+            r = subprocess.run(['git', '-C', repo, 'patch-id', '--stable'],
+                               input=sh.stdout.encode(), stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL, timeout=60)
+            out = r.stdout.decode().split()
+            return out[0] if out else None
+
+        ck('-U3 misses a context-shifted rewrite; -U0 would not (pinned limit)',
+           commit_patch_id(repo, _ctx) is not None
+           and commit_patch_id(repo, _ctx) != commit_patch_id(repo, orig)
+           and _pid_u0(_ctx) == _pid_u0(orig),
+           'ctx-U3=%r orig-U3=%r (must differ) ctx-U0=%r orig-U0=%r (must '
+           'agree -- otherwise this leg asserts the wrong thing)'
+           % (commit_patch_id(repo, _ctx), commit_patch_id(repo, orig),
+              _pid_u0(_ctx), _pid_u0(orig)))
+
+        # ---- leg 21: --no-patch-id turns the arm off end to end -------------
+        # Through main's own argv, not through the function: a flag the parser
+        # accepts and the ladder ignores is the defect this leg exists for.
+        _rc21, _out21 = run_main(['--journal', jpath, '--deployed-sha', dpath,
+                                  '--repo', repo, '--no-patch-id', '--json'])
+        try:
+            _rep21 = json.loads(_out21)
+        except ValueError:
+            _rep21 = {}
+        ck('--no-patch-id is honoured: no OK_PATCH_ID_EQUIVALENT is reported',
+           _rc21 == 0
+           and 'OK_PATCH_ID_EQUIVALENT' not in _rep21.get('counts', {})
+           and _rep21.get('counts', {}).get('GAP', 0) >= 1,
+           'rc=%d counts=%r' % (_rc21, _rep21.get('counts')))
+
         # ---- leg 14: report-only, end to end --------------------------------
         # In its OWN directory: an earlier leg's --json run would otherwise have
         # created any stray file before the "before" snapshot, and the leg would
@@ -519,7 +936,7 @@ def selftest():
         blob_after = (open(ro_j, 'rb').read(), open(ro_d, 'rb').read())
         ck('report-only: exits 0, writes nothing, census printed intact',
            rc == 0 and files_before == files_after and blob_before == blob_after
-           and 'chains that landed: 7' in out
+           and 'chains that landed: 8' in out
            and 'REPORT-ONLY: nothing was written' in out,
            'rc=%d files_changed=%s(%r) journal_changed=%s'
            % (rc, files_before != files_after, sorted(set(files_after)
@@ -549,6 +966,10 @@ def main(argv=None):
                     help='fork checkout used for ancestry checks (--repo "" disables)')
     ap.add_argument('--no-ancestry', action='store_true',
                     help='skip git ancestry checks (prefix matching only)')
+    ap.add_argument('--no-patch-id', action='store_true',
+                    help='skip the patch-id content-identity check (tests 1-2 '
+                         'and ancestry only); ON by default, costs one bounded '
+                         'git log walk when a chain survives tests 1-2')
     ap.add_argument('--selftest', action='store_true',
                     help='run offline self-tests against synthetic fixture '
                          'journals (no network, never the live journal)')
@@ -576,7 +997,8 @@ def main(argv=None):
 
     chains = build_chains(rows)
     repo = None if args.no_ancestry else (args.repo or None)
-    results = reconcile(chains, marker, args.in_flight_hours, repo=repo)
+    results = reconcile(chains, marker, args.in_flight_hours, repo=repo,
+                        patchid=not args.no_patch_id)
 
     counts = {}
     for r in results:
@@ -611,7 +1033,7 @@ def main(argv=None):
     print()
     print('--- verdicts ---')
     for k in ('OK_OWN_SWAP', 'OK_DEPLOYED_BY_OTHER', 'OK_IS_LIVE_MARKER',
-              'OK_SUPERSEDED', 'IN_FLIGHT', 'GAP'):
+              'OK_SUPERSEDED', 'OK_PATCH_ID_EQUIVALENT', 'IN_FLIGHT', 'GAP'):
         if k in counts:
             print('  %-22s %d' % (k, counts[k]))
     print()
