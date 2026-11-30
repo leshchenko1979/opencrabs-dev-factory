@@ -42,7 +42,8 @@ def test_scratch_isolates_tmpdir_and_snap_root(scratch):
     assert (root / "oc-snap").is_dir()
 
     # A real mktemp, the way a ported leg would make one.
-    out = subprocess.run(["mktemp", "-d"], capture_output=True, text=True, check=True)
+    out = subprocess.run(["mktemp", "-d"], capture_output=True, text=True,
+                         check=True, timeout=60)  # cheap mktemp against local TMPDIR
     made = Path(out.stdout.strip())
     assert str(made).startswith(str(root)), (
         "mktemp escaped the scratch root: %s (TMPDIR=%s)" % (made, os.environ["TMPDIR"]))

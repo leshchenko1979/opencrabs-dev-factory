@@ -192,7 +192,7 @@ def test_opt_out_skips_isolation_entirely(monkeypatch):
 @pytest.mark.parametrize("absent,needle", [
     ("systemd_run", "systemd-run"),
     ("systemctl", "systemctl"),
-])
+], ids=["systemd-run-absent", "systemctl-absent"])
 def test_missing_systemd_warns_and_survives(monkeypatch, absent, needle):
     """No user manager is a reason to SAY so, never a reason to die."""
     s = Seams(monkeypatch, **{absent: False})

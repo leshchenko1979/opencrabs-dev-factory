@@ -67,13 +67,15 @@ def vd(tmp_path, run_tool):
     for cmd in (["init", "-q"], ["config", "user.email", "t@t"],
                 ["config", "user.name", "t"]):
         subprocess.run(["git", "-C", str(up), *cmd], check=True,
-                       capture_output=True)
+                       capture_output=True, timeout=60)  # cheap local git
     (up / "T" / "thing").write_text(BODY)
-    subprocess.run(["git", "-C", str(up), "add", "-A"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(up), "add", "-A"], check=True,
+                   capture_output=True, timeout=60)  # cheap local git add
     subprocess.run(["git", "-C", str(up), "commit", "-qm", "one"], check=True,
-                   capture_output=True)
+                   capture_output=True, timeout=60)  # cheap local git commit
     ref = subprocess.run(["git", "-C", str(up), "rev-parse", "HEAD"],
-                         capture_output=True, text=True).stdout.strip()
+                         capture_output=True, text=True,
+                         timeout=60).stdout.strip()  # cheap local git rev-parse
 
     local = tmp_path / "local"
     (local / "tools" / "state").mkdir(parents=True)

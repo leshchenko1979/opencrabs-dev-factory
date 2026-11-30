@@ -228,7 +228,8 @@ _PRIVATE_RE = re.compile(r"^def (oc_log_init|_oc_log_flood_guard|_is_selftest)\(
 _CONSUMES_RE = re.compile(r"(^|\s)(from oc_log import|import oc_log)", re.M)
 
 
-@pytest.mark.parametrize("rel", ["issue/oc-census", "issue/oc-issue-dispatch"])
+@pytest.mark.parametrize("rel", ["issue/oc-census", "issue/oc-issue-dispatch"],
+                         ids=["issue-oc-census", "issue-oc-issue-dispatch"])
 def test_oc_log_py_consumers_stay_retired(rel):
     """#760: each consumer IMPORTS the shared module and defines no private copy."""
     f = cf.TOOLS_DIR / rel

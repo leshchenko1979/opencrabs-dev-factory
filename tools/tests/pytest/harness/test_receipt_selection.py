@@ -167,7 +167,9 @@ def test_the_refusal_names_where_it_wrote_and_why(tmp_path):
     (("--deselect", "test_tiny.py::test_tiny_one"), "--deselect"),
     (("--ignore", "test_tiny.py"), "--ignore"),
     (("--lf",), "--lf"),
-])
+],
+                         ids=["path-file", "path-nodeid", "k-expr", "m-slow", "m-gate-expr",
+                              "deselect", "ignore", "lf"])
 def test_every_scoped_shape_is_refused(tmp_path, args, needle):
     """One leg per way pytest lets a caller narrow a run.
 
@@ -222,7 +224,8 @@ def test_an_override_elsewhere_is_honoured(tmp_path):
     (),                              # bare: testpaths + addopts = THE GATE
     (".",),                          # the same tree, named explicitly
     ("-m", "not slow"),              # the gate's own marker expression, stated
-])
+],
+                         ids=["bare-gate", "dot-explicit", "m-not-slow"])
 def test_gate_invocation_still_stamps_the_canonical_receipt(tmp_path, args):
     """The gate's own selection is FULL — refusing it would break every bump.
 

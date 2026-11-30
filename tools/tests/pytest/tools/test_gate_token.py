@@ -105,6 +105,12 @@ def test_control_a_non_gate_die_leaves_extra_empty(run_tool, env):
     "rebase-audit-failed", "order-gate-failed", "gate-arg-empty",
     "gate-inflight", "gate-missing", "gate-red", "gate-mismatch",
     "feature-mismatch", "override-needs-justification",
+], ids=[
+    "missing-sha", "wait-plan-mode", "notify-poll-only", "wrong-checkout",
+    "fetch-fail", "tip-not-fork-main", "rebase-needed", "rebase-conflict",
+    "rebase-audit-failed", "order-gate-failed", "gate-arg-empty",
+    "gate-inflight", "gate-missing", "gate-red", "gate-mismatch",
+    "feature-mismatch", "override-needs-justification",
 ])
 def test_the_extractor_handles_every_real_cause(cause, run_tool, scratch):
     """Every cause the tree actually emits is extracted intact, end to end.

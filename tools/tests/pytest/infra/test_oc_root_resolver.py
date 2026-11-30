@@ -358,7 +358,8 @@ def test_markerless_tools_stops_the_walk(tmp_path, run_tool):
 # =============================================================================
 # THE PROPERTY — convergence over depth x invocation shape
 # =============================================================================
-@pytest.mark.parametrize("depth", [0, 1, 2, 3, 4])
+@pytest.mark.parametrize("depth", [0, 1, 2, 3, 4],
+                         ids=["depth0", "depth1", "depth2", "depth3", "depth4"])
 def test_bootstrap_converges_on_the_tools_root_at_any_depth(tmp_path, run_tool, depth):
     """PROPERTY: for every grouping depth, the bootstrap names the tools root.
 
@@ -374,7 +375,8 @@ def test_bootstrap_converges_on_the_tools_root_at_any_depth(tmp_path, run_tool, 
         "depth=%d resolved %r, want %r" % (depth, res.out.strip(), str(root)))
 
 
-@pytest.mark.parametrize("depth", [0, 1, 2, 3, 4])
+@pytest.mark.parametrize("depth", [0, 1, 2, 3, 4],
+                         ids=["depth0", "depth1", "depth2", "depth3", "depth4"])
 def test_helper_and_bootstrap_agree_at_any_depth(tmp_path, run_tool, depth):
     """PROPERTY: the helper and the bootstrap are two implementations of ONE
     question, and a disagreement is found at 3am by whoever is debugging a
@@ -389,7 +391,8 @@ def test_helper_and_bootstrap_agree_at_any_depth(tmp_path, run_tool, depth):
         "question by different rules" % (depth, helper.out.strip(), boot.out.strip()))
 
 
-@pytest.mark.parametrize("shape", ["absolute", "dot-slash", "parent-relative", "shim"])
+@pytest.mark.parametrize("shape", ["absolute", "dot-slash", "parent-relative", "shim"],
+                         ids=["absolute", "dot-slash", "parent-relative", "shim"])
 def test_relative_invocation_resolves_the_same_root(tmp_path, run_tool, shape):
     """PROPERTY: the root does not depend on HOW the tool was invoked.
 
@@ -456,7 +459,8 @@ def test_a_bare_lib_without_the_marker_is_not_a_root(tmp_path, run_tool):
 # =============================================================================
 # H-2 — the walk must TERMINATE on an unresolvable path
 # =============================================================================
-@pytest.mark.parametrize("arg", ["nodir/oc-x", "bare-name", "."])
+@pytest.mark.parametrize("arg", ["nodir/oc-x", "bare-name", "."],
+                         ids=["nodir-oc-x", "bare-name", "dot"])
 def test_helper_terminates_on_an_unresolvable_path(tmp_path, run_tool, arg):
     """``dirname(".")`` is ``"."`` — a walk that starts there never advances.
 
@@ -542,7 +546,8 @@ def test_every_walkup_carrier_has_the_fixpoint_break():
 # =============================================================================
 # NEGATIVE CONTROL — the property matrix must be able to FAIL
 # =============================================================================
-@pytest.mark.parametrize("depth,converges", [(0, True), (1, False), (3, False)])
+@pytest.mark.parametrize("depth,converges", [(0, True), (1, False), (3, False)],
+                         ids=["depth0-converges", "depth1-diverges", "depth3-diverges"])
 def test_the_property_matrix_discriminates(tmp_path, run_tool, depth, converges):
     """CONTROL: a ``dirname "$0"`` bootstrap (the pre-resolver form) is exactly
     right at depth 0 and wrong at every depth below it.

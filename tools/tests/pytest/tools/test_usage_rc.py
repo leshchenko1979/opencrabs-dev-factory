@@ -59,7 +59,7 @@ def test_usage_rc(section, tool, argv, want, claim, run_tool):
 @pytest.mark.parametrize("section,tool", [
     ("51", "oc-issue-dispatch"),
     ("54", "oc-log-search"),
-])
+], ids=["s51-oc-issue-dispatch", "s54-oc-log-search"])
 def test_help_exits_zero(section, tool, run_tool):
     """§<section>: `<tool> --help` -> rc 0."""
     res = run_tool([_tool(tool), "--help"], timeout=120)

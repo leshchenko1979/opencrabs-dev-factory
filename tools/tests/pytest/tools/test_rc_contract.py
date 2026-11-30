@@ -188,7 +188,7 @@ def _verdict_cell(row):
     """
     return row.split("|")[4].strip()
 
-@pytest.mark.parametrize("tool", CODE_TOOLS)
+@pytest.mark.parametrize("tool", CODE_TOOLS, ids=["oc-ledger"])
 def test_every_die_code_is_in_the_register_row(tool):
     """#239: a code the source can exit with, absent from the row, is a hole."""
     codes = _die_codes((cf.TOOLS_DIR / "state" / tool).read_text(encoding="utf-8"))
@@ -261,7 +261,7 @@ def _all_documented_codes(row):
     return (_documented_codes(parts[2]) | _documented_codes(parts[3])
             | _documented_codes(parts[4]))
 
-@pytest.mark.parametrize("tool", EMITTER_TOOLS)
+@pytest.mark.parametrize("tool", EMITTER_TOOLS, ids=["oc-log-search"])
 def test_every_emitted_code_is_in_the_register_row(tool):
     """#255: `exit N` was invisible to the `die N` scanner."""
     src_path = _row_for_path(tool)
@@ -348,7 +348,7 @@ def _named_tokens(cell):
         toks.update(t for t in re.split(r"[^A-Za-z0-9_-]+", span) if t)
     return toks
 
-@pytest.mark.parametrize("tool", VERB_TOOLS)
+@pytest.mark.parametrize("tool", VERB_TOOLS, ids=["oc-ledger"])
 def test_register_row_names_every_discovered_verb(tool):
     """#184: a verb the tool ships but the register never names is unfindable."""
     path = cf.TOOLS_DIR / "state" / tool

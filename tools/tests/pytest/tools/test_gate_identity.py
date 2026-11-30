@@ -69,11 +69,11 @@ def landing(git_repo, scratch):
 
     Returns ``(repo, remote, sha, state_dir, stub)``.
     """
-    # A unique name per test: this fixture is used by three legs and the
-    # battery runs with ``-n 2``, so a fixed name has two workers building the
-    # SAME two repos at once. Measured 2026-11-29: the collision surfaced as an
-    # ERROR in whichever leg lost the race, not as a failure — i.e. it would
-    # have read as "flaky infrastructure" rather than as a fixture defect.
+    # ``tag`` is still required for the non-repo artefacts below (``landing-gh-``,
+    # ``val-ok-``, ``land-state-``), which this fixture creates directly in the
+    # session-scoped ``scratch``. The REPO names no longer need it — ``git_repo``
+    # now mints a unique directory per call — but they keep it so a failure path
+    # still identifies the leg.
     tag = uuid.uuid4().hex[:8]
     remote = git_repo(name="land-remote-" + tag, bare=True)
     repo = git_repo(name="land-repo-" + tag)

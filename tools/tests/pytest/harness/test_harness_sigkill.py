@@ -189,6 +189,10 @@ class DispatchStub:
             "OC_DISPATCH_NOTIFY_TIMEOUT": "60",
             "OC_DISPATCH_RECEIPT_GRACE": "5",
         }
+        # deliberately unbounded at spawn: the child's SUBJECT is surviving a
+        # SIGKILL mid-send, so it must be killable by signal rather than by a
+        # timeout. The wait IS bounded below (`p.wait(timeout=KILL_BACKSTOP_SECONDS)`,
+        # 120 s, plus a 30 s post-kill reap), which is what stops a hang.
         with open(out, "wb") as fo, open(err, "wb") as fe:
             p = subprocess.Popen(
                 [str(script), "451",

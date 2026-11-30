@@ -80,7 +80,8 @@ def test_bad_args_are_rc3(run_tool):
 # =============================================================================
 # §27 — oc-upstream-delta
 # =============================================================================
-@pytest.mark.parametrize("repo", ["/nonexistent-repo-path", "/tmp/definitely-not-a-repo-zzz"])
+@pytest.mark.parametrize("repo", ["/nonexistent-repo-path", "/tmp/definitely-not-a-repo-zzz"],
+                         ids=["nonexistent-path", "not-a-repo-tmp"])
 def test_bad_repo_path_is_rc2(repo, run_tool):
     """A repo path that does not exist is a usage error (rc 2) — never a delta of
     zero rows, which would read as "upstream has nothing new"."""

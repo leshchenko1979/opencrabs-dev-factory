@@ -251,7 +251,8 @@ def test_a_1s_waiter_budget_times_out_with_rc_4_and_names_the_budget(
     (1, 31),     # the shell's own pair: 1 s bounded I/O + 30 s
     (10, 40),    # shell leg (b): the reported number must MOVE with the bound
     (7, 37),     # not in the shell: makes this a DERIVATION, not two constants
-])
+],
+                         ids=["shell-pair", "tracks-bound", "derived-third"])
 def test_the_disclosed_worst_case_tracks_the_push_bound(
         scratch, run_tool, push_bound, worst_case):
     """Shell legs (a)+(b): the disclosed worst case is ``push_bound + 30``.
@@ -339,6 +340,10 @@ def test_a_slow_git_tail_does_not_hold_the_ledger_lock(scratch, git_repo,
         # stamp is launched, and run_tool is synchronous by design. This is the
         # same shape test_harness_lock.py uses for its lock probes; the bound
         # run_tool would have given is reproduced in `communicate` below.
+        # deliberately unbounded at spawn: this holder must still be RUNNING
+        # while the second stamp is launched, so a spawn-time timeout would
+        # defeat the test. The wait IS bounded: `holder.communicate(timeout=60)`
+        # in the finally below, plus a kill+reap on TimeoutExpired.
         holder = subprocess.Popen(
             [str(TOOL), "--ledger", str(led), "stamp", "note",
              "slow-tail holder", "--by", "hq probe"],

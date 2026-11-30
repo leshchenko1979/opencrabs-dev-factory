@@ -58,9 +58,11 @@ SELFTEST_FLOOR = 22
 
 
 def _git(repo, *args):
+    # Bounded at the HELPER so all six setup call sites inherit it: cheap local
+    # git (init/config/add/commit/branch/update-ref), no network arm.
     return subprocess.run(
         ["git", "-C", str(repo)] + list(args),
-        capture_output=True, text=True, check=False,
+        capture_output=True, text=True, check=False, timeout=60,
     )
 
 
@@ -90,22 +92,29 @@ def upstream(tmp_path):
 
 
 def _run(repo, *extra):
+    # Bounded at the HELPER so all eight call sites inherit it. 300 s: these are
+    # tool invocations (--json, --bogus, --help), not builds or sweeps.
     return subprocess.run(
         [str(TOOL), "--repo", str(repo)] + list(extra),
-        capture_output=True, text=True, check=False,
+        capture_output=True, text=True, check=False, timeout=300,
         env={**os.environ, "OC_TOOLS_NOLOG": "1"},
     )
 
 
-def test_selftest_passes():
-    """The tool's own legs, as a floor: a lower total means legs were removed."""
-    r = subprocess.run(
-        [str(TOOL), "--selftest"], capture_output=True, text=True, check=False,
-        env={**os.environ, "OC_TOOLS_NOLOG": "1"},
-    )
-    assert r.returncode == 0, r.stdout + r.stderr
-    line = [l for l in r.stdout.splitlines() if "selftest:" in l]
-    assert line, "the selftest printed no total: %r" % r.stdout
+def test_selftest_passes(run_selftest):
+    """The tool's own legs, as a floor: a lower total means legs were removed.
+
+    Routed through the ``run_selftest`` fixture, NOT a bare ``subprocess.run``.
+    A real ``--selftest`` here spawns the tool's whole fixture apparatus, and an
+    unbounded call has no process-group kill and no throwaway
+    ``OC_DEPLOY_STATE_DIR`` -- it was the one call in the corpus that bypassed
+    all four protections ``conftest.py:679`` exists to provide, for exactly the
+    workload it was built for (pytest-canon audit, 2026-11-30).
+    """
+    res = run_selftest("oc-verify-tools-live", timeout=600)
+    assert res.rc == 0, res.combined
+    line = [l for l in res.out.splitlines() if "selftest:" in l]
+    assert line, "the selftest printed no total: %r" % res.out
     # "oc-verify-tools-live selftest: 22 passed, 0 failed" — the total is the
     # token AFTER "selftest:", so index off the marker rather than a fixed
     # position (the program name is prepended).
@@ -204,7 +213,8 @@ def test_untracked_non_executable_is_not_flagged(upstream):
     assert "notes.txt" not in r.stdout
 
 
-@pytest.mark.parametrize("shape", ["absent-ref", "not-a-repo", "no-tools-tree"])
+@pytest.mark.parametrize("shape", ["absent-ref", "not-a-repo", "no-tools-tree"],
+                         ids=["absent-ref", "not-a-repo", "no-tools-tree"])
 def test_unjudgeable_is_rc3_never_clean(tmp_path, upstream, shape):
     """Three shapes of "could not check", each rc 3 — never 0 (#700)."""
     if shape == "absent-ref":
@@ -256,6 +266,7 @@ def test_help_is_rc0_on_stdout():
     0, so ``tool --help | grep flag`` found nothing and every rc-only leg passed
     (#748a)."""
     r = subprocess.run([str(TOOL), "--help"], capture_output=True, text=True,
-                       check=False, env={**os.environ, "OC_TOOLS_NOLOG": "1"})
+                       check=False, timeout=300,  # one tool invocation
+                       env={**os.environ, "OC_TOOLS_NOLOG": "1"})
     assert r.returncode == 0, r.stderr
     assert "--ref" in r.stdout, "usage went to stderr, not stdout"

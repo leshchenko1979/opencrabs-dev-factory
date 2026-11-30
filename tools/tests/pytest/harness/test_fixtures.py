@@ -116,7 +116,7 @@ def test_git_repo_has_pinned_identity(git_repo):
 
     out = subprocess.run(
         ["git", "-C", str(repo), "log", "-1", "--format=%an <%ae>"],
-        capture_output=True, text=True, env=env, check=True)
+        capture_output=True, text=True, env=env, check=True, timeout=60)  # cheap local git log
     assert out.stdout.strip() == "t <t@t>", (
         "commit identity came from somewhere other than the pinned -c: %r"
         % out.stdout.strip())
@@ -126,7 +126,7 @@ def test_git_repo_has_pinned_identity(git_repo):
     repo.git("add", "-A")
     repo.git("commit", "-q", "-m", "second")
     log = subprocess.run(["git", "-C", str(repo), "rev-list", "--count", "HEAD"],
-                         capture_output=True, text=True, check=True)
+                         capture_output=True, text=True, check=True, timeout=60)  # cheap local git rev-list
     assert log.stdout.strip() == "2"
 
 
@@ -135,7 +135,7 @@ def test_git_repo_bare_and_branch(git_repo):
     assert (bare / "HEAD").is_file(), "not a bare repo"
     work = git_repo(branch="trunk")
     head = subprocess.run(["git", "-C", str(work), "rev-parse", "--abbrev-ref", "HEAD"],
-                          capture_output=True, text=True, check=True)
+                          capture_output=True, text=True, check=True, timeout=60)  # cheap local git rev-parse
     assert head.stdout.strip() == "trunk"
 
 
@@ -156,30 +156,30 @@ def test_gh_stub_wires_all_three_seams(gh_stub):
     # All three seams reach the SAME stub, which logs what it was asked.
     for call in (["issue", "list"], ["issue", "view", "7"], ["api", "x"]):
         out = subprocess.run([str(stub.path), *call],
-                             capture_output=True, text=True, check=True)
+                             capture_output=True, text=True, check=True, timeout=60)  # local stub script
         assert out.returncode == 0
     calls = stub.calls()
     assert calls == [["issue", "list"], ["issue", "view", "7"], ["api", "x"]]
 
     # The rule fired for the matching call and not for the others.
     assert subprocess.run([str(stub.path), "issue", "list"],
-                          capture_output=True, text=True).stdout == '[{"number":1}]'
+                          capture_output=True, text=True, timeout=60).stdout == '[{"number":1}]'  # local stub script
 
 
 def test_gh_stub_rc_and_rerules(gh_stub):
     """A leg can drive a FAILING gh, and re-rule without a new stub dir."""
     stub = gh_stub(default_rc=1)
     assert subprocess.run([str(stub.path), "release", "view"],
-                          capture_output=True).returncode == 1
+                          capture_output=True, timeout=60).returncode == 1  # local stub script
     stub.set_rules([("release view", "", 0)])
     assert subprocess.run([str(stub.path), "release", "view"],
-                          capture_output=True).returncode == 0
+                          capture_output=True, timeout=60).returncode == 0  # local stub script
 
 
 def test_gh_stub_is_reachable_as_a_bare_gh(gh_stub):
     """The PATH seam: a tool that calls a bare ``gh`` gets the stub, not the real one."""
     stub = gh_stub(rules=[("--version", "gh stub 0.0.0", 0)])
-    out = subprocess.run(["gh", "--version"], capture_output=True, text=True, check=True)
+    out = subprocess.run(["gh", "--version"], capture_output=True, text=True, check=True, timeout=60)  # resolves to local stub
     assert "gh stub" in out.stdout, "bare `gh` did not resolve to the stub"
     assert stub.calls() == [["--version"]]
 

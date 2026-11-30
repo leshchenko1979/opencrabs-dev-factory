@@ -203,7 +203,7 @@ def test_out_of_grammar_token_in_scope_is_refused_and_named(mode_ledger, run_too
 # =============================================================================
 # (c) the LEGACY values still read forward
 # =============================================================================
-@pytest.mark.parametrize("token", ["DEGRADED", "HIGH-TRUST"])
+@pytest.mark.parametrize("token", ["DEGRADED", "HIGH-TRUST"], ids=["DEGRADED", "HIGH-TRUST"])
 def test_legacy_values_are_still_valid_declarations(mode_ledger, run_tool, token):
     """``DEGRADED`` and ``HIGH-TRUST`` predate the current two-value grammar and
     are read forward. Enforcing the grammar must not retroactively void them:

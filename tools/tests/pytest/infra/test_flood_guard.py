@@ -66,7 +66,7 @@ def test_ts_parser_maps_both_forms(scratch, run_tool):
         "control: the naive read did NOT drop the +00:00 form (leg does not discriminate)"
 
 
-@pytest.mark.parametrize("suffix", ["Z", "+00:00"])
+@pytest.mark.parametrize("suffix", ["Z", "+00:00"], ids=["ts-z", "ts-offset"])
 def test_flood_guard_trips_on_both_ts_forms(scratch, run_tool, suffix):
     """#738 behavioural: 4 prior identical failing rows in EITHER form -> rc 8."""
     log = scratch.path / ("fg-%s.log" % suffix.replace(":", "").replace("+", "p"))
@@ -104,7 +104,7 @@ def test_flood_guard_boundary_and_banner(scratch, run_tool):
     ("oc-ledger", 1, "vf-same", 0),        # (1) declared verdict -> no arm
     ("oc-ledger", 7, "vf-same", 8),        # (2) same tool, real failure -> arm
     ("oc-verify-job", 1, "vf-same", 8),    # (3) unlisted tool's rc 1 -> arm
-])
+], ids=["ledger-verdict-1-clean", "ledger-die-7-arms", "verify-job-rc1-arms"])
 def test_flood_guard_verdict_rc_scope(scratch, run_tool, tool, code, args, want):
     """#68-follow-up: the three legs are a SET — any one alone passes on a
     broken guard."""
@@ -169,7 +169,8 @@ print('; '.join(bad))
 _NAIVE_RE = re.compile(r'\.ts // "" \| fromdateiso8601')
 
 
-@pytest.mark.parametrize("rel", ["lib/oc-log.sh", "harvest/oc-gate"])
+@pytest.mark.parametrize("rel", ["lib/oc-log.sh", "harvest/oc-gate"],
+                         ids=["lib-oc-log-sh", "harvest-oc-gate"])
 def test_no_naive_ts_read_in_code(rel):
     """The ts read must go through the shared parser; comments may QUOTE the
     naive form, so the detector reads CODE only and is paired with the positive."""

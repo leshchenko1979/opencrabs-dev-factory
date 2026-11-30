@@ -130,7 +130,27 @@ TOOLS = [
     ("oc-ledger",               600),   # ~296 s   the longest in the battery
     ("oc-ship",                 900),   # orchestrator; execs into ship-selftest.sh
     ("oc-issue-dispatch",       900),   # 226+ legs; oc-roster classify has a 120 s budget
+    # -- coverage gap closed (#270): tools whose --selftest no pytest leg drove.
+    # Each wall time below was MEASURED standalone on 2026-11-30, not inherited;
+    # the bound is ~3x that so a loaded box does not red them spuriously.
+    ("oc-poll",                  60),   #   6.0 s
+    ("oc-fmt",                   90),   #  18.2 s
+    ("oc-issue-close",           90),   #  22.3 s
+    ("oc-harvest-census",       600),   # 117.5 s
+    ("oc-swap",                 600),   # 166.5 s  replaces the live binary
+    ("oc-fanout",               900),   # 184.3 s  593 legs
+    ("oc-harvest-dispatch",    1800),   # 473.0 s  longest; child-measured
 ]
+# DELIBERATELY ABSENT: `oc-questions`. Its selftest does not finish — it ran
+# past a 300 s wall and leaked /tmp/questions-selftest-* dirs (9 orphans, oldest
+# 2026-11-23). Adding it here before its trap+reap fix would put a hang inside
+# every battery run. It enters TOOLS with that fix (#271), not before.
+#
+# Measurement note: the wall times above come from a `time | tail -1` probe, so
+# the durations are sound but the probe's rc was `tail`'s, not the tool's. Each
+# entry is justified by the tool's OWN printed verdict ("selftest OK",
+# "PASS=17 FAIL=0", "593 pass, 0 fail", "148/148 OK"), which is the evidence
+# `test_tool_selftest` asserts on.
 
 SLOW = frozenset({
     "oc-notify-fanout",
@@ -139,6 +159,13 @@ SLOW = frozenset({
     "oc-ledger",
     "oc-ship",
     "oc-issue-dispatch",
+    # the measured-minutes tier added by #270: each is >100 s standalone, so a
+    # quick gate must be able to deselect them with -m "not slow".
+    "oc-harvest-census",
+    "oc-swap",
+    "oc-fanout",
+    "oc-questions",
+    "oc-harvest-dispatch",
 })
 
 TIMEOUTS = dict(TOOLS)
@@ -231,10 +258,10 @@ LOAD_SENSITIVE = frozenset({"oc-ledger", "oc-attrib", "oc-features"})
 # leg. A lock is used INSTEAD OF relying on `--dist loadgroup` because it is
 # correct under any dist mode and cannot be disarmed by a later ini edit or by
 # a caller passing `--dist load` explicitly. The marker is kept as the stated
-# claim -- it is what makes the group real if `--dist loadgroup` is ever set --
-# but the lock is what enforces it today. Under `-n 0` the lock is uncontended
-# and the group inert, so the serial fallback needs no changes: the acceptance
-# bar pytest.ini sets.
+# claim -- pytest.ini:57 sets `--dist loadgroup` today, so the marker is real
+# under the gate, but the lock is what enforces it under any other dist mode.
+# Under `-n 0` the lock is uncontended and the group inert, so the serial
+# fallback needs no changes: the acceptance bar pytest.ini sets.
 #
 # Sharing ONE group name across all 33 is deliberate: these legs contend for a
 # single box-wide process budget, so the budget is the unit of mutual exclusion,
@@ -308,8 +335,10 @@ def serial_box():
 
     Why a lock and not just ``@pytest.mark.xdist_group``: xdist honours groups
     ONLY under ``--dist loadgroup``, and its DEFAULT is ``--dist load``, which
-    IGNORES them. pytest.ini does not set ``--dist``, so the group marker is
-    inert and every worker runs its selftest at once. On a box whose cgroup
+    IGNORES them. pytest.ini DOES set ``--dist loadgroup`` today, so the
+    marker is real under the gate — but a caller passing ``--dist load``
+    explicitly (or a future ini edit dropping the flag) silently disarms the
+    marker alone, and every worker would then run its selftest at once. On a box whose cgroup
     carries ``pids.max = 64``, that hits the cap: legs fail carrying
 
         fork: retry: Resource temporarily unavailable

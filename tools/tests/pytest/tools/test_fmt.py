@@ -55,7 +55,8 @@ def test_repo_copy_exists():
 
 def test_repo_copy_parses():
     res = subprocess.run(["sh", "-n", str(REPO_COPY)],
-                         capture_output=True, text=True)
+                         capture_output=True, text=True,
+                         timeout=60)  # sh -n syntax check of one file
     assert res.returncode == 0, \
         "tools/git/oc-fmt does not parse (sh -n):\n%s" % res.stderr[-600:]
 

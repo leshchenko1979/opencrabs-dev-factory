@@ -195,9 +195,9 @@ def red_repo(scratch, git_repo):
     """A repo whose culprit commit carries LANE_C's trailer, plus the bare
     remote the fan-out fetches the run head from.
 
-    Built on ``git_repo()`` with NO name, per the fixture's own warning: the
-    scratch root is session-scoped, so a named repo is reused across tests and
-    the second ``git init`` lands in an existing tree.
+    Built on ``git_repo()`` with no name: ``name`` is only a readable label, and
+    every call now gets its own directory (the session-scoped ``scratch`` used
+    to make a fixed name a fixed, already-populated path).
     """
     bare = git_repo(bare=True)
     work = git_repo(files={"bad.txt": "l1\nl2\nv1\nl4\n"})

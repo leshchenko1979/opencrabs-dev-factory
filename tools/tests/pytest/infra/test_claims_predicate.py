@@ -62,7 +62,12 @@ def test_oc_claims_syntax():
     ("upstream acme/widgets#1419 filed", []),
     ("fork leshchenko1979/opencrabs#52", [52]),
     ("see tools/lib/oc_claims.py issue 379", [379]),
-])
+],
+                         ids=["claim-129", "date-not-a-ref", "slug-ref-52", "sha-not-a-ref",
+                              "session-not-a-ref", "issue-word-94", "issue-equals-4242",
+                              "issue-hash-77", "multi-38-80", "upstream-slug-1419",
+                              "upstream-other-slug-1419", "factory-slug-344",
+                              "foreign-slug-1419", "fork-slug-52", "path-then-issue-379"])
 def test_issue_ref_tokens(oc, text, want):
     assert oc.issue_ref_tokens(text) == want
 
@@ -98,7 +103,13 @@ def test_issue_ref_tokens_are_ints(oc):
      "leshchenko1979/opencrabs#29 (mirror of #1256)", [29]),
     ("no refs here", []),
     ("x #5 y #6 z", [5]),
-])
+],
+                         ids=["claim-129", "claim-327-parenthetical-323",
+                              "parenthetical-first-327", "claim-multi-193-205",
+                              "claim-multi-bare-193-205", "claim-slash-pair", "claim-supersedes",
+                              "md-plane-n-equals-1675", "foreign-slug-empty",
+                              "issue-ref-slug-1419", "claim-400-then-slug",
+                              "issue-ref-mirror-29", "no-refs", "trailing-refs-5-6"])
 def test_primary_issue_tokens(oc, text, want):
     assert oc.primary_issue_tokens(text) == want
 
@@ -117,7 +128,9 @@ def test_primary_is_subset_of_all_refs(oc):
     ("toolsmith/2fae1230", ("uuid", "2fae1230")),
     ("lamp-lane", ("label", "lamp-lane")),
     ("editor-14", ("label", "14")),
-])
+],
+                         ids=["uuid-full", "uuid-short-slash", "label-plain",
+                              "label-hyphen-digits"])
 def test_actor_key(oc, by, want):
     assert oc.actor_key(by) == want
 
@@ -127,7 +140,9 @@ def test_actor_key(oc, by, want):
     ("editor 2fae1230", "editor-14", False),
     ("editor 11111111", "editor 22222222", False),
     ("editor-", "editor-", False),
-])
+],
+                         ids=["same-uuid-different-prefix", "editor-vs-editor-14",
+                              "different-uuid", "empty-key-both"])
 def test_actor_match(oc, a, b, want):
     assert oc.actor_match(a, b) is want
 
@@ -146,7 +161,11 @@ def test_actor_match(oc, a, b, want):
     ("Issue #24 mechanical notify fan-out LANDED", 24, True),
     ("reopened issue #75 — still open", 75, False),
     ("issue #29 close-out: supersedes #75", 75, False),
-])
+],
+                         ids=["at-start", "after-standdown", "at-start-2",
+                              "after-unclaim-not-addressed", "mid-sentence-not-addressed",
+                              "prefix-not-match", "after-issue-word", "after-issue-capitalised",
+                              "after-reopened-not-addressed", "different-issue-not-addressed"])
 def test_is_addressed(oc, what, iss, want):
     assert oc.is_addressed(what, iss) is want
 
@@ -158,7 +177,8 @@ def test_is_addressed(oc, what, iss, want):
     ("(unattributed)", True),
     ("unrostered-actor 6630dc9a", True),
     ("editor 11111111", False),
-])
+],
+                         ids=["sentinel", "unrostered-actor", "rostered-editor"])
 def test_is_unattributed(oc, by, want):
     assert oc.is_unattributed(by) is want
 
@@ -215,7 +235,9 @@ def test_open_claims_targets_the_address(oc):
     ("CLAIM #5, #6", [5, 6], [[5, 6]]),
     ("CLAIM #5 — x", [], [[5]]),
     ("CLAIM #5 — x", ["5", None, "junk"], [[5]]),
-])
+],
+                         ids=["what-mentions-6", "two-tokens", "structured-empty",
+                              "structured-junk"])
 def test_open_claims_structured_issues_field(oc, what, issues, want):
     row = [{"n": 1, "by": "editor 11111111", "kind": "claim",
             "what": what, "issues": issues}]
@@ -317,7 +339,8 @@ def test_classify_soak_anchor_branches(oc, monkeypatch):
     ("#356", []),
     ("opencrabs/opencrabs#356", []),
     ("acme/widgets#356", []),
-])
+], ids=["fork-slug-356-anchored", "bare-356-rejected",
+         "bin-slug-356-rejected", "foreign-slug-356-rejected"])
 def test_parse_issue_ref_value_require_slug(oc, value, want):
     assert oc.parse_issue_ref_value(value, home_slugs=(oc.FORK_SLUG,),
                                     require_slug=True) == want
@@ -326,7 +349,7 @@ def test_parse_issue_ref_value_require_slug(oc, value, want):
 @pytest.mark.parametrize("value,want", [
     ("#356", [356]),
     ("leshchenko1979/opencrabs#356", [356]),
-])
+], ids=["bare-356-anchored", "fork-slug-356-anchored"])
 def test_parse_issue_ref_value_default_reader(oc, value, want):
     """Positive controls: the new parameter must not disable the old contract."""
     assert oc.parse_issue_ref_value(value) == want
@@ -350,6 +373,9 @@ def _rec(sha, subj, parents, body=""):
      {1556: "e" * 40}),
     ([_rec("f" * 40, "plain commit", "p1", "no keywords")], {}),
     (["", "\x1f\x1f", "   "], {}),
-])
+],
+                         ids=["subject-trailer", "merge-pr", "squashed-closes",
+                              "merge-branch-two-parents", "body-squashed", "plain-no-keywords",
+                              "empty-records"])
 def test_squash_signature(oc, records, want):
     assert oc.squash_signature(records) == want

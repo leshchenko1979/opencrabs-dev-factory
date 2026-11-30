@@ -66,9 +66,11 @@ LIVE_REL = ".opencrabs/profiles/ops/opencrabs-dev"
 
 
 def _git(repo, *args):
+    # Bounded at the HELPER, so all six call sites inherit it: cheap local git
+    # (init/config/add/commit/worktree add) with no network arm.
     subprocess.run(
         ["git", "-C", str(repo), *args],
-        check=True, capture_output=True, text=True,
+        check=True, capture_output=True, text=True, timeout=60,
         env={**os.environ,
              "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
              "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"},
@@ -153,7 +155,8 @@ def test_the_fixture_builds_a_real_linked_worktree(fork):
     (["tail", "--n", "3"], "tail"),
     (["commit-pending"], "commit-pending"),
     (["sync", "--version", "0.4.9", "--why", "wt213 probe phrase"], "sync"),
-])
+],
+                         ids=["stamp", "tail", "commit-pending", "sync"])
 def test_a_forked_ledger_is_refused(fork, run_tool, argv, label):
     """Each verb owns its own arm, so a guard wired to the wrong verb set reddens
     the arm that verb owns rather than one generic leg.

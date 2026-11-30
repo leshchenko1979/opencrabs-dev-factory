@@ -82,7 +82,8 @@ def test_selftest_passes(section, rel, bound, run_selftest):
         section, name, res.rc, res.combined[-1200:])
 
 
-@pytest.mark.parametrize("rel", ["issue/oc-census", "audit/oc-claims-single-source"])
+@pytest.mark.parametrize("rel", ["issue/oc-census", "audit/oc-claims-single-source"],
+                         ids=["issue-oc-census", "audit-oc-claims-single-source"])
 def test_python_tools_are_not_run_through_bash(rel):
     """The interpreter guard behind the legs above.
 

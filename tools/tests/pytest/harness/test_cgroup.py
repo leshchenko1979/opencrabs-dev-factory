@@ -82,7 +82,8 @@ def test_isolation_state_is_recorded():
     # unreachable in the shell harness.
     ("/user.slice/user-0.slice/user@0.service/app.slice/x.scope", False),
     ("", False),
-])
+],
+                         ids=["service", "transient-scope", "nested-user-scope", "empty"])
 def test_is_service_leaf_reads_the_leaf_only(path, expected):
     assert cgroup.is_service_leaf(path) is expected
 
@@ -103,7 +104,7 @@ def test_the_one_worker_cap_set_is_the_measured_baseline():
         assert prop in joined, "the -n 1 baseline lost %s: %r" % (prop, joined)
 
 
-@pytest.mark.parametrize("n", [1, 2, 4, 8])
+@pytest.mark.parametrize("n", [1, 2, 4, 8], ids=["n1", "n2", "n4", "n8"])
 def test_caps_scale_with_worker_count(n):
     """Tree-wide caps multiply with ``-n`` — or #74 comes back as test failures.
 

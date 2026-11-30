@@ -397,7 +397,8 @@ def test_the_fast_path_predicate_rejects_a_one_event_doc_that_moves_a_row(
         nxt.write_text(json.dumps(doc), encoding="utf-8")
         return subprocess.run(
             ["jq", "-c", "--slurpfile", "o", str(base), program, str(nxt)],
-            capture_output=True, text=True).stdout
+            capture_output=True, text=True,
+            timeout=60).stdout  # local jq over one small doc
 
     assert decide(moved).strip() == "", (
         "the predicate ACCEPTED a document that moved a .workers[] row: it "

@@ -341,7 +341,8 @@ def test_command_substitution_in_a_double_quoted_body_is_a_known_gap(tmp_path):
 # =============================================================================
 # every arm is load-bearing — a control that BLINDS the scanner must lose it
 # =============================================================================
-@pytest.mark.parametrize("arm,marker", [("A", "ARM-A"), ("B", "ARM-B"), ("D", "ARM-D")])
+@pytest.mark.parametrize("arm,marker", [("A", "ARM-A"), ("B", "ARM-B"), ("D", "ARM-D")],
+                         ids=["arm-a", "arm-b", "arm-d"])
 def test_each_arm_is_what_sees_its_canary(hazard_file, tmp_path, arm, marker):
     """NEGATIVE CONTROL: disable one arm and its canary must go UNSEEN.
 
@@ -382,7 +383,8 @@ def test_arm_c_sees_the_323_symptom(tmp_path, run_tool):
 def _shell_tools():
     """The shell files ARM C scans: tracked, shebang-bash/sh, not tests/py/md."""
     res = subprocess.run(["git", "-C", str(cf.REPO_ROOT), "ls-files", "tools/*"],
-                         capture_output=True, text=True)
+                         capture_output=True, text=True,
+                         timeout=60)  # cheap local git ls-files
     assert res.returncode == 0, "git ls-files failed: %s" % res.stderr[-400:]
     out = []
     for rel in res.stdout.splitlines():
