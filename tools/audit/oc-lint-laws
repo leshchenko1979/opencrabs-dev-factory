@@ -24,6 +24,14 @@
 #   PHANTOM-VERB : `oc-tool verb --flag`, the tool dispatches subcommands, and
 #                  its source contains ZERO occurrences of `verb`.
 #   UNKNOWN-TOOL : a span invokes `oc-tool` and no such file exists.
+#   FILE-OVERSIZE: the FILE itself is over an instruction-file cap (#270) —
+#                  500 lines OR 32 KiB, BOTH enforced. Not about a span, about
+#                  the whole document. Exempt only by a DECLARED ROTATION
+#                  HEADER, never by filename:
+#                    <!-- rotation: entries older than 2026-10 are in
+#                         memory/archive/2026-09.md -->
+#                  A name list ("CHANGELOG.md is always exempt") re-creates the
+#                  defect: the file is exempt forever and grows forever.
 #
 # CITATIONS. A law that says "there is no `--resume` flag" is naming a phantom
 # on purpose, and failing it would make the lint unusable — the incident table
@@ -41,7 +49,10 @@
 # --strict catches a flag documented in prose but never wired.
 #
 # NOT checked: shell syntax, argument ORDER, value shapes, or whether a flag
-# means what the law says. This verifies EXISTENCE, nothing more.
+# means what the law says. This verifies EXISTENCE, nothing more. Nor is a file's
+# CONTENT judged by the size rule: it answers "how big", never "too big is bad
+# prose" — the remedy is archive or split, not deletion (the cap is on form, so
+# cutting a rule to fit it is the mistake the rule exists to prevent returning).
 #
 # Env: OC_LINT_LAWS_TOOLS_DIR  (TEST HOOK — point the tool scan at a fixture
 #     tools/ dir. It exists so the selftest never depends on the live corpus.)
@@ -133,6 +144,73 @@ add() { # $1=file $2=line $3=class $4=tool $5=token $6=detail
 "
   OUTJ="${OUTJ}$(printf '{"file":"%s","line":%s,"class":"%s","tool":"%s","token":"%s"}' "$1" "$2" "$3" "$4" "$5")
 "
+}
+
+# ---------------------------------------------------------------------------
+# #270 — INSTRUCTION-FILE SIZE CAPS (owner order 2026-11-30: no instruction file
+# exceeds 500 lines, plus a byte cap).
+#
+# The corpus re-bloats after every scrub because nothing bounds a file's SIZE:
+# every incident teaches a lesson and the cheapest place to record it is the rule
+# that was violated. A campaign trims once and the growth resumes on the same
+# schedule. This is the red gate that makes the trim hold.
+#
+# BOTH UNITS, because either alone has a measured hole:
+#   * a LINE cap alone passes AGENTS.md at 125 lines / 39,109 B — the single most
+#     expensive file in the system, injected into every turn of every session.
+#     Its density is table rows and nested rule clauses, not line count.
+#   * a BYTE cap alone passes a 3,000-line file of short lines (~9 KB).
+# A file over EITHER cap is a finding. 500 lines does not excuse 39 KB.
+#
+# THE EXEMPTION IS A DECLARED ROTATION HEADER, NEVER A FILENAME. A file over cap
+# is legal only when it carries a line of this shape:
+#   <!-- rotation: entries older than 2026-10 are in memory/archive/2026-09.md -->
+# A filename list ("CHANGELOG.md is always exempt") re-creates the defect: the
+# file is exempt forever and grows forever. The append-only files earn their
+# exemption the same way every other file does — by rotating — and the header is
+# what makes that checkable rather than promised.
+#
+# The predicate trades in the tool's usual direction: it requires the WHOLE line
+# to be that comment, so a half-written or prose-quoted variant exempts nothing;
+# and it accepts the header anywhere in the file rather than only at the top,
+# because a declaration that is MISSED reads as a false accusation against a
+# legal file — the one failure this linter cannot afford (see the flag predicate
+# above for the same trade). The cost is a miss: a file quoting the exact header
+# inside a fence would be exempted.
+LINES_CAP=500
+BYTES_CAP=32768
+
+# has_rotation_header <file> — rc 0 when the file DECLARES its own rotation.
+# `<date>` and `<archive-path>` must both be non-empty tokens; nothing after the
+# closing `-->` is allowed, so the declaration is a line of its own.
+has_rotation_header() {
+  grep -qE '^[[:space:]]*<!--[[:space:]]*rotation:[[:space:]]*entries older than [^[:space:]]+ are in [^[:space:]]+[[:space:]]*-->[[:space:]]*$' "$1" 2>/dev/null
+}
+
+# check_size <path> — one FILE-OVERSIZE finding when <path> is over a cap and
+# declares no rotation. Reported through the SAME add() the other classes use, so
+# the counter, --json and the exit-1 contract come for free.
+#
+# Lines are counted with awk's NR, not `wc -l`: wc counts NEWLINES, so a file
+# whose last line carries no trailing newline under-reports by one — and that is
+# exactly the file a 500-line cap must not let through by accident.
+# The finding shape is the issue's: `FILE-OVERSIZE <file> <lines>L/<bytes>B —
+# exceeds 500L/32KiB; archive or split`, which maps onto add() as
+# file=<rel> line=0 class=FILE-OVERSIZE tool=<rel> token=<measurement>. The line
+# field is 0 because the verdict is a property of the WHOLE document; naming an
+# arbitrary line would read as a defect at that line. The measurement rides in
+# the token slot so --json carries the numbers a rotation campaign needs.
+check_size() {
+  local p="$1" rel nl nb
+  nl="$(awk 'END{print NR}' "$p" 2>/dev/null)"
+  nb="$(wc -c <"$p" 2>/dev/null | tr -d ' ')"
+  case "${nl:-x}" in ''|*[!0-9]*) return 0 ;; esac   # unreadable -> the corpus leg already failed
+  case "${nb:-x}" in ''|*[!0-9]*) return 0 ;; esac
+  if [ "$nl" -le "$LINES_CAP" ] && [ "$nb" -le "$BYTES_CAP" ]; then return 0; fi
+  has_rotation_header "$p" && return 0
+  case "$p" in "$SKILL_DIR"/*) rel="${p#"$SKILL_DIR"/}" ;; *) rel="$p" ;; esac
+  add "$rel" 0 "FILE-OVERSIZE" "$rel" "${nl}L/${nb}B" \
+    "exceeds ${LINES_CAP}L/$((BYTES_CAP / 1024))KiB; archive or split"
 }
 
 add_cit() { # $1=file $2=line $3=tool $4=flag
@@ -478,6 +556,78 @@ PFEOF
   chk "oc-ledger --ledger path is not a direct read" 0 "" "DIRECT-LEDGER-READ"
   rm -f "$T/tools/state/oc-ok-reader"
 
+  # --- #270: INSTRUCTION-FILE SIZE CAPS ------------------------------------
+  # HERMETIC: every fixture below is built in $T and named with --file, so the
+  # legs assert the RULE and never the live corpus (which is over cap by design
+  # until the HQ rotation campaign — a leg scoped to the live tree would be red
+  # for a reason unrelated to this rule, and would then be muted).
+  #
+  # The sizes are GENERATED, not typed: a hand-written 501-line fixture drifts
+  # the moment an editor reflows it, and a size leg that quietly stops being
+  # about an oversized file asserts nothing. awk builds the exact shape each
+  # leg needs, so the measurement in the failure message is the measurement.
+  _long() { awk -v n="$2" 'BEGIN{for(i=1;i<=n;i++) print "short rule line " i}' > "$1"; }
+  _wide() { awk -v n="$2" -v w="$3" 'BEGIN{s=sprintf("%" w "s",""); gsub(/ /,"x",s); for(i=1;i<=n;i++) print s}' > "$1"; }
+
+  _long "$T/size-lines-501.md" 501          # 501 lines, ~10 KB -> LINE cap
+  _wide "$T/size-bytes-33k.md" 33 1023      #  33 lines, 33,792 B -> BYTE cap
+  _long "$T/size-lines-500.md" 500          # exactly at the line cap -> clean
+  _wide "$T/size-bytes-exact.md" 32 1023    # exactly 32,768 B     -> clean
+
+  # THE EXEMPTION: a declared rotation header. Same oversized body, one header
+  # line — the only difference between this fixture and size-lines-501.md, so
+  # the pair isolates the header as the discriminator.
+  { printf '<!-- rotation: entries older than 2026-10 are in memory/archive/2026-09.md -->\n'
+    _long "$T/.body" 600; cat "$T/.body"; } > "$T/size-rotated.md"
+  # MALFORMED headers must exempt NOTHING. Three shapes, each one a plausible
+  # half-fix: no date, no archive path, and the filename-based exemption this
+  # rule exists to forbid.
+  { printf '<!-- rotation: entries older than are in memory/archive/2026-09.md -->\n'
+    _long "$T/.body" 600; cat "$T/.body"; } > "$T/size-rot-nodate.md"
+  { printf '<!-- rotation: entries older than 2026-10 are in -->\n'
+    _long "$T/.body" 600; cat "$T/.body"; } > "$T/size-rot-nopath.md"
+  { printf '<!-- rotation: this file is exempt -->\n'
+    _long "$T/.body" 600; cat "$T/.body"; } > "$T/size-rot-filename.md"
+  rm -f "$T/.body"
+
+  run "$T/size-lines-501.md"
+  chk "over the 500-LINE cap -> FILE-OVERSIZE rc 1" 1 "FILE-OVERSIZE" "PHANTOM"
+  run "$T/size-bytes-33k.md"
+  chk "over the 32 KiB BYTE cap (few long lines) -> FILE-OVERSIZE rc 1" 1 "FILE-OVERSIZE" "PHANTOM"
+  run "$T/size-lines-500.md"
+  chk "exactly 500 lines -> rc 0 (the cap is inclusive)" 0 "" "FILE-OVERSIZE"
+  run "$T/size-bytes-exact.md"
+  chk "exactly 32,768 B -> rc 0 (the cap is inclusive)" 0 "" "FILE-OVERSIZE"
+  run "$T/size-rotated.md"
+  chk "over cap WITH a declared rotation header -> rc 0" 0 "" "FILE-OVERSIZE"
+  run "$T/size-rot-nodate.md"
+  chk "MALFORMED rotation (no date) exempts nothing" 1 "FILE-OVERSIZE"
+  run "$T/size-rot-nopath.md"
+  chk "MALFORMED rotation (no archive path) exempts nothing" 1 "FILE-OVERSIZE"
+  run "$T/size-rot-filename.md"
+  chk "a FILENAME-style exemption claim is not a rotation header" 1 "FILE-OVERSIZE"
+
+  # The finding must carry the MEASUREMENT — it is the rotation campaign's work
+  # order, and "too big" without a number cannot be scheduled.
+  run "$T/size-lines-501.md"
+  if grep -qE 'FILE-OVERSIZE .*501L/[0-9]+B' <<<"$OUTP"; then
+    ok "the finding names the file's own line and byte counts"
+  else
+    bad "the FILE-OVERSIZE finding carries no measurement: $OUTP"
+  fi
+  # ...and it must survive --json, which is how a consumer reads findings.
+  run "$T/size-bytes-33k.md" --json
+  if [ "$RC" = 1 ] && grep -qF '"class":"FILE-OVERSIZE"' <<<"$OUTP"; then
+    ok "FILE-OVERSIZE is reported in --json and still exits 1"
+  else
+    bad "FILE-OVERSIZE missing from --json (rc=$RC stdout=$OUTP)"
+  fi
+  # NEGATIVE CONTROL for the whole class: the CLEAN fixture must not be flagged
+  # by the size walk. Without it, a predicate that flagged EVERYTHING would
+  # pass every leg above.
+  run "$T/clean.md"
+  chk "NEG: a small clean file is not FILE-OVERSIZE" 0 "" "FILE-OVERSIZE"
+
   printf 'selftest: %d passed, %d failed\n' "$pass" "$fail"
   [ "$fail" = 0 ] || return 1
   return 0
@@ -503,6 +653,11 @@ for f in ${FILES:- $DEFAULT_CORPUS}; do
   [ -r "$p" ] || { printf 'oc-lint-laws: corpus file missing or unreadable: %s\n' "$p" >&2; exit 3; }
   ABS="$ABS $p"
 done
+
+# #270 — the size caps run over the SAME resolved corpus (DEFAULT_CORPUS, or the
+# --file list), before any span work: a file over cap is a finding whether or not
+# its prose is correct. No new plumbing — one loop over $ABS, one add() each.
+for p in $ABS; do check_size "$p"; done
 
 # GAPMAX bounds how far a flag may sit from the tool token that owns it. An
 # invocation is `oc-tool [verb] [value] --flag`, so 3 covers verb+value; a wider
@@ -720,7 +875,7 @@ else
 fi
 
 if [ "$FINDINGS" -gt 0 ]; then
-  printf 'oc-lint-laws: %d finding(s) — the law names a verb or flag the tool does not have\n' "$FINDINGS" >&2
+  printf 'oc-lint-laws: %d finding(s) — a law names a verb or flag its tool does not have, or an instruction file exceeds %dL/%d bytes\n' "$FINDINGS" "$LINES_CAP" "$BYTES_CAP" >&2
   exit 1
 fi
 printf 'oc-lint-laws: clean — every oc-* invocation in the law corpus resolves against its tool (%d documented-absent citation(s) skipped)\n' "$CITATIONS" >&2
