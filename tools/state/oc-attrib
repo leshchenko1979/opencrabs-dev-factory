@@ -332,11 +332,29 @@ oc_empty_commit() {   # 0 iff $1 is a NON-MERGE commit with no changed paths
   [ "$(git -C "$REPO" rev-list --parents -n1 "$1" 2>/dev/null | wc -w)" -le 2 ]
 }
 
+# attrib_session <sha> <commit-body> — the Session-Id for one commit, or rc 3.
+# factory #266: `oc_session_trailer` returns 3 when git interpret-trailers could
+# not run, and that is a GIT failure (this tool's rc 3), NOT an unsigned commit.
+# The two used to be indistinguishable — every call site piped the helper's
+# stdout into `tr`, and a pipeline reports its LAST command's status, so tr's 0
+# masked git's 128 and a fork-starved box produced "(unsigned)" and then
+# `selftest: mapped row wrong`, i.e. a mapping bug that was not there. The rc is
+# therefore read from a bare ASSIGNMENT here, with no pipe in between, and the
+# caller maps it to the tool's rc 3.
+attrib_session() { # $1=sha $2=body -> uuid on stdout (whitespace-stripped); rc 3 = unreadable
+  local sid
+  sid="$(oc_session_trailer "$2")" || {
+    printf 'oc-attrib: cannot READ the Session-Id trailer set of %s — git interpret-trailers could not run (git-fail rc 3). Nothing was concluded about this commit: it is NOT reported as unsigned (#266)\n' "$1" >&2
+    return 3
+  }
+  printf '%s' "$sid" | tr -d '[:space:]'
+}
+
 # --trailers-only (E2 finding 5, v0.4.72): raw sha<TAB>session backend — no ledger join.
 if [ "$TRAILERS_ONLY" -eq 1 ]; then
   for sha in $(git -C "$REPO" rev-list --reverse $FP_FLAG "$RANGE"); do
     body="$(git -C "$REPO" show -s --format=%B "$sha")" || exit 3
-    sess="$(oc_session_trailer "$body" | tr -d '[:space:]')"   # one-convention helper (Duty-6 lens F task 2)
+    sess="$(attrib_session "$sha" "$body")" || exit 3   # #266: rc 3 = trailer set UNREADABLE, never "(unsigned)"
     [ -n "$sess" ] || sess="(unsigned)"
     printf '%s\t%s\n' "$sha" "$sess"
   done
@@ -362,7 +380,7 @@ for sha in $(git -C "$REPO" rev-list --reverse $FP_FLAG "$RANGE"); do
     fi
   fi
   body="$(git -C "$REPO" show -s --format=%B "$sha")" || exit 3
-  sess="$(oc_session_trailer "$body" | tr -d '[:space:]')"   # one-convention helper (Duty-6 lens F task 2)
+  sess="$(attrib_session "$sha" "$body")" || exit 3   # #266: rc 3 = trailer set UNREADABLE, never "(unsigned)"
   [ -n "$sess" ] || sess="(unsigned)"
   iss="$(printf '%s\n' "$body" | sed -n 's/^Issue-Ref:[[:space:]]*//p' | tail -1 | tr -d ' ')"
   short="$(printf '%s' "$sha" | cut -c1-7)"

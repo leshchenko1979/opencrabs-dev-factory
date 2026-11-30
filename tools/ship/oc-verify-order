@@ -300,7 +300,16 @@ esac
 
 # ---- 4. SIGNATURE ----------------------------------------------------------
 MSG="$(gh api "repos/$REPO/commits/$SHA" --jq .commit.message)" || fail 4 "cannot read commit message"
-SID="$(oc_session_trailer "$MSG")"; SID="$(printf '%s' "$SID" | tr -d '[:space:]')"   # one-convention helper (Duty-6 lens F task 2): LAST trailer wins
+# #266: the helper's rc is read from the ASSIGNMENT — a `| tr` here would return
+# tr's status and mask a git failure. rc 3 is this tool's documented
+# "UNSIGNED/unknown" verdict, which is exactly the honest reading here: the
+# signature gate could not be ANSWERED. The defect this closes is that a starved
+# fork() silently produced the unsigned verdict WITHOUT saying so; the message
+# below therefore names the box, not the commit, so the operator is not sent to
+# re-sign something that was never the problem.
+SID="$(oc_session_trailer "$MSG")" \
+  || fail 3 "UNSIGNED/unknown: cannot READ the Session-Id trailer set of $SHA — git interpret-trailers could not run. This is a box/instrument fault (fork starvation), NOT a verdict on the commit: retry, and do not re-sign on the strength of this run (#266)"
+SID="$(printf '%s' "$SID" | tr -d '[:space:]')"   # one-convention helper (Duty-6 lens F task 2): LAST trailer wins
 case "$SID" in ????????-????-????-????-????????????) : ;; *) SID="" ;; esac  # HOTFIX 20260907 HQ: WIP 4-char-class pattern demanded dash at pos 5, rejected ALL valid UUIDs (d5863180 anomaly, fleet-blocking); TOOLSMITH to own in lens-F batch
 
 # ---- factory #191: a MERGE COMMIT is attributed by the commits it merges ----
@@ -356,7 +365,9 @@ if [ -z "$SID" ]; then
       [ -n "${_msha:-}" ] || continue
       _nall=$((_nall + 1))
       _mmsg="$(printf '%s' "$_mb64" | base64 -d 2>/dev/null || true)"
-      _msid="$(oc_session_trailer "$_mmsg" | tr -d '[:space:]')"
+      _msid="$(oc_session_trailer "$_mmsg")" \
+        || fail 3 "UNSIGNED/unknown: cannot READ the Session-Id trailer set of a commit merged by $SHA — git interpret-trailers could not run (box/instrument fault, not a verdict on the commit; #266)"
+      _msid="$(printf '%s' "$_msid" | tr -d '[:space:]')"
       case "$_msid" in ????????-????-????-????-????????????) : ;; *) _msid="" ;; esac
       if [ -z "$_msid" ]; then _nbad=$((_nbad + 1)); continue; fi
       _seen=0
