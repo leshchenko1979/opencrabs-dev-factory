@@ -2,10 +2,12 @@
 
 ## v0.4.358 — the campaign close: 59 factory issues, and the closer that could not close
 
-**Bundled commits:** 71 commits since v0.4.357, closing **59 factory issues** whose
-`closedAt` falls after the v0.4.357 tag instant (2026-11-29T15:12:14Z). The window is
-the TAG, not midnight: 75 issues closed on 2026-11-29 in total, but 16 of them closed
-before this version existed and belong to the previous window.
+**Bundled commits:** 76 commits since v0.4.357 (measured at `0a7dc093f`), closing
+**59 factory issues** whose `closedAt` falls after the v0.4.357 tag instant
+(2026-11-29T15:12:14Z). The window is the TAG, not the calendar day: 71 issues were
+closed during 2026-11-29, but 12 of those closed before the tag and belong to the
+previous window. Both figures are stated with the instant they were read at, because
+the campaign was still closing issues while this entry was being written.
 
 Issue refs, for the naming check and for a reader who wants the receipt — 52 of the 59
 appear in the commit subjects of the range; the other 7 (#136, #150, #166, #229, #245,
