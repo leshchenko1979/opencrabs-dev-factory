@@ -54,6 +54,16 @@ CHAIN_RE = re.compile(r'^\[(CHAIN-[^\]]+)\]\s*(.*)$', re.S)
 LAND_RE = re.compile(r'LEG3 ff-merge ok fork-main=([0-9a-f]{7,40})')
 SWAP_RE = re.compile(r'SWAPPED sha=([0-9a-f]{7,40})')
 TERMINAL_RE = re.compile(r'^(DONE|FAIL|CANCELLED)\b')
+# Typed states (Phase 1, ship ontology 2026-11-30): `oc-ship` stamps a `state`
+# field beside the prose, so an outcome stops being a regex over a sentence.
+# DEPLOYED is terminal: the success path sets CHAIN_TERMINAL=1 (oc-ship:3465)
+# right after stamping it, so the EXIT trap skips its own row — the chain's
+# ONE terminal row is the DEPLOYED one. A reader that omitted it here would
+# report every healthy chain as terminal-less, which is the exact inversion
+# this census exists to catch.
+TERMINAL_STATES = frozenset({
+    'DEPLOYED', 'COMPLETED', 'FAILED', 'CANCELLED', 'ABANDONED', 'COVERED',
+})
 
 DEFAULT_STATE = os.path.expanduser('~/.opencrabs/profiles/ops/opencrabs-dev')
 DEFAULT_REPO = '/root/opencrabs'
@@ -103,7 +113,7 @@ def parse_ts(s):
 
 
 def load_rows(path):
-    """Return [(ts, chain_id, message)] for every shipchain chain row."""
+    """Return [(ts, chain_id, message, state)] for every shipchain chain row."""
     rows = []
     with open(path, errors='replace') as fh:
         for line in fh:
@@ -116,17 +126,19 @@ def load_rows(path):
                 continue
             m = CHAIN_RE.match(d.get('what') or '')
             if m:
-                rows.append((parse_ts(d.get('t')), m.group(1), m.group(2)))
+                rows.append((parse_ts(d.get('t')), m.group(1), m.group(2),
+                             (d.get('state') or '').upper() or None))
     return rows
 
 
 def build_chains(rows):
     """Fold rows into per-chain state."""
     chains = {}
-    for ts, cid, msg in rows:
+    for ts, cid, msg, state in rows:
         c = chains.setdefault(cid, {
             'id': cid, 'first': ts, 'last': ts,
             'landed': None, 'swapped': [], 'terminal': None, 'rows': 0,
+            'terminal_state': None, 'state': None,
         })
         c['rows'] += 1
         if ts:
@@ -140,8 +152,13 @@ def build_chains(rows):
         sm = SWAP_RE.search(msg)
         if sm:
             c['swapped'].append(sm.group(1))
-        if TERMINAL_RE.match(msg):
+        # The typed field WINS; the regex is the fallback for the 6,477 rows
+        # written before the field existed. Keeping both is what makes the
+        # migration non-breaking without leaving history uncounted.
+        if state in TERMINAL_STATES or (state is None and TERMINAL_RE.match(msg)):
             c['terminal'] = msg[:60]
+            c['terminal_state'] = state or 'LEGACY_PROSE'
+            c['state'] = state
     return chains
 
 
@@ -198,6 +215,8 @@ def reconcile(chains, deployed_marker, in_flight_hours, repo=None, now=None):
             'verdict': verdict,
             'detail': detail,
             'terminal': c['terminal'],
+            'terminal_state': c['terminal_state'],
+            'state': c['state'],
             'no_terminal': c['terminal'] is None,
             'first': c['first'].isoformat() if c['first'] else None,
             'last': c['last'].isoformat() if c['last'] else None,
@@ -406,6 +425,37 @@ def selftest():
               _rep.get('chains_with_no_terminal_row'),
               _rep.get('terminal_row_rate'), _rc6))
 
+        # ---- leg 6b: the TYPED state is the terminal predicate --------------
+        # Phase 1 (ship ontology 2026-11-30). The success path stamps DEPLOYED
+        # and then sets CHAIN_TERMINAL=1 (oc-ship:3465) so the EXIT trap skips
+        # its own row — DEPLOYED IS the one terminal row of a healthy chain. A
+        # reader that omitted it from TERMINAL_STATES would report every
+        # healthy chain as terminal-less: the exact inversion this census
+        # exists to catch, and it would look like a regression, not a bug.
+        # The legacy regex must still count pre-field rows (6,477 of them).
+        tdir = os.path.join(tmp, 'typed')
+        os.makedirs(tdir, exist_ok=True)
+        tj = os.path.join(tdir, 'events.jsonl')
+        with open(tj, 'w') as fh:
+            for cid, msg, st in (
+                    ('CHAIN-typ00001-20261201T000000Z', 'DONE SWAPPED sha=typ00001', 'DEPLOYED'),
+                    ('CHAIN-typ00002-20261201T000000Z', 'FAIL rc=5 — chain exited non-zero', 'FAILED'),
+                    ('CHAIN-typ00003-20261201T000000Z', 'DONE rc=0 — chain exited cleanly', None)):
+                d = {'n': 1, 't': '2026-12-01T00:10:00Z', 'by': 'selftest',
+                     'kind': 'shipchain', 'what': '[%s] %s' % (cid, msg)}
+                if st:
+                    d['state'] = st
+                fh.write(json.dumps(d) + '\n')
+        _rc6b, _out6b = run_main(['--journal', tj, '--repo', '', '--json'])
+        try:
+            _rep6b = json.loads(_out6b)
+        except ValueError:
+            _rep6b = {}
+        ck('typed state: DEPLOYED counts as terminal (CHAIN_TERMINAL path)',
+           _rc6b == 0 and _rep6b.get('chains_with_no_terminal_row') == 0,
+           'no_terminal=%r rc=%d (want 0: DEPLOYED+FAILED typed, DONE legacy prose)'
+           % (_rep6b.get('chains_with_no_terminal_row'), _rc6b))
+
         # ---- leg 7: live-marker verdict -------------------------------------
         ck('landed sha IS the live marker -> OK_IS_LIVE_MARKER',
            vof(LIV) == 'OK_IS_LIVE_MARKER', 'verdict=%s' % vof(LIV))
@@ -578,8 +628,14 @@ def main(argv=None):
             g['chain'], g['landed'], g['terminal'] or 'NONE', tag))
     print()
     print('--- chains with NO terminal row (any outcome) ---')
-    pct = 100 * (1 - no_terminal / total_chains) if total_chains else 0
-    print('  %d of %d (%.1f%% have a terminal row)' % (no_terminal, total_chains, pct))
+    # The count and the rate must name the SAME predicate. They did not: this
+    # line printed the WITHOUT count beside the WITH rate, so "214 of 404
+    # (47.0% have a terminal row)" said two opposite things in one sentence —
+    # 214 is the terminal-less count and 47.0% is the terminal-row rate.
+    with_terminal = total_chains - no_terminal
+    pct = 100 * with_terminal / total_chains if total_chains else 0
+    print('  %d of %d have a terminal row (%.1f%%); %d have none'
+          % (with_terminal, total_chains, pct, no_terminal))
     if args.verbose:
         print()
         print('--- all landed chains ---')

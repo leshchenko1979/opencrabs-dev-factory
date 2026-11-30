@@ -237,7 +237,14 @@ SELFTEST=0
 # dispatched twice ~3.5 h apart and claimed by the SECOND target. A `hold` is
 # the reservation that is not a claim; oc_claims.open_holds reads it, and
 # oc-issue-dispatch now treats an open hold as claimed.
-KINDS=" ruling idea idea-verdict design-feedback design-locked review-battery incident lesson note ack roster-enroll roster-retire claim hold confirm close done unclaim reject swap-result notify-fanout shipchain proposal "
+KINDS=" ruling idea idea-verdict design-feedback design-locked review-battery incident lesson note ack roster-enroll roster-retire claim hold confirm close done unclaim reject swap-result notify-fanout shipchain manifest proposal "
+
+# STATES — the typed `state` field a row may carry (`stamp --state`). Prose is what a
+# human reads; `state` is what a reader KEYS on, so an outcome stops being a regex
+# over a sentence. Vocabulary of reports/ship-ontology-20261130.md: shipchain rows use
+# the chain states, manifest rows the manifest states. Append-only is untouched — a
+# chain's current state is its NEWEST row, never a mutation.
+STATE_RE='^(OPEN|OPENED|ACCUMULATING|CLEARED|QUEUED|BUILT|LANDED|DEPLOYED|COVERED|COMPLETED|FAILED|CANCELLED|ABANDONED|PENDING|SUPERSEDED)$|^FAILED_[A-Z_]+$'
 
 # Two-stream issue routing (SKILL.md; owner order 2026-10-09 -- fork-first binary
 # issues): the fleet files issues on TWO live trackers, so an issue number is
@@ -1556,8 +1563,8 @@ _by_uuid_shaped_unresolvable() { # $1=value; prints a warning to stderr if unres
 }
 
 cmd_stamp() {
-  case "${1:-}" in -h|--help) echo "usage: oc-ledger stamp <kind> \"<what>\" [--by <actor>] [--factory <key>] [--what <text>|--what-file <path>|--what-stdin] [--allow-unattributed] [--allow-no-ref]"; exit 0 ;; esac
-  local kind="" what="" by="" by_explicit=0 allow_unattr=0 allow_noref=0 allow_merged=0 what_file="" what_stdin=0 factory=""
+  case "${1:-}" in -h|--help) echo "usage: oc-ledger stamp <kind> \"<what>\" [--by <actor>] [--factory <key>] [--what <text>|--what-file <path>|--what-stdin] [--allow-unattributed] [--allow-no-ref] [--state <STATE>] [--tip <sha>] [--chains <a,b>]"; exit 0 ;; esac
+  local kind="" what="" by="" by_explicit=0 allow_unattr=0 allow_noref=0 allow_merged=0 what_file="" what_stdin=0 factory="" state="" tip="" chains=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --by) [ $# -ge 2 ] || { echo "oc-ledger: --by needs a value" >&2; exit 2; }; by=""$2""; by_explicit=1; shift 2 ;;
@@ -1567,6 +1574,20 @@ cmd_stamp() {
       # than guessing (factory #220).
       --factory) [ $# -ge 2 ] || die 2 "--factory needs a value"; factory="$2"; shift 2 ;;
       --factory=*) factory="${1#*=}"; shift ;;
+      # --state is a TYPED outcome beside the prose (Phase 1, ship ontology
+      # 2026-11-30). Validated against STATE_RE below, so a typo cannot
+      # silently mint a state no reader selects on.
+      --state) [ $# -ge 2 ] || die 2 "--state needs a value"; state="$2"; shift 2 ;;
+      --state=*) state="${1#*=}"; shift ;;
+      # --tip / --chains: the MANIFEST row's two facts (Phase 1 step 3, ship
+      # ontology 2026-11-30). `tip` is the sha the manifest froze at; `chains`
+      # is its member chain ids. Nothing in the ledger could express this:
+      # chains group by chain-id, so "these N chains share one tip" was
+      # unrepresentable. Both are read-back verified like --state.
+      --tip) [ $# -ge 2 ] || die 2 "--tip needs a value"; tip="$2"; shift 2 ;;
+      --tip=*) tip="${1#*=}"; shift ;;
+      --chains) [ $# -ge 2 ] || die 2 "--chains needs a value"; chains="$2"; shift 2 ;;
+      --chains=*) chains="${1#*=}"; shift ;;
       --allow-unattributed) allow_unattr=1; shift ;;
       --allow-no-ref) allow_noref=1; shift ;;
       --allow-merged-prose) allow_merged=1; shift ;;
@@ -1605,6 +1626,33 @@ cmd_stamp() {
   kind="${kind//_/-}"   # C-#7 (v0.4.77): underscore input normalizes to enum hyphen form
   [ "$kind" = "skill-bump" ] && die 2 "stamp: kind skill-bump is sync-only — use: oc-ledger sync --version <v>"
   case "$KINDS" in *" $kind "*) ;; *) die 2 "stamp: unknown kind '$kind' (v1.3 vocabulary — see header)" ;; esac
+  if [ -n "$state" ]; then
+    case "$state" in
+      *[!A-Z0-9_]*) die 2 "stamp: --state must be UPPER_SNAKE (got '$state')" ;;
+    esac
+    printf '%s\n' "$state" | grep -Eq "$STATE_RE" \
+      || die 2 "stamp: unknown --state '$state' (see STATE_RE — the ship-ontology vocabulary)"
+  fi
+  # A tip is a sha or it is nothing: a truncated/typo'd value would key a
+  # manifest to a commit that does not exist and every later reader would
+  # compare against it. Same class as --state's typo guard.
+  if [ -n "$tip" ]; then
+    case "$tip" in
+      *[!0-9a-f]*) die 2 "stamp: --tip must be lowercase hex (got '$tip')" ;;
+    esac
+    [ "${#tip}" -ge 7 ] && [ "${#tip}" -le 40 ] \
+      || die 2 "stamp: --tip must be 7-40 hex chars (got ${#tip}: '$tip')"
+  fi
+  # --chains is a comma-separated list of CHAIN- ids; the prefix is verified so
+  # a malformed list cannot mint a manifest whose members no reader resolves.
+  if [ -n "$chains" ]; then
+    case ",$chains," in
+      *[!A-Za-z0-9_,-]*) die 2 "stamp: --chains must be comma-separated CHAIN- ids (got '$chains')" ;;
+    esac
+    case "$chains" in
+      CHAIN-*) ;; *) die 2 "stamp: --chains members must start with CHAIN- (got '$chains')" ;;
+    esac
+  fi
   case "$what" in --*) die 2 "stamp: what looks like a lost flag (\"$what\") — pass text with --what explicitly (glitched-argv class, ledger n=1361/n=1372)" ;; esac
   ledger_ok || die 3 "ledger missing or unparseable: $LEDGER"
   # #320: an explicit --by bypasses derive_by entirely, so a hand-assembled
@@ -1693,28 +1741,39 @@ cmd_stamp() {
       ev="$(_JSONL_EVENTS)"
       [ -f "$ev" ] || : > "$ev"
       line="$(jq -nc --arg n "$n" --arg t "$t" --arg by "$by" --arg kind "$kind" --arg what "$what" \
-        --arg fac "$factory" --argjson iss "$issues_json" \
+        --arg fac "$factory" --argjson iss "$issues_json" --arg st "$state" \
+        --arg tp "$tip" --arg ch "$chains" \
         '{n: ($n|tonumber), t: $t, by: $by, kind: $kind, what: $what}
          + (if $iss == null then {} else {issues: $iss} end)
-         + (if $fac == "" then {} else {factory: $fac} end)')" || return 4
+         + (if $fac == "" then {} else {factory: $fac} end)
+         + (if $st == "" then {} else {state: $st} end)
+         + (if $tp == "" then {} else {tip: $tp} end)
+         + (if $ch == "" then {} else {chains: ($ch|split(","))} end)')" || return 4
       printf '%s\n' "$line" >> "$ev" || return 4
       sync -f "$ev" 2>/dev/null || sync 2>/dev/null || true
     else
       atomic_jq --arg n "$n" --arg t "$t" --arg by "$by" --arg kind "$kind" --arg what "$what" \
-        --arg fac "$factory" --argjson iss "$issues_json" \
+        --arg fac "$factory" --argjson iss "$issues_json" --arg st "$state" \
+        --arg tp "$tip" --arg ch "$chains" \
         '.events += [{n: ($n|tonumber), t: $t, by: $by, kind: $kind, what: $what}
                       + (if $iss == null then {} else {issues: $iss} end)
-                      + (if $fac == "" then {} else {factory: $fac} end)] | .updated_at = $t' || return $?
+                      + (if $fac == "" then {} else {factory: $fac} end)
+                      + (if $st == "" then {} else {state: $st} end)
+                      + (if $tp == "" then {} else {tip: $tp} end)
+                      + (if $ch == "" then {} else {chains: ($ch|split(","))} end)] | .updated_at = $t' || return $?
     fi
     # read-back self-verify (Duty-6 lens C2, 2026-08-31): never trust the write —
     # the n=1361/1372 glitched-argv stamps landed with what:"--what" and no check spoke
-    local r_kind r_what r_iss
+    local r_kind r_what r_iss r_state r_tip r_chains
     if _jsonl_mode; then
       local last
       last="$(tail -n 1 "$(_JSONL_EVENTS)")"
       r_kind="$(printf '%s' "$last" | jq -r '.kind // ""')"
       r_what="$(printf '%s' "$last" | jq -r '.what // ""')"
       r_iss="$(printf '%s' "$last" | jq -c '.issues // null')"
+      r_state="$(printf '%s' "$last" | jq -r '.state // ""')"
+      r_tip="$(printf '%s' "$last" | jq -r '.tip // ""')"
+      r_chains="$(printf '%s' "$last" | jq -r '(.chains // []) | join(",")')"
       # The last line must be the row we just appended (n matches). A torn
       # write or a concurrent append (should be impossible under the lock)
       # fails the same way a view-file mismatch used to.
@@ -1725,6 +1784,9 @@ cmd_stamp() {
       r_kind="$(jq_ledger -r --argjson n "$n" '[.events[] | select(.n == $n)][0].kind // ""' 2>/dev/null)"
       r_what="$(jq_ledger -r --argjson n "$n" '[.events[] | select(.n == $n)][0].what // ""' 2>/dev/null)"
       r_iss="$(jq_ledger -c --argjson n "$n" '[.events[] | select(.n == $n)][0].issues // null' 2>/dev/null)"
+      r_state="$(jq_ledger -r --argjson n "$n" '[.events[] | select(.n == $n)][0].state // ""' 2>/dev/null)"
+      r_tip="$(jq_ledger -r --argjson n "$n" '[.events[] | select(.n == $n)][0].tip // ""' 2>/dev/null)"
+      r_chains="$(jq_ledger -r --argjson n "$n" '[.events[] | select(.n == $n)][0] | (.chains // []) | join(",")' 2>/dev/null)"
     fi
     if [ "$r_kind" != "$kind" ] || [ "$r_what" != "$what" ]; then
       die 4 "stamp READ-BACK MISMATCH: sent kind=$kind what=$what, disk has kind=$r_kind what=$r_what — ledger corruption; investigate before further stamps"
@@ -1733,6 +1795,18 @@ cmd_stamp() {
     # silently-dropped `issues` array would reintroduce the prose inference this
     # field exists to replace (and a stale one would pin a claim to a WRONG
     # issue — the _latest_claim_issue 93-vs-94 class).
+    if [ "$r_state" != "$state" ]; then
+      die 4 "stamp READ-BACK MISMATCH: sent state=$state, disk has state=$r_state — the typed outcome is not what was written; investigate before further stamps"
+    fi
+    # A manifest's tip is the pin every later reader compares against, and its
+    # member list is the whole reason the row exists — a silently-dropped one
+    # would leave open the very gap the row was added to close.
+    if [ "$r_tip" != "$tip" ]; then
+      die 4 "stamp READ-BACK MISMATCH: sent tip=$tip, disk has tip=$r_tip — the manifest pin is not what was written; investigate before further stamps"
+    fi
+    if [ "$r_chains" != "$chains" ]; then
+      die 4 "stamp READ-BACK MISMATCH: sent chains=$chains, disk has chains=$r_chains — the manifest membership is not what was written; investigate before further stamps"
+    fi
     if [ "$kind" = "claim" ] && [ "$r_iss" != "$issues_json" ]; then
       die 4 "stamp READ-BACK MISMATCH: sent issues=$issues_json, disk has issues=$r_iss — the claim's target is not what was written; investigate before further stamps"
     fi
@@ -7156,6 +7230,41 @@ M149EOF
   _gate good '{"n":7,"t":"2026-01-01T00:00:00Z","by":"hq","kind":"note","what":"a"}
 ' 0 2
   chk "r177-gate-good-next-n" 8 "$(tail -1 "$R177/gate/good/events.jsonl" | jq -r '.n')"
+
+  # ---- MANIFEST row: tip + chains (Phase 1 step 3, ship ontology 2026-11-30) ----
+  # The row exists to express the ONE thing the ledger could not: chains group by
+  # chain-id, so "these N chains share one pinned tip" was unrepresentable and a
+  # manifest had to be inferred. These arms pin BOTH directions — the fields land
+  # and are read back, and a typo'd pin is refused rather than minted (a manifest
+  # keyed to a sha that does not exist is worse than no manifest: every later
+  # reader compares against it).
+  local MAN="$R177/manifest"
+  mkdir -p "$MAN"
+  printf '%s\n' '{"n":1,"t":"2026-01-01T00:00:00Z","by":"hq","kind":"note","what":"seed"}' > "$MAN/events.jsonl"
+  printf '%s' '{"workers":[]}' > "$MAN/workers.json"
+  _man() { # $@ = extra args; runs against the manifest fixture
+    OC_NO_FLOODGUARD=1 OC_LEDGER="$MAN/events.jsonl" OC_DEV_STATE="$MAN" OC_SKILL_DIR="$R177/gate" \
+      bash "$ME" stamp manifest "MANIFEST-abc1234 landed 2 chains" --by "selftest" "$@" >/dev/null 2>&1
+  }
+  _man --state CLEARED --tip abc1234 --chains "CHAIN-aaa-20261130T000000Z,CHAIN-bbb-20261130T000000Z"
+  chk "manifest-row-rc" 0 $?
+  chk "manifest-tip-stored" "abc1234" "$(tail -1 "$MAN/events.jsonl" | jq -r '.tip // ""')"
+  chk "manifest-chains-stored" "2" "$(tail -1 "$MAN/events.jsonl" | jq -r '(.chains // []) | length')"
+  chk "manifest-state-stored" "CLEARED" "$(tail -1 "$MAN/events.jsonl" | jq -r '.state // ""')"
+  # NEGATIVE CONTROLS — each must refuse, and must refuse WITHOUT writing a row
+  _before="$(wc -l < "$MAN/events.jsonl" | tr -d ' ')"
+  _man --tip ABC1234; chk "manifest-refuses-uppercase-tip" 2 $?
+  _man --tip abc; chk "manifest-refuses-short-tip" 2 $?
+  _man --chains "notachain"; chk "manifest-refuses-nonchain-member" 2 $?
+  _man --state BOGUS; chk "manifest-refuses-bogus-state" 2 $?
+  chk "manifest-refusals-wrote-nothing" "$_before" "$(wc -l < "$MAN/events.jsonl" | tr -d ' ')"
+  # BACKWARD COMPAT: an ordinary shipchain row must keep its EXACT old key set —
+  # a `tip:""`/`chains:[]` defaulted onto every row would silently change the
+  # shape every existing reader parses.
+  OC_NO_FLOODGUARD=1 OC_LEDGER="$MAN/events.jsonl" OC_DEV_STATE="$MAN" OC_SKILL_DIR="$R177/gate" \
+    bash "$ME" stamp shipchain "[CHAIN-x] START" --by selftest >/dev/null 2>&1
+  chk "plain-row-has-no-tip" "" "$(tail -1 "$MAN/events.jsonl" | jq -r '.tip // ""')"
+  chk "plain-row-has-no-chains" "null" "$(tail -1 "$MAN/events.jsonl" | jq -c '.chains // null')"
 
   echo "oc-ledger selftest: PASS=$P FAIL=$F"
   [ "$F" -eq 0 ]

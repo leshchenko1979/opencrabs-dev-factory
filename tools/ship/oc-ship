@@ -637,11 +637,11 @@ _chain_exit_handler() {
      && [ -n "${CHAIN:-}" ] && [ -n "${JOURNAL_FAILS:-}" ] \
      && command -v journal >/dev/null 2>&1; then
     if [ "${CHAIN_SIGNALLED:-0}" = "1" ]; then
-      journal "CANCELLED rc=$rc signal=${CHAIN_SIGNAL_NAME:-TERM} — terminated by a signal (post-mortem; SIGKILL cannot be trapped)" || true
+      journal "CANCELLED rc=$rc signal=${CHAIN_SIGNAL_NAME:-TERM} — terminated by a signal (post-mortem; SIGKILL cannot be trapped)" CANCELLED || true
     elif [ "$rc" -eq 0 ]; then
-      journal "DONE rc=0 — chain exited cleanly" || true
+      journal "DONE rc=0 — chain exited cleanly" COMPLETED || true
     else
-      journal "FAIL rc=$rc — chain exited non-zero" || true
+      journal "FAIL rc=$rc — chain exited non-zero" FAILED || true
     fi
   fi
   if command -v _chain_wake_arming_lane >/dev/null 2>&1; then
@@ -1760,8 +1760,16 @@ CHAIN="CHAIN-${SHORT}-$(date -u +%Y%m%dT%H%M%SZ)"
 JOURNAL_FAILS=0
 journal() {
   local line="[$CHAIN] $1"
+  # --state: the TYPED outcome beside the prose (Phase 1, ship ontology 2026-11-30).
+  # Until this field existed, `DONE rc=0 — chain exited cleanly` and a trunk-red
+  # landing were BYTE-IDENTICAL to every reader, so a consumer had to regex the
+  # sentence to learn anything. A reader now keys on `.state`. Optional: an
+  # unstamped call keeps working exactly as before.
+  local st="${2:-}"
+  local -a _stargs=()
+  [ -n "$st" ] && _stargs=(--state "$st")
   if [ -n "${OC_SHIPCHAIN_LEDGER:-}" ]; then
-    printf '%s\n' "$line" >> "$OC_SHIPCHAIN_LEDGER"
+    printf '%s\n' "$line${st:+ state=$st}" >> "$OC_SHIPCHAIN_LEDGER"
   elif [ "$NOLEDGER" = "1" ] || [ "${OC_TOOLS_NOLOG:-0}" = "1" ]; then
     printf '%s\n' "$line" >&2
   else
@@ -1772,7 +1780,7 @@ journal() {
     # honest actor is the TOOL, not an anonymous row (precedent: oc-status
     # stamps `--by "oc-status recover-receipt"`). This keeps the chain's ledger
     # trail intact instead of trading it for a loud journal failure.
-    out="$("$TOOLS_DIR/state/oc-ledger" stamp shipchain "$line" --by "${OC_ACTOR:-oc-ship}" 2>&1)" || rc=$?
+    out="$("$TOOLS_DIR/state/oc-ledger" stamp shipchain "$line" --by "${OC_ACTOR:-oc-ship}" ${_stargs[@]+"${_stargs[@]}"} 2>&1)" || rc=$?
     if [ "$rc" -ne 0 ]; then
       JOURNAL_FAILS=$((JOURNAL_FAILS + 1))
       if [ "$JOURNAL_FAILS" -eq 1 ]; then
@@ -2288,7 +2296,7 @@ journal "pre-flight ok: branch $BRANCH and sha $SHA present"
 # keep working (they simply read `unknown` for the two new facts).
 # `$$` is the CHAIN process (the detach re-execs this tool, so the pid here is
 # the one that owns the rest of the run — not a wrapper's).
-journal "START sha=$SHA branch=$BRANCH priority=$PRIORITY nice=${PRIORITY_NICE:-?} ioprio=${PRIORITY_IOPRIO:-?} priority_applied=${PRIORITY_APPLIED:-none} issue=${ISSUE:-none} pid=$$"
+journal "START sha=$SHA branch=$BRANCH priority=$PRIORITY nice=${PRIORITY_NICE:-?} ioprio=${PRIORITY_IOPRIO:-?} priority_applied=${PRIORITY_APPLIED:-none} issue=${ISSUE:-none} pid=$$" OPEN
 
 # ---- gate-mode marker (Design E, #415 step 11) -----------------------------
 # The DEFAULT is FAST: fmt + clippy only, and the all-features test leg is
@@ -2351,7 +2359,7 @@ if [ -z "$GATED_RUN" ] && [ -z "$GATED_SHA" ] && [ "${OC_SHIPCHAIN_NO_DOCS_SKIP:
   # VISIBILITY IS LOAD-BEARING (#20): an absent gate must never be
   # indistinguishable from a passed gate. Journal line + ledger row both carry
   # the sha and the reason, so an auditor can tell a skip from a green run.
-  journal "GATE-SKIPPED-DOCS sha=$SHA reason=every-changed-path-is-markdown-and-none-is-compiled-into-the-binary paths=${DOCS_ONLY_FLAT%,}"
+  journal "GATE-SKIPPED-DOCS sha=$SHA reason=every-changed-path-is-markdown-and-none-is-compiled-into-the-binary paths=${DOCS_ONLY_FLAT%,}" CLEARED
   GATE_SKIPPED_DOCS="1"
   printf 'oc-ship: LEG1 GATE SKIPPED for %s — docs-only commit, no changed path is include_str!/include_bytes!-compiled (paths: %s). Owner ruling 2026-09-12 11:04Z; force the gate with OC_SHIPCHAIN_NO_DOCS_SKIP=1.\n' "$SHA" "${DOCS_ONLY_FLAT%,}" >&2
 elif [ -n "$GATED_RUN" ]; then
@@ -2379,7 +2387,7 @@ elif [ -n "$GATED_RUN" ]; then
       GATE_RC=$?
       set -e
       case "$GATE_RC" in
-        0) journal "LEG1 gate GREEN (resumed run $GATED_RUN)"; GATE_CARRIED_FORWARD="1" ;;
+        0) journal "LEG1 gate GREEN (resumed run $GATED_RUN)" CLEARED; GATE_CARRIED_FORWARD="1" ;;
         3) journal "LEG1 gate RED (resumed run $GATED_RUN)"; printf '%s\n' "$GATE_OUT"; die "GATE-RED" 4 ;;
         5) journal "LEG1 gate run $GATED_RUN still in flight after budget"; printf '%s\n' "$GATE_OUT"; die "gate still in flight (run=$GATED_RUN) — wait for it, then re-run: oc-ship --sha $SHA --branch $BRANCH --gated-run $GATED_RUN" 7 ;;
         *) journal "LEG1 gate resume failed rc=$GATE_RC"; printf '%s\n' "$GATE_OUT"; die "gate resume failed" 6 ;;
@@ -2614,7 +2622,7 @@ else
     set -e
   done
   case "$GATE_RC" in
-    0) journal "LEG1 gate GREEN"
+    0) journal "LEG1 gate GREEN" CLEARED
        # #355: retain the run id on the SUCCESS path. oc-gate prints
        # `run=<id>` on stdout; the rc=5 loop already relied on that shape, so
        # this is the same parse, simply not withheld from the happy path.
@@ -2625,7 +2633,7 @@ else
        # would refuse the very gate it just watched go green.
        _GREEN_RUN="$(printf '%s' "$GATE_OUT" | grep -oE 'run=[0-9]+' | head -1 | cut -d= -f2 || true)"
        [ -n "$_GREEN_RUN" ] && GATE_RUN_ID="$_GREEN_RUN"
-       [ -n "$GATE_RUN_ID" ] && journal "LEG1 gate GREEN run=$GATE_RUN_ID" || journal "LEG1 gate GREEN (run id not on stdout)" ;;
+       if [ -n "$GATE_RUN_ID" ]; then journal "LEG1 gate GREEN run=$GATE_RUN_ID" CLEARED; else journal "LEG1 gate GREEN (run id not on stdout)" CLEARED; fi ;;
     3) journal "LEG1 gate RED";  printf '%s\n' "$GATE_OUT"; die "GATE-RED" 4 ;;
     # rc 2 is prchecks' USAGE/PRECONDITION class ("usage / sha-shape / unknown
     # ref / repo-path-no-origin"), NOT infra — and the rc-6 contract above lists
@@ -3209,7 +3217,7 @@ MERGED="$(git -C "$FORK_REPO" rev-parse --short HEAD)"
 # T10: the STALE-BASE recovery pin has served its purpose once the landing
 # is done -- leaving it behind litters the fork with one ref per recovery.
 [ -n "${_rb_ref:-}" ] && { git -C "$FORK_REPO" update-ref -d "$_rb_ref" 2>/dev/null || true; }
-journal "LEG3 ff-merge ok fork-main=$MERGED"
+journal "LEG3 ff-merge ok fork-main=$MERGED" LANDED
 oc_ship_leg_sweep LEG3
 
 # ---- no-self-ping guard ----------------------------------------------------
@@ -3449,7 +3457,7 @@ else
   journal "LEG5 verify-artifact REFUSED rc=$SHIP_VERIFY_ARTIFACT_RC sha=$SHA — $SHIP_VERIFY_ARTIFACT_WHY"
   die "ARTIFACT-IDENTITY-UNBOUND (verify-artifact rc $SHIP_VERIFY_ARTIFACT_RC): ${SHIP_VERIFY_ARTIFACT_WHY}. The host IS swapped to $SHA, but the chain is NOT bound: no artifact verdict ties the installed bytes to the build it verified, so this run is not evidence that $SHA's build is what is running. Inspect with: oc-deploy status --json + oc-verify-artifact \${OC_SWAP_TARGET:-/usr/local/bin/opencrabs} --source $SHA --run-id <run> --verbose" 4
 fi
-journal "DONE SWAPPED sha=$SHA"
+journal "DONE SWAPPED sha=$SHA" DEPLOYED
 # #205 P3b: this chain's terminal row is now written, so the EXIT trap must not
 # stamp a second one. Set BEFORE the remaining steps (sweep, gc, echo) because
 # those can still fail — and a post-swap failure is not a second ending, it is
