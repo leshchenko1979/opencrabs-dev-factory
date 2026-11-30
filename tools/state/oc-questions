@@ -3906,8 +3906,112 @@ def selftest():
         if not cond:
             fails.append(msg)
 
+    # #271: detach into our OWN process group FIRST, before anything spawns.
+    # The selftest runs ~40 bare subprocess.run probes (every `ask`/`notify`
+    # trial) plus a `node render.mjs` grandchild, and only the concurrent-race
+    # Popens were ever tracked in _live_children -- every other spawn escapes
+    # the trap's killpg. A bare SIGTERM to the python process left the
+    # mid-flight probe alive (measured: two `ask` children + two node
+    # grandchildren survived trial 7). setsid() puts THIS process in a group
+    # containing only its own descendants, so the handler below can killpg our
+    # entire tree by pgid -- a name-wide pattern kill is FORBIDDEN (shared
+    # process table; peer lanes run the same tool name out of their own
+    # worktrees). The pgid sweep is ours alone: nothing outside our tree
+    # shares the group, and the invoking shell is never a member.
+    try:
+        os.setsid()
+    except PermissionError:
+        pass  # already a session leader (spawned setsid elsewhere) -- fine
+
     tool = os.path.abspath(__file__)
     root = tempfile.mkdtemp(prefix="questions-selftest-")
+
+    # A SELFTEST THAT IS KILLED MUST NOT LEAK ITS /tmp ROOT (#271).
+    #
+    # The `finally` at the end of this function does `rmtree(root)`, but a
+    # SIGTERM/SIGINT/SIGHUP kills the interpreter BEFORE `finally` can run --
+    # so every timed-out or Ctrl-C'd run left its `questions-selftest-*` dir
+    # behind. Measured 2026-11-30: 14 orphans in /tmp, oldest 2026-11-23,
+    # accumulated across runs where the caller's bound fired.
+    #
+    # The trap reaps the root on the way out. `os._exit` is deliberate: the
+    # handler must not unwind through the selftest's own frames (a half-run
+    # body raising on the way out would replace the signal's exit code with a
+    # traceback and hide WHY the run died). Re-raise the conventional 128+N so
+    # a caller reading rc can still tell SIGTERM from SIGINT.
+    import signal
+
+    def _reap_and_die(signum, _frame):
+        # KILL THE CHILDREN FIRST (#271). The selftest spawns `oc-questions ask`
+        # subprocesses (the concurrent-ask race at the `procs` list below) and
+        # they inherit this process's state dir. Reaping the root while a child
+        # is still mid-write is a race the child WINS: it recreates `store/`
+        # after the rmtree and the leak is back. Measured 2026-11-30: 1 clean
+        # trial out of 5 with rmtree alone, 5/5 with the children killed first.
+        # Each child was spawned with start_new_session=True, so it leads its
+        # OWN process group -- and `oc-questions ask` spawns `node` for the
+        # render, which is a GRANDCHILD. Killing the child alone leaves node
+        # alive writing render.mjs back into the dir we just removed; the
+        # measured survivors all carried render/render.mjs (#271). killpg takes
+        # the whole tree.
+        try:
+            for _p in list(_live_children):
+                try:
+                    os.killpg(os.getpgid(_p.pid), signal.SIGKILL)
+                except (ProcessLookupError, PermissionError, OSError):
+                    try:
+                        _p.kill()
+                    except Exception:
+                        pass
+            for _p in list(_live_children):
+                try:
+                    _p.wait(timeout=5)
+                except Exception:
+                    pass
+            # BARE subprocess.run probes and the node renderer never entered
+            # _live_children -- after setsid() they all share THIS process's
+            # group, so sweep every same-pgid pid except ourselves. Two waves:
+            # TERM (let run()-side `finally` blocks fire), then KILL the
+            # stragglers. A straggler here is the exact race #271 measured:
+            # it re-enters the store dir and resurrects it after rmtree.
+            _me = os.getpid()
+            for _sig in (signal.SIGTERM, signal.SIGKILL):
+                _same = []
+                for _pid in os.listdir("/proc"):
+                    if not _pid.isdigit() or int(_pid) == _me:
+                        continue
+                    try:
+                        with open("/proc/%s/stat" % _pid, "rb") as _fh:
+                            # field 5 is pgrp; skip the comm field's possible
+                            # spaces/parens by splitting from the LAST ')'
+                            _pgrp = int(_fh.read().rsplit(b")", 1)[1].split()[2])
+                    except (OSError, ValueError, IndexError):
+                        continue
+                    if _pgrp == os.getpgrp():
+                        _same.append(int(_pid))
+                for _pid in _same:
+                    try:
+                        os.kill(_pid, _sig)
+                    except OSError:
+                        pass
+                if _sig is signal.SIGTERM and _same:
+                    time.sleep(0.3)
+            shutil.rmtree(root, ignore_errors=True)
+        except BaseException:
+            pass  # a dying handler must NEVER unwind -- always reach _exit
+        os._exit(128 + signum)
+
+    _prev_handlers = {}
+    for _sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        try:
+            _prev_handlers[_sig] = signal.signal(_sig, _reap_and_die)
+        except (ValueError, OSError):   # not the main thread, or unsupported
+            pass
+
+    # Every subprocess this selftest spawns, so the trap above can kill them
+    # before it reaps the directory they are still writing into (#271).
+    _live_children = []
+
     env = dict(os.environ)
     env["OC_QUESTIONS_DIR"] = os.path.join(root, "store")
     env["OC_TOOLS_NOLOG"] = "1"
@@ -4036,9 +4140,26 @@ def selftest():
     os.environ["OC_QUESTIONS_RENDER_DIR"] = fixture_render
 
     def run(*args):
-        proc = subprocess.run([tool] + list(args), env=env, capture_output=True,
-                              text=True, timeout=90)
-        return proc.returncode, proc.stdout, proc.stderr
+        # Popen rather than subprocess.run SOLELY so the signal trap can see and
+        # kill this child (#271). `run()` swallows the handle, and a trap that
+        # cannot reach a mid-write child loses the race to recreate the state
+        # dir. The timeout/communicate contract below is identical to run()'s.
+        proc = subprocess.Popen([tool] + list(args), env=env,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                text=True, start_new_session=True)
+        _live_children.append(proc)
+        try:
+            out, err = proc.communicate(timeout=90)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            out, err = proc.communicate()
+            raise
+        finally:
+            try:
+                _live_children.remove(proc)
+            except ValueError:
+                pass
+        return proc.returncode, out, err
 
     def store_json():
         with open(os.path.join(env["OC_QUESTIONS_DIR"], "open.json"),
@@ -4168,8 +4289,10 @@ def selftest():
         procs = [subprocess.Popen(
             [tool, "ask", "--factory", "f-race-%d" % i,
              "--title", "Race question %d" % i, "--description", "concurrent"],
-            env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            start_new_session=True)
             for i in (1, 2)]
+        _live_children.extend(procs)   # #271: the trap must be able to kill these
         codes = [p.wait(timeout=90) for p in procs]
         ck(codes == [0, 0], "two concurrent ask calls both exit 0 (%s)" % codes)
         racers = [s for s in store_json()["sets"] if s["id"].startswith("f-race-")]
@@ -7268,6 +7391,14 @@ printf '{"state": "%s"}\\n' "$state"
         else:
             os.environ["OC_QUESTIONS_RENDER_DIR"] = _saved_environ_render
         shutil.rmtree(root, ignore_errors=True)
+        # Restore the caller's signal disposition (#271): the trap belongs to
+        # THIS run, not to the process, and leaving it installed would silently
+        # change how a later selftest in the same interpreter dies.
+        for _sig, _prev in _prev_handlers.items():
+            try:
+                signal.signal(_sig, _prev)
+            except (ValueError, OSError):
+                pass
 
 USAGE = PROG + """ — the Open Questions register (#547)
 
