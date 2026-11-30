@@ -1,5 +1,79 @@
 # Changelog — opencrabs-dev
 
+## v0.4.361 — four gate defects that were green while broken, and a lint that can finally see its own corpus
+
+**Bundled commits:** 11 since v0.4.360 — four factory issues
+([#270](https://github.com/leshchenko1979/opencrabs-dev-factory/issues/270),
+[#271](https://github.com/leshchenko1979/opencrabs-dev-factory/issues/271),
+[#272](https://github.com/leshchenko1979/opencrabs-dev-factory/issues/272),
+[#273](https://github.com/leshchenko1979/opencrabs-dev-factory/issues/273)),
+their merges, a corpus expansion and the gate receipt.
+
+**`oc-verify-order` no longer refuses every merge-of-merge** (#271, `947fdc23c`).
+The SIGNATURE leg excluded only the head from the merged-in set, so every
+intermediate merge inside a shipped range counted as unsigned — a 2-parent
+commit held to a single-parent trailer rule its own shape forbids it from
+satisfying. Consequence: `main` accumulates merges, so the first lane to merge
+passes and every lane after it inherits the earlier merges and is refused. The
+probe `8952a1fba` returned rc 3 `1 of 3 of them carry none` before and rc 0
+`attribution: merge` after. The jq row now carries `.parents|length` and judges
+each member by its own shape; non-merge members still require a valid trailer,
+so this is not a blanket exemption.
+
+**The same tool's parent-count probe reports a BOX fault, not a verdict**
+(`90d682449`). LEG B of #271, left unfixed by the shape change: the probe's rc
+was swallowed (`2>/dev/null || true`) and a non-numeric result defaulted to
+`NPAR=0` — this code's encoding of "not a merge". The merge arm was then skipped
+and the single-commit arm pronounced on a commit it had never read, sending the
+operator to hunt a trailer on a correctly signed commit. Measured with one
+variable and an offline PATH stub: probe fails (TLS timeout) → before rc 3
+`UNSIGNED`, after rc 5 `UNKNOWN-REF-INSTRUMENT`; probe answers 2 → unchanged.
+The selftest could not see it because its stub always answers — which is why the
+arm was green while broken in production.
+
+**`oc-lint-laws` gains FILE-OVERSIZE — 500 lines AND 32 KiB** (#270, `5d11c68e7`).
+Neither unit alone flags this corpus: five files pass the line cap and fail only
+bytes, three pass bytes and fail only lines. Both caps ship together and the
+empirical list is the argument. Exemption is a declared rotation header, never a
+filename — strict on shape, permissive on position, because a missed declaration
+would be a false accusation against a legal file, the one failure this linter
+cannot afford. Lines counted with `awk NR`, not `wc -l`, so a file without a
+trailing newline cannot under-report past the cap. Selftest 35 → 46 legs.
+
+**DIRECT-LEDGER-READ no longer counts a prose warning ABOUT a direct read as
+one** (#273, `91413959c`). `oc-ship:1929`'s STALE-TOOLS `printf` was flagged as
+the offence it warns about: `jq` sat inside the printf's quoted literal and the
+scanner counted the span as an invocation. A false positive held the corpus
+verdict at rc 1 permanently, training every consumer to ignore rc 1. Suppression
+now requires all three — an emitter in CODE context (quote-stack mask, so
+`$( )` and backticks return to code), no read verb in code context, and a narrow
+descriptive marker. A bare "raw jq" is deliberately not a marker, so the
+prescription "use raw jq on events.jsonl" still reports.
+
+**The RC-CONTRACT `oc-ship` row names `oc-build`, not the retired `oc-deploy`**
+(#272, `bea074486`). The dispatcher was renamed by #168; two affirmative spans
+still cited the dead name. The remaining 11 occurrences in the file are
+historical subjects or real paths (`tools/lib/oc-deploy-lib.sh`) and were left
+alone.
+
+**The lint now scans the law files it governs** (`29bcbe3cd`). `DEFAULT_CORPUS`
+18 → 23: `reference-backstops.md`, `reference-upstream-refs.md`,
+`tools/docs/HEALTH-CHECKS.md`, `HEALTH-CLASSES.md`, `TRACKER-ROUTING.md`.
+`CHANGELOG.md` is deliberately excluded — it scans with 20 findings, all true
+and all historical (tools named in release notes from when they existed), so
+adding it would hold the gate permanently red on correct data; it needs the
+rotation-header mechanism, not a filename exemption.
+
+**The live corpus is red on arrival, by design.** Seven files exceed the caps —
+`fleet-directives.md` 659 L / 129,764 B is the worst, `RC-CONTRACT.md` 232 L /
+343,286 B fails bytes only. Nothing gates on the lint's rc (verified: no
+`oc-ship`/`oc-swap`/`oc-gate`/`oc-commit`/hook/cron/workflow invokes it), so
+this reddens no pipeline — it is a signal for the rotation campaign, and the
+files are HQ-owned, so they are reported rather than trimmed.
+
+**Gate:** full battery **755 passed, 0 failed** on the merged tree at
+`29bcbe3cd`, `tree_dirty=False`, `retried=[]`. Baseline at v0.4.360 was 734.
+
 ## v0.4.360 — the battery drives real tools end-to-end, and a trap that only reaped what it could see
 
 **Bundled commits:** 9 since v0.4.359 — the #1132 trap fix, five pytest-surface
