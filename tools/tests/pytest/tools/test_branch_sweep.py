@@ -16,7 +16,10 @@ Two controls keep it honest:
 
 from __future__ import annotations
 
+import itertools
 import json
+import pathlib
+import shutil
 
 import pytest
 
@@ -108,8 +111,13 @@ def test_journal_names_every_deleted_tip(run_tool, scratch, merged_repo):
 # entries. Post-fix, the same run journals all 51.
 
 def _big_merged_repo(git_repo, n=120):
-    """A repo with `n` merged branches — enough that a 2 s SIGTERM lands
-    mid-loop rather than before the first delete or after the last."""
+    """A repo with `n` merged branches — enough that a calibrated SIGTERM lands
+    mid-loop rather than before the first delete or after the last.
+
+    The count matters only for the OTHER end of the contract: it must be far
+    more than the interrupt can get through, so "branches remain" is a real
+    observation rather than a coincidence of timing.
+    """
     repo = git_repo()
     g = repo.git
     base = g("rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
@@ -132,23 +140,176 @@ def _journal_entries(log):
             and "branch-delete" in (r.get("extra") or {})]
 
 
+# --- #267: the SIGTERM bound is MEASURED, never hard-coded -------------------
+#
+# This leg was a WALL-CLOCK RACE by construction. It ran the sweep under
+# `timeout -s TERM 2` over 120 branches and required the interrupt to land after
+# at least one deletion and before the last one. Quiet, the sweep deletes its
+# first branch ~0.25 s in and finishes ~4.5 s in, so 2 s sat comfortably inside
+# the window. Under box load -- four sibling lanes share this box's process
+# budget -- the SAME sweep had not reached its first deletion at 2 s, the bound
+# fired early, and the leg reported a #257 journaling regression for what was
+# really a busy box. Measured in #267: three batteries at one clean tree gave
+# 670/0, 669/1 (oc-attrib), 669/1 (THIS leg) -- two runs, two different
+# failures, each passing standalone 3/3.
+#
+# A hard-coded second is a claim about the box, and this box's speed is not a
+# constant. So the window is now SIZED from a measurement of the same tool on
+# the same fixture (#267 option 1), and the leg keeps its contract EXACTLY:
+#
+#   (i)   the signal lands MID-LOOP -- the bound is a quarter of the measured
+#         full sweep, and the "branches remain" control still proves it did not
+#         complete;
+#   (ii)  at least one deletion happened before the signal -- the bound is at
+#         least 2x the measured time-to-first-deletion, so a load spike that
+#         slows startup cannot make the bound fire before the first delete;
+#   (iii) branches remain afterwards -- unchanged control;
+#   (iv)  the journaled tips equal the deleted count -- unchanged assertion,
+#         the one that actually catches the #257 regression.
+#
+# Both measurements come from ONE uninterrupted run of the SAME command on a
+# byte copy of the SAME fixture, so they describe this box at this moment. The
+# copy is what makes that possible: the calibration deletes every branch it
+# sees, and the timed run needs all 120 of them.
+
+# Where in the sweep the interrupt is aimed, as a fraction of the progress the
+# calibration measured. A quarter keeps BOTH ends of the contract structural
+# rather than lucky: the bound is at least 2x the measured time-to-first-
+# deletion (so "a deletion happened first" survives a load spike) and a quarter
+# of the measured full sweep (so "the sweep did not complete" survives the box
+# getting up to ~3x faster between the two runs).
+TARGET_PROGRESS = 0.25
+
+# The leg's OWN bound, so a wedged sweep cannot hang the suite. The calibrated
+# window bounds the tool; this bounds the test.
+LEG_TIMEOUT_S = 180
+
+# The sweep's progress is only visible in its STDOUT, and `run_tool` hands back
+# the streams at exit -- so the calibration reads the stream as it arrives and
+# stamps the first deletion. `$1` is the tool, `$2` the repo, `$0` carries the
+# marker name. The stamp goes to STDERR so the tool's own rows stay byte-for-byte
+# as they were: the leg counts `deleted(tip=` in stdout to check the journal
+# against what the tool really deleted.
+_CALIBRATION_SCRIPT = """\
+start=$(date +%s%N)
+"$1" --repo "$2" | while IFS= read -r line; do
+  case "$line" in
+    *"deleted(tip="*)
+      if [ -z "${first:-}" ]; then
+        first=$(( ($(date +%s%N) - start) / 1000000 ))
+        printf '%s %s\n' "$0" "$first" >&2
+      fi
+      ;;
+  esac
+  printf '%s\n' "$line"
+done
+"""
+FIRST_DELETION_MARKER = "oc-first-deletion-ms"
+
+# Calibration scratch names are UNIQUE per call: two legs in one session share
+# the worker's `scratch` root, and a fixed name would make the second
+# `copytree` fail on the first one's leftover.
+_CAL_SEQ = itertools.count()
+
+def _sweep(run_tool, repo, log, timeout=300, bound_s=None):
+    """Run the sweep, optionally under ``timeout -s TERM <bound_s>``."""
+    cmd = (["timeout", "-s", "TERM", "%.2f" % bound_s] if bound_s else []) + \
+          [str(TOOL), "--repo", str(repo)]
+    return run_tool(cmd, timeout=timeout,
+                    env={"OC_TOOLS_NOLOG": "0", "OC_TOOLS_LOG": str(log),
+                         "OC_ACTOR": "test-runner"})
+
+def _measure_sweep(run_tool, repo, log, timeout=300):
+    """One UNINTERRUPTED sweep of ``repo``: ``(first_deletion_s, full_sweep_s)``.
+
+    Both ends of the window come out of ONE run of the same command, so they
+    describe the same box at the same moment -- which is the whole point. A
+    number remembered from a quiet afternoon is what #267 is about.
+    """
+    res = run_tool(["bash", "-c", _CALIBRATION_SCRIPT, FIRST_DELETION_MARKER,
+                    str(TOOL), str(repo)], timeout=timeout,
+                   env={"OC_TOOLS_NOLOG": "0", "OC_TOOLS_LOG": str(log),
+                        "OC_ACTOR": "test-runner"})
+    stamps = [ln for ln in res.err.splitlines()
+              if ln.startswith(FIRST_DELETION_MARKER + " ")]
+    assert stamps, (
+        "the calibration sweep deleted NOTHING, so it measured no progress and "
+        "no honest bound can be derived from it: rc=%s %r"
+        % (res.rc, res.combined[-600:]))
+    return int(stamps[0].split()[1]) / 1000.0, res.duration_ms / 1000.0
+
+def _calibrated_bound(first_s, full_s):
+    """The SIGTERM bound for the timed run, from the calibration's numbers.
+
+    ``max(2 x time-to-first-deletion, first deletion + 25% of the rest)``. Each
+    term answers one of the leg's controls:
+
+    * ``2 x t_first`` -- "the signal landed after a deletion". The timed run
+      must be more than twice as slow to its first delete as the calibration
+      was before this fires early, and both run on this box moments apart, so
+      only a load SPIKE can move that ratio.
+    * ``t_first + 25%`` -- "the sweep did not complete". The timed run must be
+      several times faster than the calibration to finish inside the bound.
+
+    The guards are the important half: an absurd calibration (a zero, a full
+    sweep that did not outlast its own first deletion, a fixture too small to
+    hold both ends of the window) FAILS LOUDLY here instead of silently
+    producing a bound that can never fire. A bound that never fires makes this
+    leg vacuous, and vacuous is worse than red.
+    """
+    assert first_s > 0, (
+        "calibration measured a non-positive time-to-first-deletion (%r s): a "
+        "bound derived from it would never fire" % (first_s,))
+    assert full_s > first_s, (
+        "calibration's full sweep (%.3fs) did not outlast its first deletion "
+        "(%.3fs) -- the measurement is unusable" % (full_s, first_s))
+    assert 2 * first_s < full_s, (
+        "the fixture gives the sweep too little room: the first deletion at "
+        "%.3fs is more than half of a %.3fs sweep, so no bound can both follow "
+        "a deletion and precede the end. Refusing to size the window rather "
+        "than run a leg that proves nothing." % (first_s, full_s))
+    return max(2 * first_s, first_s + TARGET_PROGRESS * (full_s - first_s))
+
+def _calibrated_window(run_tool, scratch, repo):
+    """The SIGTERM window for ``repo``, measured on this box, moments from now.
+
+    Both wall-clock legs below go through here: they are load-sensitive for the
+    same reason, and how long the sweep takes to reach its first deletion is a
+    property of the BOX, not of the tool (#267).
+    """
+    tag = "bs257-cal-%d" % next(_CAL_SEQ)
+    copy = scratch.path / tag
+    shutil.copytree(str(repo), str(copy))
+    first_s, full_s = _measure_sweep(run_tool, copy,
+                                     scratch.path / (tag + ".log"))
+    bound_s = _calibrated_bound(first_s, full_s)
+    print("\n#257 window: first deletion %.3fs, full sweep %.3fs -> SIGTERM at "
+          "%.2fs (%.1fx the first deletion, %.0f%% of the sweep)"
+          % (first_s, full_s, bound_s, bound_s / first_s,
+             100.0 * bound_s / full_s))
+    return bound_s
+
 def test_sigterm_mid_loop_keeps_the_deletions_already_made(run_tool, scratch,
                                                            git_repo):
     """#257 THE LEG: SIGTERM mid-sweep must not lose the journal.
 
-    The signal is delivered by a bound, not by a race: the sweep is given a 2 s
-    wall-clock window over 120 branches, which reliably lands mid-loop. The leg
-    then requires that the number of journaled tips equals the number of
-    branches the tool actually deleted (read from its own stdout), so it cannot
-    pass on a sweep that had not started, nor on one that had already finished.
+    The signal is delivered by a bound, not by a race -- and since #267 the bound
+    is DERIVED from a measured sweep of this same tool on this same fixture
+    rather than hard-coded to 2 s (see the block above for why, and for how each
+    of the leg's four controls is preserved). The leg then requires that the
+    number of journaled tips equals the number of branches the tool actually
+    deleted (read from its own stdout), so it cannot pass on a sweep that had
+    not started, nor on one that had already finished.
     """
     repo, base = _big_merged_repo(git_repo)
     log = scratch.path / "bs257-tools.log"
 
-    res = run_tool(["timeout", "-s", "TERM", "2", str(TOOL),
-                    "--repo", str(repo)], timeout=180,
-                   env={"OC_TOOLS_NOLOG": "0", "OC_TOOLS_LOG": str(log),
-                        "OC_ACTOR": "test-runner"})
+    # CALIBRATE FIRST, on this box, now: both ends of the window are measured,
+    # so the bound describes the sweep that is about to run rather than a box
+    # that was quiet when a number was typed into this file (#267).
+    bound_s = _calibrated_window(run_tool, scratch, repo)
+
+    res = _sweep(run_tool, repo, log, timeout=LEG_TIMEOUT_S, bound_s=bound_s)
     # 124 is `timeout`'s "the bound fired"; the sweep's own row then carries
     # exit 143 (SIGTERM) from the trap chain.
     assert res.rc in (124, 143), "rc=%s, want 124/143 (SIGTERM); %s" % (
@@ -191,10 +352,11 @@ def test_sigterm_still_records_the_signal(run_tool, scratch, git_repo):
     """
     repo, base = _big_merged_repo(git_repo, n=120)
     log = scratch.path / "bs257-signal.log"
-    run_tool(["timeout", "-s", "TERM", "2", str(TOOL), "--repo", str(repo)],
-             timeout=180,
-             env={"OC_TOOLS_NOLOG": "0", "OC_TOOLS_LOG": str(log),
-                  "OC_ACTOR": "test-runner"})
+    # Same measured window as the leg above, for the same reason: a hard-coded
+    # second is a claim about the box's speed, and this leg needs the interrupt
+    # to arrive while the sweep is mid-loop just as much (#267).
+    bound_s = _calibrated_window(run_tool, scratch, repo)
+    _sweep(run_tool, repo, log, timeout=LEG_TIMEOUT_S, bound_s=bound_s)
     rows = [json.loads(x) for x in log.read_text().splitlines() if x.strip()]
     rows = [r for r in rows if r.get("tool") == "oc-branch-sweep"]
     assert rows, "no row journaled at all"
@@ -222,3 +384,117 @@ def test_uninterrupted_sweep_still_journals_every_tip(run_tool, scratch,
         "the flush wrote %d keys; #525 requires ONE accumulated key" % len(entries))
     names = [e.split("@")[0] for e in entries[0].split(",")]
     assert sorted(names) == ["sweep-0", "sweep-1", "sweep-2", "sweep-3"], names
+
+# --- #267: the CALIBRATION's arithmetic and its guards -----------------------
+#
+# The bound is only as honest as the numbers fed to it, and the dangerous failure
+# is SILENT: a zero calibration, or a "first deletion" later than the whole
+# sweep, yields a window that can never fire -- and a bound that never fires makes
+# the leg above VACUOUS, which is worse than red. So the arithmetic and every
+# guard are pinned here rather than left to the reader of a passing run.
+
+def test_the_bound_is_at_least_twice_the_measured_first_deletion():
+    """The "a deletion happened before the signal" end of the window.
+
+    Under load the whole prologue slows, and the timed run starts moments after
+    the calibration. A factor of two is the margin that absorbs a load spike
+    between the two without turning the bound into "so late it never fires".
+    """
+    assert _calibrated_bound(first_s=0.25, full_s=5.0) >= 0.5, (
+        "a 0.25 s time-to-first-deletion produced a bound under 0.5 s, so a 2x "
+        "load spike would fire the signal before any deletion (#267)")
+
+def test_the_bound_stays_well_inside_the_measured_sweep():
+    """The "the sweep did not complete" end of the window.
+
+    A bound at or above the measured full sweep tests no interrupt at all: the
+    sweep finishes first, "branches remain" goes false, and the leg reddens for
+    a reason that has nothing to do with #257.
+    """
+    full = 5.0
+    bound = _calibrated_bound(first_s=0.25, full_s=full)
+    assert bound < full / 2, (
+        "the bound (%.3f s) is not comfortably inside a %.3f s sweep, so a box "
+        "that got faster between the calibration and the timed run would let the "
+        "sweep COMPLETE (#267)" % (bound, full))
+
+def test_a_LOADED_calibration_moves_the_bound_past_the_old_constant():
+    """THE #267 SHAPE, in one assertion.
+
+    The old code ran `timeout -s TERM 2` regardless of the box. Measured on this
+    host with 40 concurrent sibling sweeps (the four-lane regime #267 was filed
+    in), the sweep's FIRST deletion took 2.39 s -- so the 2 s bound fired before
+    any deletion and the leg reported a #257 journaling regression for a busy
+    box. A calibration that measures 2.4 s must therefore produce a bound that
+    is comfortably PAST 2 s, and one that tracks the box rather than a constant.
+    """
+    quiet = _calibrated_bound(first_s=0.25, full_s=5.0)
+    loaded = _calibrated_bound(first_s=2.39, full_s=36.5)
+    assert loaded > 2.0, (
+        "a calibration that measured a 2.39 s first deletion produced a %.2f s "
+        "bound -- the hard-coded 2 s bound #267 replaced would fire BEFORE the "
+        "first deletion on this box" % loaded)
+    assert loaded > quiet * 5, (
+        "the loaded window (%.2f s) barely differs from the quiet one (%.2f s): "
+        "the bound is not tracking the box (#267)" % (loaded, quiet))
+
+def test_a_zero_calibration_fails_loudly_instead_of_sizing_a_dead_bound():
+    """A calibration of zero must FAIL, never become a bound that cannot fire.
+
+    Dividing by it is only one way this goes wrong; the worse one is multiplying
+    it into a window of 0 s, which makes the leg above pass vacuously.
+    """
+    with pytest.raises(AssertionError, match="never fire"):
+        _calibrated_bound(first_s=0.0, full_s=5.0)
+
+def test_a_calibration_that_did_not_outlast_its_first_deletion_is_refused():
+    """The measurement is incoherent -- refuse it rather than average it away."""
+    with pytest.raises(AssertionError, match="did not outlast"):
+        _calibrated_bound(first_s=5.0, full_s=5.0)
+
+def test_a_fixture_with_no_room_for_both_ends_is_refused():
+    """No window can both follow a deletion and precede the end: say so."""
+    with pytest.raises(AssertionError, match="too little room"):
+        _calibrated_bound(first_s=3.0, full_s=5.0)
+
+def test_a_calibration_that_deletes_nothing_is_a_LOUD_failure(run_tool, scratch,
+                                                             git_repo):
+    """The other zero: a sweep that deletes nothing measured no progress at all.
+
+    This is the shape a fixture regression takes (every branch suddenly reads
+    UNSTARTED or held-by-worktree), and it must red the leg with the reason --
+    not hand ``_calibrated_bound`` a meaningless number to size a window from.
+    A repo with a base commit and no merged branch is exactly that fixture.
+    """
+    empty = git_repo("bs267-empty")
+    with pytest.raises(AssertionError, match="deleted NOTHING"):
+        _measure_sweep(run_tool, empty.path, scratch.path / "bs267-empty.log")
+
+def test_the_sigterm_leg_has_no_hard_coded_second():
+    """STATIC: the leg must not go back to a remembered number.
+
+    A bound typed at the call site is the defect #267 filed, and it is invisible
+    in a passing run -- so it is asserted against the source, the same way
+    ``test_receipt_is_controller_only`` pins its guard.
+    """
+    import re
+    src = pathlib.Path(__file__).read_text(encoding="utf-8")
+    # TWO shapes are the defect, and both are checked because either alone
+    # restores the wall-clock race:
+    #   * a numeric literal in the `timeout -s TERM <n>` argument list, and
+    #   * a numeric literal handed to `bound_s=`.
+    # Each needle is assembled from pieces so an assertion cannot match its own
+    # source line.
+    signal = '"%s",' % "TERM"
+    needles = {
+        "a `timeout -s TERM <n>` literal": re.compile(signal + r"\s*\"?\\d"),
+        "a literal `bound_s=`": re.compile(r"bound_s\s*=\s*\d"),
+    }
+    hits = {why: rx.findall(src) for why, rx in needles.items()}
+    hits = {why: got for why, got in hits.items() if got}
+    assert not hits, (
+        "a hard-coded SIGTERM bound is back in this module (%s) -- that is the "
+        "wall-clock race #267 filed" % (hits,))
+    assert "_calibrated_window(" in src, (
+        "the calibrated window is gone: the SIGTERM legs must size their bound "
+        "from a measurement, not from a constant (#267)")

@@ -20,16 +20,19 @@ import conftest as cf
 from lib import receipt as R
 
 
-def test_receipt_has_twenty_one_fields():
-    """The schema is 21 fields, and the list is the one the writer validates.
+def test_receipt_has_twenty_two_fields():
+    """The schema is 22 fields, and the list is the one the writer validates.
 
     18 were inherited from the shell harness; ``head_sha`` and ``run_id`` were
-    added by #234 so the pass count travels with the tree it graded, and
-    ``tree_dirty`` by #151 because a COMMIT is not a TREE: a run on a dirty
+    added by #234 so the pass count travels with the tree it graded,
+    ``tree_dirty`` by #151 because a COMMIT is not a TREE (a run on a dirty
     checkout of X and a run on clean X share a ``head_sha`` and differ in the
-    only way that matters to a reader.
+    only way that matters to a reader), and ``retried`` by #267 because a leg
+    that failed once on box load and passed on the declared retry is GREEN and
+    must stay green — while the fact that it took two attempts has to be in the
+    artifact the version-bump gate reads, or the gate learns to lie.
     """
-    assert len(R.FIELDS) == 21, (
+    assert len(R.FIELDS) == 22, (
         "the receipt schema is %d fields (%s) — consumers read it by name"
         % (len(R.FIELDS), list(R.FIELDS)))
 
@@ -403,3 +406,128 @@ def test_the_receipt_is_excluded_in_every_status_but_a_rename_is_not(monkeypatch
     assert R.read_tree_dirty() is True, (
         "a RENAMED receipt read as clean — the move is a real change to the "
         "tree, and only the receipt's own path may be excluded")
+
+# ---------------------------------------------------------------------------
+# #267 — a retried pass is a PASS, and the retry is WRITTEN DOWN
+# ---------------------------------------------------------------------------
+# The retry exists because this box shares its process budget with sibling
+# lanes: three legs (oc-ledger, oc-attrib, oc-features) flake on LOAD and pass
+# standalone. Retrying them keeps a busy box from blocking a release; recording
+# the retry is what keeps the gate honest, because a receipt that reads PASS
+# with no memory of the second attempt is indistinguishable from a clean run.
+
+def _run_with_dir(run_dir):
+    """A ``Run`` whose per-worker evidence files live in ``run_dir``."""
+    class _Cfg:
+        class option:
+            numprocesses = 0
+    run = R.Run(_Cfg(), Path(run_dir) / "receipt.json")
+    run.run_dir = Path(run_dir)
+    return run
+
+def test_retried_is_present_and_empty_on_a_clean_run(tmp_path):
+    """Never absent, never null: ``[]`` is what "no retry happened" looks like.
+
+    A consumer that had to distinguish a missing key from an empty list would be
+    guessing about the shape of every historical receipt, and ``null`` would
+    make ``len()`` and ``in`` raise in the readers that quote it.
+    """
+    run_dir = tmp_path / "rundir"
+    run_dir.mkdir()
+    run = _run_with_dir(run_dir)
+    run.n_pass = 3
+
+    receipt = run.build()
+    assert "retried" in receipt, "the field is absent — a consumer cannot tell this from a pre-#267 receipt"
+    assert receipt["retried"] == [], "a clean run reported retries: %r" % (receipt["retried"],)
+    assert isinstance(receipt["retried"], list), "retried must be a LIST, never a string or null"
+
+def test_retried_lists_every_worker_record_sorted_and_deduplicated(tmp_path):
+    """Two workers may each retry, and one worker may retry the same leg twice.
+
+    The list is sorted because it is evidence a human diffs between two receipts
+    and per-worker concatenation order is an artifact of the scheduler; it is
+    de-duplicated because a receipt whose length grows with the attempt count
+    says nothing a reader can use.
+    """
+    run_dir = tmp_path / "rundir"
+    run_dir.mkdir()
+    (run_dir / "retries.gw1.jsonl").write_text(
+        json.dumps("oc-features") + "\n" + json.dumps("oc-attrib") + "\n")
+    (run_dir / "retries.gw0.jsonl").write_text(
+        json.dumps("oc-attrib") + "\n")
+
+    run = _run_with_dir(run_dir)
+    receipt = run.build()
+    assert receipt["retried"] == ["oc-attrib", "oc-features"], (
+        "retried was %r — want the sorted, de-duplicated set across workers"
+        % (receipt["retried"],))
+
+def test_a_retried_pass_still_writes_a_PASS_verdict(tmp_path):
+    """The gate must not refuse a legitimately green run.
+
+    ``oc-ledger sync`` refuses with rc 5 unless ``verdict == "PASS"``, so a
+    retry that turned the verdict red would let a busy box block a release —
+    #267's whole complaint. The visibility comes from ``retried``, not from the
+    verdict.
+    """
+    run_dir = tmp_path / "rundir"
+    run_dir.mkdir()
+    (run_dir / "retries.gw0.jsonl").write_text(json.dumps("oc-attrib") + "\n")
+    run = _run_with_dir(run_dir)
+    run.n_pass = 678
+
+    receipt = run.build()
+    assert receipt["verdict"] == "PASS", (
+        "a retried pass wrote verdict=%r — the bump gate refuses anything but "
+        "PASS" % (receipt["verdict"],))
+    assert receipt["fail"] == 0
+    assert receipt["retried"] == ["oc-attrib"], (
+        "the retry is invisible in the artifact the gate reads (#267)")
+
+def test_a_receipt_missing_retried_is_refused_as_field_drift(tmp_path, monkeypatch):
+    """A writer that stopped emitting ``retried`` must FAIL, not degrade.
+
+    This is the #267 direction the field exists for: a receipt with no retry
+    record is exactly what the gate cannot audit, so the drift guard has to
+    catch it at the write rather than let a consumer discover it months later.
+    """
+    class _Cfg:
+        class option:
+            numprocesses = 0
+    run = R.Run(_Cfg(), tmp_path / "r.json")
+    built = run.build()
+    built.pop("retried")
+    monkeypatch.setattr(run, "build", lambda: dict(built))
+    with pytest.raises(AssertionError, match="retried"):
+        run.write()
+
+def test_note_retry_records_into_the_run_it_is_given(tmp_path):
+    """The module-level seam the wrapper leg calls, driven directly.
+
+    ``note_retry`` writes into the RUN it is handed (the armed one by default)
+    and never into ``_CURRENT`` behind the caller's back — a unit test that
+    patched that global to watch the write would stop the real run counting its
+    own pass.
+    """
+    run_dir = tmp_path / "rundir"
+    run_dir.mkdir()
+    run = _run_with_dir(run_dir)
+    R.note_retry("oc-ledger", run=run)
+    R.note_retry("oc-ledger", run=run)
+    assert run.collected_retries() == ["oc-ledger"], (
+        "note_retry did not reach the run it was given: %r"
+        % (run.collected_retries(),))
+
+def test_stale_retry_files_are_not_read_as_this_runs_evidence():
+    """The controller clears both per-worker file kinds BEFORE workers fork.
+
+    A leftover ``retries.*.jsonl`` from a previous session would make this
+    receipt name a leg that passed first time — the receipt would then lie about
+    box load, which is the one thing the field must never do.
+    """
+    src = Path(R.__file__).read_text(encoding="utf-8")
+    cfg = src[src.index("def pytest_configure"):src.index("def pytest_runtest_logreport")]
+    assert "retries.*.jsonl" in cfg, (
+        "the retry files are no longer cleared at configure time — a stale "
+        "record can survive into this run's receipt (#267)")

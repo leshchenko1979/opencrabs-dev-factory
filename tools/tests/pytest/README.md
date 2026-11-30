@@ -98,13 +98,27 @@ tools/tests/battery-last.json
 ```
 
 Written **controller-only** (`if not hasattr(config, "workerinput")`), carrying
-the **21 fields**: the shell harness's 18 plus `head_sha`, `run_id` and
-`tree_dirty`, the tree and run that produced the numbers (#234) and whether that
-tree carried uncommitted changes when the run started (#151 — a commit is not a
-tree: a dirty checkout and a clean one at the same `head_sha` are different
-evidence, and `tree_changed` cannot tell them apart because it compares the
-fingerprint ACROSS the run, so an already-dirty tree reads `false`). The path is
-not a preference:
+the **22 fields**: the shell harness's 18 plus `head_sha`, `run_id`,
+`tree_dirty` and `retried`. `head_sha`/`run_id`/`tree_dirty` are the tree and run
+that produced the numbers (#234) and whether that tree carried uncommitted
+changes when the run started (#151 — a commit is not a tree: a dirty checkout and
+a clean one at the same `head_sha` are different evidence, and `tree_changed`
+cannot tell them apart because it compares the fingerprint ACROSS the run, so an
+already-dirty tree reads `false`).
+
+`retried` is #267: a sorted, de-duplicated list of the legs that FAILED once and
+then PASSED on the declared load-sensitive retry (`oc-ledger`, `oc-attrib`,
+`oc-features` — each flakes on box load rather than on a defect, and each passes
+standalone). It is always present and always a list — `[]` on a clean run, never
+absent, never `null` — because a consumer must not have to distinguish "no retry
+happened" from "this receipt predates the field". A retried pass still writes
+`verdict: "PASS"`: `oc-ledger sync` refuses anything else, and a busy box must
+not block a release. What the field buys is that the second attempt is VISIBLE in
+the artifact the bump gate reads, instead of hidden behind a green verdict. A leg
+that fails TWICE is not retried into a pass — it records nothing and reds the
+run.
+
+The path is not a preference:
 `oc-ledger sync` reads that exact file and dies rc 5 on a missing, stale (>6h) or
 RED verdict, so it is the fleet's version-bump gate. Override with
 `OC_PYTEST_RECEIPT` for a scratch run — and do that for any scoped run, because a

@@ -85,6 +85,14 @@ FIELDS = (
     # before-the-run answer the #151 receipt was missing.
     "tree_dirty",
     "timing",
+    # #267: a leg that FAILED once and then PASSED on the declared load-sensitive
+    # retry. The retry exists because this box shares its process budget with
+    # sibling lanes, and three legs flake on LOAD rather than on a defect -- but a
+    # retry that is not written down is a gate that learns to lie: the next
+    # reader sees a clean PASS and cannot tell a first-attempt pass from a
+    # second-attempt one. Always present and always a LIST (empty on a clean run,
+    # never null, never absent), so a consumer reads it without a tri-state.
+    "retried",
 )
 
 FAIL_ROWS_CAP = int(os.environ.get("OC_BATTERY_FAIL_ROWS_CAP", "200"))
@@ -563,6 +571,47 @@ class Run:
                 out.append(r)
         return out, truncated
 
+    # -- retry evidence (#267) ------------------------------------------------
+    #
+    # The same per-worker-file discipline as the fail rows, for the same reason:
+    # under `-n N` two workers can each retry a leg, and a shared file would let
+    # one truncate the other's record. The controller is the only reader.
+    @property
+    def retry_file(self) -> Path:
+        return self.run_dir / ("retries.%s.jsonl" % self.worker_id)
+
+    def append_retry(self, test_id: str) -> None:
+        """Record one leg that failed once and then passed. THIS worker's file."""
+        try:
+            with open(self.retry_file, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps(str(test_id)) + "\n")
+        except OSError:
+            pass
+
+    def collected_retries(self) -> list[str]:
+        """Every retried id across workers: SORTED and de-duplicated.
+
+        Sorted because the list is evidence a human diffs between two receipts
+        and a per-worker concatenation order is an artifact of the scheduler, not
+        of the run. De-duplicated because one worker may legitimately retry the
+        same leg twice over two parametrisations, and a receipt that grows with
+        the attempt count is a receipt whose length means nothing.
+        """
+        ids: list[str] = []
+        for f in sorted(self.run_dir.glob("retries.*.jsonl")):
+            try:
+                lines = f.read_text(encoding="utf-8").splitlines()
+            except OSError:
+                continue
+            for r in lines:
+                if not r.strip():
+                    continue
+                try:
+                    ids.append(str(json.loads(r)))
+                except json.JSONDecodeError:
+                    ids.append(r)
+        return sorted(set(ids))
+
     # -- timing --------------------------------------------------------------
     def add_row(self, start: float, stop: float, nodeid: str) -> None:
         start_ms = int(start * 1000)
@@ -638,6 +687,10 @@ class Run:
             # cannot be reproduced from git.
             "tree_dirty": bool(self.tree_dirty),
             "timing": self.timing(),
+            # #267: empty on a clean run, never absent and never null -- a
+            # consumer must be able to distinguish "no retry happened" from
+            # "this receipt predates the field" without guessing.
+            "retried": self.collected_retries(),
         }
         # The cgroup session-finish hook may have improved on the configure-time
         # reading (e.g. the re-exec happened before we got here, so it is equal;
@@ -676,8 +729,13 @@ def pytest_configure(config) -> None:
             "oc-pytest-run.%d.%d" % (os.getpid(), int(time.time())))
         run_dir.mkdir(parents=True, exist_ok=True)
         os.environ["OC_PYTEST_RUN_DIR"] = str(run_dir)
-        for stale in run_dir.glob("fails.*.jsonl"):
-            stale.unlink(missing_ok=True)
+        # Both per-worker evidence files are cleared HERE, once, before any
+        # worker forks: a stale row from a previous session would otherwise be
+        # read back as this run's evidence (#267: a `retried` entry that names a
+        # leg which passed first time is a receipt that lies about load).
+        for pattern in ("fails.*.jsonl", "retries.*.jsonl"):
+            for stale in run_dir.glob(pattern):
+                stale.unlink(missing_ok=True)
         # #214: a scoped run must not stamp the version-bump gate. Decided HERE,
         # at configure time, from the controller's own parsed selection — before
         # a single test runs, and on the one process that writes the receipt.
@@ -735,6 +793,34 @@ def pytest_sessionfinish(session, exitstatus) -> None:
         print("pytest-receipt: WARNING: could not write %s: %s"
               % (run.receipt_path, exc))
 
+
+def note_retry(test_id: str, run=None) -> None:
+    """Record that ``test_id`` failed once and then PASSED on the declared retry.
+
+    Called from the leg that performed the retry, so the evidence is written by
+    the process that observed it (an xdist worker) into that worker's own file,
+    and the controller concatenates it at sessionfinish -- the same discipline as
+    the fail rows, for the same reason.
+
+    ``run`` is for tests, and it is an ARGUMENT rather than a patched global on
+    purpose: ``_CURRENT`` is what ``pytest_runtest_logreport`` counts every test
+    through, so a leg that swapped it out to observe a write would silently stop
+    the real run counting ITS OWN pass. A seam that corrupts the thing it
+    measures is not a seam.
+
+    A no-op when no run is armed (a bare ``pytest`` of a scratch file): the
+    caller must never have to ask whether the receipt exists before saying what
+    it saw.
+    """
+    target = run if run is not None else _CURRENT
+    if target is None:
+        return
+    target.append_retry(test_id)
+
+def retried_for(config) -> list[str]:
+    """What this run recorded as retried, for the terminal summary."""
+    run = getattr(config, "_oc_run", None)
+    return run.collected_retries() if run is not None else []
 
 def receipt_path_for(config) -> Path:
     run = getattr(config, "_oc_run", None)
