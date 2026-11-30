@@ -1,10 +1,16 @@
 # Changelog — opencrabs-dev
 
-## v0.4.358 — the campaign close: 75 factory issues, and the closer that could not close
+## v0.4.358 — the campaign close: 59 factory issues, and the closer that could not close
 
-**Bundled commits:** 75 closed issues over 71 commits since v0.4.357.
+**Bundled commits:** 71 commits since v0.4.357, closing **59 factory issues** whose
+`closedAt` falls after the v0.4.357 tag instant (2026-11-29T15:12:14Z). The window is
+the TAG, not midnight: 75 issues closed on 2026-11-29 in total, but 16 of them closed
+before this version existed and belong to the previous window.
 
-Issue refs, for the naming check and for a reader who wants the receipt:
+Issue refs, for the naming check and for a reader who wants the receipt — 51 distinct
+refs appear in the commit subjects of the range; the remaining closed issues were
+closed by a merge subject or by the campaign's own sweeps rather than by a commit of
+their own:
 #134, #136, #149, #150, #151, #158, #159, #160, #161, #162, #163, #166, #167, #171, #177, #178, #183, #184, #185, #188, #190, #191, #196, #201, #209, #211, #213, #220, #221, #222, #223, #224, #225, #226, #227, #228, #229, #230, #231, #232, #233, #234, #235, #236, #237, #238, #239, #240, #241, #242, #243, #244, #245, #246, #247, #248, #249, #250, #251, #252, #253, #254, #255, #256, #257, #258, #259, #260, #261, #262, #263, #264, #265, #266, #268
 
 ### What this version is
