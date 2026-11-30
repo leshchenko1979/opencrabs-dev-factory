@@ -627,6 +627,64 @@ PFEOF
   # pass every leg above.
   run "$T/clean.md"
   chk "NEG: a small clean file is not FILE-OVERSIZE" 0 "" "FILE-OVERSIZE"
+  # --- #273: DESCRIBES a direct read vs PERFORMS one -----------------------
+  # The live false positive was oc-ship:1929: a printf WARNING whose message
+  # text says a stale reader "slurps the ledger with raw jq, so it cannot parse
+  # the events.jsonl record". The word `jq` sits INSIDE the quoted literal, and
+  # the scanner counted it as an invocation -- so the lint accused the warning
+  # of being the very thing it warns about, holding the live corpus at rc 1.
+  # The five legs below are one positive + four negative controls: (a) the
+  # warning's own two source lines (oc-ship:1929-1930, the printf format string
+  # with the same %s substitutions it carries live) scan clean, and (b) four
+  # NEGATIVE controls prove the suppression did not degrade into "a printf
+  # mentioning jq is always fine". A read that EXECUTES inside the same printf
+  # ($( ) or a backtick) is the one shape where the emitter and the read share
+  # a line, and it is the shape a too-eager mask would hide.
+  # ---------------------------------------------------------------- (a) clean
+  printf '%s\n' '#!/bin/bash' \
+    "printf 'oc-ship: WARNING — STALE-TOOLS: %s predates daf36dcb3 (#177), so this tree reads the workers ledger the pre-#177 way. It resolves to %s%s. Continuing because %s. That reader slurps the ledger with raw jq, so it cannot parse the events.jsonl record and returns UNSIGNED against it; where the resolved path is the retired compact view, nothing maintains it either (#177 retired its write path). Either way this chain gates against a snapshot. Merge current main into this branch to clear this.\n' \
+      \"\${_libs[\$_hit]}\" \"\$_named\" \"\$_why\" >&2" \
+    > "$T/tools/state/oc-ship-warn"
+  chmod +x "$T/tools/state/oc-ship-warn"
+  run "$T/clean.md"
+  chk "#273 the oc-ship STALE-TOOLS prose warning is NOT a read" 0 "" "DIRECT-LEDGER-READ"
+  rm -f "$T/tools/state/oc-ship-warn"
+
+  # NEG 1: a plain instruction to read the record directly.
+  printf '%s\n' '#!/bin/bash' "printf 'to debug, run: cat events.jsonl\n'" \
+    > "$T/tools/state/oc-read-hint"
+  chmod +x "$T/tools/state/oc-read-hint"
+  run "$T/clean.md"
+  chk "#273 NEG: printf INSTRUCTING a direct read is still flagged" 1 "DIRECT-LEDGER-READ"
+  rm -f "$T/tools/state/oc-read-hint"
+
+  # NEG 2: the read EXECUTES inside the emitter's own line ($( ) substitution).
+  printf '%s\n' '#!/bin/bash' \
+    "printf 'n=%s\n' \"\$(jq -r '.events[]' \"\$HOME/x/workers-ledger.json\")\"" \
+    > "$T/tools/state/oc-emit-exec"
+  chmod +x "$T/tools/state/oc-emit-exec"
+  run "$T/clean.md"
+  chk "#273 NEG: a read EXECUTED inside printf (\$(jq ...)) still flagged" 1 "DIRECT-LEDGER-READ"
+  rm -f "$T/tools/state/oc-emit-exec"
+
+  # NEG 3: the same, via a BACKTICK substitution.
+  printf '%s\n' '#!/bin/bash' \
+    'printf "%s\n" `jq . "$HOME/x/workers-ledger.json"`' \
+    > "$T/tools/state/oc-emit-backtick"
+  chmod +x "$T/tools/state/oc-emit-backtick"
+  run "$T/clean.md"
+  chk "#273 NEG: a read EXECUTED via backtick in printf still flagged" 1 "DIRECT-LEDGER-READ"
+  rm -f "$T/tools/state/oc-emit-backtick"
+
+  # NEG 4: an emitter plus the bare words "raw jq" as a PRESCRIPTION -- the
+  # marker is prose-only ("with raw jq"), so an instruction that happens to use
+  # the phrase is not admitted.
+  printf '%s\n' '#!/bin/bash' "printf 'use raw jq on events.jsonl for speed\n'" \
+    > "$T/tools/state/oc-raw-jq-hint"
+  chmod +x "$T/tools/state/oc-raw-jq-hint"
+  run "$T/clean.md"
+  chk "#273 NEG: printf PRESCRIBING 'raw jq' is still flagged" 1 "DIRECT-LEDGER-READ"
+  rm -f "$T/tools/state/oc-raw-jq-hint"
 
   printf 'selftest: %d passed, %d failed\n' "$pass" "$fail"
   [ "$fail" = 0 ] || return 1
@@ -821,6 +879,127 @@ name_re = re.compile(
     r"\$LEDGER\b|\$OC_ROSTER_LEDGER\b|\$OC_FANOUT_LEDGER\b|"
     r"\$\{LEDGER\}|\$\{OC_ROSTER_LEDGER\}|\$\{OC_FANOUT_LEDGER\}"
 )
+
+# ---- #273: DESCRIBES-NOT-PERFORMS ------------------------------------------
+# A WARNING ABOUT a direct read is not a direct read. oc-ship:1929 prints
+# "That reader slurps the ledger with raw jq, so it cannot parse the
+# events.jsonl record" — prose naming the very defect class this rule exists to
+# catch — and the read verb `jq` INSIDE that quoted string made the span count
+# as an invocation, so the lint accused the warning of being the thing it warns
+# about (measured 2026-11-30, live corpus rc 1, the finding quoting its own
+# message text). The suppression is the CITATIONS mechanism applied here: a
+# strong marker narrows the predicate instead of widening it.
+#
+# THREE conditions, ALL required, so this cannot degrade to "accept everything":
+#   1. a message EMITTER (printf/echo/die/journal/...) sits in CODE context —
+#      the span is something the tool SAYS, not something it RUNS;
+#   2. NO read verb sits in code context — every one is inside a quoted
+#      LITERAL. `$(` and backticks leave the literal, so
+#      `printf '%s' "$(jq . "$LEDGER")"` is still a real read: it EXECUTES;
+#   3. the span carries a descriptive marker ("cannot parse", "raw jq",
+#      "slurp") — it talks ABOUT reading rather than instructing one.
+# A plain `printf 'run: cat events.jsonl\n'` has no marker and still fires: an
+# instruction to read directly is the defect, not a description of it.
+#
+# HEURISTIC WINDOW (same admission as CITATIONS). Verified line-by-line
+# (2026-11-30): a read sitting in CODE context on the same line as an emitter
+# is NOT suppressed — `jq . events.jsonl  # echo: cannot parse, so slurp`
+# still fires, because the comment tail is code context and `jq` in code kills
+# condition 2. The window that remains is a line whose quoted LITERAL mixes a
+# descriptive phrase with an INSTRUCTION —
+#   printf 'the old reader slurps the ledger; to inspect it: jq . events.jsonl'
+# scans clean although its second half prescribes a read. The scanner cannot
+# split one literal into prose-half and prescription-half; the markers were
+# chosen to match past-tense/behavioural claims, and the window is accepted
+# rather than closed by widening `describe_re` into vagueness.
+emitter_re = re.compile(
+    r"\b(printf|echo|die|warn|warnf|journal|log|say|fail|print)\b|"
+    r"\bstderr\.write\b|\bsys\.stderr\b"
+)
+# Deliberately NARROW, in the same spirit as the CITATIONS markers: each is a
+# claim about a READER's behaviour, not about the act of reading. `raw jq` alone
+# is NOT admitted — `printf 'raw jq: cat events.jsonl'` is a prescription and
+# still fires (asserted in the selftest); only the prose spelling "with raw jq"
+# describes one.
+describe_re = re.compile(r"\bcannot parse\b|\bslurps?\b|\bwith raw jq\b")
+
+def _literal_mask(line):
+    """Per-character: True where the char is inside a quoted LITERAL.
+
+    Quote state is a stack so a `$( )` or backtick substitution inside double
+    quotes returns to CODE context — a read executed inside `"$(...)"` IS a
+    read, and masking it would hide a genuine one. Single quotes never expand
+    in bash, so `'... $(jq ...) ...'` stays literal text: printing it runs
+    nothing.
+    """
+    mask = [False] * len(line)
+    stack = []
+    i = 0
+    n = len(line)
+    while i < n:
+        c = line[i]
+        top = stack[-1] if stack else None
+        if top in ("'", '"'):
+            if top == "'":
+                if c == "'":
+                    stack.pop()
+                else:
+                    mask[i] = True
+                i += 1
+                continue
+            # double quotes: literal EXCEPT escapes, $() and backticks
+            if c == "\\":
+                mask[i] = True
+                if i + 1 < n:
+                    mask[i + 1] = True
+                i += 2
+                continue
+            if c == '"':
+                stack.pop()
+                i += 1
+                continue
+            if line[i:i + 2] == "$(":
+                stack.append("$(")
+                i += 2
+                continue
+            if c == "`":
+                stack.append("`")
+                i += 1
+                continue
+            mask[i] = True
+            i += 1
+            continue
+        # CODE context (unquoted, or inside $( )/backticks)
+        if top == "$(" and c == ")":
+            stack.pop()
+            i += 1
+            continue
+        if top == "`" and c == "`":
+            stack.pop()
+            i += 1
+            continue
+        if c == "\\":
+            i += 2
+            continue
+        if c in "'\"`":
+            stack.append(c)
+            i += 1
+            continue
+        if line[i:i + 2] == "$(":
+            stack.append("$(")
+            i += 2
+            continue
+        i += 1
+    return mask
+
+def describes_read(line):
+    """True when the span TALKS about a direct read instead of performing one."""
+    mask = _literal_mask(line)
+    code = "".join(" " if m else ch for ch, m in zip(line, mask))
+    return bool(emitter_re.search(code)
+                and not read_re.search(code)
+                and describe_re.search(line))
+
 findings = []
 for dirpath, dirnames, filenames in os.walk(root):
     dirnames[:] = [d for d in dirnames if d not in skip_dir and not d.startswith(".")]
@@ -853,6 +1032,9 @@ for dirpath, dirnames, filenames in os.walk(root):
             if write_re.search(line) and not read_re.search(line):
                 continue
             if not read_re.search(line):
+                continue
+            # #273: a WARNING that DESCRIBES a direct read is not one.
+            if describes_read(line):
                 continue
             token = "workers-ledger.json" if "workers-ledger.json" in line else (
                 "events.jsonl" if "events.jsonl" in line else "$LEDGER")
