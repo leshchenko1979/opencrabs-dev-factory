@@ -140,6 +140,57 @@ oc_log_init() {
 #     jq -R -r "$OC_LOG_JQ_TS"'… | select((ts_epoch) >= $cutoff)'
 OC_LOG_JQ_TS='def ts_epoch: (.ts // "" | sub("\\+00:00$";"Z") | fromdateiso8601? // 0);'
 
+# oc_tools_log_path — THE canonical tools.log path, and the ONLY place the
+# fallback chain is written down (factory #274). Precedence: OC_TOOLS_LOG >
+# OC_DEV_STATE > the profile default.
+#
+# WHY A HELPER AND NOT AN EXPRESSION: the writer (oc_log_finish) and every
+# READER of the journal carried their own copy of this chain. `oc-gate`'s C-F2
+# dedup guard carried a VARIANT — `[ -f "${OC_TOOLS_LOG:-/nonexistent}" ]`, with
+# no default resolution at all — so on the normal agent path (OC_TOOLS_LOG
+# unset) the guard tested a path that never exists, skipped itself SILENTLY, and
+# every dispatch ran guardless: five same-ref dispatches minutes apart, each
+# concurrency-cancelling the previous one (#274). Writer and reader disagreed
+# about where the journal lives, and only the writer was right. A duplicated
+# default IS that drift, so the resolution lives here once and every reader
+# calls it.
+#
+# Prints the path on stdout. PURE: no mkdir, no touch, no side effects — a
+# reader must be able to ask where the journal is WITHOUT creating it (a reader
+# that creates the file it is about to read turns "no journal yet" into "empty
+# journal", which is the confusion this fix exists to end).
+oc_tools_log_path() {
+  printf '%s\n' "${OC_TOOLS_LOG:-${OC_DEV_STATE:-$HOME/.opencrabs/profiles/ops/opencrabs-dev}/tools.log}"
+}
+
+# oc_log_scan <log> <jq-args...> — WHOLE-FILE JSONL scan, NO line cap (#274).
+#
+# Two properties, and both are the fix:
+#
+#   1. NO `tail -n N`. A line cap is not a time bound and cannot stand in for
+#      one. `oc-gate`'s C-F2 dedup read `tail -n 300`, which on this fleet spans
+#      ~4 minutes (117 oc-ledger + 69 oc-lint-laws + 51 oc-gate rows per 300)
+#      while a carrier build runs 15-40 — so the intended 6h window was defeated
+#      by the cap and a lane re-dispatching ten minutes later saw no witness.
+#      The CALLER's ts_epoch cutoff is the bound; the cap was redundant and
+#      harmful.
+#
+#   2. THE RETURN CODE SEPARATES "no match" FROM "could not look". `jq -R`
+#      piped through a `tail` returns the tail's rc, so an unreadable journal
+#      and an empty result were the same answer — which is how a guard ends up
+#      reporting "no duplicate" about a file it never opened (#274). Here a
+#      read failure is rc 4 and jq's own failure propagates, so the caller must
+#      decide; it can no longer accidentally treat blindness as a clean scan.
+#
+# Prints matching rows in file order, one per line. PURE: reads only.
+oc_log_scan() {
+  local _lf="${1:-}"
+  [ -n "$_lf" ] || return 3
+  shift
+  [ -f "$_lf" ] && [ -r "$_lf" ] || return 4
+  jq -R -r "$@" "$_lf" 2>/dev/null
+}
+
 # VERDICT RCS — the clause the guard was missing (#68-follow-up, toolsmith
 # 2026-11-20, reported by lane aaa8d8ae). RC-CONTRACT.md declares, per tool,
 # which non-zero codes are VERDICTS (the tool worked and answered) rather than
@@ -184,7 +235,7 @@ oc_log_flood_guard() {
   [ "${OC_NO_FLOODGUARD:-0}" = "1" ] && return 0
   if oc_is_selftest; then return 0; fi   # M2-21: the bare `selftest` subcommand bypasses too
   command -v jq >/dev/null 2>&1 || return 0
-  local logf="${OC_TOOLS_LOG:-${OC_DEV_STATE:-$HOME/.opencrabs/profiles/ops/opencrabs-dev}/tools.log}"
+  local logf; logf="$(oc_tools_log_path)"
   [ -f "$logf" ] || return 0
   local cutoff n
   cutoff="$(($(date +%s) - 120))"
@@ -200,12 +251,19 @@ oc_log_flood_guard() {
   # `wc -l` below counted LINES, not MATCHES: a population of ONE read as n=9 and
   # the guard refused a lane whose single precondition failure had already been
   # fixed. `-c` puts each object on one line so the count is a count of rows.
-  n="$(tail -n 300 "$logf" 2>/dev/null | jq -R -c \
+  # WHOLE FILE, no line cap, and an UNREADABLE journal must not abort init
+  # (#274). The old `tail -n 300 | jq | wc -l` under `set -o pipefail` made the
+  # tail's failure the pipeline's rc, so `n="$(...)"` tripped errexit and the
+  # TOOL died at init with rc 1 and no message — a worse silence than the one
+  # this guard implements. A rate limit may fail OPEN; it must not fail LOUD in
+  # the wrong direction. `|| n=0` is that fail-open, and it is only reachable
+  # when the scan could not run (oc_log_scan returns 4), never on a clean read.
+  n="$(oc_log_scan "$logf" -c \
     --arg tool "$OC_LOG_TOOL" --arg args "${OC_LOG_ARGS:0:500}" --argjson cutoff "$cutoff" \
     --argjson vrc "${vrc:-null}" \
     "$OC_LOG_JQ_TS"'fromjson? | select(.tool == $tool and .args == $args and ((.exit // 0) != 0))
     | select($vrc == null or (.exit // 0) != $vrc)
-    | select((ts_epoch) >= $cutoff)' 2>/dev/null | wc -l)"
+    | select((ts_epoch) >= $cutoff)' 2>/dev/null | wc -l)" || n=0
   if [ "${n:-0}" -ge 4 ]; then
     echo "FLOOD-GUARD (rc 8): $OC_LOG_TOOL with identical args already failed ${n}x in the last 120s — refusing to run again." >&2
     echo "  Fix the underlying failure, change the args, or set OC_NO_FLOODGUARD=1 to bypass (and say why in the lane journal)." >&2
@@ -268,7 +326,7 @@ oc_log_finish() {
     --argjson extra "${OC_LOG_EXTRA:-{\}}" \
     '{ts:$ts, tool:$tool, actor:$actor, args:$args, exit:$exit, secs:($secs|tonumber), pid:$pid, extra:$extra}' 2>/dev/null)" || return 0
   [ -n "$line" ] || return 0
-  logf="${OC_TOOLS_LOG:-${OC_DEV_STATE:-$HOME/.opencrabs/profiles/ops/opencrabs-dev}/tools.log}"
+  logf="$(oc_tools_log_path)"
   mkdir -p "$(dirname "$logf")" 2>/dev/null
   if command -v flock >/dev/null 2>&1; then
     ( flock -x 9; oc_log_rotate "$logf"; printf '%s\n' "$line" >>"$logf" ) 9>>"$logf.lock" 2>/dev/null \
