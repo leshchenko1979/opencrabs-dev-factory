@@ -83,7 +83,7 @@ usage() { # C-#3: --help/-h answers 0 on STDOUT; a usage error keeps this tool's
 }
 
 selftest() {
-  local passed=0 total=17 rc d perr
+  local passed=0 total=18 rc d perr
   d="$(mktemp -d)"
   # gh is stubbed on PATH, so every gate below is driven with no network and no
   # remote: the stub answers the four call shapes the tool makes, and each
@@ -197,13 +197,14 @@ Session-Id: $uuid" "$0" "$sha" --repo R --ledger "$d/ledger.json" --tip "$tip" 2
   MERGE_SHA="aaaaaaaabbbbbbbbccccccccddddddddeeeeeee1"
   M1="1111111111111111111111111111111111111111"
   M2="2222222222222222222222222222222222222222"
-  MERGED_OK="$M1 $(_b64 "$(_signed_msg "$uuid")")
+  MERGED_OK="$MERGE_SHA $(_b64 'Merge pull request #1036 from x/y')
+$M1 $(_b64 "$(_signed_msg "$uuid")")
 $M2 $(_b64 "$(_signed_msg "$uuid")")"
   # (13) HAPPY PATH: every merged-in commit signed, the lane enrolled -> VALID,
   # and the evidence SAYS the attribution came through a merge (a gate that
   # accepts a merge but reports it as a plain commit would hide the route).
   jout="$(PATH="$d/bin:$PATH" STUB_STATUS=ahead STUB_MSG='Merge pull request #1036 from x/y' \
-    STUB_NPAR=2 STUB_PBASE="$tip" STUB_MERGED="$MERGED_OK" STUB_TOTAL=2 \
+    STUB_NPAR=2 STUB_PBASE="$tip" STUB_MERGED="$MERGED_OK" STUB_TOTAL=3 \
     "$0" "$MERGE_SHA" --repo R --ledger "$d/ledger.json" --tip "$tip" 2>/dev/null)"
   rc=$?
   [ "$rc" = 0 ] && grep -qF '"attribution": "merge"' <<< "$jout" \
@@ -211,12 +212,13 @@ $M2 $(_b64 "$(_signed_msg "$uuid")")"
   # (14) ONE UNTRAILERED COMMIT INSIDE THE MERGE -> still refused rc 3. This is
   # the leg that keeps the fix from becoming "merge commits are exempt": the
   # merge is not judged on its own message, it is judged on its CONTENTS.
-  MERGED_MIXED="$M1 $(_b64 "$(_signed_msg "$uuid")")
+  MERGED_MIXED="$MERGE_SHA $(_b64 'Merge pull request #1036 from x/y')
+$M1 $(_b64 "$(_signed_msg "$uuid")")
 $M2 $(_b64 'subject line
 
 no trailer here')"
   perr="$(PATH="$d/bin:$PATH" STUB_STATUS=ahead STUB_MSG='Merge pull request #1036 from x/y' \
-    STUB_NPAR=2 STUB_PBASE="$tip" STUB_MERGED="$MERGED_MIXED" STUB_TOTAL=2 \
+    STUB_NPAR=2 STUB_PBASE="$tip" STUB_MERGED="$MERGED_MIXED" STUB_TOTAL=3 \
     "$0" "$MERGE_SHA" --repo R --ledger "$d/ledger.json" --tip "$tip" 2>&1 1>/dev/null)"
   rc=$?
   [ "$rc" = 3 ] && grep -qF 'is a MERGE COMMIT' <<< "$perr" \
@@ -246,6 +248,20 @@ no trailer here')"
     "$0" "$MERGE_SHA" --repo R --ledger "$d/ledger.json" --tip "$tip" 2>&1 1>/dev/null)"
   rc=$?
   [ "$rc" = 4 ] && grep -qF 'truncated' <<< "$perr" && passed=$((passed+1))
+  # (17) #269: THE REAL SHAPE OF A PR MERGE — the compare range is
+  # `<first-parent>...<merge>`, which is INCLUSIVE OF ITS HEAD, so the merged-in
+  # set always contains the merge commit itself. That is the shape this stub
+  # could not produce before, which is why the arm was dead in production while
+  # 17/17 passed here. A merge bringing in NOTHING but itself (TOTAL=1, the head
+  # alone) has nothing to attribute -> rc 3, and it must not crash on an empty
+  # attribution set under `set -u`.
+  perr="$(PATH="$d/bin:$PATH" STUB_STATUS=ahead STUB_MSG='Merge pull request #1 from x/y' \
+    STUB_NPAR=2 STUB_PBASE="$tip" STUB_TOTAL=1 \
+    STUB_MERGED="$MERGE_SHA $(_b64 'Merge pull request #1 from x/y')" \
+    "$0" "$MERGE_SHA" --repo R --ledger "$d/ledger.json" --tip "$tip" 2>&1 1>/dev/null)"
+  rc=$?
+  [ "$rc" = 3 ] && grep -qF 'brings in NO commits of its own' <<< "$perr" \
+    && ! grep -qF 'unbound variable' <<< "$perr" && passed=$((passed+1))
 
   rm -rf "$d"
   if [ "$passed" = "$total" ]; then
@@ -360,9 +376,18 @@ if [ -z "$SID" ]; then
       fail 3 "UNSIGNED: $SHA is a merge commit that brings in NO commits of its own — nothing to attribute. A merge commit cannot carry a Session-Id itself (GitHub authors it), so an empty merge has no attribution at all. Mint a trailer commit on main, or re-ship from the branch."
     fi
     [ -n "$MERGED" ] || fail 4 "cannot read the commits merged by $SHA (compare $PBASE...$SHA reported $TOTAL commit(s) but returned none)"
-    _nall=0; _nbad=0
+    _nall=0; _nbad=0; _nhead=0
     while read -r _msha _mb64; do
       [ -n "${_msha:-}" ] || continue
+      # factory #269: the range is <first-parent>...<merge>, and a `...` compare
+      # is INCLUSIVE OF ITS HEAD — so the merge commit is always a member of the
+      # very set it is being judged by. It can never carry a Session-Id (GitHub
+      # authors it), so counting it made `_nbad >= 1` on EVERY merge that brings
+      # in any commit: the arm #191 added was dead code, refusing every real PR
+      # merge tip with rc 3 and telling the editor to "fix the merge" — an
+      # impossible act. The merge is attributed by what it MERGES, so the head
+      # is excluded BY IDENTITY, never by position in the stream.
+      if [ "$_msha" = "$SHA" ]; then _nhead=1; continue; fi
       _nall=$((_nall + 1))
       _mmsg="$(printf '%s' "$_mb64" | base64 -d 2>/dev/null || true)"
       _msid="$(oc_session_trailer "$_mmsg")" \
@@ -378,8 +403,17 @@ $MERGED
 EOF_MERGED
     # The compare API truncates at 250 commits. A truncated read would let the
     # commits it did NOT return go unchecked, which is a silent fail-open — so a
-    # count disagreement is an instrument failure, not a verdict.
-    [ "$_nall" = "$TOTAL" ] || fail 4 "read $_nall of $TOTAL merged-in commit(s) for $SHA — the compare API truncated, so the signature of the rest is UNKNOWN (refusing to guess)"
+    # count disagreement is an instrument failure, not a verdict. TOTAL counts
+    # the head too (#269), so the head is added back before comparing: the guard
+    # must compare like with like or it would fire on every healthy merge.
+    [ "$((_nall + _nhead))" = "$TOTAL" ] || fail 4 "read $_nall of $TOTAL merged-in commit(s) for $SHA — the compare API truncated, so the signature of the rest is UNKNOWN (refusing to guess)"
+    # A merge that brings in nothing but itself (#269: TOTAL=1, the head alone)
+    # has nothing to attribute. Without this the loop leaves SID_SET empty and
+    # `SID="${SID_SET[0]}"` dies on an unbound variable under set -u — a crash
+    # wearing a gate's clothes.
+    if [ "$_nall" -eq 0 ]; then
+      fail 3 "UNSIGNED: $SHA is a merge commit that brings in NO commits of its own — nothing to attribute. A merge commit cannot carry a Session-Id itself (GitHub authors it), so an empty merge has no attribution at all. Mint a trailer commit on main, or re-ship from the branch."
+    fi
     if [ "$_nbad" -gt 0 ]; then
       fail 3 "UNSIGNED: $SHA is a MERGE COMMIT and cannot carry a Session-Id itself — that trailer belongs on the commits it merges, and $_nbad of $_nall of them carry none. FIX THE MERGE, not the trailer: every commit merged into main must carry a valid Session-Id trailer, because a GitHub PR merge is mechanical and the branch it lands must be attributable end to end. If a commit inside it is genuinely unattributable, mint a trailer commit on top of the merge rather than re-signing it."
     fi

@@ -37,6 +37,7 @@ because a typo there reads as "the gate refused my artifact".
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 
@@ -63,6 +64,114 @@ def test_verify_order_short_sha_is_rc1_not_a_remote_read(run_tool):
     res = run_tool([str(ORDER), "notasha"], timeout=120)
     assert res.rc == 1, "oc-verify-order notasha rc=%s, want 1 (arg shape)\n%s" % (
         res.rc, res.combined[-600:])
+
+# =============================================================================
+# oc-verify-order, the MERGE arm — factory #269, black box
+# =============================================================================
+# The tool's own selftest is not enough here, and #269 is the proof: its stub
+# built the merged-in set from BRANCH commits only, a shape the compare API can
+# never return, so the arm reported 17/17 while refusing every real merge tip in
+# production. A stub written by the same act that judges the code is the §51
+# lesson. These legs drive the real tool against a `gh` that emits the shape
+# `compare/<first-parent>...<merge>` actually produces: HEAD INCLUDED.
+MERGE_SHA = "aaaaaaaabbbbbbbbccccccccddddddddeeeeeee1"
+TIP = "ffffffffffffffffffffffffffffffffffffffff"
+UUID = "11111111-2222-3333-4444-555555555555"
+BRANCH_1 = "1111111111111111111111111111111111111111"
+BRANCH_2 = "2222222222222222222222222222222222222222"
+
+_GH_STUB = '''#!/usr/bin/env python3
+import sys
+args = " ".join(sys.argv[1:])
+MERGED = {merged!r}
+if "total_commits" in args:              print({total})
+elif "@base64" in args:                  sys.stdout.write(MERGED)
+elif ".parents[0].sha" in args:          print({pbase!r})
+elif ".parents | length" in args:        print(2)
+elif ".status" in args:                  print("ahead")
+elif "commit.message" in args:           print({msg!r})
+elif "commits/main" in args:             print({tip!r})
+elif "commits/" in args:                 print({sha!r})
+else:                                    sys.exit(1)
+'''
+
+def _merged_entry(sha, msg):
+    """One `<sha> <base64 message>` line, exactly as the tool's jq emits."""
+    import base64
+    return "%s %s" % (sha, base64.b64encode(msg.encode()).decode())
+
+def _signed(subject="work"):
+    return "subject line\n\nSession-Id: %s" % UUID
+
+def _run_order_merge(tmp_path, merged_lines, total):
+    """Drive oc-verify-order's merge arm with a gh that returns the REAL shape."""
+    d = tmp_path / "bin"
+    d.mkdir()
+    gh = d / "gh"
+    gh.write_text(_GH_STUB.format(
+        merged="\n".join(merged_lines) + "\n", total=total,
+        pbase=TIP, tip=TIP, msg="Merge pull request #1036 from x/y", sha=MERGE_SHA))
+    gh.chmod(0o755)
+    led = tmp_path / "ledger.json"
+    led.write_text(json.dumps({"workers": [{"uuid": UUID, "role": "editor"}]}))
+    (tmp_path / "events.jsonl").write_text("")
+    env = dict(os.environ)
+    env["PATH"] = "%s:%s" % (d, env.get("PATH", ""))
+    p = subprocess.run(
+        ["bash", str(ORDER), MERGE_SHA, "--repo", "R",
+         "--ledger", str(led), "--tip", TIP],
+        capture_output=True, text=True, timeout=120, env=env)
+    return p.returncode, p.stdout + p.stderr
+
+def test_merge_tip_with_the_merge_commit_in_its_own_set_is_valid(tmp_path):
+    """#269 REGRESSION LEG — this is the production shape and it must be rc 0.
+
+    `compare/<first-parent>...<merge>` is INCLUSIVE of its head, so the merge
+    commit is always a member of the set it is judged by. It cannot carry a
+    Session-Id (GitHub authors it). The arm used to count it, making `_nbad >= 1`
+    on every real merge — rc 3, forever, telling the editor to "fix the merge".
+    A merge is attributed by what it MERGES."""
+    merged = [
+        _merged_entry(MERGE_SHA, "Merge pull request #1036 from x/y"),  # head, unsigned
+        _merged_entry(BRANCH_1, _signed()),
+    ]
+    rc, out = _run_order_merge(tmp_path, merged, total=2)
+    assert rc == 0, (
+        "a merge whose only untrailered commit is the merge itself must be VALID "
+        "(#269: the compare range includes its head); rc=%s\n%s" % (rc, out[-1500:]))
+    assert '"attribution": "merge"' in out, (
+        "the verdict must SAY the attribution came through a merge; got:\n%s" % out[-800:])
+
+def test_merge_tip_still_refuses_an_untrailered_branch_commit(tmp_path):
+    """The other direction: excluding the head must NOT make merges exempt.
+
+    An untrailered commit INSIDE the merge still refuses rc 3, and the count it
+    reports is of the commits it MERGED (2), never 3 — the head is not a member
+    of the judged set."""
+    merged = [
+        _merged_entry(MERGE_SHA, "Merge pull request #1036 from x/y"),  # head, unsigned
+        _merged_entry(BRANCH_1, _signed()),
+        _merged_entry(BRANCH_2, "subject line\n\nno trailer here"),
+    ]
+    rc, out = _run_order_merge(tmp_path, merged, total=3)
+    assert rc == 3, "an untrailered branch commit must still refuse; rc=%s\n%s" % (
+        rc, out[-1500:])
+    assert "1 of 2" in out, (
+        "the refusal must count MERGED commits (1 of 2), not include the head "
+        "(1 of 3); got:\n%s" % out[-800:])
+
+def test_merge_tip_of_only_itself_is_refused_not_crashed(tmp_path):
+    """A merge that brings in nothing but itself has nothing to attribute.
+
+    TOTAL=1 is the head alone: the judged set is empty, so `SID_SET` would stay
+    empty and `${SID_SET[0]}` would die on an unbound variable under `set -u` —
+    a crash wearing a gate's clothes. It must be a clean rc 3 refusal."""
+    merged = [_merged_entry(MERGE_SHA, "Merge pull request #1 from x/y")]
+    rc, out = _run_order_merge(tmp_path, merged, total=1)
+    assert rc == 3, "an empty merge must refuse rc 3, not crash; rc=%s\n%s" % (
+        rc, out[-1500:])
+    assert "brings in NO commits of its own" in out, out[-800:]
+    assert "unbound variable" not in out, "it crashed instead of refusing:\n%s" % out[-800:]
 
 
 # =============================================================================
