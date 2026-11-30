@@ -84,33 +84,46 @@ _GH_STUB = '''#!/usr/bin/env python3
 import sys
 args = " ".join(sys.argv[1:])
 MERGED = {merged!r}
+EXISTS_RC = {exists_rc}
+EXISTS_ERR = {exists_err!r}
 if "total_commits" in args:              print({total})
 elif "@base64" in args:                  sys.stdout.write(MERGED)
 elif ".parents[0].sha" in args:          print({pbase!r})
-elif ".parents | length" in args:        print(2)
+elif ".parents | length" in args:        print({npar})
 elif ".status" in args:                  print("ahead")
 elif "commit.message" in args:           print({msg!r})
 elif "commits/main" in args:             print({tip!r})
-elif "commits/" in args:                 print({sha!r})
+elif "commits/" in args:
+    if EXISTS_RC:
+        sys.stderr.write(EXISTS_ERR + "\\n")
+        sys.exit(EXISTS_RC)
+    print({sha!r})
 else:                                    sys.exit(1)
 '''
 
-def _merged_entry(sha, msg):
-    """One `<sha> <base64 message>` line, exactly as the tool's jq emits."""
+def _merged_entry(sha, msg, npar=1):
+    """One `<sha> <parent-count> <base64 message>` line, exactly as the jq emits.
+
+    The PARENT COUNT is part of the row (#271): the arm judges every member by
+    its own shape, so a fixture that omits it cannot express an intermediate
+    merge at all — which is precisely why ``--selftest`` stayed green while the
+    arm was dead in production."""
     import base64
-    return "%s %s" % (sha, base64.b64encode(msg.encode()).decode())
+    return "%s %d %s" % (sha, npar, base64.b64encode(msg.encode()).decode())
 
 def _signed(subject="work"):
     return "subject line\n\nSession-Id: %s" % UUID
 
-def _run_order_merge(tmp_path, merged_lines, total):
+def _run_order_merge(tmp_path, merged_lines, total, *, npar=2,
+                     exists_rc=0, exists_err=""):
     """Drive oc-verify-order's merge arm with a gh that returns the REAL shape."""
     d = tmp_path / "bin"
     d.mkdir()
     gh = d / "gh"
     gh.write_text(_GH_STUB.format(
         merged="\n".join(merged_lines) + "\n", total=total,
-        pbase=TIP, tip=TIP, msg="Merge pull request #1036 from x/y", sha=MERGE_SHA))
+        pbase=TIP, tip=TIP, msg="Merge pull request #1036 from x/y", sha=MERGE_SHA,
+        npar=npar, exists_rc=exists_rc, exists_err=exists_err))
     gh.chmod(0o755)
     led = tmp_path / "ledger.json"
     led.write_text(json.dumps({"workers": [{"uuid": UUID, "role": "editor"}]}))
@@ -173,6 +186,126 @@ def test_merge_tip_of_only_itself_is_refused_not_crashed(tmp_path):
     assert "brings in NO commits of its own" in out, out[-800:]
     assert "unbound variable" not in out, "it crashed instead of refusing:\n%s" % out[-800:]
 
+
+# =============================================================================
+# oc-verify-order, the MERGE-OF-MERGE arm — factory #271, black box
+# =============================================================================
+# #269 excluded the head from its own judged set, and that was right but NARROW:
+# it excluded exactly ONE member, so every INTERMEDIATE merge in the range was
+# still held to the single-parent trailer rule — a rule a 2-parent commit is
+# structurally forbidden from satisfying. `main` accumulates merges
+# monotonically, so any lane that merges after the first INHERITS every earlier
+# merge in the window and was refused with "FIX THE MERGE", a remedy naming an
+# act unavailable on a commit already public on main.
+#
+# Measured 2026-11-30 on the #649 ship, `8952a1fba`: range = b8a1ce163 (signed),
+# d23d072b4 (2-parent, another lane's merge, both ITS parents signed),
+# 238eede3c (signed), and the head — refused "1 of 3 of them carry none".
+#
+# The pair below is the both-direction proof for the member-shape rule: the
+# nested-merge range must be rc 0, and the SAME shape with an untrailered flat
+# parent must still refuse and NAME that parent. Without the second leg the fix
+# is satisfied by an arm that skips every merge member unconditionally.
+MID_MERGE = "3333333333333333333333333333333333333333"
+
+def test_merge_of_merge_is_valid(tmp_path):
+    """#271 REGRESSION LEG — an intermediate 2-parent member must not redden.
+
+    It carries no Session-Id (nothing that merges can), and its own parents are
+    signed, so under this arm's doctrine it IS attributable. The fixture shape
+    whose absence kept ``--selftest`` green while the arm refused every
+    merge-of-merge in production."""
+    merged = [
+        _merged_entry(MERGE_SHA, "Merge pull request #649 from x/y", npar=2),  # head
+        _merged_entry(BRANCH_1, _signed()),
+        _merged_entry(MID_MERGE,
+                      "Merge remote-tracking branch 'origin/main' into fix/x",
+                      npar=2),                                                # nested merge
+        _merged_entry(BRANCH_2, _signed()),
+    ]
+    rc, out = _run_order_merge(tmp_path, merged, total=4)
+    assert rc == 0, (
+        "a merge-of-merge whose only untrailered member is a MERGE must be VALID "
+        "(#271: a 2-parent member is attributed by what it merges); rc=%s\n%s"
+        % (rc, out[-1500:]))
+    assert '"attribution": "merge"' in out, out[-800:]
+    assert UUID in out, (
+        "the attribution set must carry the lane from the nested merge's parents; "
+        "got:\n%s" % out[-800:])
+
+def test_merge_of_merge_still_refuses_an_untrailered_flat_parent(tmp_path):
+    """The other direction: the shape rule must not become "merges are exempt".
+
+    An ORDINARY commit with no trailer inside the range still refuses rc 3, and
+    the refusal NAMES it — the merge member is skipped, so the commit named is
+    the one the operator can actually re-sign on the branch."""
+    merged = [
+        _merged_entry(MERGE_SHA, "Merge pull request #649 from x/y", npar=2),  # head
+        _merged_entry(MID_MERGE,
+                      "Merge remote-tracking branch 'origin/main' into fix/x",
+                      npar=2),                                                # nested merge
+        _merged_entry(BRANCH_1, "subject line\n\nno trailer here"),
+    ]
+    rc, out = _run_order_merge(tmp_path, merged, total=3)
+    assert rc == 3, (
+        "an untrailered ordinary commit inside a merge-of-merge must still "
+        "refuse; rc=%s\n%s" % (rc, out[-1500:]))
+    assert "1 of 1" in out, (
+        "the count must be of NON-MERGE members (1 of 1), never of all members "
+        "(the merge member is judged by its own parents); got:\n%s" % out[-900:])
+    assert BRANCH_1[:9] in out, (
+        "the refusal must NAME the commit to fix — the whole defect is a remedy "
+        "naming an unperformable act; got:\n%s" % out[-900:])
+
+# =============================================================================
+# oc-verify-order, EXISTENCE — "no" vs "could not ask" — factory #271
+# =============================================================================
+# Line 304 used to be `gh api … >/dev/null 2>&1 || fail 4 "not found on $REPO"`,
+# which discarded rc AND stderr and so reported a TLS handshake timeout, a
+# connection reset, a 403 rate limit and a 5xx ALL as ABSENCE OF THE COMMIT.
+# Measured on this box: a TLS handshake timeout occurred minutes before the tool
+# called a sha that `gh api` returns normally "not found", sending the operator
+# to re-push a commit that exists. The SIGNATURE leg already gets this right
+# (#266, "box/instrument fault, NOT a verdict"); EXISTENCE now does too.
+EXISTENCE_CASES = [
+    ("answered-404", 4, "gh: Not Found (HTTP 404)", "not found on"),
+    ("tls-timeout", 5, 'Post "https://api.github.com/x": net/http: TLS handshake timeout',
+     "UNKNOWN-REF-INSTRUMENT"),
+    ("rate-limited-403", 5, "gh: API rate limit exceeded (HTTP 403)",
+     "UNKNOWN-REF-INSTRUMENT"),
+    ("server-error-500", 5, "gh: Server Error (HTTP 500)", "UNKNOWN-REF-INSTRUMENT"),
+]
+
+@pytest.mark.parametrize(
+    "label,want_rc,want_text,want_fragment", EXISTENCE_CASES,
+    ids=[c[0] for c in EXISTENCE_CASES])
+def test_existence_separates_absence_from_transport_failure(
+        tmp_path, label, want_rc, want_text, want_fragment):
+    """#271: rc 4 means the API ANSWERED and said no; anything else is rc 5.
+
+    "no" and "could not ask" sharing a code is the #700/#266 defect class: the
+    operator is told a commit is absent when the instrument never answered."""
+    rc, out = _run_order_merge(tmp_path, [], total=0,
+                               exists_rc=1, exists_err=want_text)
+    assert rc == want_rc, (
+        "%s: rc=%s, want %s (4 = the API answered 404, 5 = it did not answer)"
+        % (label, rc, want_rc))
+    assert want_fragment in out, (
+        "%s: rc %s without %r — the two verdicts must be distinguishable by "
+        "text as well as code:\n%s" % (label, rc, want_fragment, out[-900:]))
+
+def test_existence_transport_failure_does_not_claim_the_sha_is_absent(tmp_path):
+    """The negative control on the MESSAGE, not the code.
+
+    A transport failure must not print "not found on": that sentence is what
+    sends the operator to re-push a commit that exists."""
+    rc, out = _run_order_merge(
+        tmp_path, [], total=0, exists_rc=1,
+        exists_err='Post "https://api.github.com/x": net/http: TLS handshake timeout')
+    assert rc == 5, "transport failure rc=%s, want 5\n%s" % (rc, out[-900:])
+    assert "not found on" not in out, (
+        "a transport failure was reported as ABSENCE of the commit:\n%s"
+        % out[-900:])
 
 # =============================================================================
 # oc-verify-artifact — the swap gate's refusal vocabulary, black box
