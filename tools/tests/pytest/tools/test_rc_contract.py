@@ -544,3 +544,51 @@ def test_flag_discovery_scan_can_fire():
         "the control row names the flag — the control would prove nothing"
     assert flags - {f for f in flags if f in row} == {"--ghost-flag", "--real-flag"}, \
         "the control cannot see a flag the row omits"
+
+# --- #272: no law SPAN may invoke a tool that does not exist ---------------
+#
+# The oc-ship row cited the retired `oc-deploy` dispatcher in two AFFIRMATIVE
+# spans — "`04b87402` made LEG1 consume `oc-deploy`'s gate receipt" and "the
+# `SHIP-WAIT: run <id> GREEN` line `oc-deploy ship --execute --wait` prints" —
+# while #168 had renamed that surface to `oc-build`. The law therefore invoked a
+# file that does not exist, and oc-lint-laws' UNKNOWN-TOOL class kept the corpus
+# lint red. Every structural leg above reads ROWS; this defect lived in a row's
+# PROSE, which is why nothing here reddened on it.
+#
+# The predicate is DELEGATED to the tool that owns it rather than re-implemented
+# here: oc-lint-laws scopes a citation to its markdown SPAN (the unit a reader
+# copies) and its own selftest carries the negative controls for the class. The
+# leg asserts the CLASS, not rc — a corpus run can carry findings that belong to
+# other files and other issues, and a leg pinning rc 0 would report those as
+# this defect.
+
+LINT_LAWS = cf.TOOLS_DIR / "audit" / "oc-lint-laws"
+
+
+def _unknown_tool_hits(text):
+    return [ln for ln in text.split("\n") if ": UNKNOWN-TOOL " in ln]
+
+
+def test_rc_contract_invokes_no_nonexistent_tool(run_tool):
+    """#272: a span that invokes a phantom tool is a law nobody can obey."""
+    res = run_tool([str(LINT_LAWS), "--file", str(CONTRACT)], timeout=120)
+    hits = _unknown_tool_hits(res.combined)
+    assert not hits, (
+        "RC-CONTRACT.md invokes tool(s) that do not exist (#272):\n  %s\n"
+        "Name the SURVIVING surface, and keep a retired name only as a "
+        "historical subject ('the dispatcher then named oc-deploy') — never as "
+        "an invocation." % "\n  ".join(hits))
+
+
+def test_phantom_span_scan_can_fire(run_tool, tmp_path):
+    """POSITIVE control: the same invocation must FLAG a fabricated span.
+
+    Without it the leg above passes on a lint that reports nothing, which is
+    exactly the failure a corpus-wide green hides.
+    """
+    fx = tmp_path / "phantom.md"
+    fx.write_text("Run `oc-ghost-tool ship --execute` to ship.\n", encoding="utf-8")
+    res = run_tool([str(LINT_LAWS), "--file", str(fx)], timeout=120)
+    assert _unknown_tool_hits(res.combined), (
+        "the lint did not flag a fabricated `oc-ghost-tool` span — the control "
+        "cannot fire, so the green above proves nothing:\n%s" % res.combined[-800:])
