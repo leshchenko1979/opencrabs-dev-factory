@@ -2,6 +2,79 @@
 
 # Changelog — opencrabs-dev
 
+## v0.4.362 — two gates judging the wrong baseline, a 4% flaky leg that was a real defect, and a CHANGELOG that fits in memory
+
+**Bundled commits:** 12 since v0.4.361 — three factory issues
+([#274](https://github.com/leshchenko1979/opencrabs-dev-factory/issues/274),
+[#275](https://github.com/leshchenko1979/opencrabs-dev-factory/issues/275),
+[#278](https://github.com/leshchenko1979/opencrabs-dev-factory/issues/278)),
+their merges, the CHANGELOG rotation
+([#276](https://github.com/leshchenko1979/opencrabs-dev-factory/pull/276)), a
+glossary correction
+([#279](https://github.com/leshchenko1979/opencrabs-dev-factory/pull/279)) and
+the gate receipt.
+
+**`oc-gate`'s C-F2 same-ref dedup was dead whenever `OC_TOOLS_LOG` was unset**
+(#274, `2393c25ab`). The reader tested `[ -f "${OC_TOOLS_LOG:-/nonexistent}" ]`
+while the writer (`tools/lib/oc-log.sh`) resolves a default path — so in every
+flow that did not export the variable, which is most of them, the reader looked
+at `/nonexistent`, found nothing and deduplicated nothing. The guard was green
+because every existing selftest leg exported the variable: the test fixture was
+the only thing keeping the arm alive. The fix resolves the journal path **once**
+through `oc_tools_log_path` and scans the file whole, replacing a `tail -n 300`
+lookback that silently truncated any journal past its window; an unreadable
+journal now fails loudly instead of degrading to "no dedup". Selftest 135 → 143
+across eight `#274` legs, each carrying an inline neuter control so the leg
+proves itself rather than asserting itself; a new pytest module adds 9 more, of
+which **8 of 9 redden on the pre-fix library** (the ninth is the pre-existing
+`OC_TOOLS_LOG` override leg, correctly unaffected).
+
+**`oc-rebase-safety` computed both patch-ids against the OLD base** (#275,
+`6239664fc`). Comparing one range diff against the old base and one against the
+new tip means that when main interleaves into a file the branch touched, the
+branch's *unchanged* patch reads CHANGED — a lossless rebase reports `LOSSES
+FOUND — full re-gate required`, and the carry-forward NOTE is unreachable. The
+audit now compares **sets of per-commit patch-ids**: each commit is diffed
+against its own parent. Two details are load-bearing. `-U0`, because after a
+rebase the parent *is* the new main, so an adjacent line main inserted becomes
+diff context and changes the id of a patch nobody altered. `--no-merges`,
+because a merge commit's first-parent diff carries main's ingress rather than the
+branch's patch — such a file now reads `ERROR` rc 1, fail closed, rather than
+silently borrowing main's content as evidence. Selftest 23 → 33, a new pytest
+module adds 3 legs (48 passed across the three touched modules), and the claim
+is mutation-verified in both suites: force `SAME` reddens 3 legs, revert to the
+range diff reddens **5**, drop `-U0` reddens 2.
+
+**`oc-review-persist`'s selftest leg was SIGPIPE-flaky, and it was a real
+defect** (#278, `ee40e7030`). The leg ran `--help | grep -qF` under the tool's
+own `set -o pipefail`. `--help` is eight separate `echo` calls; `grep -q` exits
+the moment it matches the **fourth**, closing the pipe, so echoes five through
+eight take SIGPIPE and `pipefail` promotes the status to 141 — the `&&` branch
+never runs. Measured on the real tool: **17 of 400** runs failed the old shape
+and **0 of 400** the new one. The third measurement is what identifies the
+mechanism rather than merely describing it — the same old shape without
+`pipefail` fails **0 of 200**, because then the status is `grep`'s and the same
+141 is invisible. This is the [#268](https://github.com/leshchenko1979/opencrabs-dev-factory/issues/268)
+class at a second site, filed the same day; line 530 was the only pipe-fed
+`grep -q` in the file. It was filed rather than added to `LOAD_SENSITIVE`
+because that list's own doctrine requires a documented recurrence per member,
+and a leg that fails twice still fails — masking a genuine 4% flake behind a
+retry would have hidden exactly the class #267 exists to catch.
+
+**The CHANGELOG rotated 877,926 B → 28,254 B** (#276, `858f528ec`). 291 version
+headers moved to `tools/docs/archive/CHANGELOG-pre-v0.4.354.md`, declared by a
+rotation header at the top of the live file rather than by a filename exemption
+— the mechanism #270's FILE-OVERSIZE rule asks for, and the one the v0.4.361
+note said the file needed. History is preserved in full; the live file keeps
+every version from v0.4.354 up.
+
+**`single-flight` holds LANDINGS, not gate dispatches** (#279, `6e6da8ff1`) — a
+glossary correction, no behaviour change.
+
+**Gate:** full battery **767 passed, 0 failed** at `ee40e7030`,
+`tree_dirty=False`, `retried=[]`, `pids_max=64`, 2026-11-30T14:58:22Z. Baseline
+at v0.4.361 was 755.
+
 ## v0.4.361 — four gate defects that were green while broken, and a lint that can finally see its own corpus
 
 **Bundled commits:** 11 since v0.4.360 — four factory issues
