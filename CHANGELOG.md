@@ -16,10 +16,15 @@ merged by the parent lane after a full battery.
 **The ship receipt (#158).** LEG1 already bound the gate verdict to a SUBJECT, but
 nothing bound the build and the artifact to the sha actually shipped. `oc-verify-job`
 now runs after LEG4 GREEN and before the swap; `oc-verify-artifact` runs after the
-swap and before `DONE SWAPPED`. No new verifier — both already existed and had ZERO
-real invocations in 98,108 logged rows (#258), which is how a binding can be present
-in code and absent in practice. Twelve-row neuter matrix, each deleting exactly one
-guard, every row measured rather than remembered.
+swap and before `DONE SWAPPED`. No new verifier — both already existed. #258's
+finding stands as filed (2026-11-29T17:25, against the then-current log): across
+98,108 logged rows, `oc-verify-job` had **zero invocations from the ship chain**, so
+a binding can be present in code and absent in practice. Re-measured now, at 99,178
+rows, it has 12 rows — 5 `--help`, 5 usage errors, and 2 probes against a synthetic
+sha — and **still zero from a real chain**, which is the shape this change closes.
+The figures differ because the log grew; the predicate (a ship-chain invocation) is
+the one that matters and it was 0 then and 0 until this lands. Twelve-row neuter
+matrix, each deleting exactly one guard, every row measured rather than remembered.
 
 **The receipt's own classes (#158).** "No job evidence" was ONE exit code covering
 two different repairs: a corrupt writer (the receipt carries no job at all) and a
