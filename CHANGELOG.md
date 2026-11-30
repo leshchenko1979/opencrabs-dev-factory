@@ -1,5 +1,91 @@
 # Changelog — opencrabs-dev
 
+## v0.4.358 — the campaign close: 75 factory issues, and the closer that could not close
+
+**Bundled commits:** 75 closed issues over 71 commits since v0.4.357.
+
+Issue refs, for the naming check and for a reader who wants the receipt:
+#134, #136, #149, #150, #151, #158, #159, #160, #161, #162, #163, #166, #167, #171, #177, #178, #183, #184, #185, #188, #190, #191, #196, #201, #209, #211, #213, #220, #221, #222, #223, #224, #225, #226, #227, #228, #229, #230, #231, #232, #233, #234, #235, #236, #237, #238, #239, #240, #241, #242, #243, #244, #245, #246, #247, #248, #249, #250, #251, #252, #253, #254, #255, #256, #257, #258, #259, #260, #261, #262, #263, #264, #265, #266, #268
+
+### What this version is
+
+The c30 review cycle plus the campaign that followed it: every routed tool defect
+filed, fixed, gated and closed. Three clusters landed through lane worktrees, each
+merged by the parent lane after a full battery.
+
+**The ship receipt (#158).** LEG1 already bound the gate verdict to a SUBJECT, but
+nothing bound the build and the artifact to the sha actually shipped. `oc-verify-job`
+now runs after LEG4 GREEN and before the swap; `oc-verify-artifact` runs after the
+swap and before `DONE SWAPPED`. No new verifier — both already existed and had ZERO
+real invocations in 98,108 logged rows (#258), which is how a binding can be present
+in code and absent in practice. Twelve-row neuter matrix, each deleting exactly one
+guard, every row measured rather than remembered.
+
+**The receipt's own classes (#158).** "No job evidence" was ONE exit code covering
+two different repairs: a corrupt writer (the receipt carries no job at all) and a
+workflow that stopped running its gate (a job ran and was SKIPPED). They send a lane
+to different places, and a single code let a deletion of either guard pass unnoticed.
+Split to rc 5 / rc 9 / rc 10, all funnelling into the chain's existing `die 4` — no
+new `oc-ship` exit code.
+
+**The ledger's hot path (#177).** `oc-ledger stamp` did ~10 full-file passes over the
+JSONL per 200-byte append. Now one, with the JSON view off the append path. Measured
+2626.0 ms → 597.5 ms median, **4.39×**, outputs byte-identical (20,011 rows /
+4,594,547 B, zero duplicates, zero gaps). The neuter that mattered: disabling the
+tail gate left all 918 legacy arms green, which is how the untested JSONL branch
+surfaced.
+
+### The defect worth naming
+
+`oc-issue-close` guard 4 refused **every** close, including issues whose fixing
+commit was the tip commit. `git log | grep -q` under `set -o pipefail` returns 141 —
+grep exits at the first match, git takes SIGPIPE, the pipeline's status is the
+failure, and the `if !` inverted it into "no match". The selftest could not have
+caught it: its fixture holds two commits, so git finishes before grep exits. The arm
+that does catch it needs a 302-commit log with the naming commit at the TIP — the
+position is the whole discriminator, since an OLDEST-position naming commit returns
+0 even when the buggy shape is in place (measured 0 0 0 0 0 buggy vs 141 141 141 141
+141 at the tip). Filed #268, fixed, and then used to close #158, #265, #266 and
+itself.
+
+Same class as #266 one layer down: `oc_session_trailer` swallowed
+`git interpret-trailers`' exit status, so under fork pressure (this box's
+`pids.max=64`) a starved fork made git exit 128, the trailer degraded to empty, and
+`oc-attrib` reported the commit as unsigned — failing at its first MAPPING assertion,
+which describes a mapping bug when the cause is external and transient. The
+extraction moved inside the function so no caller's shell options can mask it, and
+the doc-comment's promised grep fallback was deleted rather than implemented: the
+fallback does not exist and could not work (last-wins over an ordered trailer stack
+is precisely what a grep cannot express).
+
+### The measurement that was wrong three times
+
+#263 asked whether every register row must document every code its tool emits. The
+first answer was "49 of 54 rows omit one" — and it was an artifact of splitting
+markdown table rows on `|` when the cells contain **escaped** pipes
+(`monotonic\|rewritten`), so every column after the first `\|` was garbage. The
+honest figure, with cells split on unescaped pipes only and selftest bodies,
+heredoc gh-stubs and comments excluded, is a handful — and of those, `oc-audit-ship`
+rc 3 and `oc-ship` rc 1 were real and are fixed here; the rest were instrument noise.
+
+Two lessons are in MEMORY.md rather than here, because they are about measuring, not
+about shipping: split on `(?<!\\)\|`, and track the ENCLOSING FUNCTION when
+excluding selftest bodies — grepping for the word `selftest` on a single line catches
+helper definitions and misses blocks.
+
+### One upstream fix rode along
+
+`fix(harvest)`: the MODE usage block's `--help` executed phantom commands (#618,
+fork tracker). Separate from the factory campaign; named here so the version record
+is complete rather than nearly complete.
+
+### Not in this version
+
+#267 (load-sensitive gate legs) is filed and has its own lane. Three batteries at one
+clean tree failed on three DIFFERENT legs, each passing standalone — the battery is
+the version-bump gate, so a load flake blocks shipping in a way that looks like a
+code defect. The fix is a mechanism, not another point fix, and it ships next.
+
 ## v0.4.357 — the locator v0.4.356 named does not reach the row
 
 **Bundled commits:** this bump (single change).
