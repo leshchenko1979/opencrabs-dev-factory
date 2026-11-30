@@ -1039,3 +1039,11 @@ def pytest_terminal_summary(terminalreporter, exitstatus, config):
     terminalreporter.write_line(
         "pytest-receipt: %s (pass=%d fail=%d wall=%dms)"
         % (path, run.n_pass, run.n_fail, run.wall_ms()))
+    # #267: a retried pass is still a PASS, and saying so on its own line is the
+    # difference between a gate and a lottery. The receipt carries the same list;
+    # this line exists because a human reads the console, not the JSON.
+    retried = _receipt.retried_for(config)
+    if retried:
+        terminalreporter.write_line(
+            "pytest-receipt: RETRIED after a first-attempt failure (still PASS, "
+            "load-sensitive legs): %s" % ", ".join(retried))

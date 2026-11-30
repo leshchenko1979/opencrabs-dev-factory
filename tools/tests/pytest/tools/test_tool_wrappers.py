@@ -68,10 +68,14 @@ from __future__ import annotations
 
 import fcntl
 import hashlib
+import json
 import pathlib
 import tempfile
 
 import pytest
+
+import conftest as cf
+from lib import receipt as _receipt
 
 # ---------------------------------------------------------------------------
 # (tool, timeout_seconds) -- timeout is a hard per-call bound, REQUIRED by the
@@ -140,8 +144,8 @@ SLOW = frozenset({
 TIMEOUTS = dict(TOOLS)
 
 # ---------------------------------------------------------------------------
-# THE ONE LEG THAT GETS A BOUNDED RETRY: oc-ledger, and why a retry is the
-# honest reading rather than a mask over a wrapper defect
+# THE DECLARED LOAD-SENSITIVE SET: the legs that get ONE bounded retry, and why
+# a retry is the honest reading rather than a mask over a wrapper defect
 # ---------------------------------------------------------------------------
 # `oc-ledger --selftest` carries its own 10-way concurrent-append probe
 # (tools/state/oc-ledger:4000, case `race-max-n`: ten backgrounded `stamp`
@@ -162,11 +166,34 @@ TIMEOUTS = dict(TOOLS)
 # the same distinction the shell harness drew for a HUNG leg (rc 124 is not a tool
 # verdict either).
 #
-# Deliberately NOT a blanket retry: retrying every leg would hide a genuine
-# regression behind a second attempt, and this is the ONLY leg that flakes.
-# If a second tool starts needing this, the correct move is to report
-# the flake, not to widen the set.
-RETRY_ONCE = frozenset({"oc-ledger"})
+# The set was ORIGINALLY this one leg, and the comment here said a second tool
+# needing a retry "should be REPORTED, not silently widened". Factory #267 is
+# what that policy produced: three consecutive gate batteries at ONE clean tree
+# gave 670/0, then 669/1 (oc-attrib), then 669/1 (the wall-clock branch-sweep
+# leg) -- two runs, two DIFFERENT failures, each passing standalone 3/3. The
+# policy was not wrong about the RISK (a blanket retry hides a regression); it
+# was wrong about the remedy, because it made "this leg is load-fragile" a fact
+# that lived only in a human's memory. Reported is not recorded.
+#
+# So the set is DECLARED and the retry is RECORDED. `lib/receipt.py` writes
+# every retried pass into the receipt's `retried` field, which is the artifact
+# the version-bump gate reads -- so widening the set no longer hides anything:
+# a retried PASS is green AND visibly second-attempt, and a leg that fails
+# TWICE still fails (the retry never records and never launders). That is the
+# whole difference between a retry and a mask.
+#
+# The measured members, from #267's batteries plus the recurrence at b0e5d38f4:
+#
+#   oc-ledger    race-max-n: ten backgrounded appends, box load loses some
+#   oc-attrib    a starved fork() makes `git interpret-trailers` exit 128, the
+#                trailer degrades to empty and the selftest reports a MAPPING
+#                bug (#266 -- the swallowed status is why it looks like one)
+#   oc-features  failed once in a battery at b0e5d38f4, passed 3/3 alone, and
+#                the re-run battery was 678/0
+#
+# NOT a blanket retry, still: every other leg runs ONCE. Retrying a leg that
+# fails for a real reason would cost a second attempt to learn the same thing.
+LOAD_SENSITIVE = frozenset({"oc-ledger", "oc-attrib", "oc-features"})
 
 # ---------------------------------------------------------------------------
 # WHY EVERY LEG IS `serial` + ONE xdist_group: the pids cap
@@ -318,6 +345,50 @@ def serial_box():
         fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
         fh.close()
 
+def _run_with_load_retry(run_selftest, tool, bound, env, run=None):
+    """Run ``tool --selftest``, retrying ONCE if it is in ``LOAD_SENSITIVE``.
+
+    Split out of the test so the retry policy is ONE testable function: a leg
+    that asserts "the retry happened and was recorded" needs to drive this
+    directly, without a 296 s ``oc-ledger`` leg and without depending on a real
+    flake landing on the night the suite runs.
+
+    THE CONTRACT, in order of importance:
+
+    1. **Only a declared member is retried.** Everything else runs once, so a
+       genuine regression costs one attempt to learn, not two.
+    2. **Only a PASS is recorded.** ``_receipt.note_retry`` is called after the
+       second attempt succeeds and never before, so a leg that fails TWICE
+       records nothing and falls through to the caller's assertions as a RED.
+       This is the property that keeps a retry from laundering a regression.
+    3. **The receipt stays green.** A retried pass is a PASS -- the bump gate
+       refuses anything else -- and the ``retried`` list is how the gate's
+       reader learns it took two attempts. A red verdict here would turn a busy
+       box into a blocked release, which is #267's whole complaint.
+    4. **A first-attempt pass records nothing.** ``retried`` is empty on a clean
+       run, so its presence means exactly one thing.
+
+    ``run`` is passed straight to ``_receipt.note_retry`` and exists so a test
+    can observe the write without patching ``_receipt._CURRENT`` -- that global
+    is what the run counts every test through, so a leg that swapped it out to
+    watch a retry would silently stop the real run counting its own pass.
+    """
+    result = run_selftest(tool, timeout=bound, env=env)
+    if tool not in LOAD_SENSITIVE or not (result.timed_out or result.rc != 0):
+        return result
+    first = result
+    result = run_selftest(tool, timeout=bound, env=env)
+    if result.rc == 0 and not result.timed_out:
+        # Durable half first: stdout is not an artifact anyone gates on.
+        _receipt.note_retry(tool, run=run)
+        print(
+            "\n%s: first attempt failed (rc=%s), passed on retry -- "
+            "load-sensitive, recorded in the receipt's `retried` field (#267). "
+            "First stderr tail:\n%s"
+            % (tool, first.rc, first.err[-800:])
+        )
+    return result
+
 @pytest.mark.parametrize("tool", PARAMS)
 def test_tool_selftest(serial_box, run_selftest, fanout_ledger, tool):
     """``<tool> --selftest`` exits 0, within its bound, having printed a verdict.
@@ -343,22 +414,8 @@ def test_tool_selftest(serial_box, run_selftest, fanout_ledger, tool):
     contract the shell harness never had and red four healthy tools.
     """
     bound = TIMEOUTS[tool]
-    result = run_selftest(tool, timeout=bound, env=_env_for(tool, fanout_ledger))
-
-    # One bounded retry, ONLY for the legs that flake on BOX LOAD
-    # rather than on a defect (see RETRY_ONCE above). The retry runs only
-    # after a failure, so a clean run never pays for it.
-    if tool in RETRY_ONCE and (result.timed_out or result.rc != 0):
-        first = result
-        result = run_selftest(tool, timeout=bound, env=_env_for(tool, fanout_ledger))
-        if result.rc == 0 and not result.timed_out:
-            # Surface the flake without failing the run: a silent pass would
-            # hide a tool that is genuinely load-fragile.
-            print(
-                "\n%s: first attempt failed (rc=%s), passed on retry -- "
-                "load-sensitive, see RETRY_ONCE. First stderr tail:\n%s"
-                % (tool, first.rc, first.err[-800:])
-            )
+    result = _run_with_load_retry(
+        run_selftest, tool, bound, _env_for(tool, fanout_ledger))
 
     assert not result.timed_out, (
         "%s --selftest HUNG -- killed at the %ss bound (#753)\n"
@@ -374,3 +431,145 @@ def test_tool_selftest(serial_box, run_selftest, fanout_ledger, tool):
         "signature of a no-op stub, not a selftest. Refusing to record it as "
         "green." % tool
     )
+
+# ---------------------------------------------------------------------------
+# #267: the retry is RECORDED, and it can only ever record a second-attempt PASS
+# ---------------------------------------------------------------------------
+# The policy above is worthless if it cannot be observed: a retry that is not in
+# the receipt is a green verdict with a lie inside it. These legs drive
+# ``_run_with_load_retry`` with a FAKE ``run_selftest`` so each property is a
+# direct assertion instead of a hope that a real flake lands on the night the
+# suite runs -- and they never touch a tool's 296 s selftest.
+
+def _fake_selftest(*results):
+    """A ``run_selftest`` stand-in that replays ``results``, counting calls."""
+    queue = list(results)
+    calls = []
+
+    def _call(tool, *, timeout=None, extra_args=(), env=None,
+              allow_live_state=False):
+        calls.append(tool)
+        return queue.pop(0) if len(queue) > 1 else queue[0]
+
+    _call.calls = calls
+    return _call
+
+def _res(rc=0, out="selftest OK: 1/1\n", timed_out=False):
+    return cf.Result(rc=rc, out=out, err="" if rc == 0 else "boom\n",
+                     duration_ms=1.0, timed_out=timed_out, cmd=["fake"])
+
+@pytest.fixture
+def retry_sink(tmp_path):
+    """A PRIVATE run dir, so a unit test's retry cannot reach the real receipt.
+
+    The battery's own receipt is the artifact this field exists FOR, so a leg
+    that recorded into it would make the gate claim a retry that never happened
+    -- the exact lie #267 is about. Every helper below therefore takes the run
+    EXPLICITLY instead of reaching through ``_receipt._CURRENT``, which stays
+    armed for the real run.
+    """
+    return tmp_path
+
+def _sink_run(run_dir):
+    """A bare ``Run`` writing its per-worker files into ``run_dir``.
+
+    ``run_dir`` is set on the OBJECT, exactly as ``test_fail_rows_come_from_per_
+    worker_files`` does: the constructor reads ``OC_PYTEST_RUN_DIR``, and this
+    leg must never write where the real battery is writing.
+    """
+    class _Cfg:
+        class option:
+            numprocesses = 0
+    run = _receipt.Run(_Cfg(), pathlib.Path(run_dir) / "receipt.json")
+    run.run_dir = pathlib.Path(run_dir)
+    return run
+
+def _recorded(run_dir):
+    """Every retried id the per-worker files hold, sorted."""
+    ids = []
+    for f in sorted(pathlib.Path(run_dir).glob("retries.*.jsonl")):
+        ids.extend(json.loads(x) for x in f.read_text().splitlines() if x.strip())
+    return sorted(ids)
+
+def test_the_load_sensitive_set_names_legs_the_battery_actually_runs():
+    """A typo in the set is a retry that silently never happens.
+
+    The set is consulted by exact tool name, and the names come from ``TOOLS``
+    -- so a member that is not in ``TOOLS`` would look like protection while
+    protecting nothing. Both directions are asserted, and the measured set is
+    pinned so a future edit has to say why it narrowed it (#267).
+    """
+    for tool in LOAD_SENSITIVE:
+        assert tool in TIMEOUTS, (
+            "%r is declared load-sensitive but is not a leg of this module, so "
+            "the retry can never fire for it (#267)" % (tool,))
+    assert {"oc-ledger", "oc-attrib", "oc-features"} <= LOAD_SENSITIVE, (
+        "the measured load-sensitive set is at least oc-ledger, oc-attrib and "
+        "oc-features (#267); LOAD_SENSITIVE is %s" % sorted(LOAD_SENSITIVE))
+
+def test_a_clean_first_attempt_is_never_recorded_as_a_retry(retry_sink):
+    """``retried`` must mean exactly one thing: the leg took TWO attempts."""
+    fake = _fake_selftest(_res())
+    result = _run_with_load_retry(fake, "oc-attrib", 10, None,
+                                 run=_sink_run(retry_sink))
+    assert result.rc == 0
+    assert fake.calls == ["oc-attrib"], (
+        "a passing leg was run %d times -- the retry must cost a clean run "
+        "nothing" % len(fake.calls))
+    assert _recorded(retry_sink) == [], (
+        "a first-attempt pass was recorded as retried: %r" % (_recorded(retry_sink),))
+
+def test_a_pass_on_retry_is_recorded(retry_sink):
+    """The #267 case: fail once on box load, pass on the second attempt.
+
+    The run stays GREEN (a retried pass is a pass -- a red here would let a busy
+    box block a release) and the receipt's ``retried`` list is what makes the
+    second attempt visible instead of hidden.
+    """
+    fake = _fake_selftest(_res(rc=1), _res())
+    result = _run_with_load_retry(fake, "oc-attrib", 10, None,
+                                 run=_sink_run(retry_sink))
+    assert result.rc == 0, "the retry's pass was not returned to the caller"
+    assert fake.calls == ["oc-attrib", "oc-attrib"], (
+        "the leg was not retried exactly once: %r" % (fake.calls,))
+    assert _recorded(retry_sink) == ["oc-attrib"], (
+        "a retried pass was NOT recorded in the receipt (#267): %r"
+        % (_recorded(retry_sink),))
+
+def test_a_double_failure_is_never_recorded_and_never_laundered(retry_sink):
+    """The property that separates a retry from a mask.
+
+    A leg that fails TWICE returns the FAILING result to the caller, so the
+    test's own assertions still red the run -- and nothing is recorded, so the
+    receipt cannot describe it as a recovered flake.
+    """
+    fake = _fake_selftest(_res(rc=1), _res(rc=1))
+    result = _run_with_load_retry(fake, "oc-attrib", 10, None,
+                                 run=_sink_run(retry_sink))
+    assert result.rc == 1, (
+        "a double failure was returned as rc=%s -- the retry laundered a "
+        "genuine regression into a pass" % (result.rc,))
+    assert len(fake.calls) == 2, (
+        "a double failure was retried %d times; exactly one retry is the "
+        "declared contract" % (len(fake.calls) - 1,))
+    assert _recorded(retry_sink) == [], (
+        "a leg that failed TWICE was recorded as retried (#267): %r"
+        % (_recorded(retry_sink),))
+
+def test_a_timed_out_leg_is_retried_and_recorded_when_it_then_passes(retry_sink):
+    """A fired bound is not a tool verdict (#753), so it is retryable too."""
+    fake = _fake_selftest(_res(rc=124, timed_out=True), _res())
+    result = _run_with_load_retry(fake, "oc-features", 10, None,
+                                 run=_sink_run(retry_sink))
+    assert result.rc == 0 and not result.timed_out
+    assert _recorded(retry_sink) == ["oc-features"]
+
+def test_a_leg_outside_the_set_is_not_retried(retry_sink):
+    """Every other leg runs ONCE -- a real failure costs one attempt to learn."""
+    fake = _fake_selftest(_res(rc=1), _res())
+    result = _run_with_load_retry(fake, "oc-seal", 10, None,
+                                 run=_sink_run(retry_sink))
+    assert result.rc == 1
+    assert fake.calls == ["oc-seal"], (
+        "an undeclared leg was retried: %r" % (fake.calls,))
+    assert _recorded(retry_sink) == []
