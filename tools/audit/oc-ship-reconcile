@@ -1,0 +1,594 @@
+#!/usr/bin/env python3
+"""Report-only reconciler for the oc-ship chain.
+
+Answers ONE question over durable data: for every chain that LANDED code
+(`LEG3 ff-merge ok`), was that sha ever DEPLOYED (a `SWAPPED sha=` row)?
+
+REPORT-ONLY. Writes nothing, changes nothing, is safe to run at any time.
+Exit 0 on a successful report; exit 1 only if the journal is unreadable.
+
+Why this exists: the landing (LEG3, `oc-ship:3139`) and the deployment
+(LEG5, the `deployed.sha` poll at `oc-ship:3372`) are two facts written by
+two processes at two times, and nothing reconciles them. Intent lives in
+bash locals inside a process that runs 30-60 minutes; if it dies, nothing
+notices. This script holds no mandate to act -- it only names the gap.
+
+SCHEMA TRAP, handled explicitly: landing rows carry a 9-char sha
+(`fork-main=abc123def`) while swap rows carry the full 40 (`sha=abc123...`).
+Comparing them for equality matches ZERO rows and reports every landed chain
+as a gap. All sha comparison here is PREFIX-based.
+
+Also handled: `deployed.sha` is a GLOBAL host marker, not per-chain
+(`oc-ship:409`). A chain that landed X may legitimately have no swap row of
+its own because a LATER chain deployed X. That is not a gap, and the check
+for it is `git merge-base --is-ancestor`, so a superseded landing is
+reported OK_SUPERSEDED rather than a gap (15 false gaps before that leg).
+
+The prefix comparison is `row_sha.startswith(landed)` with the landing taken
+WHOLE. Truncating either side to 8 chars lets a sibling sha that merely
+shares 8 hex characters match, which launders a real gap into a confident
+OK -- the worst failure this tool can have, because it is silent.
+
+`--selftest` drives 14 offline legs over SYNTHETIC fixture journals in a temp
+dir plus a temp git repo, and never reads the live journal.
+
+Usage:
+  oc-ship-reconcile [--journal PATH] [--deployed-sha PATH] [--json]
+                    [--in-flight-hours N] [--verbose] [--repo PATH]
+                    [--no-ancestry] [--selftest]
+
+Exit codes: 0 a report was produced (INCLUDING "no gaps" -- that IS the
+answer) / 1 the journal is unreadable (a read failure is never dressed as a
+clean answer) / 2 usage.  --selftest exits 0 all legs green, 2 any leg red.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+from datetime import datetime, timedelta, timezone
+
+CHAIN_RE = re.compile(r'^\[(CHAIN-[^\]]+)\]\s*(.*)$', re.S)
+LAND_RE = re.compile(r'LEG3 ff-merge ok fork-main=([0-9a-f]{7,40})')
+SWAP_RE = re.compile(r'SWAPPED sha=([0-9a-f]{7,40})')
+TERMINAL_RE = re.compile(r'^(DONE|FAIL|CANCELLED)\b')
+
+DEFAULT_STATE = os.path.expanduser('~/.opencrabs/profiles/ops/opencrabs-dev')
+DEFAULT_REPO = '/root/opencrabs'
+
+
+def sha_covers(row_sha, landed):
+    """TRAP #1's single home: is `landed` (9 hex) covered by `row_sha` (40)?
+
+    Landing rows carry 9 chars, swap rows carry 40, so EQUALITY matches zero
+    rows and reports every landed chain as a gap. Comparison is PREFIX-based,
+    and the landing must be compared WHOLE: 8 chars would let a sibling sha
+    that merely shares 8 hex characters match (a false OK).
+    """
+    return bool(row_sha) and bool(landed) and row_sha.startswith(landed)
+
+
+def is_ancestor(repo, sha, ref):
+    """True if `sha` is an ancestor of `ref`. None if git cannot answer.
+
+    The prefix test alone is NOT enough: a LATER chain lands and deploys a
+    descendant of an earlier landed sha, so the earlier sha IS deployed while
+    its own chain carries no swap row. Without this check the tool reports
+    every superseded landing as a gap -- 15 false gaps out of 17, measured
+    2026-11-30 against deployed.sha de7269efc.
+    """
+    import subprocess
+    try:
+        r = subprocess.run(
+            ['git', '-C', repo, 'merge-base', '--is-ancestor', sha, ref],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=25)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if r.returncode == 0:
+        return True
+    if r.returncode == 1:
+        return False
+    return None
+
+
+def parse_ts(s):
+    if not s:
+        return None
+    try:
+        return datetime.fromisoformat(s.replace('Z', '+00:00'))
+    except ValueError:
+        return None
+
+
+def load_rows(path):
+    """Return [(ts, chain_id, message)] for every shipchain chain row."""
+    rows = []
+    with open(path, errors='replace') as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                d = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            m = CHAIN_RE.match(d.get('what') or '')
+            if m:
+                rows.append((parse_ts(d.get('t')), m.group(1), m.group(2)))
+    return rows
+
+
+def build_chains(rows):
+    """Fold rows into per-chain state."""
+    chains = {}
+    for ts, cid, msg in rows:
+        c = chains.setdefault(cid, {
+            'id': cid, 'first': ts, 'last': ts,
+            'landed': None, 'swapped': [], 'terminal': None, 'rows': 0,
+        })
+        c['rows'] += 1
+        if ts:
+            if c['first'] is None or ts < c['first']:
+                c['first'] = ts
+            if c['last'] is None or ts > c['last']:
+                c['last'] = ts
+        lm = LAND_RE.search(msg)
+        if lm:
+            c['landed'] = lm.group(1)          # last landing wins
+        sm = SWAP_RE.search(msg)
+        if sm:
+            c['swapped'].append(sm.group(1))
+        if TERMINAL_RE.match(msg):
+            c['terminal'] = msg[:60]
+    return chains
+
+
+def reconcile(chains, deployed_marker, in_flight_hours, repo=None, now=None):
+    now = now or datetime.now(timezone.utc)
+    cutoff = now - timedelta(hours=in_flight_hours)
+
+    all_swapped = []
+    for c in chains.values():
+        all_swapped.extend(c['swapped'])
+
+    results = []
+    for c in chains.values():
+        if not c['landed']:
+            continue
+        landed = c['landed']
+        own = [s for s in c['swapped'] if sha_covers(s, landed)]
+        others = [s for s in all_swapped if sha_covers(s, landed)]
+
+        if own:
+            verdict = 'OK_OWN_SWAP'
+            detail = 'chain deployed it'
+        elif others:
+            verdict = 'OK_DEPLOYED_BY_OTHER'
+            detail = 'a different chain deployed this sha'
+        elif sha_covers(deployed_marker, landed):
+            verdict = 'OK_IS_LIVE_MARKER'
+            detail = 'matches the current deployed.sha'
+        elif repo and deployed_marker and is_ancestor(repo, landed, deployed_marker):
+            # A LATER chain deployed a descendant: the code IS in production.
+            verdict = 'OK_SUPERSEDED'
+            detail = 'ancestor of the live deployed sha'
+        elif c['last'] and c['last'] > cutoff:
+            verdict = 'IN_FLIGHT'
+            detail = 'landed recently; chain may still be running'
+        else:
+            verdict = 'GAP'
+            detail = 'landed, never deployed, chain is old'
+
+        dropped = None
+        if verdict == 'GAP' and repo:
+            anc = is_ancestor(repo, landed, 'origin/main')
+            if anc is False:
+                dropped = True
+                detail = 'NOT on fork main -- landed, then dropped by a later rewrite'
+            elif anc is True:
+                dropped = False
+                detail = 'on fork main, simply not yet deployed'
+
+        results.append({
+            'chain': c['id'],
+            'landed': landed,
+            'dropped_from_main': dropped,
+            'verdict': verdict,
+            'detail': detail,
+            'terminal': c['terminal'],
+            'no_terminal': c['terminal'] is None,
+            'first': c['first'].isoformat() if c['first'] else None,
+            'last': c['last'].isoformat() if c['last'] else None,
+            'rows': c['rows'],
+        })
+    return results
+
+
+# ---------------------------------------------------------------- selftest
+# House style follows tools/audit/oc-claims-single-source: every leg is a
+# NAMED assertion over SYNTHETIC fixtures in a temp dir (never the live
+# events.jsonl), the tail is `selftest: N/M OK`, and any red leg exits 2.
+# Offline by construction: the only subprocess is local `git` against a temp
+# repo -- never the network, never the host journal.
+#
+# EVERY leg is mutation-verified (table in the PR body): revert the behaviour
+# the leg names and THAT leg reddens.  A leg that passes either way is a
+# decoration, and decorations are not shipped.
+
+FIXTURE_TS = '2026-01-05T00:00:00Z'
+FIXTURE_NOW = datetime(2026, 11, 30, tzinfo=timezone.utc)
+
+
+def _git(repo, *args):
+    import subprocess
+    env = dict(os.environ)
+    env.setdefault('GIT_AUTHOR_NAME', 'selftest')
+    env.setdefault('GIT_AUTHOR_EMAIL', 'selftest@example.invalid')
+    env.setdefault('GIT_COMMITTER_NAME', 'selftest')
+    env.setdefault('GIT_COMMITTER_EMAIL', 'selftest@example.invalid')
+    env['GIT_AUTHOR_DATE'] = env['GIT_COMMITTER_DATE'] = FIXTURE_TS
+    return subprocess.run(['git', '-C', repo] + list(args),
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          timeout=60, env=env, text=True)
+
+
+def _mk_repo(tmp):
+    """Temp repo with an ancestor, a tip, and an ORPHAN commit.
+
+    Returns (repo, tip40, ancestor40, orphan40).  The orphan matters: an
+    UNKNOWN sha would make git fail, is_ancestor() return None, and the GAP
+    leg would then be exercising "git could not answer" rather than "git said
+    no".  The orphan makes a real False.
+    """
+    repo = os.path.join(tmp, 'repo')
+    os.makedirs(repo)
+    if _git(repo, 'init', '-q').returncode != 0:
+        raise RuntimeError('git init failed in fixture repo')
+    _git(repo, 'commit', '-q', '--allow-empty', '-m', 'c1')
+    anc = _git(repo, 'rev-parse', 'HEAD').stdout.strip()
+    _git(repo, 'commit', '-q', '--allow-empty', '-m', 'c2')
+    tip = _git(repo, 'rev-parse', 'HEAD').stdout.strip()
+    _git(repo, 'checkout', '-q', '--orphan', 'side')
+    _git(repo, 'commit', '-q', '--allow-empty', '-m', 'side')
+    orph = _git(repo, 'rev-parse', 'HEAD').stdout.strip()
+    if not (len(tip) == 40 and len(anc) == 40 and len(orph) == 40):
+        raise RuntimeError('fixture repo did not yield 40-hex shas')
+    return repo, tip, anc, orph
+
+
+def _write_journal(path, rows):
+    with open(path, 'w') as fh:
+        for t, cid, what in rows:
+            fh.write(json.dumps({'t': t, 'kind': 'shipchain',
+                                 'what': '[%s] %s' % (cid, what)}) + '\n')
+
+
+def selftest():
+    import contextlib
+    import io
+    import shutil
+    import tempfile
+
+    legs = []
+
+    def ck(name, cond, detail=''):
+        legs.append((name, bool(cond), detail))
+
+    tmp = tempfile.mkdtemp(prefix='oc-ship-reconcile-selftest-')
+    try:
+        repo, tip, anc, orph = _mk_repo(tmp)
+
+        # Synthetic shas in the PRODUCTION shape: 9-char landings, 40-char swaps.
+        OWN40 = 'aaaa1111a' + 'f' * 31
+        OTH40 = 'cccc3333c' + 'e' * 31
+        TRP40 = 'bbbb2222b' + 'd' * 31
+        COL40 = '12345678a' + '0' * 31    # lands; nothing ever swaps it
+        SIB40 = '12345678b' + '0' * 31    # shares its first 8 chars, not 9
+        OWN = 'CHAIN-own-20260105T000000Z'
+        ANC = 'CHAIN-anc-20260105T000000Z'
+        BYO = 'CHAIN-byother-20260105T000000Z'
+        OTH = 'CHAIN-other-20260105T000000Z'
+        GAP = 'CHAIN-gap-20260105T000000Z'
+        LIV = 'CHAIN-live-20260105T000000Z'
+        NOT = 'CHAIN-noterm-20260105T000000Z'
+        TRP = 'CHAIN-trap-20260105T000000Z'
+        COL = 'CHAIN-collide-20260105T000000Z'
+        SIB = 'CHAIN-sibling-20260105T000000Z'
+
+        rows = [
+            # landed AND swapped by its own chain
+            (FIXTURE_TS, OWN, 'START sha=%s' % OWN40),
+            (FIXTURE_TS, OWN, 'LEG3 ff-merge ok fork-main=%s' % OWN40[:9]),
+            (FIXTURE_TS, OWN, 'DONE SWAPPED sha=%s' % OWN40),
+            # landed, never swapped, sha IS AN ANCESTOR of the live marker
+            (FIXTURE_TS, ANC, 'START sha=%s' % anc),
+            (FIXTURE_TS, ANC, 'LEG3 ff-merge ok fork-main=%s' % anc[:9]),
+            (FIXTURE_TS, ANC, 'DONE'),
+            # landed HERE, deployed by a DIFFERENT chain (OTH)
+            (FIXTURE_TS, BYO, 'START sha=%s' % OTH40),
+            (FIXTURE_TS, BYO, 'LEG3 ff-merge ok fork-main=%s' % OTH40[:9]),
+            (FIXTURE_TS, BYO, 'DONE'),
+            (FIXTURE_TS, OTH, 'START sha=%s' % OTH40),
+            (FIXTURE_TS, OTH, 'DONE SWAPPED sha=%s' % OTH40),
+            # landed, neither swapped nor an ancestor -> a REAL gap
+            (FIXTURE_TS, GAP, 'START sha=%s' % orph),
+            (FIXTURE_TS, GAP, 'LEG3 ff-merge ok fork-main=%s' % orph[:9]),
+            (FIXTURE_TS, GAP, 'DONE'),
+            # the landed sha IS the live deployed marker
+            (FIXTURE_TS, LIV, 'START sha=%s' % tip),
+            (FIXTURE_TS, LIV, 'LEG3 ff-merge ok fork-main=%s' % tip[:9]),
+            (FIXTURE_TS, LIV, 'DONE'),
+            # a chain with NO terminal row at all
+            (FIXTURE_TS, NOT, 'START sha=%s' % ('deadbeefc' + '0' * 31)),
+            # dedicated 9-vs-40 trap fixture (its own chain, so the prefix
+            # mutation reddens the TRAP legs without dragging leg 1 with it)
+            (FIXTURE_TS, TRP, 'START sha=%s' % TRP40),
+            (FIXTURE_TS, TRP, 'LEG3 ff-merge ok fork-main=%s' % TRP40[:9]),
+            (FIXTURE_TS, TRP, 'DONE SWAPPED sha=%s' % TRP40),
+            # 8-vs-9 collision: SIB40 shares 8 hex with COL40 and is swapped
+            # by another chain.  A `[:8]` comparison calls COL deployed.
+            (FIXTURE_TS, COL, 'START sha=%s' % COL40),
+            (FIXTURE_TS, COL, 'LEG3 ff-merge ok fork-main=%s' % COL40[:9]),
+            (FIXTURE_TS, COL, 'DONE'),
+            (FIXTURE_TS, SIB, 'START sha=%s' % SIB40),
+            (FIXTURE_TS, SIB, 'DONE SWAPPED sha=%s' % SIB40),
+        ]
+        jpath = os.path.join(tmp, 'events.jsonl')
+        _write_journal(jpath, rows)
+        dpath = os.path.join(tmp, 'deployed.sha')
+        with open(dpath, 'w') as fh:
+            fh.write(tip + '\n')
+
+        chains = build_chains(load_rows(jpath))
+        res = reconcile(chains, tip, 4.0, repo=repo, now=FIXTURE_NOW)
+
+        def vof(cid, results=None):
+            for r in (results if results is not None else res):
+                if r['chain'] == cid:
+                    return r['verdict']
+            return None
+
+        def run_main(argv):
+            out = io.StringIO()
+            err = io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                try:
+                    rc = main(argv)
+                except SystemExit as e:
+                    rc = e.code if e.code is not None else 0
+            return rc, out.getvalue()
+
+        # ---- leg 1: landed + own swap --------------------------------------
+        ck('landed + own swap -> OK_OWN_SWAP', vof(OWN) == 'OK_OWN_SWAP',
+           'verdict=%s' % vof(OWN))
+
+        # ---- leg 2: superseded by a LATER deployment ------------------------
+        ck('landed, unswapped, ancestor of live marker -> OK_SUPERSEDED',
+           vof(ANC) == 'OK_SUPERSEDED', 'verdict=%s' % vof(ANC))
+
+        # ---- leg 3: deployed by a different chain ---------------------------
+        ck('landed, swapped under another chain id -> OK_DEPLOYED_BY_OTHER',
+           vof(BYO) == 'OK_DEPLOYED_BY_OTHER', 'verdict=%s' % vof(BYO))
+
+        # ---- leg 4: a real gap ----------------------------------------------
+        ck('landed, unswapped, not an ancestor -> GAP', vof(GAP) == 'GAP',
+           'verdict=%s' % vof(GAP))
+
+        # ---- leg 5: the 9-vs-40 sha trap ------------------------------------
+        ck('prefix trap: 9-char landing matches 40-char swap',
+           sha_covers(TRP40, TRP40[:9]) and vof(TRP) == 'OK_OWN_SWAP'
+           and len(TRP40[:9]) == 9 and len(TRP40) == 40,
+           'verdict=%s landing=%s swap=%s (equality would report GAP)'
+           % (vof(TRP), TRP40[:9], TRP40))
+
+        # ---- leg 6: the no-terminal census, AS REPORTED ---------------------
+        # Asserted through main's own --json, never through the fixture dict:
+        # a census that is computed and then not printed is not a census, and
+        # reading the local variable would stay green for a tool that reports
+        # nothing at all.  total is asserted against the literal fixture size,
+        # NOT len(chains) -- a fixture-building error must be visible here, not
+        # silently subtracted out of the assertion.
+        _rc6, _out6 = run_main(['--journal', jpath, '--deployed-sha', dpath,
+                                '--repo', '', '--json'])
+        try:
+            _rep = json.loads(_out6)
+        except ValueError:
+            _rep = {}
+        ck('census: the terminal-less chain is counted and REPORTED',
+           _rc6 == 0
+           and _rep.get('chains_total') == 10
+           and _rep.get('chains_with_no_terminal_row') == 1
+           and _rep.get('terminal_row_rate') == round(1 - 1 / 10, 4),
+           'total=%r no_terminal=%r rate=%r rc=%d (want 1 of 10)'
+           % (_rep.get('chains_total'),
+              _rep.get('chains_with_no_terminal_row'),
+              _rep.get('terminal_row_rate'), _rc6))
+
+        # ---- leg 7: live-marker verdict -------------------------------------
+        ck('landed sha IS the live marker -> OK_IS_LIVE_MARKER',
+           vof(LIV) == 'OK_IS_LIVE_MARKER', 'verdict=%s' % vof(LIV))
+
+        # ---- leg 8: ancestry is load-bearing AND fails CLOSED ---------------
+        # Same fixture, ancestry DISABLED: the superseded chain must fall to
+        # GAP -- this is what stops leg 2 passing for some other reason.  And
+        # an ancestry check that CANNOT ANSWER (repo is not a git checkout)
+        # must fail CLOSED: "git could not tell me" is not evidence that the
+        # code is deployed, so the chain stays a gap rather than being excused.
+        res_no = reconcile(chains, tip, 4.0, repo=None, now=FIXTURE_NOW)
+        blind = os.path.join(tmp, 'not-a-repo')
+        os.makedirs(blind, exist_ok=True)
+        res_blind = reconcile(chains, tip, 4.0, repo=blind, now=FIXTURE_NOW)
+        ck('ancestry is load-bearing and fails CLOSED when unanswerable',
+           vof(ANC, res_no) == 'GAP' and vof(ANC) == 'OK_SUPERSEDED'
+           and vof(ANC, res_blind) == 'GAP',
+           'no-ancestry=%s with-ancestry=%s unanswerable=%s'
+           % (vof(ANC, res_no), vof(ANC), vof(ANC, res_blind)))
+
+        # ---- legs 9-12: exit codes -----------------------------------------
+        rc, _ = run_main(['--journal', os.path.join(tmp, 'absent.jsonl'),
+                          '--repo', ''])
+        ck('missing journal -> rc 1', rc == 1, 'rc=%d' % rc)
+
+        rc, _ = run_main(['--journal', tmp, '--repo', ''])
+        ck('unreadable journal (a directory) -> rc 1', rc == 1, 'rc=%d' % rc)
+
+        rc, _ = run_main(['--help'])
+        ck('--help -> rc 0', rc == 0, 'rc=%d' % rc)
+
+        rc, _ = run_main(['--bogus-flag'])
+        ck('unknown argument -> rc 2 (usage)', rc == 2, 'rc=%d' % rc)
+
+        # ---- leg 13: the prefix is compared WHOLE, never truncated to 8 -----
+        # COL40 lands and is never swapped; SIB40 shares its first 8 hex and IS
+        # swapped by another chain.  A `[:8]` comparison would launder COL into
+        # OK_DEPLOYED_BY_OTHER -- a confident false OK, which is the worst
+        # failure this tool can have.
+        ck('prefix is WHOLE: a sibling sha sharing 8 chars is NOT a match',
+           not sha_covers(SIB40, COL40[:9]) and vof(COL) == 'GAP',
+           'sibling=%s landing=%s verdict=%s'
+           % (SIB40, COL40[:9], vof(COL)))
+
+        # ---- leg 14: report-only, end to end --------------------------------
+        # In its OWN directory: an earlier leg's --json run would otherwise have
+        # created any stray file before the "before" snapshot, and the leg would
+        # then pass for a tool that writes.  That is exactly how a report-only
+        # assertion turns into decoration.
+        ro = os.path.join(tmp, 'report-only')
+        os.makedirs(ro, exist_ok=True)
+        ro_j = os.path.join(ro, 'events.jsonl')
+        ro_d = os.path.join(ro, 'deployed.sha')
+        shutil.copyfile(jpath, ro_j)
+        shutil.copyfile(dpath, ro_d)
+        files_before = sorted(os.listdir(ro))
+        blob_before = (open(ro_j, 'rb').read(), open(ro_d, 'rb').read())
+        rc, out = run_main(['--journal', ro_j, '--deployed-sha', ro_d,
+                            '--repo', repo])
+        files_after = sorted(os.listdir(ro))
+        blob_after = (open(ro_j, 'rb').read(), open(ro_d, 'rb').read())
+        ck('report-only: exits 0, writes nothing, census printed intact',
+           rc == 0 and files_before == files_after and blob_before == blob_after
+           and 'chains that landed: 7' in out
+           and 'REPORT-ONLY: nothing was written' in out,
+           'rc=%d files_changed=%s(%r) journal_changed=%s'
+           % (rc, files_before != files_after, sorted(set(files_after)
+              - set(files_before)), blob_before[0] != blob_after[0]))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    failed = [x for x in legs if not x[1]]
+    for name, _, detail in failed:
+        sys.stdout.write('FAIL  %s  %s\n' % (name, detail))
+    sys.stdout.write('selftest: %d/%d OK\n' % (len(legs) - len(failed), len(legs)))
+    return 2 if failed else 0
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(
+        description='Report-only oc-ship reconciler.',
+        epilog=__doc__.strip(),
+        formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('--journal', default=os.path.join(DEFAULT_STATE, 'events.jsonl'))
+    ap.add_argument('--deployed-sha', default=os.path.join(DEFAULT_STATE, 'deployed.sha'))
+    ap.add_argument('--json', action='store_true', help='emit JSON only')
+    ap.add_argument('--in-flight-hours', type=float, default=4.0,
+                    help='a landed-but-unswapped chain younger than this is IN_FLIGHT, not a gap')
+    ap.add_argument('--verbose', action='store_true', help='print every chain, not just exceptions')
+    ap.add_argument('--repo', default=DEFAULT_REPO,
+                    help='fork checkout used for ancestry checks (--repo "" disables)')
+    ap.add_argument('--no-ancestry', action='store_true',
+                    help='skip git ancestry checks (prefix matching only)')
+    ap.add_argument('--selftest', action='store_true',
+                    help='run offline self-tests against synthetic fixture '
+                         'journals (no network, never the live journal)')
+    args = ap.parse_args(argv)
+
+    if args.selftest:
+        return selftest()
+
+    if not os.path.exists(args.journal):
+        sys.stderr.write('journal not found: %s\n' % args.journal)
+        return 1
+    try:
+        rows = load_rows(args.journal)
+    except OSError as e:
+        sys.stderr.write('cannot read journal: %s\n' % e)
+        return 1
+
+    marker = ''
+    if os.path.exists(args.deployed_sha):
+        try:
+            with open(args.deployed_sha) as fh:
+                marker = fh.read().strip()
+        except OSError:
+            marker = ''
+
+    chains = build_chains(rows)
+    repo = None if args.no_ancestry else (args.repo or None)
+    results = reconcile(chains, marker, args.in_flight_hours, repo=repo)
+
+    counts = {}
+    for r in results:
+        counts[r['verdict']] = counts.get(r['verdict'], 0) + 1
+
+    total_chains = len(chains)
+    no_terminal = sum(1 for c in chains.values() if c['terminal'] is None)
+    gaps = [r for r in results if r['verdict'] == 'GAP']
+    in_flight = [r for r in results if r['verdict'] == 'IN_FLIGHT']
+
+    report = {
+        'journal': args.journal,
+        'deployed_marker': marker or None,
+        'chains_total': total_chains,
+        'chains_landed': len(results),
+        'counts': counts,
+        'gaps': gaps,
+        'in_flight': in_flight,
+        'chains_with_no_terminal_row': no_terminal,
+        'terminal_row_rate': round(1 - (no_terminal / total_chains), 4) if total_chains else None,
+    }
+
+    if args.json:
+        print(json.dumps(report, indent=2))
+        return 0
+
+    print('=== oc-ship reconciler (REPORT-ONLY) ===')
+    print('journal           : %s' % args.journal)
+    print('deployed.sha      : %s' % (marker or '(absent/empty)'))
+    print('chains in journal : %d' % total_chains)
+    print('chains that landed: %d' % len(results))
+    print()
+    print('--- verdicts ---')
+    for k in ('OK_OWN_SWAP', 'OK_DEPLOYED_BY_OTHER', 'OK_IS_LIVE_MARKER',
+              'OK_SUPERSEDED', 'IN_FLIGHT', 'GAP'):
+        if k in counts:
+            print('  %-22s %d' % (k, counts[k]))
+    print()
+    print('--- the gap list (landed, never deployed, chain is old) ---')
+    if not gaps:
+        print('  none')
+    for g in gaps:
+        tag = ''
+        if g.get('dropped_from_main') is True:
+            tag = '  [DROPPED FROM MAIN]'
+        elif g.get('dropped_from_main') is False:
+            tag = '  [on main, undeployed]'
+        print('  %s  landed=%s  terminal=%s%s' % (
+            g['chain'], g['landed'], g['terminal'] or 'NONE', tag))
+    print()
+    print('--- chains with NO terminal row (any outcome) ---')
+    pct = 100 * (1 - no_terminal / total_chains) if total_chains else 0
+    print('  %d of %d (%.1f%% have a terminal row)' % (no_terminal, total_chains, pct))
+    if args.verbose:
+        print()
+        print('--- all landed chains ---')
+        for r in sorted(results, key=lambda x: x['first'] or ''):
+            print('  %-42s %-22s %s' % (r['chain'], r['verdict'], r['landed']))
+    print()
+    print('REPORT-ONLY: nothing was written, nothing was advanced.')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
