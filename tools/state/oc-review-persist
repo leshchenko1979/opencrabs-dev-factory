@@ -527,7 +527,16 @@ JSON
   # --help must LIST the verb: a prose cross-reference is not documentation
   # (measured on oc-gate #121 -- a mutant with the option line removed still
   # matched a bare substring glob, so the leg asserts the usage line itself).
-  bash "$ME" --help 2>&1 | grep -qF "oc-review-persist validate <cycle-dir|state.json>" && P=$((P+1)) || { F=$((F+1)); echo "  FAIL rp - validate-documented-in-help" >&2; }
+  # READ FIRST, MATCH SECOND (#278, the #268 SIGPIPE class). This was
+  # `"$ME" --help 2>&1 | grep -qF <str>`: --help is EIGHT sequential echos and
+  # the asserted line is the FOURTH, so grep -q exits mid-write, echoes 5-8 take
+  # SIGPIPE, and `set -o pipefail` (line 65) promotes the pipeline to 141 -- the
+  # `&&` branch dies and the leg records a FAIL. Measured on an 8-echo stand-in:
+  # 15 failures / 400 runs piped vs 0 / 400 captured. A single 571-byte write
+  # cannot race the 64 KB pipe buffer; eight writes with the reader exiting after
+  # the fourth race every time it has not yet flushed. Byte count is not the
+  # variable, WRITE COUNT is.
+  _h="$("$ME" --help 2>&1)"; grep -qF "oc-review-persist validate <cycle-dir|state.json>" <<< "$_h" && P=$((P+1)) || { F=$((F+1)); echo "  FAIL rp - validate-documented-in-help" >&2; }
   # A FILE argument is taken as the state itself, not as a dir.
   printf '{"schema_version":1,"cycle_id":"x","status":"IN_PROGRESS"}\n' > "$VC/state.json"
   bash "$ME" validate "$VC/state.json" >/dev/null 2>&1; chk "validate-state-file-arg" 0 $?
