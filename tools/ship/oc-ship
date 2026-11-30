@@ -3220,6 +3220,22 @@ MERGED="$(git -C "$FORK_REPO" rev-parse --short HEAD)"
 journal "LEG3 ff-merge ok fork-main=$MERGED" LANDED
 oc_ship_leg_sweep LEG3
 
+# THE LANDING IS DONE, SO THE LANDING LOCK IS DONE (ship ontology Phase 3,
+# 2026-11-30). The lock's job is to serialize LANDINGS — the ff-merge above is
+# the last operation that can collide. Holding it across LEG4 (a whole carrier
+# build) and LEG5 (12 x 10 s of polling) serialized builds and polls too, so a
+# second editor's landing queued behind someone else's fifteen-minute build for
+# no reason. The defect is stated at :886-890; this is the one-line fix.
+#
+# Safe because the two things after this point do not need THIS lock:
+#   - oc-swap takes its own host-wide `host-swap.lock` and refuses an
+#     already-deployed sha, so two chains reaching LEG5 concurrently cannot
+#     double-swap;
+#   - oc_ship_state_gc takes its own `state-gc.lock` and detaches.
+# release_ship_lock is idempotent (LOCK_HELD guard), so the EXIT trap's
+# safety-net call at the end stays exactly where it is.
+release_ship_lock
+
 # ---- no-self-ping guard ----------------------------------------------------
 # The calling lane invoked this tool and is awake — any session-notify fired by
 # a sub-tool would wake the SAME session mid-turn (self-ping). oc-build's wake
@@ -3464,8 +3480,10 @@ journal "DONE SWAPPED sha=$SHA" DEPLOYED
 # the same chain ending with a different rc.
 CHAIN_TERMINAL=1
 oc_ship_leg_sweep LEG5
-# #177: drop SHIP-LOCK before launching the background gc, so the next
-# ship is not queued behind it. The EXIT trap will then see LOCK_HELD=0.
+# SHIP-LOCK was already released right after the LEG3 ff-merge (Phase 3), so
+# the next ship is never queued behind this one's build or poll. This call is
+# the safety net for any path that reaches here with the lock still held;
+# release_ship_lock is idempotent, so it is a no-op on the normal path.
 release_ship_lock
 oc_ship_state_gc
 echo "SHIP-CHAIN $CHAIN: SWAPPED sha=$SHA gate=$SHIP_GATE_MODE"
