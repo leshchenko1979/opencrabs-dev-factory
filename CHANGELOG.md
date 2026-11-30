@@ -1,19 +1,20 @@
 # Changelog — opencrabs-dev
 
-## v0.4.358 — the campaign close: 59 factory issues, and the closer that could not close
+## v0.4.358 — the campaign close: 60 factory issues, and the closer that could not close
 
-**Bundled commits:** 76 commits since v0.4.357 (measured at `0a7dc093f`), closing
-**59 factory issues** whose `closedAt` falls after the v0.4.357 tag instant
-(2026-11-29T15:12:14Z). The window is the TAG, not the calendar day: 71 issues were
-closed during 2026-11-29, but 12 of those closed before the tag and belong to the
-previous window. Both figures are stated with the instant they were read at, because
-the campaign was still closing issues while this entry was being written.
+**Bundled commits:** 80 commits since v0.4.357 (measured at `ca5ed0731`), closing
+**60 factory issues** whose `closedAt` falls after the v0.4.357 tag instant
+(2026-11-29T15:12:14Z). The window is the TAG, not the calendar day, and the derivation
+is stated so it can be re-run rather than recalled: 71 issues closed during
+2026-11-29, **16** of those at or before the tag (they belong to the previous window),
+leaving **55** after it that day, plus **5** more on 2026-11-30 — 55 + 5 = 60. Read at
+2026-11-30T01:37Z, after #267, the last open issue, closed and left the tracker empty.
 
-Issue refs, for the naming check and for a reader who wants the receipt — 52 of the 59
-appear in the commit subjects of the range; the other 7 (#136, #150, #166, #229, #245,
-#259, #264) were closed by the campaign's own sweeps rather than by a commit of their
-own:
-#134, #136, #149, #150, #151, #158, #159, #160, #161, #162, #163, #166, #167, #171, #177, #178, #183, #184, #185, #188, #190, #191, #196, #201, #209, #211, #213, #220, #221, #222, #223, #224, #225, #226, #227, #228, #229, #230, #231, #232, #233, #234, #235, #236, #237, #238, #239, #240, #241, #242, #243, #244, #245, #246, #247, #248, #249, #250, #251, #252, #253, #254, #255, #256, #257, #258, #259, #260, #261, #262, #263, #264, #265, #266, #268
+Issue refs, for the naming check and for a reader who wants the receipt — 49 of the 60
+appear in the commit subjects of the range; the other 11 (#136, #150, #166, #171, #226,
+#227, #229, #245, #259, #263, #264) were closed by the campaign's own sweeps rather
+than by a commit of their own:
+#134, #136, #149, #150, #158, #159, #160, #161, #162, #163, #166, #167, #171, #177, #178, #183, #184, #185, #188, #190, #191, #196, #201, #211, #213, #221, #222, #223, #226, #227, #228, #229, #230, #231, #232, #236, #237, #245, #246, #247, #248, #249, #250, #251, #252, #253, #254, #255, #256, #257, #258, #259, #261, #262, #263, #264, #265, #266, #267, #268
 
 ### What this version is
 
@@ -52,6 +53,24 @@ concurrent battery on the box, same tree both sides. This is a small-payload
 class — a figure from a 100k-row store would not transfer to it and vice versa. The neuter that mattered: disabling the
 tail gate left all 918 legacy arms green, which is how the untested JSONL branch
 surfaced.
+
+**The battery's load-sensitive legs (#267).** Two defects in one, both about a
+receipt that could not tell a busy box from a broken tool. `test_branch_sweep` ran
+`timeout -s TERM 2` regardless of the machine, so under sibling load the interrupt
+fired *before* any deletion and the run reported a #257 journaling regression that did
+not exist; the bound is now measured per run — one uninterrupted sweep stamps
+time-to-first-deletion off the live stream and `_calibrated_bound` sizes the window at
+`max(2·t_first, t_first + 25% of the rest)`, one term per control the constant stood
+in for, printed every run (`first deletion 0.297s, full sweep 6.960s -> SIGTERM at
+1.96s`; under load 26 it measured 2.39s to first deletion, past the old 2s). And a leg
+that passed only on retry was invisible: `retried` is now receipt field 22 — sorted,
+de-duplicated, `[]` on a clean run — with `LOAD_SENSITIVE` widened to the measured
+`{oc-ledger, oc-attrib, oc-features}`; only a *second-attempt pass* is recorded, so a
+leg that fails twice records nothing and reds the run. Full battery `698 passed, 0
+failed` (baseline 678; the 20 extra legs are this issue's own), and every guard was
+proven red before it was kept — including the first static "no hard-coded second"
+check, which was vacuous (it passed with `bound_s=2` in the file because its regex
+matched only one shape) and was rewritten to check both.
 
 ### The defect worth naming
 
