@@ -178,6 +178,46 @@ STUB
           --gh "$T/gh" --depth 1 >/dev/null 2>&1
   chk "depth-bounds-the-naming-scan" $? 7
 
+  # 7b. THE #537 ARM: the naming leg must survive a log long enough to race.
+  # `git log | grep -q` reads as ABSENT when grep exits at the first match and
+  # the writer takes SIGPIPE (pipeline 141 under pipefail). A two-commit
+  # fixture cannot reproduce that -- the log finishes before grep exits -- so
+  # the original guard passed its selftest while refusing every real repo.
+  #
+  # WHERE THE NAMING COMMIT SITS IS THE WHOLE ARM. If it is the OLDEST commit,
+  # grep reads almost the entire log before matching and git has already
+  # finished writing: no SIGPIPE, no race, and the buggy shape passes. It must
+  # be at the TIP so grep exits on the first line while git is still producing.
+  # Measured both ways on a 302-commit fixture: naming commit oldest -> buggy
+  # shape returns 0 five times; naming commit at TIP -> 141 five times, and the
+  # fixed shape 0 five times.
+  local LR="$T/longrepo"
+  mkdir -p "$LR"
+  git -C "$LR" init -q
+  git -C "$LR" config user.email t@t; git -C "$LR" config user.name t
+  printf 'x\n' > "$LR/f"; git -C "$LR" add f
+  git -C "$LR" commit -qm "chore: base commit"
+  local I
+  for I in $(seq 1 300); do
+    printf '%s\n' "$I" >> "$LR/f"
+    git -C "$LR" add f
+    git -C "$LR" commit -qm "chore: filler commit number $I with a body long enough to make the log substantial"
+  done
+  printf 'y\n' >> "$LR/f"; git -C "$LR" add f
+  git -C "$LR" commit -qm "fix(tools): the real fix lands at the TIP (#902)"
+  local LHEAD; LHEAD="$(git -C "$LR" rev-parse HEAD)"
+  receipt PASS "$LHEAD" false
+  "$SELF" --issue 902 --repo o/r --receipt "$T/r.json" --repo-path "$LR" \
+          --gh "$T/gh" --depth 400 >/dev/null 2>&1
+  chk "naming-leg-survives-a-long-log" $? 0
+
+  # ...and the SAME long log must still REFUSE an issue nothing names, or the
+  # arm above would pass on a guard that simply stopped refusing.
+  : > "$GH_CLOSE_LOG"
+  "$SELF" --issue 903 --repo o/r --receipt "$T/r.json" --repo-path "$LR" \
+          --gh "$T/gh" --depth 400 >/dev/null 2>&1
+  chk "long-log-still-refuses-an-unrelated-issue" $? 7
+
   # 8. --dry-run runs every guard and writes NOTHING.
   : > "$GH_CLOSE_LOG"; receipt PASS "$C2" false
   run --dry-run >/dev/null; chk "dry-run-rc0" $? 0
@@ -263,10 +303,26 @@ git -C "$REPO_PATH" merge-base --is-ancestor "$HEAD_SHA" HEAD 2>/dev/null \
 # A green battery proves the tree builds and its tests pass. It does NOT prove
 # the tree contains THIS fix; without this leg a green run would close every
 # open issue at once. Bounded by --depth so the scan is a range, not a corpus.
-if ! git -C "$REPO_PATH" log --format='%B' -n "$DEPTH" "$HEAD_SHA" 2>/dev/null \
-     | grep -qE "(^|[^0-9])#${ISSUE}([^0-9]|$)"; then
-  die 7 "no commit within $DEPTH of $HEAD_SHA names #$ISSUE — a passing battery does not prove it contains this fix (widen with --depth if the fix landed earlier) — no close attempted"
+#
+# READ THE LOG FIRST, MATCH SECOND — never `git log | grep -q` (#537 class).
+# `grep -q` exits at the FIRST match and closes the pipe; the writer then takes
+# SIGPIPE and, under this file's `set -o pipefail`, the pipeline's status
+# becomes 141 — NOT 0 — so the guard reads a PRESENT issue number as ABSENT and
+# refuses every close. Measured on this box: `git log --format=%B -n 40 <sha> |
+# grep -qE '(^|[^0-9])#177([^0-9]|$)'` under pipefail returns 141 while the
+# same grep without -q returns 0.
+#
+# The old shape passed its selftest only because the fixture repo holds TWO
+# commits: the log finishes before grep exits, so no SIGPIPE fires. A guard
+# whose test cannot reproduce its failure mode is a guard that is not tested.
+# The selftest now builds a log long enough to race (see
+# `naming-leg-survives-a-long-log`), which is the arm that would have caught
+# this.
+if ! _log="$(git -C "$REPO_PATH" log --format='%B' -n "$DEPTH" "$HEAD_SHA" 2>/dev/null)"; then
+  die 7 "cannot read the commit log of $HEAD_SHA in $REPO_PATH — no close attempted"
 fi
+grep -qE "(^|[^0-9])#${ISSUE}([^0-9]|$)" <<< "$_log" || \
+  die 7 "no commit within $DEPTH of $HEAD_SHA names #$ISSUE — a passing battery does not prove it contains this fix (widen with --depth if the fix landed earlier) — no close attempted"
 
 # --- the guards all held: hand the close to the ONE implementation ---------
 # shellcheck source=/dev/null
