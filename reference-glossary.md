@@ -45,9 +45,17 @@
   and never tracked. Sweeping it would commit a continuously-appended file on every ledger
   mutation. **Not recoverable from git is its correct property, not a gap** — the durable record
   is the ledger, and `tools/docs/RC-CONTRACT.md` owns the log's schema.
-- **single-flight** — the one dispatch/adoption lock serializing concurrent
-  oc-gate invocations; under it, the newest carrier dispatch is this
-  lane's own run.
+- **single-flight** — the one box-wide LANDING lock (`$STATE_DIR/ship.lock`,
+  `flock -n`). It serializes **landings, never gate dispatches**: it is taken at
+  LEG3 (ff-merge) and released from the exit trap after LEG5 (swap poll), so it
+  is held across a real carrier build, not across the CI gate — LEG1 runs
+  unlocked, and concurrent gates are normal. Budget `SHIP_LOCK_WAIT` =
+  `WAIT + 600` s (3300 s), i.e. it OUTLASTS the hold it waits on; a budget
+  shorter than the hold expires every queued chain by construction. Env
+  `SHIP_LOCK_TIMEOUT` wins over the default; `OC_SHIPCHAIN_LOCK_WAIT` is the
+  file's own-prefix alias. Contention is a QUEUE condition, not a fault: it
+  exits **rc 9 SHIP-LOCK-TIMEOUT**, and the chain re-arms that class itself
+  (`OC_SHIPCHAIN_REARM_MAX`, default 2).
 - **CI gate** — the `pr-checks.yml` dispatch on a worktree/PR head branch:
   fmt (soft-fail) + clippy (`--all-features`) + the blocking verdict `pr-gates-nextest`
   (`cargo nextest run --cargo-profile ci --features <shipped set>`) plus a SEPARATE
