@@ -418,8 +418,23 @@ case "$SID" in ????????-????-????-????-????????????) : ;; *) SID="" ;; esac  # H
 # it is exactly the branch the PR landed and never anything already on main.
 SID_SET=()
 if [ -z "$SID" ]; then
-  NPAR="$(gh api "repos/$REPO/commits/$SHA" --jq '.parents | length' 2>/dev/null || true)"
-  case "${NPAR:-}" in ''|*[!0-9]*) NPAR=0 ;; esac
+  # The probe's rc is CAPTURED, not swallowed (#271 LEG B). A failed probe is a
+  # BOX fault, never a verdict on the commit: defaulting it to 0 encodes "not a
+  # merge" and sends the operator hunting a trailer on a commit this run never
+  # examined — the exact #266 class removed from the EXISTENCE leg above.
+  _NPAR_ERR="$(mktemp)"; _NPAR_OUT="$(mktemp)"
+  gh api "repos/$REPO/commits/$SHA" --jq '.parents | length' >"$_NPAR_OUT" 2>"$_NPAR_ERR"
+  _NPAR_RC=$?
+  NPAR="$(tr -d '[:space:]' <"$_NPAR_OUT")"
+  if [ "$_NPAR_RC" -ne 0 ]; then
+    _npmsg="$(tr '\n' ' ' <"$_NPAR_ERR" | cut -c1-300)"
+    rm -f "$_NPAR_OUT" "$_NPAR_ERR"
+    fail 5 "UNKNOWN-REF-INSTRUMENT: could not ASK how many parents $SHA has on $REPO — gh exited $_NPAR_RC with: ${_npmsg:-<no stderr>}. This is a box/instrument fault (network, rate limit, auth, 5xx), NOT a verdict on the commit: retry. Concluding 'not a merge' here would judge a commit that was never read (#271 LEG B, the #266 precedent)"
+  fi
+  rm -f "$_NPAR_OUT" "$_NPAR_ERR"
+  case "${NPAR:-}" in
+    ''|*[!0-9]*) fail 5 "UNKNOWN-REF-INSTRUMENT: gh answered the parent-count probe for $SHA with '${NPAR:-<empty>}', which is not a number — the response was not the shape this leg asked for (box/proxy/API fault), NOT a verdict on the commit: retry (#271 LEG B)" ;;
+  esac
   if [ "$NPAR" -ge 2 ]; then
     PBASE="$(gh api "repos/$REPO/commits/$SHA" --jq '.parents[0].sha' 2>/dev/null || true)"
     [ -n "$PBASE" ] || fail 4 "cannot read the first parent of merge commit $SHA"
