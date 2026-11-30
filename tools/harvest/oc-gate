@@ -785,6 +785,10 @@ do_selftest() {
   # detaching — the result of every other leg would otherwise depend on WHERE the
   # battery runs. The detach legs set OC_PRCHECKS_IN_UNIT_CGROUP=1 explicitly.
   export OC_PRCHECKS_SELFTEST=1
+  # #274: hoisted — the C-F2 legs below re-exec a neutered COPY of
+  # this tool and need the bash path; the later assignment (detach legs)
+  # was too late for them under `set -u`.
+  BASH_BIN="$(command -v bash)"
   run_t() { # $1=scenario $2..=args ; echoes rc in $T_RC, out in $T_OUT
     mk_shim "$D/gh" "$1"; shift
     # set -e survival (v0.4.124): negative-path scenarios EXPECT nonzero rc —
@@ -1599,6 +1603,190 @@ do_selftest() {
   if [ "$T_RC" -eq 5 ] && case "$T_OUT" in *"C-F2 resume: run=777"*) true ;; *) false ;; esac; then
     t_ok "dedup window 6h: 11-min-old witness with LIVE run adopted (no re-dispatch cancel)"
   else t_bad "dedup window 6h (rc=$T_RC out=$T_OUT)"; fi
+
+  # ---- #274: C-F2 must be ARMED by default, TIME-bounded, and LOUD when blind.
+  #      One leg per root cause, each with a NEUTER-THE-CODE control, because a
+  #      guard nobody has seen fail is a comment with a pass count (#269).
+  #
+  # (274a) CHANGE 1 — the guard resolves the journal when OC_TOOLS_LOG is UNSET.
+  #   Pre-fix the gate was `[ -f "${OC_TOOLS_LOG:-/nonexistent}" ]`, so with the
+  #   variable ABSENT the whole block was skipped: no row, no warning, no rc,
+  #   dispatch proceeds. That is the agent-shell shape that raced five runs. The
+  #   witness therefore lives at the DEFAULT path ($OC_DEV_STATE/tools.log) and
+  #   the invocation is made with `env -u`, not an empty value: the measurement
+  #   in the issue is that the variable is absent from the environment.
+  CF2_DEF="$D/state/tools.log"        # == oc_tools_log_path() with OC_TOOLS_LOG unset
+  printf '{"ts":"%s","tool":"oc-gate","exit":5,"args":"%s --wait 600","extra":{"run_id":"4242","sha":"%s"}}\n' \
+    "$OLD11_TS" "$SHA" "$SHA" > "$CF2_DEF"
+  mk_shim "$D/gh" inflight
+  : > "$D/gh-dispatch.log"; export GHDISPATCH_LOG="$D/gh-dispatch.log"
+  T_OUT="$(env -u OC_TOOLS_LOG OC_DEV_STATE="$D/state" OC_GH="$D/gh" OC_DEPLOY_STATE_DIR="$D/state" \
+    OC_PRCHECKS_LOCK_WAIT=5 OC_PRCHECKS_RESOLVE_WAIT=2 OC_PRCHECKS_RESOLVE_POLL=1 \
+    OC_PRCHECKS_POLL=1 OC_TOOLS_NOLOG=1 "$SELF" "$SHA" --wait 1 2>&1)" && T_RC=0 || T_RC=$?
+  if [ "$T_RC" -eq 5 ] && case "$T_OUT" in *"C-F2 resume: run=4242"*) true ;; *) false ;; esac; then
+    t_ok "#274a OC_TOOLS_LOG unset -> default journal resolved, in-window run 4242 ADOPTED"
+  else t_bad "#274a OC_TOOLS_LOG-unset guard did not arm (rc=$T_RC out=$(printf '%s' "$T_OUT" | head -c 240))"; fi
+  if [ "$(wc -l < "$D/gh-dispatch.log" 2>/dev/null || echo 0)" -eq 0 ]; then
+    t_ok "#274a adoption sent ZERO dispatches (the guard really ran, not rc luck)"
+  else t_bad "#274a dispatched despite an in-window witness ($(wc -l < "$D/gh-dispatch.log") call(s))"; fi
+  # NEUTER: restore the old `:-/nonexistent` resolution. The witness at the
+  # default path must then be INVISIBLE — dispatch proceeds, no adoption. (It
+  # cannot be silent any more: change 3 makes a blind guard announce itself, so
+  # the neutered copy reports BLIND and dispatches, which is the pre-fix
+  # OUTCOME with the post-fix honesty.)
+  mkdir -p "$D/nc1/lib"
+  ln -sf "$OC_TOOLS_DIR/lib/oc-log.sh"   "$D/nc1/lib/oc-log.sh"
+  ln -sf "$OC_TOOLS_DIR/lib/oc-patch.sh" "$D/nc1/lib/oc-patch.sh" 2>/dev/null || true
+  cp "$SELF" "$D/nc1/oc-gate"
+  python3 - "$D/nc1/oc-gate" <<'NC274A'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]); s = p.read_text()
+old = '\n  if command -v oc_tools_log_path >/dev/null 2>&1; then\n'
+new = '\n  if [ -f "${OC_TOOLS_LOG:-/nonexistent}" ] && command -v oc_tools_log_path >/dev/null 2>&1; then\n'
+assert s.count(old) == 1, "neuter anchor not unique"
+p.write_text(s.replace(old, new))
+NC274A
+  chmod +x "$D/nc1/oc-gate"
+  if ! "$BASH_BIN" -n "$D/nc1/oc-gate" 2>/dev/null; then
+    t_bad "#274a NEUTER CONTROL: neutered copy is a SYNTAX ERROR — the control would pass vacuously"
+  else
+    mk_shim "$D/gh" inflight
+    : > "$D/gh-dispatch.log"
+    T_OUT="$(env -u OC_TOOLS_LOG OC_DEV_STATE="$D/state" OC_GH="$D/gh" OC_DEPLOY_STATE_DIR="$D/state" \
+      OC_PRCHECKS_LOCK_WAIT=5 OC_PRCHECKS_RESOLVE_WAIT=2 OC_PRCHECKS_RESOLVE_POLL=1 \
+      OC_PRCHECKS_POLL=1 OC_TOOLS_NOLOG=1 "$BASH_BIN" "$D/nc1/oc-gate" "$SHA" --wait 1 2>&1)" && T_RC=0 || T_RC=$?
+    if case "$T_OUT" in *"C-F2 resume: run=4242"*) true ;; *) false ;; esac; then
+      t_bad "#274a NEUTER CONTROL: witness still adopted with the old gate restored — 274a proves nothing"
+    elif [ "$(wc -l < "$D/gh-dispatch.log" 2>/dev/null || echo 0)" -ge 1 ]; then
+      t_ok "#274a NEUTER CONTROL: old /nonexistent gate -> witness invisible, dispatch proceeds (pre-fix outcome reproduced)"
+    else
+      t_bad "#274a NEUTER CONTROL: neutered copy neither adopted nor dispatched (rc=$T_RC)"
+    fi
+  fi
+
+  # (274b) CHANGE 2 — TIME-bounded, not LINE-bounded. A witness inside the 6h
+  #   window but 400 rows from EOF must be found. `tail -n 300` never reached it,
+  #   which is how a lane re-dispatching ten minutes later cancelled its own run.
+  CF2_DEEP="$D/cf2-deep.log"
+  printf '{"ts":"%s","tool":"oc-gate","exit":5,"args":"%s --wait 600","extra":{"run_id":"5150","sha":"%s"}}\n' \
+    "$OLD11_TS" "$SHA" "$SHA" > "$CF2_DEEP"
+  i=0
+  while [ "$i" -lt 400 ]; do
+    printf '{"ts":"%s","tool":"oc-ledger","exit":0,"args":"append","extra":{}}\n' "$OLD11_TS" >> "$CF2_DEEP"
+    i=$((i+1))
+  done
+  if [ "$(wc -l < "$CF2_DEEP")" -le 300 ]; then
+    t_bad "#274b FIXTURE BROKEN: $(wc -l < "$CF2_DEEP") rows — witness is not past the old 300-line cap"
+  else
+    mk_shim "$D/gh" inflight
+    : > "$D/gh-dispatch.log"
+    T_OUT="$(OC_GH="$D/gh" OC_DEPLOY_STATE_DIR="$D/state" OC_PRCHECKS_LOCK_WAIT=5 OC_TOOLS_LOG="$CF2_DEEP" \
+      OC_PRCHECKS_RESOLVE_WAIT=2 OC_PRCHECKS_RESOLVE_POLL=1 OC_PRCHECKS_POLL=1 \
+      OC_TOOLS_NOLOG=1 "$SELF" "$SHA" --wait 1 2>&1)" && T_RC=0 || T_RC=$?
+    if [ "$T_RC" -eq 5 ] && case "$T_OUT" in *"C-F2 resume: run=5150"*) true ;; *) false ;; esac; then
+      t_ok "#274b whole-file scan: witness 400 rows deep, inside the window, ADOPTED"
+    else t_bad "#274b deep witness not found (rc=$T_RC out=$(printf '%s' "$T_OUT" | head -c 240))"; fi
+  fi
+  # NEUTER: reinstate the line cap; the same witness must vanish.
+  cp "$SELF" "$D/nc2-oc-gate"
+  python3 - "$D/nc2-oc-gate" <<'NC274B'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]); s = p.read_text()
+old = '\n    CF2_MATCHES="$(oc_log_scan "$CF2_LOG" --arg sha'
+new = '\n    CF2_MATCHES="$(tail -n 300 "$CF2_LOG" 2>/dev/null | jq -R -r --arg sha'
+assert s.count(old) == 1, "neuter anchor not unique"
+s = s.replace(old, new)
+old2 = """      | (.extra.run_id // empty)')\""""
+new2 = """      | (.extra.run_id // empty)' 2>/dev/null)\""""
+assert s.count(old2) == 1, "neuter tail anchor not unique"
+p.write_text(s.replace(old2, new2))
+NC274B
+  chmod +x "$D/nc2-oc-gate"; mkdir -p "$D/nc2/lib"
+  ln -sf "$OC_TOOLS_DIR/lib/oc-log.sh"   "$D/nc2/lib/oc-log.sh"
+  ln -sf "$OC_TOOLS_DIR/lib/oc-patch.sh" "$D/nc2/lib/oc-patch.sh" 2>/dev/null || true
+  cp "$D/nc2-oc-gate" "$D/nc2/oc-gate"; chmod +x "$D/nc2/oc-gate"
+  if ! "$BASH_BIN" -n "$D/nc2/oc-gate" 2>/dev/null; then
+    t_bad "#274b NEUTER CONTROL: neutered copy is a SYNTAX ERROR — the control would pass vacuously"
+  else
+    mk_shim "$D/gh" inflight
+    T_OUT="$(OC_GH="$D/gh" OC_DEPLOY_STATE_DIR="$D/state" OC_PRCHECKS_LOCK_WAIT=5 OC_TOOLS_LOG="$CF2_DEEP" \
+      OC_PRCHECKS_RESOLVE_WAIT=2 OC_PRCHECKS_RESOLVE_POLL=1 OC_PRCHECKS_POLL=1 \
+      OC_TOOLS_NOLOG=1 "$BASH_BIN" "$D/nc2/oc-gate" "$SHA" --wait 1 2>&1)" && T_RC=0 || T_RC=$?
+    if case "$T_OUT" in *"C-F2 resume: run=5150"*) true ;; *) false ;; esac; then
+      t_bad "#274b NEUTER CONTROL: witness still found with tail -n 300 restored — 274b proves nothing"
+    else
+      t_ok "#274b NEUTER CONTROL: tail -n 300 -> deep witness invisible, no adoption (pre-fix outcome reproduced)"
+    fi
+  fi
+
+  # (274c) CHANGE 3 — a guard that cannot SEE the journal must SAY SO. The
+  #   dangerous shape is a journal that exists but cannot be read: the old code
+  #   answered "no duplicate" about a file it never opened. Root reads anything,
+  #   so the blind reader must be genuinely unprivileged; this leg therefore
+  #   drops to `nobody` via setpriv and SKIPS LOUDLY when that is impossible,
+  #   because a leg that silently passes on an unexercised path is the same lie
+  #   in a different costume.
+  if [ "$(id -u)" -ne 0 ] || ! command -v setpriv >/dev/null 2>&1; then
+    echo "selftest: #274c SKIPPED (needs root+setpriv to build a write-only journal; uid=$(id -u))"
+  else
+    CF2_UR="$D/cf2-unreadable.log"
+    printf '{"ts":"%s","tool":"oc-gate","exit":0,"args":"x","extra":{}}\n' "$NOW_TS" > "$CF2_UR"
+    chown 0:0 "$CF2_UR"; chmod 622 "$CF2_UR"   # root writes, nobody cannot read
+    # The unprivileged run must be able to CREATE its dispatch lock and state
+    # under $D; the root-owned mktemp dir is 700, so a `nobody` invocation would
+    # die at `flock` with EACCES before reaching the C-F2 guard at all — which
+    # would read as "the blind arm went silent" and pass for the wrong reason.
+    # ...and the lock FILE, if an earlier root-owned leg already created it,
+    # keeps root's 644: chmod-ing the DIRECTORY cannot grant write to an
+    # existing file inside it, so the stale lock is removed outright.
+    chmod 777 "$D"; mkdir -p "$D/state"; rm -f "$D/state/.oc-gate-dispatch.lock"; chmod 777 "$D/state"
+    mk_shim "$D/gh" inflight; chmod 755 "$D/gh"
+    T_OUT="$(env -i PATH="/usr/local/bin:/usr/bin:/bin" HOME="$D" TMPDIR="$D" \
+      OC_TOOLS_LOG="$CF2_UR" OC_GH="$D/gh" OC_DEPLOY_STATE_DIR="$D/state" \
+      OC_TOOLS_NOLOG=0 OC_ACTOR=cf2-blind OC_PRCHECKS_LOCK_WAIT=5 \
+      OC_PRCHECKS_RESOLVE_WAIT=2 OC_PRCHECKS_RESOLVE_POLL=1 OC_PRCHECKS_POLL=1 \
+      setpriv --reuid=65534 --regid=65534 --clear-groups \
+      "$BASH_BIN" "$SELF" "$SHA" --wait 1 2>&1)" && T_RC=0 || T_RC=$?
+    if case "$T_OUT" in *"C-F2 same-ref dedup is BLIND"*) true ;; *) false ;; esac; then
+      t_ok "#274c unreadable journal ANNOUNCED on stderr (no silent 'no duplicate')"
+    else t_bad "#274c blind guard went silent (rc=$T_RC out=$(printf '%s' "$T_OUT" | head -c 240))"; fi
+    if jq -e 'select(.extra.cf2_unavailable != null)' "$CF2_UR" >/dev/null 2>&1; then
+      t_ok "#274c row carries extra.cf2_unavailable (blind dispatch is countable after the fact)"
+    else t_bad "#274c no cf2_unavailable row (journal=$(tail -2 "$CF2_UR" 2>/dev/null | head -c 240))"; fi
+    # NEUTER: remove the loud arm and the row; both halves must go quiet.
+    mkdir -p "$D/nc3/lib"
+    ln -sf "$OC_TOOLS_DIR/lib/oc-log.sh"   "$D/nc3/lib/oc-log.sh"
+    ln -sf "$OC_TOOLS_DIR/lib/oc-patch.sh" "$D/nc3/lib/oc-patch.sh" 2>/dev/null || true
+    cp "$SELF" "$D/nc3/oc-gate"
+    python3 - "$D/nc3/oc-gate" <<'NC274C'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]); s = p.read_text()
+a = '    echo "$PROG: WARNING: C-F2 same-ref dedup is BLIND \u2014 journal'
+assert s.count(a) == 1, "neuter warn anchor not unique"
+s = s.replace(a, '    : "$PROG: WARNING: C-F2 same-ref dedup is BLIND')
+b = '\n    oc_log_extra "cf2_unavailable" "$CF2_BLIND:${CF2_LOG:-unresolved}"'
+assert s.count(b) == 1, "neuter row anchor not unique"
+p.write_text(s.replace(b, '    : cf2-unavailable-suppressed'))
+NC274C
+    chmod +x "$D/nc3/oc-gate"
+    if ! "$BASH_BIN" -n "$D/nc3/oc-gate" 2>/dev/null; then
+      t_bad "#274c NEUTER CONTROL: neutered copy is a SYNTAX ERROR — the control would pass vacuously"
+    else
+      mk_shim "$D/gh" inflight
+      T_OUT="$(env -i PATH="/usr/local/bin:/usr/bin:/bin" HOME="$D" TMPDIR="$D" \
+        OC_TOOLS_LOG="$CF2_UR" OC_GH="$D/gh" OC_DEPLOY_STATE_DIR="$D/state" \
+        OC_TOOLS_NOLOG=0 OC_ACTOR=cf2-blind OC_PRCHECKS_LOCK_WAIT=5 \
+        OC_PRCHECKS_RESOLVE_WAIT=2 OC_PRCHECKS_RESOLVE_POLL=1 OC_PRCHECKS_POLL=1 \
+        setpriv --reuid=65534 --regid=65534 --clear-groups \
+        "$BASH_BIN" "$D/nc3/oc-gate" "$SHA" --wait 1 2>&1)" && T_RC=0 || T_RC=$?
+      if case "$T_OUT" in *"dedup is BLIND"*) true ;; *) false ;; esac; then
+        t_bad "#274c NEUTER CONTROL: warning still emitted with the arm removed — 274c proves nothing"
+      else
+        t_ok "#274c NEUTER CONTROL: loud arm removed -> guard blind AND silent (the #274 shape reproduced)"
+      fi
+    fi
+    chmod 600 "$CF2_UR" 2>/dev/null || true
+  fi
 
   # (f) C-1 wait subcommand & --budget / --poll support
   run_t green wait "$SHA" --budget 10 --poll 1
@@ -2518,7 +2706,42 @@ DISPATCH_TS="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 # view fails) -> rc 8 AMBIGUOUS, dispatch refused; the old fail-open
 # fall-through could concurrency-cancel a live run (field evidence:
 # 34018277474/34018322317, 13:07Z — dossier n=1620).
-if command -v jq >/dev/null 2>&1 && [ -f "${OC_TOOLS_LOG:-/nonexistent}" ]; then
+# #274 (measured by the reporter on fix/flow-bash-label, session 2ed8adeb):
+# FIVE dispatches on ONE ref, minutes apart, each concurrency-cancelling the
+# previous — at most one verdict possible, 20-40 min of CI destroyed per cancel,
+# and the cancelling dispatch exits rc 6, which reads as "someone else took the
+# slot" rather than "I killed my own run". Two defects in the arm below, both
+# fixed here, plus one honesty requirement.
+#
+#   (1) THE GUARD WAS DEAD WHENEVER OC_TOOLS_LOG WAS UNSET. The gate used to be
+#       `[ -f "${OC_TOOLS_LOG:-/nonexistent}" ]` — no default resolution, so on
+#       the normal agent path (an agent's bash has it unset: measured `env |
+#       grep -c OC_TOOLS_LOG` = 0) it tested a path that can never exist and
+#       skipped the whole block with no row, no warning and no rc. The WRITER
+#       resolves a default (lib/oc-log.sh:oc_log_finish), so rows landed in a
+#       file this reader never opened: reader and writer disagreed about where
+#       the journal lives, and only the writer was right. The path is now
+#       resolved ONCE, through the writer's own helper `oc_tools_log_path`, so
+#       there is no second copy of the chain left to drift. Note there is not
+#       even a fallback copy: a tree whose lib lacks the helper is BLIND and
+#       says so, because a private re-derivation can always disagree again.
+#
+#   (2) THE LOOKBACK WAS LINE-BOUNDED, NOT TIME-BOUNDED. The read was
+#       `tail -n 300`. On this fleet 300 rows span ~4 minutes (117 oc-ledger,
+#       69 oc-lint-laws, 51 oc-gate) while a carrier build runs 15-40, so the
+#       intended 6h OC_PRCHECKS_DEDUP_WINDOW below was defeated by the line
+#       cap: a lane re-dispatching 10 minutes later saw no witness. The scan is
+#       now the WHOLE file filtered by the same ts_epoch cutoff — the cutoff
+#       already bounds the result, which makes the line cap redundant and
+#       harmful. Measured on the live journal (99,803 rows / 23.4 MB): 2.0 s
+#       wall, once per dispatch, against a watch measured in minutes.
+#
+#   (3) A GUARD THAT CANNOT SEE THE JOURNAL MUST NOT ANSWER "no duplicate".
+#       An unreadable journal is reported on stderr AND in the row as
+#       extra.cf2_unavailable, so a blind dispatch is countable after the fact
+#       instead of being indistinguishable from a guard that looked and found
+#       nothing — which is exactly how #274 stayed invisible.
+if command -v jq >/dev/null 2>&1; then
   # Pre-dispatch dedup (2026-09-08 study, research/waiter-deploy-20260908.md):
   # builds run 15-30+ min but the C-F2 witness window was 600s — every
   # re-invocation after 10 min saw no witness and re-dispatched, and GitHub
@@ -2528,12 +2751,70 @@ if command -v jq >/dev/null 2>&1 && [ -f "${OC_TOOLS_LOG:-/nonexistent}" ]; then
   # non-terminal -> adopt; completed -> fall through to fresh dispatch;
   # liveness unverifiable -> fail-closed rc 8 (#115B, n=1663 Q2).
   PR_CUTOFF="$(($(date +%s) - ${OC_PRCHECKS_DEDUP_WINDOW:-21600}))"
-  PR_PRIOR="$(tail -n 300 "$OC_TOOLS_LOG" 2>/dev/null | jq -R -r --arg sha "$SHA" --arg ref "$REF" --argjson cutoff "$PR_CUTOFF" \
-    "${OC_LOG_JQ_TS:-}"'fromjson? | select(.tool == "oc-gate")
-    | select(((.extra.run_id // "") | tostring) != "")
-    | select(((.extra.sha // "") == $sha) or ((.args // "") | contains($sha)) or ((.extra.ref // "") == $ref and ($ref | length) > 3))
-    | select((ts_epoch) >= $cutoff)
-    | (.extra.run_id // empty)' 2>/dev/null | tail -1)"
+  CF2_LOG=""; CF2_BLIND=""; PR_PRIOR=""
+  # CHANGE 1 (#274): resolve the journal through the WRITER's own helper. The
+  # old gate was `[ -f "${OC_TOOLS_LOG:-/nonexistent}" ]` — no default
+  # resolution — so on the normal agent path (an agent's bash has OC_TOOLS_LOG
+  # unset: measured `env | grep -c OC_TOOLS_LOG` = 0) it tested a path that can
+  # never exist and skipped this entire block with no row, no warning and no
+  # rc, while the writer appended to the profile default. Reader and writer
+  # disagreed about where the journal lives; only the writer was right.
+  #
+  # There is deliberately NO fallback copy of the chain here. A second
+  # derivation is exactly the drift that caused #274, so a tree whose lib
+  # predates oc_tools_log_path is BLIND and says so (change 3) instead of
+  # quietly re-implementing the default.
+  if command -v oc_tools_log_path >/dev/null 2>&1; then
+    CF2_LOG="$(oc_tools_log_path)"
+  else
+    CF2_BLIND="no-path-helper(lib/oc-log.sh:oc_tools_log_path missing)"
+  fi
+  if [ -z "$CF2_BLIND" ] && [ -e "$CF2_LOG" ] && { [ ! -f "$CF2_LOG" ] || [ ! -r "$CF2_LOG" ]; }; then
+    CF2_BLIND="not-a-readable-file"
+  fi
+  # A MISSING journal is NOT blind: with ONE resolution shared by reader and
+  # writer, missing means no invocation has written yet (the writer creates
+  # it), so there is genuinely no witness and the quiet path is the true one.
+  # A journal that EXISTS but cannot be READ is the dangerous shape, and it is
+  # NOT special-cased here: oc_log_scan returns 4 for it and the blind arm below
+  # reports it, so "absent" and "unreadable" can never collapse into one answer.
+  if [ -z "$CF2_BLIND" ] && [ -f "$CF2_LOG" ]; then
+    # CHANGE 2 (#274): the WHOLE file, bounded by the ts_epoch cutoff alone
+    # (lib/oc-log.sh:oc_log_scan). The old `tail -n 300` spanned ~4 min on this
+    # fleet against a 15-40 min build, so the 6h window below was defeated by
+    # the line cap: a lane re-dispatching ten minutes later saw no witness.
+    # Measured on the live journal (99,940 rows / 23.5 MB): 1.7 s wall, once
+    # per dispatch.
+    # set -e survival: the scan is EXPECTED to be able to fail (that is the
+    # blind arm below), so its rc is captured, never left to errexit.
+    set +e
+    CF2_MATCHES="$(oc_log_scan "$CF2_LOG" --arg sha "$SHA" --arg ref "$REF" --argjson cutoff "$PR_CUTOFF" \
+      "${OC_LOG_JQ_TS:-}"'fromjson? | select(.tool == "oc-gate")
+      | select(((.extra.run_id // "") | tostring) != "")
+      | select(((.extra.sha // "") == $sha) or ((.args // "") | contains($sha)) or ((.extra.ref // "") == $ref and ($ref | length) > 3))
+      | select((ts_epoch) >= $cutoff)
+      | (.extra.run_id // empty)')"
+    CF2_SCAN_RC=$?
+    set -e
+    if [ "$CF2_SCAN_RC" -ne 0 ]; then
+      CF2_BLIND="scan-failed(rc=$CF2_SCAN_RC)"
+      PR_PRIOR=""
+    elif [ -n "$CF2_MATCHES" ]; then
+      PR_PRIOR="$(printf '%s\n' "$CF2_MATCHES" | tail -1)"
+    fi
+  fi
+  # CHANGE 3 (#274): a guard that cannot see the journal must not answer "no
+  # duplicate". The stderr line is for the caller holding the terminal;
+  # extra.cf2_unavailable makes the blind dispatch COUNTABLE after the fact, so
+  # a census can answer "how many dispatches ran without the duplicate guard"
+  # — which is precisely the question nobody could answer while #274 was live.
+  # The dispatch still PROCEEDS: a broken journal is a fleet-level defect that
+  # oc-health reports, and refusing every dispatch until a log file is fixed
+  # would stop the very lanes this guard protects.
+  if [ -n "$CF2_BLIND" ]; then
+    echo "$PROG: WARNING: C-F2 same-ref dedup is BLIND — journal '${CF2_LOG:-<unresolved>}' cannot be read ($CF2_BLIND). This dispatch runs WITHOUT the duplicate guard; a re-dispatch inside the ${OC_PRCHECKS_DEDUP_WINDOW:-21600}s window can concurrency-cancel a live run. Fix the journal, then re-run." >&2
+    oc_log_extra "cf2_unavailable" "$CF2_BLIND:${CF2_LOG:-unresolved}"
+  fi
   if [ -n "$PR_PRIOR" ]; then
     # set -e survival: run view failing is an EXPECTED path here (drives the
     # fail-closed rc-8 below) — capture, never let errexit abort the tool.
