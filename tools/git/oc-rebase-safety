@@ -18,14 +18,14 @@
 #       => conservative: any X..Y change = overlap.
 #       Exit 0 = zero overlap (gate-skip permitted) / 1 = gate-required.
 #   oc-rebase-safety audit --old-tip A --new-tip B [--base C]
-#       Per-file patch-id compare of the branch's own changes (C..A) against
-#       the rebased result (C..B). C defaults to merge-base(A,B). Patch-ids are
-#       computed PER FILE (single diff per file — lesson n=1543: never
-#       range-concatenate, the delimiter lines garbage every match).
-#       SAME = survived intact (patch-id insensitive to position shifts).
-#       CHANGED = patch-id differs (main interleaved, or loss).
-#       DROPPED = file changed in C..A but has no change in C..B.
-#       Exit 0 = clean (no DROPPED, no CHANGED among A-side files) / 1 = losses.
+#       Per-file compare of the branch's OWN patches (C..A) against the rebased
+#       result (C..B); C defaults to merge-base(A,B). Identity is PER COMMIT
+#       (each commit diffed against its own parent, -U0, one file — lesson
+#       n=1543), so main interleaving around a branch hunk cannot perturb it:
+#       a range diff against the OLD base read CHANGED on a lossless rebase
+#       (#275). SAME = every branch patch is present in B.
+#       CHANGED = a branch patch is absent or altered. DROPPED = file changed in
+#       C..A but has no change in C..B. Exit 0 = clean / 1 = losses.
 #
 # Output: TSV lines on stdout; human summary on stderr.
 # Exit: 0 clean / 1 verdict (overlap or losses) / 2 usage / 3 git failure
@@ -152,6 +152,80 @@ cmd_overlap() {
 }
 
 # --- audit --------------------------------------------------------------------
+# #275 (2026-11-30, factory issue 275, lane fix/275-rebase-safety) — WHY THIS
+# COMPARES PER-COMMIT PATCH-IDS AND NOT ONE RANGE DIFF PER FILE.
+#
+# The shape this replaced computed BOTH sides against `$base` =
+# merge-base(old_tip, new_tip), i.e. the OLD base:
+#
+#   pa = git diff "$base" "$old_tip" -- "$f" | git patch-id
+#   pb = git diff "$base" "$new_tip" -- "$f" | git patch-id
+#
+# `$base` predates main's advance, so whenever main interleaved an unrelated
+# hunk into a file the branch also touched, `$base..$new_tip` NECESSARILY
+# contains main's hunk, `pa != pb` followed arithmetically, and a rebase that
+# lost nothing reported CHANGED / LOSSES FOUND. The issue's receipt (branch
+# fix/1134-queue-route, src/tests/mod.rs, branch +1 line, main +2 lines):
+# old-side and corrected-new-side patch-id were the SAME bytes
+# (002db6c03d85…), while the tool's new side read f103436df779… and declared
+# LOSSES FOUND. The documented carry-forward (oc-ship STALE-BASE: "the same
+# patch-id carries the existing GREEN forward") was therefore unreachable in
+# exactly the case it was written for — a stale base IS main having advanced.
+#
+# The two shapes the issue proposed, and why this one:
+#   1. derive the rebase target (`merge-base new_tip new_main`, or an explicit
+#      `--new-base`). Precise, but BOTH call sites (oc-build, oc-ship) invoke
+#      `audit --old-tip --new-tip [--base]` and know their target only as
+#      `$MAIN_TIP` / `origin/main`; without changing those tools the new
+#      argument would be dead surface, and the derived fallback needs the same
+#      commit-count arithmetic this shape needs anyway.
+#   2. per-commit patch-ids — the one taken. Each commit is diffed against ITS
+#      OWN PARENT, so what main added around the branch's hunk cannot enter the
+#      diff at all: the interleaving is structurally invisible, not merely
+#      discounted. It also needs no new CLI input, so the fix reaches the two
+#      live call sites with no change to either tool.
+#
+# Two details that make it honest rather than merely permissive:
+#   * `-U0` on the per-commit diff. Default context is the PARENT's text, and
+#     after a rebase the parent is the new main — so a line main inserted next
+#     to the branch's line would rewrite the context and change the patch-id of
+#     a patch that did not change. Measured on a fixture (branch adds a line,
+#     main inserts an adjacent line, rebase): default-context per-commit ids
+#     DIFFER, `-U0` ids are IDENTICAL. Context is not the branch's content, so
+#     it must not be part of its identity.
+#   * `--no-merges`. A merge commit's first-parent diff carries main's ingress,
+#     not the branch's own patch; including it would add main's patch-ids to the
+#     candidate set for no gain. A file whose change arrived ONLY in a merge
+#     commit therefore has no computable identity and reads ERROR (rc 1) —
+#     fail closed, the same direction the old uncomputable arm took.
+#
+# What SAME still does NOT mean: it means every patch-id the branch's own
+# commits contributed to this file is present in the new tip. A branch commit
+# SQUASHED or re-ordered by the rebase changes identity and reads CHANGED — the
+# conservative direction (refuse the carry-forward, re-gate). A duplicate patch
+# (main independently adding the identical lines) reads SAME, and correctly so:
+# the content the gate validated is present.
+
+# _per_commit_pids <repo> <range> <file> -> newline-separated, deduped patch-ids
+# of the commits in <range> that touch <file>, each diffed against its own parent.
+_per_commit_pids() {
+  local repo="$1" range="$2" f="$3" c pid
+  git -C "$repo" log --no-merges --format=%H "$range" -- "$f" 2>/dev/null \
+    | while IFS= read -r c; do
+        [ -n "$c" ] || continue
+        if git -C "$repo" rev-parse --verify --quiet "$c^" >/dev/null 2>&1; then
+          pid="$(git -C "$repo" diff -U0 "$c^" "$c" -- "$f" 2>/dev/null \
+                 | git patch-id --stable 2>/dev/null | cut -d' ' -f1)"
+        else
+          # Root commit: no parent to diff against, so render the whole file as
+          # an addition. Same patch either side of a rebase.
+          pid="$(git -C "$repo" show --no-color --pretty=format: -U0 "$c" -- "$f" 2>/dev/null \
+                 | git patch-id --stable 2>/dev/null | cut -d' ' -f1)"
+        fi
+        [ -n "$pid" ] && printf '%s\n' "$pid"
+      done | sort -u
+}
+
 cmd_audit() {
   local old_tip="" new_tip="" base="" repo=""
   while [ $# -gt 0 ]; do case "$1" in
@@ -176,18 +250,28 @@ cmd_audit() {
   # Files changed in the rebased result (C..B).
   git -C "$repo" diff --name-only "$base" "$new_tip" | sort -u > /tmp/ora.b.$$ || die 3 "git diff failed"
 
-  local rc=0 f pa pb status
+  local rc=0 f pa_set pb_set pa missing
   while IFS= read -r f; do
     [ -n "$f" ] || continue
-    pa="$(git -C "$repo" diff "$base" "$old_tip" -- "$f" 2>/dev/null | git patch-id --stable | cut -d' ' -f1)"
+    pa_set="$(_per_commit_pids "$repo" "$base..$old_tip" "$f")"
     if grep -qxF "$f" /tmp/ora.b.$$; then
-      pb="$(git -C "$repo" diff "$base" "$new_tip" -- "$f" 2>/dev/null | git patch-id --stable | cut -d' ' -f1)"
-      if [ -z "$pa" ] || [ -z "$pb" ]; then
-        echo -e "FILE\t$f\tERROR\tpatch-id uncomputable"; rc=1
-      elif [ "$pa" = "$pb" ]; then
+      pb_set="$(_per_commit_pids "$repo" "$base..$new_tip" "$f")"
+      if [ -z "$pa_set" ] || [ -z "$pb_set" ]; then
+        # Fail CLOSED: a patch-id we cannot compute is not a survival. Before
+        # #275 this arm also covered "the branch's change arrived in a merge
+        # commit" (now `--no-merges`-excluded), and refusing is the same
+        # direction the old arm took.
+        echo -e "FILE\t$f\tERROR\tpatch-id uncomputable (no non-merge commit carries this file's change)"; rc=1
+        continue
+      fi
+      missing=""
+      for pa in $pa_set; do
+        printf '%s\n' "$pb_set" | grep -qxF "$pa" || missing="$missing $pa"
+      done
+      if [ -z "$missing" ]; then
         echo -e "FILE\t$f\tSAME"
       else
-        echo -e "FILE\t$f\tCHANGED\tpatch-id old=$pa new=$pb (main interleaved or loss)"; rc=1
+        echo -e "FILE\t$f\tCHANGED\tpatch-id old=$(printf '%s' "$pa_set" | tr '\n' ',' | sed 's/,$//') new=$(printf '%s' "$pb_set" | tr '\n' ',' | sed 's/,$//') (branch patch changed or lost:${missing})"; rc=1
       fi
     else
       echo -e "FILE\t$f\tDROPPED\tchange absent from new tip"; rc=1
@@ -299,7 +383,100 @@ cmd_selftest() {
   grep -q 'not a git repo' "$T/ng70.err" && t=OK || { t=FAIL; rc=1; }
   echo "selftest overlap-nongit-diagnostic: $t"
 
-  [ "$rc" -eq 0 ] && echo "selftest: 23/23 OK" >&2 || echo "selftest: FAILURES" >&2
+  # 12. #275 GREEN — INTERLEAVING. Main adds two unrelated lines to a file the
+  #     branch also touched (branch +1 line at the end, main +2 at the top, so
+  #     the rebase is conflict-free and nothing is lost). A range diff against
+  #     the OLD base necessarily differs here — that WAS the defect: it read
+  #     CHANGED / LOSSES FOUND on a lossless rebase. The branch's own patch is
+  #     intact, so the verdict MUST be SAME / rc 0.
+  local G; G="$T/i275"
+  git init -q -b main "$G"; git -C "$G" config user.email t@t; git -C "$G" config user.name t
+  { echo 'pub mod a;'; for i in $(seq 1 38); do echo "pub mod filler_$i;"; done; echo 'pub mod b;'; } > "$G/m.rs"
+  git -C "$G" add -A; git -C "$G" commit -qm base
+  local GB; GB="$(git -C "$G" rev-parse HEAD)"
+  git -C "$G" checkout -qb feat
+  { echo 'pub mod a;'; for i in $(seq 1 38); do echo "pub mod filler_$i;"; done; echo 'pub mod branch_route_test;'; echo 'pub mod b;'; } > "$G/m.rs"
+  git -C "$G" commit -qam "feat: add route test module"
+  local GO; GO="$(git -C "$G" rev-parse HEAD)"
+  git -C "$G" checkout -q main
+  { echo 'pub mod main_fts_test;'; echo 'pub mod main_vec_test;'; echo 'pub mod a;'; for i in $(seq 1 38); do echo "pub mod filler_$i;"; done; echo 'pub mod b;'; } > "$G/m.rs"
+  git -C "$G" commit -qam "test: main adds two modules"
+  local GM; GM="$(git -C "$G" rev-parse HEAD)"
+  git -C "$G" checkout -q feat; git -C "$G" rebase -q "$GM" >/dev/null 2>&1
+  local GT; GT="$(git -C "$G" rev-parse HEAD)"
+  # the fixture must really be lossless, else the leg passes for the wrong reason
+  grep -q 'pub mod branch_route_test;' "$G/m.rs" && t=OK || { t=FAIL; rc=1; }
+  echo "selftest #275-interleave-fixture-lossless: $t"
+  "$SELF" audit --repo "$G" --old-tip "$GO" --new-tip "$GT" --base "$GB" >"$T/i275.out" 2>"$T/i275.err"
+  [ $? -eq 0 ] && t=OK || { t=FAIL; rc=1; }; echo "selftest #275-interleave-same-rc: $t"
+  awk -F'\t' '$2=="m.rs" && $3=="SAME"' "$T/i275.out" | grep -q . && t=OK || { t=FAIL; rc=1; }
+  echo "selftest #275-interleave-same-verdict: $t"
+  grep -q 'LOSSES FOUND' "$T/i275.err" && { t=FAIL; rc=1; } || t=OK
+  echo "selftest #275-interleave-not-losses: $t"
+
+  # 13. #275 RED — GENUINE LOSS. Main edits the very line the branch inserted
+  #     next to; the rebase resolves toward upstream (-X ours drops the branch
+  #     hunk). A fix that made the tool blind would call this SAME. It MUST
+  #     still read CHANGED / LOSSES FOUND, rc 1. Without this arm the GREEN leg
+  #     above is satisfied by a tool that reports SAME unconditionally.
+  local R; R="$T/r275"
+  git init -q -b main "$R"; git -C "$R" config user.email t@t; git -C "$R" config user.name t
+  { for i in $(seq 1 30); do echo "line$i;"; done; } > "$R/m.rs"
+  git -C "$R" add -A; git -C "$R" commit -qm base
+  local RB; RB="$(git -C "$R" rev-parse HEAD)"
+  git -C "$R" checkout -qb feat
+  awk 'NR==11{print "BRANCH_ADD;"}1' "$R/m.rs" > "$T/rx" && mv "$T/rx" "$R/m.rs"
+  git -C "$R" commit -qam "feat: insert a line"
+  local RO; RO="$(git -C "$R" rev-parse HEAD)"
+  git -C "$R" checkout -q main
+  sed -i 's/^line10;$/line10_main_edited;/' "$R/m.rs"
+  git -C "$R" commit -qam "main: edit adjacent line"
+  local RM; RM="$(git -C "$R" rev-parse HEAD)"
+  git -C "$R" checkout -q feat
+  git -C "$R" rebase -q -X ours "$RM" >/dev/null 2>&1
+  local RT; RT="$(git -C "$R" rev-parse HEAD)"
+  # the fixture must really LOSE the patch, else rc 1 could come from elsewhere
+  grep -q 'BRANCH_ADD' "$R/m.rs" && { t=FAIL; rc=1; } || t=OK
+  echo "selftest #275-red-fixture-actually-lost: $t"
+  "$SELF" audit --repo "$R" --old-tip "$RO" --new-tip "$RT" --base "$RB" >"$T/r275.out" 2>"$T/r275.err"
+  [ $? -eq 1 ] && t=OK || { t=FAIL; rc=1; }; echo "selftest #275-red-changed-rc: $t"
+  awk -F'\t' '$2=="m.rs" && $3=="CHANGED"' "$T/r275.out" | grep -q . && t=OK || { t=FAIL; rc=1; }
+  echo "selftest #275-red-changed-verdict: $t"
+  grep -q 'LOSSES FOUND' "$T/r275.err" && t=OK || { t=FAIL; rc=1; }
+  echo "selftest #275-red-losses: $t"
+
+  # 14. #275 CONTEXT — why the per-commit diff carries -U0. After a rebase the
+  #     commit's PARENT is the new main, so an adjacent line main inserted
+  #     becomes the diff's CONTEXT. Default-context patch-ids therefore DIFFER
+  #     for a patch that did not change; -U0 ids are identical. Both halves are
+  #     asserted: the tool says SAME (rc 0), AND the default-context ids really
+  #     do differ — otherwise this leg would pass even if -U0 were removed.
+  local A; A="$T/a275"
+  git init -q -b main "$A"; git -C "$A" config user.email t@t; git -C "$A" config user.name t
+  { for i in $(seq 1 30); do echo "line$i;"; done; } > "$A/m.rs"
+  git -C "$A" add -A; git -C "$A" commit -qm base
+  local AB; AB="$(git -C "$A" rev-parse HEAD)"
+  git -C "$A" checkout -qb feat
+  awk 'NR==11{print "BRANCH_ADD;"}1' "$A/m.rs" > "$T/ax" && mv "$T/ax" "$A/m.rs"
+  git -C "$A" commit -qam "feat: insert branch line"
+  local AO; AO="$(git -C "$A" rev-parse HEAD)"
+  git -C "$A" checkout -q main
+  awk 'NR==10{print "MAIN_ADJACENT;"}1' "$A/m.rs" > "$T/ax" && mv "$T/ax" "$A/m.rs"
+  git -C "$A" commit -qam "main: insert adjacent line"
+  local AM; AM="$(git -C "$A" rev-parse HEAD)"
+  git -C "$A" checkout -q feat; git -C "$A" rebase -q "$AM" >/dev/null 2>&1
+  local AT; AT="$(git -C "$A" rev-parse HEAD)"
+  local dpa dpb
+  dpa="$(git -C "$A" diff "$AO^" "$AO" -- m.rs | git patch-id --stable | cut -d' ' -f1)"
+  dpb="$(git -C "$A" diff "$AT^" "$AT" -- m.rs | git patch-id --stable | cut -d' ' -f1)"
+  [ -n "$dpa" ] && [ -n "$dpb" ] && [ "$dpa" != "$dpb" ] && t=OK || { t=FAIL; rc=1; }
+  echo "selftest #275-context-default-ids-differ: $t"
+  "$SELF" audit --repo "$A" --old-tip "$AO" --new-tip "$AT" --base "$AB" >"$T/a275.out" 2>"$T/a275.err"
+  [ $? -eq 0 ] && t=OK || { t=FAIL; rc=1; }; echo "selftest #275-context-u0-same-rc: $t"
+  awk -F'\t' '$2=="m.rs" && $3=="SAME"' "$T/a275.out" | grep -q . && t=OK || { t=FAIL; rc=1; }
+  echo "selftest #275-context-u0-same-verdict: $t"
+
+  [ "$rc" -eq 0 ] && echo "selftest: 33/33 OK" >&2 || echo "selftest: FAILURES" >&2
   exit "$rc"
 }
 
