@@ -27,7 +27,7 @@ The shell harness's ``run_selftest`` asserted EXACTLY ONE thing: the exit code.
 Every caller is ``run_selftest <tool> && ok <label> || bad <label>``, so the
 whole assertion is ``rc == 0``. There is NO stderr contract anywhere in the
 harness -- asserting ``err == ""`` here would INVENT one, and it would be
-wrong: ``oc-rebase-safety`` prints its SUCCESS line ("selftest: 23/23 OK") to
+wrong: ``oc-rebase-safety`` prints its SUCCESS line ("selftest: 33/33 OK") to
 stderr, and ``oc-attrib`` / ``oc-audit-ship`` / ``oc-tg-audit`` print benign
 progress there. All are rc 0 and healthy. Asserting rc is therefore the
 faithful port, not a vacuous one. Non-vacuity lives in three other places:
@@ -439,7 +439,7 @@ def test_tool_selftest(serial_box, run_selftest, fanout_ledger, tool):
 
     Deliberately NOT asserted: an EMPTY STDERR. Several healthy selftests
     report on stderr -- ``oc-rebase-safety`` prints its SUCCESS line
-    ("selftest: 23/23 OK") there -- so requiring empty stderr would invent a
+    ("selftest: 33/33 OK") there -- so requiring empty stderr would invent a
     contract the shell harness never had and red four healthy tools.
     """
     bound = TIMEOUTS[tool]
