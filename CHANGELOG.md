@@ -1,5 +1,42 @@
 # Changelog — opencrabs-dev
 
+## v0.4.359 — the merge arm that judged the merge it said could never be signed
+
+**Bundled commits:** 2 since v0.4.358 — the fix (`1ec8b74cc`) and its gate receipt
+(`1406e05dc`). One factory issue, [#269](https://github.com/leshchenko1979/opencrabs-dev-factory/issues/269).
+
+`oc-verify-order`'s SIGNATURE gate (leg 4) refused **every** real PR merge tip, so the
+remedy #191 added for GitHub-authored merges had never worked in production. The
+merged-in set is built as `compare/<first-parent>...<merge>`, and a `...` compare is
+**inclusive of its head** — so the merge commit was always a member of the very set it
+was being judged by, and it can never carry a `Session-Id` because GitHub authors it.
+`_nbad` was therefore ≥ 1 on every merge that brought in any commit at all: rc 3,
+forever, telling the editor to "fix the merge" — an act that cannot be performed.
+
+Measured on the tip the Plan-tool lane cited: `2e64c11d2` refused, *"1 of 2 of them
+carry none"*, where the branch work `ae98cd124` **is** signed (`a5b34466`) and the merge
+is what failed. That same invocation now returns `valid: true`, `attribution: "merge"`,
+`attribution_set: ["a5b34466-1c14-441f-b2c6-6eaf4f316dde"]`, rc 0.
+
+The fix excludes the head **by identity** (`_msha = $SHA`), never by position in the
+stream. `TOTAL` counts the head too, so the truncation guard adds it back before
+comparing — it must compare like with like or it would fire on every healthy merge. A
+merge bringing in nothing but itself now refuses cleanly instead of dying on an unbound
+`SID_SET[0]` under `set -u`, which would have been a crash wearing a gate's clothes.
+
+**Why it went unnoticed, and the part worth keeping.** The selftest's `STUB_MERGED` was
+hand-built from **branch commits only** — a shape the compare API can never return — so
+it reported `17/17` while the arm was dead in production. Two sides written by the same
+act, the same shape as #267's vacuous guard and #268's pipefail arm one layer up. The
+stub now emits the real shape (head included), case 17 pins the head-only merge, and
+**three pytest legs drive the real tool** through a `gh` that emits the production
+shape, so the tool no longer grades its own homework.
+
+Both directions proven, on both layers: neutering the head-skip reds the selftest to
+`15/18` and all three pytest legs; restoring it returns `18/18` and 3 passed. Full
+battery **701 passed, 0 failed** (`retried=[]`, `tree_dirty=False`, 22 receipt fields),
+baseline 698 — the delta is exactly these three legs.
+
 ## v0.4.358 — the campaign close: 60 factory issues, and the closer that could not close
 
 **Bundled commits:** 80 commits since v0.4.357 (measured at `ca5ed0731`), closing
