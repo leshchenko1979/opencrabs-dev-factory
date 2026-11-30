@@ -48,10 +48,24 @@ _PYTEST_DIR = Path(__file__).resolve().parent
 if str(_PYTEST_DIR) not in sys.path:
     sys.path.insert(0, str(_PYTEST_DIR))
 
-from lib import cache as _cache  # noqa: E402
 from lib import cgroup as _cgroup  # noqa: E402
 from lib import harness as H  # noqa: E402
 from lib import receipt as _receipt  # noqa: E402
+
+def _cache_module():
+    """``lib.cache``, resolved LAZILY — never imported eagerly here.
+
+    An eager ``from lib import cache`` put the module in ``sys.modules`` before
+    pytest's ``pytest_plugins`` registration reached it, so the assertion
+    rewriter could not patch it and EVERY run emitted
+    ``PytestAssertRewriteWarning: Module already imported so cannot be
+    rewritten; lib.cache``. Filtering that warning would have hidden a real
+    ordering defect: the module is a pytest PLUGIN, and a plugin must be
+    imported BY pytest to be rewritable. By the time the fixture below calls
+    this, registration has already imported it, so the lookup always hits.
+    """
+    from lib import cache
+    return cache
 
 # --- the opt-in content-hash selftest cache (#197) ---------------------------
 # ``lib/cache.py`` carries pytest hookimpls (``pytest_addoption`` and friends),
@@ -330,6 +344,94 @@ def state_dir(scratch, monkeypatch):
 # =============================================================================
 # 3. env_guard — autouse; blocks the four live-state leaks, restores PATH/HOME
 # =============================================================================
+_UNSET = object()
+
+def live_state_redirects(root: Path) -> dict:
+    """The ONE list of live-state sinks and their scratch replacements.
+
+    Both guards below apply exactly this dict, so a new sink is added here and
+    nowhere else. Before this helper existed the list was inline in
+    ``env_guard``, which meant the module-scoped twin could not reuse it — and a
+    module-scoped fixture that spawns a process ran with the inherited LIVE
+    state, a hole ``env_guard`` structurally could not reach (pytest-canon
+    audit, 2026-11-30: ``help_runs`` in test_rc_help.py).
+
+    Both paths are MATERIALISED, not merely named: a tool that resolves its
+    ledger to ``$OC_DEV_STATE/events.jsonl`` dies rc 3 on a directory with no
+    such file, and a redirect to a path nobody created turns a green leg red
+    for a reason unrelated to the code under test.
+    """
+    fanout_ledger = root / "fanout" / "events.jsonl"
+    fanout_ledger.parent.mkdir(parents=True, exist_ok=True)
+    fanout_ledger.touch()
+    dev_state = root / "dev-state"
+    dev_state.mkdir(parents=True, exist_ok=True)
+    (dev_state / "events.jsonl").touch()
+    return {
+        "OC_FANOUT_LEDGER": str(fanout_ledger),
+        # Defence in depth: OC_DEV_STATE is the directory the profile-derived
+        # defaults fall back to (tools/lib/oc-log.sh:oc_ledger_path).
+        "OC_DEV_STATE": str(dev_state),
+        "OC_BATTERY_LOCK": str(BATTERY_LOCK_PATH),
+        # The battery stays silent in the unified tools log.
+        "OC_TOOLS_NOLOG": "1",
+        # OPENCRABS_SESSION_ID is inherited from the lane that launched pytest
+        # and oc-ledger's derive_by reads it when OC_ACTOR is empty
+        # (oc-ledger:1060), so leaving it would attribute fixture rows to the
+        # REAL lane. Pin both.
+        "OC_ACTOR": LEDGER_ACTOR,
+        "OPENCRABS_SESSION_ID": LEDGER_ACTOR,
+        # #753: every selftest is BOUNDED. 1800 s is the battery default and
+        # cannot red a slow-but-legitimate selftest (longest measured section:
+        # 296.5 s).
+        "OC_SELFTEST_TIMEOUT": os.environ.get("OC_SELFTEST_TIMEOUT", "1800"),
+    }
+
+@pytest.fixture(scope="module", autouse=True)
+def module_env_guard(scratch):
+    """Module-scope twin of ``env_guard``: pins the SAME sinks, one scope up.
+
+    pytest builds a module-scoped fixture BEFORE any function-scoped one, so a
+    module-scoped fixture that spawns a process (``test_rc_help.py``'s
+    ``help_runs``, one invocation per tool) ran with whatever live state the
+    launching lane had exported, and ``env_guard`` — function-scoped, hence not
+    yet instantiated — could never reach it. The failure mode was the guard
+    blaming itself: ``LiveStateLeak: ... env_guard should have redirected
+    these``, about a redirect it structurally could not perform.
+
+    A MODULE-scoped state dir, not the function-scoped ``state_dir``: these tools
+    write journals, receipts and lock files, so sharing one across the whole
+    session would leak verdicts between modules. Per-module is the coarsest
+    granularity that still isolates.
+    """
+    redirects = live_state_redirects(scratch.path)
+    sd = scratch.path / "state-module" / ("m%d" % next(_SEQ))
+    sd.mkdir(parents=True, exist_ok=True)
+    redirects["OC_DEPLOY_STATE_DIR"] = str(sd)
+
+    saved = {}
+    for k, v in redirects.items():
+        saved[k] = os.environ.get(k, _UNSET)
+        os.environ[k] = v
+
+    hits = _live_hits(os.environ)
+    if hits:                                  # pragma: no cover - misconfiguration
+        for k, prev in saved.items():
+            if prev is _UNSET:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = prev
+        pytest.fail("module_env_guard: live state reachable at setup: %s"
+                    % ", ".join(hits))
+
+    yield
+
+    for k, prev in saved.items():
+        if prev is _UNSET:
+            os.environ.pop(k, None)
+        else:
+            os.environ[k] = prev
+
 @pytest.fixture(autouse=True)
 def env_guard(scratch, state_dir, monkeypatch):
     """Block the four ways a leg could reach live state.
@@ -348,33 +450,11 @@ def env_guard(scratch, state_dir, monkeypatch):
     base_path = os.environ.get("PATH", "")
     base_home = os.environ.get("HOME", "")
 
-    # Live-state sinks, redirected into this worker's scratch. Both paths must
-    # be MATERIALISED, not merely named: a tool that resolves its ledger to
-    # ``$OC_DEV_STATE/events.jsonl`` dies rc 3 on a directory with no such file,
-    # and a redirect to a path nobody created turns a green leg red for a
-    # reason unrelated to the code under test.
-    fanout_ledger = scratch.path / "fanout" / "events.jsonl"
-    fanout_ledger.parent.mkdir(parents=True, exist_ok=True)
-    fanout_ledger.touch()
-    monkeypatch.setenv("OC_FANOUT_LEDGER", str(fanout_ledger))
-    # Defence in depth: OC_DEV_STATE is the directory the profile-derived
-    # defaults fall back to (tools/lib/oc-log.sh:oc_ledger_path).
-    dev_state = scratch.path / "dev-state"
-    dev_state.mkdir(parents=True, exist_ok=True)
-    (dev_state / "events.jsonl").touch()
-    monkeypatch.setenv("OC_DEV_STATE", str(dev_state))
-    monkeypatch.setenv("OC_BATTERY_LOCK", BATTERY_LOCK_PATH)
-    # The battery stays silent in the unified tools log.
-    monkeypatch.setenv("OC_TOOLS_NOLOG", "1")
-    # OPENCRABS_SESSION_ID is inherited from the lane that launched pytest and
-    # oc-ledger's derive_by reads it when OC_ACTOR is empty (oc-ledger:1060), so
-    # leaving it would attribute fixture rows to the REAL lane. Pin both.
-    monkeypatch.setenv("OC_ACTOR", LEDGER_ACTOR)
-    monkeypatch.setenv("OPENCRABS_SESSION_ID", LEDGER_ACTOR)
-    # #753: every selftest is BOUNDED. 1800 s is the battery default and cannot red
-    # a slow-but-legitimate selftest (longest measured section: 296.5 s).
-    monkeypatch.setenv("OC_SELFTEST_TIMEOUT",
-                       os.environ.get("OC_SELFTEST_TIMEOUT", "1800"))
+    # Live-state sinks, redirected into this worker's scratch. ONE list, shared
+    # with ``module_env_guard`` above — a sink added to only one of the two
+    # guards is the exact hole this pair exists to close.
+    for k, v in live_state_redirects(scratch.path).items():
+        monkeypatch.setenv(k, v)
 
     hits = _live_hits(os.environ)
     if hits:                                  # pragma: no cover - misconfiguration
@@ -477,9 +557,23 @@ def git_repo(scratch, monkeypatch):
     work because this container happens to carry a global git identity — on a
     box without one they fail with "Author identity unknown", which reads as a
     broken tool rather than as a fixture defect.
+
+    EVERY CALL GETS A FRESH DIRECTORY (#pytest-canon-audit, 2026-11-30). The
+    root is ``scratch``, which is SESSION-scoped and shared by every test in the
+    worker, so a fixed ``name`` used to mean a fixed path: the second call
+    re-entered a tree that already carried the first call's commits, and
+    ``git init`` in a populated tree silently succeeds. The corpus paid for that
+    in workarounds (``test_fanout.py`` passed no name at all; ``test_gate_identity.py``
+    minted a uuid tag by hand), and it is invisible under ``-n 0`` because a
+    single process happens to run the colliding tests in a forgiving order.
+
+    ``name`` is therefore a LABEL, never a key: it prefixes the directory for a
+    readable failure path and a per-call sequence token makes the path unique.
+    A factory that hands back a used tree is not a factory.
     """
     def _make(name=None, bare=False, branch="main", files=None):
-        path = scratch.path / "git" / (name or ("r%d" % next(_SEQ)))
+        label = name if name else "r"
+        path = scratch.path / "git" / ("%s-%d" % (label, next(_SEQ)))
         path.mkdir(parents=True, exist_ok=True)
         init = ["init", "-q", "-b", branch]
         if bare:
@@ -942,6 +1036,7 @@ def cached_selftest(request, run_selftest):
         # output stays byte-identical to today's (rule 1). Without this the
         # fixture's own hits would be silent, which is exactly the failure mode
         # the requirement exists to prevent.
+        _cache = _cache_module()
         if emit is None and cache is not None and _cache.verbose(request.config):
             emit = lambda line: sys.stderr.write(line + "\n")  # noqa: E731
 

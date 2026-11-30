@@ -255,6 +255,23 @@ Rules that are not negotiable:
 - **A new guard is neuter-verified before it ships.** Break the code it watches,
   watch the leg redden, restore, watch it go green. A guard nobody has seen fail
   is a comment with a pass count.
+- **The blanket is rc-only BY DESIGN, and that is not enough on its own.** `test_tool_selftest`
+  asserts three things: the bound did not fire, `rc == 0`, and the output is non-empty (the
+  anti-stub guard). It cannot see WHAT the selftest checked — a tool whose 17 internal assertions
+  were all wrong still returns rc 0. So **every tool whose `--selftest` asserts more than ~10
+  cases owes a NAMED module asserting the shape the rc cannot see**: the argv/rc vocabulary, the
+  containment of what it writes, the counter read back as a field.
+
+  Provenance, and why this rule exists at all: **v0.4.359**. `oc-verify-order`'s merge-attribution
+  arm was dead in production — it refused every real PR merge tip — while its own selftest
+  reported `17/17 PASS`, because its `STUB_MERGED` fixture was hand-built from branch commits
+  only, a shape the compare API can never return. Two sides written by the same act: the test and
+  the code agreed, and both were wrong. The blanket would have reported rc 0 the whole time. What
+  caught it was a named leg asserting the shape against a REAL API response.
+
+  Corollary for anyone extending `TOOLS`: rc 0 plus a non-empty line is the weakest possible
+  claim. Before adding an entry, ask what its selftest would still pass with if its logic were
+  inverted. If the answer is "everything", it needs a named module before it needs a blanket row.
 
 ## Coverage
 
