@@ -299,13 +299,35 @@ oc_ledger_path() {
 # the LAST Session-Id trailer wins (trailers are an ordered stack; the last one
 # is the most recent attribution). Replaces the head -1 (oc-verify-order) vs
 # tail -1 (oc-attrib) split that let one quoted-trailer message validate as
-# signed but attribute as unsigned. Falls back to grep semantics when git
-# interpret-trailers is unavailable (non-git context).
-oc_session_trailer() { # stdin/arg: commit message text; stdout: uuid or empty
-  local msg="${1:-}"
+# signed but attribute as unsigned.
+#
+# rc: 0 = answered (stdout carries the uuid, or is EMPTY when the message holds
+# no Session-Id trailer at all) · 3 = git interpret-trailers could not run, so
+# the answer is UNKNOWN (#266). The two outcomes used to be indistinguishable
+# because both printed nothing and `2>/dev/null` discarded the reason: under
+# fork pressure (this box's `pids.max=64`) a starved fork() makes git exit 128,
+# the trailer degrades to empty, and oc-attrib reports the commit as unsigned —
+# failing at its FIRST MAPPING ASSERTION (`selftest: mapped row wrong rc=1`),
+# which describes a mapping bug when the cause is external and transient.
+#
+# THE EXTRACTION LIVES INSIDE THIS FUNCTION, and that is load-bearing. Every
+# caller used to pipe the helper's stdout into `tr`/`sed`, and a pipeline's
+# status is its LAST command's, so a `tr` returning 0 masked git's 128. Two
+# callers happened to run under `set -o pipefail` and `oc-fanout` did not, which
+# made correctness a property of each caller's shell options rather than of this
+# function. With no pipe crossing the boundary, `sid="$(oc_session_trailer
+# "$msg")"` carries rc 3 to EVERY caller, pipefail or not — which is why callers
+# must not re-add one.
+#
+# There is NO grep fallback: this needs git's trailer parser (last-wins over an
+# ordered stack is precisely what a grep cannot express). A caller that cannot
+# run git gets rc 3 and says so, rather than a silent empty that reads as
+# "unsigned".
+oc_session_trailer() { # stdin/arg: commit message text; stdout: uuid or empty; rc 3 = git unavailable
+  local msg="${1:-}" parsed
   [ -n "$msg" ] || msg="$(cat)"
-  printf '%s\n' "$msg" | git interpret-trailers --parse 2>/dev/null \
-    | sed -n 's/^[Ss]ession-[Ii][Dd]:[[:space:]]*//p' | tail -1
+  parsed="$(printf '%s\n' "$msg" | git interpret-trailers --parse 2>/dev/null)" || return 3
+  printf '%s\n' "$parsed" | sed -n 's/^[Ss]ession-[Ii][Dd]:[[:space:]]*//p' | tail -1
 }
 
 # oc_has <haystack> <needle> — LITERAL substring test; rc 0 present / 1 absent.

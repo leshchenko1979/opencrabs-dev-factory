@@ -469,6 +469,7 @@ red_leg() { # $1=run id $2=run json — RED blame attribution + suspect cc (issu
   local run="$1" runjson="$2"
   local head sha range sites site f l cs culprit cu uuid s title text
   local blamed_json suspect_json suspects cap tot
+  local _fb_sessions _fb_s _sus_s
   head="$(printf '%s' "$runjson" | jq -r '.head_sha // empty')"
   echo "$head" | grep -Eq '^[0-9a-f]{40}$' || die 3 "fanout red: no usable head_sha for run $run"
   git -C "$REPO_DIR" fetch -q "$REMOTE" main 2>/dev/null || true
@@ -489,10 +490,26 @@ red_leg() { # $1=run id $2=run json — RED blame attribution + suspect cc (issu
     jline attributed 0 "{\"run\":\"$run\",\"owner\":\"-\",\"blamed\":[],\"suspect\":[],\"fallback\":\"no-sites\"}"
     title="CI RED: run $run — human review needed"
     text="oc-fanout: run $run FAILED with no parseable file:line annotations (HUMAN-FLAG). Sessions active in range ${range:0:19}…: $(git -C "$REPO_DIR" log --format='%b' "$range" 2>/dev/null | grep -Eo '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' | LC_ALL=C sort -u | paste -sd' ' -). Blame attribution impossible from annotations — inspect the run manually. (issue #24 mechanical notify)"
+    # factory #266: the trailer read is a BARE ASSIGNMENT, not a stage in the
+    # pipe. `... | while ...; done | sed | sort` reported the status of `sort`,
+    # so a git failure inside the loop was indistinguishable from "this commit
+    # has no Session-Id" — and this is the caller that does NOT run under
+    # pipefail at definition time, so no shell option was covering it either.
+    # `oc_session_trailer` returns 3 when the trailer set cannot be READ, and
+    # that is an INSTRUMENT fault (rc 3), never an unsigned commit: die here, so
+    # the run is left unmarked and the next scan retries instead of mailing
+    # nobody a verdict it never computed.
+    _fb_sessions=""
+    while IFS= read -r cs; do
+      [ -n "$cs" ] || continue
+      _fb_s="$(oc_session_trailer "$(git -C "$REPO_DIR" log -1 --format='%B' "$cs" 2>/dev/null)")" \
+        || die 3 "fanout red: cannot READ the Session-Id trailer set of $cs — git interpret-trailers could not run. Instrument fault, NOT an unsigned commit (#266); the run is left unmarked so the next scan retries."
+      if [ -n "$_fb_s" ]; then _fb_sessions="$(printf '%s\n%s' "$_fb_sessions" "$_fb_s")"; fi
+    done <<< "$(git -C "$REPO_DIR" log --format='%H' "$range" 2>/dev/null)"
     while IFS= read -r uuid; do
       [ -n "$uuid" ] || continue
       notify_one "$uuid" contributor "$title" "$text" "$run"
-    done <<< "$(git -C "$REPO_DIR" log --format='%H' "$range" 2>/dev/null | while IFS= read -r cs; do oc_session_trailer "$(git -C "$REPO_DIR" log -1 --format='%B' "$cs" 2>/dev/null)"; done | sed '/^$/d' | LC_ALL=C sort -u)"
+    done <<< "$(printf '%s\n' "$_fb_sessions" | LC_ALL=C sort -u)"
     return 0
   fi
   # blame each site at head_sha -> culprit sha -> Session-Id trailer
@@ -505,7 +522,8 @@ red_leg() { # $1=run id $2=run json — RED blame attribution + suspect cc (issu
       jline unowned 0 "{\"site\":\"$site\",\"run\":\"$run\"}"
       UNOWNED=$((UNOWNED+1)); continue
     fi
-    cu="$(oc_session_trailer "$(git -C "$REPO_DIR" log -1 --format='%B' "$culprit" 2>/dev/null)")"
+    cu="$(oc_session_trailer "$(git -C "$REPO_DIR" log -1 --format='%B' "$culprit" 2>/dev/null)")" \
+      || die 3 "fanout red: cannot READ the Session-Id trailer set of culprit $culprit — git interpret-trailers could not run. Instrument fault, NOT an unsigned commit (#266); refusing to report this site as unowned."
     if [ -z "$cu" ]; then
       jline unowned 0 "{\"site\":\"$site\",\"run\":\"$run\",\"commit\":\"$culprit\"}"
       UNOWNED=$((UNOWNED+1)); continue
@@ -517,9 +535,17 @@ red_leg() { # $1=run id $2=run json — RED blame attribution + suspect cc (issu
   suspect_json="{}"
   while IFS= read -r f; do
     [ -n "$f" ] || continue
-    suspects="$(git -C "$REPO_DIR" log --format='%H' "$range" -- "$f" 2>/dev/null | while IFS= read -r cs; do
-      oc_session_trailer "$(git -C "$REPO_DIR" log -1 --format='%B' "$cs" 2>/dev/null)"
-    done | sed '/^$/d' | LC_ALL=C sort -u)"
+    # factory #266: same shape as the fallback above — a bare assignment inside
+    # the loop, so the helper's rc 3 reaches this shell instead of being
+    # swallowed by the pipeline's last command.
+    _sus_s=""
+    while IFS= read -r cs; do
+      [ -n "$cs" ] || continue
+      _fb_s="$(oc_session_trailer "$(git -C "$REPO_DIR" log -1 --format='%B' "$cs" 2>/dev/null)")" \
+        || die 3 "fanout red: cannot READ the Session-Id trailer set of $cs (suspect scan for $f) — git interpret-trailers could not run. Instrument fault, NOT an unsigned commit (#266)."
+      if [ -n "$_fb_s" ]; then _sus_s="$(printf '%s\n%s' "$_sus_s" "$_fb_s")"; fi
+    done <<< "$(git -C "$REPO_DIR" log --format='%H' "$range" -- "$f" 2>/dev/null)"
+    suspects="$(printf '%s\n' "$_sus_s" | LC_ALL=C sort -u)"
     while IFS= read -r s; do
       [ -n "$s" ] || continue
       suspect_json="$(jq -c --arg u "$s" --arg f "$f" '.[$u] = ((.[$u] // []) + [$f])' <<< "$suspect_json")"

@@ -94,6 +94,18 @@ REPO_ROOT = Path(__file__).resolve().parents[4]
 TOOLS_DIR = REPO_ROOT / "tools"
 DEFAULT_RECEIPT = TOOLS_DIR / "tests" / "battery-last.json"
 
+# The receipt's path RELATIVE TO THE GRADED REPO — the form ``read_tree_dirty``
+# excludes from its dirtiness read (factory #265). DERIVED from
+# ``DEFAULT_RECEIPT``, never restated: the exclusion and the path contract above
+# are then the same fact, and cannot drift apart. ``""`` when the receipt is
+# somehow outside the graded tree, which makes the exclusion a no-op — an
+# exclusion naming nothing is honest, while a guessed path could hide a real
+# edit.
+try:
+    RECEIPT_REL_PATH = DEFAULT_RECEIPT.relative_to(REPO_ROOT).as_posix()
+except ValueError:      # pragma: no cover - the receipt is inside the tree by construction
+    RECEIPT_REL_PATH = ""
+
 # The battery's own directory and ini — the tree the gate means by "everything".
 PYTEST_DIR = Path(__file__).resolve().parents[1]
 PYTEST_INI = PYTEST_DIR / "pytest.ini"
@@ -215,6 +227,27 @@ def read_head_sha() -> str:
         return ""
     return sha
 
+def _porcelain_paths(text: str) -> list[str]:
+    """The repo-relative paths a ``git status --porcelain`` listing names.
+
+    Porcelain v1 is ``XY <path>`` — two status columns, a space, then the path.
+    A RENAME is ``XY <old> -> <new>`` and yields BOTH paths: renaming the
+    receipt is not "the run rewrote its own output", it is a real change to the
+    tree, so it must be able to read as dirt. Anything too short to carry a path
+    is dropped rather than guessed at.
+    """
+    paths: list[str] = []
+    for line in text.splitlines():
+        if len(line) < 4:
+            continue
+        body = line[3:]
+        if " -> " in body:
+            old, _, new = body.partition(" -> ")
+            paths.extend([old, new])
+        else:
+            paths.append(body)
+    return paths
+
 def read_tree_dirty() -> bool:
     """Whether the graded tree carried uncommitted changes WHEN THE RUN STARTED.
 
@@ -234,6 +267,33 @@ def read_tree_dirty() -> bool:
     ``True`` (dirty): a receipt that cannot prove the tree was clean must not
     claim it was, which is the same fail-closed polarity `read_head_sha` uses
     with its empty sentinel.
+
+    **The receipt itself is EXCLUDED from the dirt it reports (#265).** The
+    canonical path is a TRACKED file — that is a contract with `oc-ledger sync`,
+    which reads it, names it in its die message, and refuses a dirty-tree receipt
+    (rc 5); `oc-issue-close` refuses one too (rc 6). Every full run REWRITES it
+    at sessionfinish, so without this exclusion run N+1 opens with
+    `` M tools/tests/battery-last.json`` already in the tree, stamps
+    `tree_dirty: true`, and the fleet's bump gate becomes unsatisfiable twice in
+    a row without a manual ``git checkout --`` between runs. The file is the
+    run's own OUTPUT, not evidence about the code it graded, so a change to it
+    says nothing about whether the tree matches its commit. Excluding it is
+    therefore safe in exactly the sense the flag needs — and the exclusion is
+    NARROW: it matches that one repo-relative path, so any real edit beside it
+    still reads dirty (pinned in both directions by
+    ``harness/test_receipt.py::test_a_run_does_not_grade_its_own_previous_receipt_as_dirt``
+    and ``::test_a_real_edit_beside_the_receipt_still_reads_dirty``).
+
+    The exclusion is path-wide, not status-aware: a modified, staged, deleted or
+    untracked receipt all describe the receipt's own bookkeeping rather than the
+    code, and the run rewrites the file at sessionfinish either way. A RENAME is
+    deliberately NOT swallowed — the destination is a real change to the tree, so
+    ``_porcelain_paths`` reads both sides of ``old -> new``.
+
+    A path git CHOOSES to quote (non-ASCII bytes, control characters) cannot
+    match the plain receipt path, so a quoted listing of it reads dirty: the
+    exclusion can only fail towards the fail-closed answer, never towards a
+    false "clean".
     """
     try:
         out = subprocess.run(
@@ -245,7 +305,7 @@ def read_tree_dirty() -> bool:
         return True
     if out.returncode != 0:
         return True
-    return bool(out.stdout.strip())
+    return any(p != RECEIPT_REL_PATH for p in _porcelain_paths(out.stdout))
 
 def read_run_id() -> str:
     """This run's identity — CI's run id when there is one, else a local stamp.

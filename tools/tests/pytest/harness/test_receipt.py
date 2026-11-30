@@ -287,3 +287,119 @@ def test_an_unreadable_tree_is_reported_dirty_never_clean(monkeypatch, tmp_path)
     monkeypatch.setattr(R, "REPO_ROOT", tmp_path / "definitely-not-a-repo")
     assert R.read_tree_dirty() is True, (
         "a non-repo tree was certified CLEAN — fail-closed means dirty")
+
+# ---------------------------------------------------------------------------
+# #265 — the receipt is the run's own output, not evidence about the code
+# ---------------------------------------------------------------------------
+def _repo_with_tracked_receipt(tmp_path):
+    """A scratch repo whose TRACKED tree carries the canonical receipt path.
+
+    Real git for the same reason as the arm above: the property under test is
+    what ``git status --porcelain`` PRINTS, and a stub cannot show that the
+    invocation is right. ``neighbour.txt`` sits in the receipt's OWN directory,
+    so the exclusion has to be path-exact — a directory-level exclusion would
+    swallow it and read clean, which is the failure direction #265 warns about.
+    """
+    import subprocess
+    repo = tmp_path / "t265"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True, timeout=60)
+    subprocess.run(["git", "-C", str(repo), "config", "user.email", "t@t"],
+                   check=True, timeout=60)
+    subprocess.run(["git", "-C", str(repo), "config", "user.name", "t"],
+                   check=True, timeout=60)
+    rec = repo / R.RECEIPT_REL_PATH
+    rec.parent.mkdir(parents=True, exist_ok=True)
+    rec.write_text('{"verdict": "PASS", "pass": 670, "fail": 0}\n')
+    (rec.parent / "neighbour.txt").write_text("n\n")
+    (repo / "a.txt").write_text("a\n")
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True, timeout=60)
+    subprocess.run(["git", "-C", str(repo), "commit", "-qm", "base"],
+                   check=True, timeout=60)
+    return repo
+
+def test_the_excluded_path_is_the_receipt_contract_path():
+    """The exclusion names the CANONICAL receipt path, not a second copy of it.
+
+    If this were a hand-typed literal, moving the receipt would leave the
+    exclusion pointing at nothing and #265 would come back silently — the same
+    two-copies-drift defect the path contract itself exists to prevent.
+    """
+    assert R.RECEIPT_REL_PATH, (
+        "RECEIPT_REL_PATH is empty — the exclusion would be a no-op and every "
+        "second run would grade a dirty tree (#265)")
+    assert R.RECEIPT_REL_PATH == R.DEFAULT_RECEIPT.relative_to(R.REPO_ROOT).as_posix(), (
+        "the excluded path (%r) is not the receipt's own repo-relative path — "
+        "the exclusion and the path contract have drifted apart"
+        % (R.RECEIPT_REL_PATH,))
+
+def test_a_run_does_not_grade_its_own_previous_receipt_as_dirt(monkeypatch, tmp_path):
+    """#265 direction 1: only the receipt changed -> ``tree_dirty: false``.
+
+    This is the defect exactly as it lands: run N rewrites the tracked receipt at
+    sessionfinish, run N+1 opens with `` M tools/tests/battery-last.json`` and
+    stamps ``tree_dirty: true``, and then `oc-ledger sync` (rc 5) and
+    `oc-issue-close` (rc 6) refuse a receipt that graded a clean tree. The
+    operator's remedy was a manual ``git checkout --`` between every pair of
+    runs.
+    """
+    repo = _repo_with_tracked_receipt(tmp_path)
+    monkeypatch.setattr(R, "REPO_ROOT", repo)
+    assert R.read_tree_dirty() is False, (
+        "the fixture tree is not clean — the arms below would be vacuous")
+
+    (repo / R.RECEIPT_REL_PATH).write_text('{"verdict": "PASS", "pass": 671, "fail": 0}\n')
+    assert R.read_tree_dirty() is False, (
+        "the receipt's OWN rewrite read as dirt — run N+1 stamps tree_dirty and "
+        "the fleet's bump gate can never be satisfied twice in a row (#265)")
+
+def test_a_real_edit_beside_the_receipt_still_reads_dirty(monkeypatch, tmp_path):
+    """#265 direction 2: the receipt PLUS one real edit -> ``true``.
+
+    Without this arm, "exclude the receipt" can be satisfied by an exclusion that
+    swallows the whole directory — or by returning ``false`` whenever the receipt
+    is dirty. Both pass direction 1 and both hide the dirt this flag exists to
+    report, so the pair is the test.
+    """
+    repo = _repo_with_tracked_receipt(tmp_path)
+    monkeypatch.setattr(R, "REPO_ROOT", repo)
+    (repo / R.RECEIPT_REL_PATH).write_text('{"verdict": "PASS", "pass": 671, "fail": 0}\n')
+    (repo / R.RECEIPT_REL_PATH).parent.joinpath("neighbour.txt").write_text("edited\n")
+    assert R.read_tree_dirty() is True, (
+        "the receipt plus a REAL edit in its own directory read as clean — the "
+        "exclusion swallowed dirt (#265)")
+
+def test_the_receipt_is_excluded_in_every_status_but_a_rename_is_not(monkeypatch, tmp_path):
+    """The exclusion is PATH-exact, not status-aware — and a MOVE is not the path.
+
+    ``git status`` reports the receipt's rewrite (`` M``), a staged form
+    (``M ``) and a deletion (`` D``) as three different statuses and ONE fact:
+    the receipt is not as committed. None of them says anything about the CODE
+    this run graded, and the run rewrites the file at sessionfinish either way,
+    so all three are excluded. A RENAME prints ``R  old -> new``: the receipt's
+    own path is still dropped, but the destination it moved to is a real change
+    to the tree and must read dirty.
+    """
+    import subprocess
+    repo = _repo_with_tracked_receipt(tmp_path)
+    monkeypatch.setattr(R, "REPO_ROOT", repo)
+    rec = repo / R.RECEIPT_REL_PATH
+
+    rec.write_text('{"verdict": "FAIL", "pass": 0, "fail": 1}\n')
+    subprocess.run(["git", "-C", str(repo), "add", R.RECEIPT_REL_PATH],
+                   check=True, timeout=60)
+    assert R.read_tree_dirty() is False, (
+        "a STAGED receipt read as dirt — it is still only the receipt")
+
+    rec.unlink()
+    assert R.read_tree_dirty() is False, (
+        "a DELETED receipt read as dirt — the run rewrites it at sessionfinish, "
+        "so the deletion is the receipt's bookkeeping, not the code's")
+
+    subprocess.run(["git", "-C", str(repo), "checkout", "--", R.RECEIPT_REL_PATH],
+                   check=True, timeout=60)
+    subprocess.run(["git", "-C", str(repo), "mv", R.RECEIPT_REL_PATH,
+                    R.RECEIPT_REL_PATH + ".moved"], check=True, timeout=60)
+    assert R.read_tree_dirty() is True, (
+        "a RENAMED receipt read as clean — the move is a real change to the "
+        "tree, and only the receipt's own path may be excluded")
