@@ -1,5 +1,62 @@
 # Changelog — opencrabs-dev
 
+## v0.4.360 — the battery drives real tools end-to-end, and a trap that only reaped what it could see
+
+**Bundled commits:** 9 since v0.4.359 — the #1132 trap fix, five pytest-surface
+commits, the gate receipt, and three docs commits that landed after the v0.4.359
+section was cut and were recorded nowhere until now. One fork issue,
+[#1132](https://github.com/leshchenko1979/opencrabs/issues/1132).
+
+**oc-questions no longer leaks its process tree on TERM** (#1132, `7067cfb2f`).
+The selftest's trap killed only the tracked Popens: every bare `subprocess.run`
+probe and the node `render.mjs` grandchild escaped and kept writing `render.mjs`
+into the store after the rmtree. The fix puts the whole tree in one process group
+(`setsid` at selftest entry), so the handler sweeps every same-pgid pid except
+itself — TERM wave, 0.3s grace, KILL wave — then rmtree's the root and `_exit`s
+without unwinding through selftest frames. Both directions proven with a
+deterministic PROOF-HOOK child: 3/3 leak with the sweep neutered, 3/3 clean
+armed. Full selftest after the fix: 530 ok, 0 FAIL, rc 0, 16m22s.
+
+**The pytest battery gained a real-surface tier:**
+
+- **First named module for `oc-swap`** (`tools/test_swap.py`, 30 legs,
+  `db4cadae6`): every rung of the refusal ladder is pinned by its DOCUMENTED rc
+  and the journal row that rung writes — rc 2 alone cannot distinguish
+  already-deployed from stale-build from seal-fail, and those need three
+  different operator responses. Two of the module's own assumptions were
+  corrected against the tool before measuring (--drill marker present with a
+  prev sha, not absent; stage gate rc 2, not 4). Mutation proof: three guard
+  families neutered (double-execution, features-drop, swap-target containment) —
+  the specific legs red, tool + lib.
+- **`ids=` everywhere** (`e8b0cb87b`): the AST census of 23 bare `parametrize`
+  decorators across 14 files is now 0 (51 decorated across 22 files); failure
+  reports read as case names (`s48-oc-watcher-audit`), not opaque `[0]`. Also
+  fixes the falsified `serial_box` docstring claiming "pytest.ini does not set
+  --dist" while pytest.ini sets `--dist loadgroup`.
+- **conftest hardening** (`dcfc6e782`): `module_env_guard` (module-scoped
+  autouse) closes the hole where module fixtures that spawn processes ran with
+  the LIVE state because the function-scoped `env_guard` was not yet
+  instantiated — one shared sink list, two scopes, or a new sink added to one
+  guard re-opens the hole in the other. `git_repo` hands out a FRESH directory
+  per call (a fixed name let the second `git init` silently succeed in a
+  populated tree); the lazy `lib.cache` import kills the
+  `PytestAssertRewriteWarning`; `filterwarnings` pinned in pytest.ini.
+- **`oc-vendor-drift` selftest leg routes through `run_selftest`**
+  (`d8f5c217e`), buying the per-call throwaway `OC_DEPLOY_STATE_DIR` and the
+  fail-closed `OC_GH=/bin/false` (#240) that the fixture path gets for free —
+  calling `vd.check("--selftest")` directly got neither.
+
+**Battery receipt:** full gate at `dcfc6e782` — 734 passed, 0 failed, 5m48s,
+`tree_dirty=False`, `retried=[]` (run `local-20261130T103302Z-2258669`).
+
+**Docs commits riding the window** (`60306ffee`, `2389cb229`, `535dab0a6`): the
+instruction-file deslop — 500-line AND 32 KiB caps enforced by `oc-lint-laws
+FILE-OVERSIZE`, gate first; the MODE-resolver paragraph tightened from three
+restatements of one invocation to one (SKILL.md under both caps); the dedupe
+sweep (16 genuine duplicates over 50 instruction files, 2 warranted the same
+CODE.md pointer edit, 1,062 B recovered) plus the pytest-canon audit whose
+findings became this release's work.
+
 ## v0.4.359 — the merge arm that judged the merge it said could never be signed
 
 **Bundled commits:** 2 since v0.4.358 — the fix (`1ec8b74cc`) and its gate receipt
