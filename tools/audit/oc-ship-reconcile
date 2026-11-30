@@ -296,8 +296,6 @@ def selftest():
         TRP = 'CHAIN-trap-20260105T000000Z'
         COL = 'CHAIN-collide-20260105T000000Z'
         SIB = 'CHAIN-sibling-20260105T000000Z'
-        COL = 'CHAIN-collide-20260105T000000Z'
-        SIB = 'CHAIN-sibling-20260105T000000Z'
 
         rows = [
             # landed AND swapped by its own chain
