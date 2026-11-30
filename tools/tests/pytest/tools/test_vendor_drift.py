@@ -191,14 +191,21 @@ def test_unresolvable_recorded_ref_is_rc_3(vd):
     assert "UPSTREAM_UNREACHABLE" in res.out, res.combined[-1500:]
 
 
-def test_selftest_passes_with_a_floor(vd):
+def test_selftest_passes_with_a_floor(run_selftest):
     """§83 legs: the tool's own selftest is green, 0 failed, at or above a FLOOR.
 
     A floor rather than an exact total, for the reason stated on
     ``SELFTEST_FLOOR``. ``0 failed`` is the half that actually discriminates: a
     selftest that stopped asserting would still print a passing total of 0.
+
+    Routed through ``run_selftest`` (pytest-canon audit, 2026-11-30): the
+    selftest mode is hermetic — it builds its OWN scratch upstream and vendored
+    tree and ignores the fixture's --manifest/--repo/--root — so the vd fixture
+    bought nothing here, and going direct skipped the two harness guarantees
+    the fixture path gets for free: the per-call throwaway
+    ``OC_DEPLOY_STATE_DIR`` and the fail-closed ``OC_GH=/bin/false``.
     """
-    res = vd.check("--selftest", timeout=300)
+    res = run_selftest("oc-vendor-drift", timeout=300)
     assert res.rc == 0, "oc-vendor-drift --selftest rc=%d\n%s" % (res.rc, res.combined[-1500:])
     m = None
     for line in res.out.splitlines():
