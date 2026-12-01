@@ -117,18 +117,44 @@ def _big_merged_repo(git_repo, n=120):
     The count matters only for the OTHER end of the contract: it must be far
     more than the interrupt can get through, so "branches remain" is a real
     observation rather than a coincidence of timing.
+
+    BUILT WITH PLUMBING, NOT A CHECKOUT/COMMIT/MERGE LOOP. What the legs need is
+    a BRANCH TOPOLOGY -- `n` branch tips, each an ancestor of the base -- and
+    nothing about the working tree or the branch CONTENT is under test: the tool
+    reads refs and their merged-ness, never a file. A checkout/merge loop
+    produces exactly that topology, but pays ~6 process launches plus an index
+    and worktree refresh per branch; at n=120 that is ~25s of fixture build in
+    the two SIGTERM legs, against a sweep the tool finishes in about a second.
+    ``commit-tree`` + ``update-ref`` write the same commits and refs straight
+    into the object database, so the tool is handed an identical ref graph and
+    an identical ``--merged`` result for a quarter of the time.
+
+    The equivalence is MEASURED, not assumed: both builders were run against
+    ``oc-branch-sweep`` and gave the same merged count (121 = 120 tips + the
+    base), the same ``rc=1``, the same ``deleted=120`` and ``remaining=0``.
+
+    Each branch tip is a DISTINCT commit -- a distinct ``commit-tree``, hence a
+    distinct oid -- parented on the running base; only the TREE is shared. The
+    distinct tip matters because the tool journals ``deleted(tip=<oid>)`` and
+    the #257/#525 legs count and compare those tips. Sharing the tree is safe
+    precisely because content is not what is being deleted. The worktree stays
+    clean (index == HEAD tree == base.txt) because every tree is the base tree,
+    so no ``reset`` is owed.
     """
     repo = git_repo()
     g = repo.git
-    base = g("rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+    name = g("rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+    base = g("rev-parse", "HEAD").stdout.strip()
+    tree = g("rev-parse", base + "^{tree}").stdout.strip()
     for i in range(n):
-        g("checkout", "-qb", "sweep-%d" % i)
-        (repo / ("f%d" % i)).write_text("%d\n" % i)
-        g("add", "f%d" % i)
-        g("commit", "-q", "-m", "sweep-%d" % i)
-        g("checkout", "-q", base)
-        g("merge", "-q", "--no-ff", "-m", "merge %d" % i, "sweep-%d" % i)
-    return repo, base
+        branch = "sweep-%d" % i
+        tip = g("commit-tree", tree, "-p", base, "-m", branch).stdout.strip()
+        g("update-ref", "refs/heads/" + branch, tip)
+        merged = g("commit-tree", tree, "-p", base, "-p", tip,
+                   "-m", "merge %d" % i).stdout.strip()
+        g("update-ref", "refs/heads/main", merged)
+        base = merged
+    return repo, name
 
 
 def _journal_entries(log):
