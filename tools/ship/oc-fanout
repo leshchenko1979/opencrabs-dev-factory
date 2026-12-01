@@ -470,6 +470,7 @@ red_leg() { # $1=run id $2=run json — RED blame attribution + suspect cc (issu
   local head sha range sites site f l cs culprit cu uuid s title text
   local blamed_json suspect_json suspects cap tot
   local _fb_sessions _fb_s _sus_s
+  local jobs_json jobs_rc jobs_n _hbody _act
   head="$(printf '%s' "$runjson" | jq -r '.head_sha // empty')"
   echo "$head" | grep -Eq '^[0-9a-f]{40}$' || die 3 "fanout red: no usable head_sha for run $run"
   git -C "$REPO_DIR" fetch -q "$REMOTE" main 2>/dev/null || true
@@ -478,7 +479,86 @@ red_leg() { # $1=run id $2=run json — RED blame attribution + suspect cc (issu
   [ -n "$range" ] || die 3 "fanout red: cannot resolve commit range for $head"
   range="${range}..${head}"
   # sites from check-run annotations (file:line pairs)
-  sites="$("$GH" api "repos/$FORK/actions/runs/$run/jobs" 2>/dev/null \
+  #
+  # (#303) THE JOBS LIST IS READ ONCE, WITH ITS RC CAPTURED. The pre-#303 form
+  # was `"$GH" api ... 2>/dev/null | jq ...` with NO rc read: a failed read
+  # produced empty input, the loop body never ran, and the function fell through
+  # to the zero-site fallback. An UNREADABLE predicate was read as a NEGATIVE
+  # answer — the #84/#932 class one function above at run_built_sha (:198) — and
+  # it made two very different worlds produce byte-identical output:
+  #   * a run whose workflow declares no `jobs:` key: GitHub creates the run,
+  #     fails it immediately, dispatches NOTHING (total_count 0, jobs []).
+  #     Measured 2026-12-01 on 46719281843 / 46719414501 — seven lanes were
+  #     mailed a CI-red alert for a tree that held no Rust change and never
+  #     compiled;
+  #   * a gh blip: no jobs list at all.
+  # The issue as filed proposed branching on `.total_count`, which is ONE ARM
+  # SHORT: both states yield an empty `sites`, so a total_count branch taken off
+  # that pipeline cannot separate them, and a blip would be reported as "no code
+  # ran" — a false statement about the run, in the opposite direction. THREE
+  # arms, then, each with its own journal token:
+  #   A  read OK, 0 jobs   -> workflow-level failure, no code ran  "workflow-level"
+  #   B  read OK, >0 jobs  -> annotations decide (BEHAVIOUR UNCHANGED)  "no-sites"
+  #   C  read FAILED       -> instrument fault, run UNMARKED      "jobs-unreadable"
+  jobs_json="$("$GH" api "repos/$FORK/actions/runs/$run/jobs" 2>&1)"; jobs_rc=$?
+  jobs_n=""
+  if [ "$jobs_rc" = 0 ]; then
+    # total_count is the API's own answer. The `.jobs|length` arm keeps every
+    # stub and every older payload shape readable rather than turning a missing
+    # field into a fabricated zero. A payload answering NEITHER is NOT "zero
+    # jobs" — it is a payload this tool cannot interpret, which is ARM C.
+    jobs_n="$(printf '%s' "$jobs_json" | jq -r '
+      if (.total_count|type) == "number" then (.total_count|tostring)
+      elif (.jobs|type) == "array" then (.jobs|length|tostring)
+      else empty end' 2>/dev/null)" || jobs_n=""
+    case "$jobs_n" in ''|*[!0-9]*) jobs_n="" ;; esac
+  fi
+  if [ -z "$jobs_n" ]; then
+    # ARM C — INSTRUMENT FAULT, and it says NOTHING about the run. Mirrors
+    # run_built_sha's rc 5 (:198): die BEFORE any notify and BEFORE
+    # fanout_mark_done, so the run stays UNMARKED and the next scan retries.
+    # Mailing the range here would convert a gh blip into a durable, wrong
+    # verdict about a lane (#84); marking it done would bury the retry forever.
+    jline attributed 3 "{\"run\":\"$run\",\"owner\":\"-\",\"blamed\":[],\"suspect\":[],\"fallback\":\"jobs-unreadable\",\"jobs_rc\":$jobs_rc}"
+    die 3 "fanout red: cannot READ the jobs list for run $run (gh rc=$jobs_rc) — instrument fault, NOT a fact about the run; NOT marked done, the next scan retries (#303, #84 class)"
+  fi
+  if [ "$jobs_n" = 0 ]; then
+    # ARM A — WORKFLOW-LEVEL FAILURE. GitHub failed the run and dispatched ZERO
+    # jobs, so nothing compiled and no lane can have broken anything. The
+    # recipient is the RUN'S ACTOR — the Session-Id trailer of the head_sha
+    # commit, i.e. the session that pushed — and never the commit range. Sweeping
+    # the range is the #303 defect itself: it wakes every lane whose work merely
+    # shares ancestry with the push.
+    #
+    # NO-ACTOR FALLBACK, and why it notifies NOBODY: without a trailer there is
+    # no address this tool can honestly derive except by sweeping the range,
+    # which is the defect. So the fact is JOURNALED under its own token and
+    # raised on the tool's existing HUMAN-FLAG surface (stderr) — visible to a
+    # census and an operator, addressed to no lane. Inventing a recipient would
+    # re-commit the bug in the other direction.
+    #
+    # This arm IS marked done (return 0): "zero jobs" is a permanent fact about
+    # the run — a retry cannot add jobs to a workflow that declares none — so
+    # re-striking it on every poll would be the double-carding #42 exists to
+    # prevent. Contrast ARM C, which dies precisely because it is NOT permanent.
+    _hbody="$(git -C "$REPO_DIR" log -1 --format='%B' "$head" 2>/dev/null)" \
+      || die 3 "fanout red: cannot READ the head commit body of $head — instrument fault, NOT a fact about the run (#303); the run is left unmarked so the next scan retries."
+    _act="$(oc_session_trailer "$_hbody")" \
+      || die 3 "fanout red: cannot READ the Session-Id trailer set of head $head — git interpret-trailers could not run. Instrument fault, NOT an unsigned commit (#266); the run is left unmarked so the next scan retries."
+    if [ -n "$_act" ]; then
+      jline attributed 0 "{\"run\":\"$run\",\"owner\":\"-\",\"blamed\":[],\"suspect\":[],\"fallback\":\"workflow-level\",\"actor\":\"$_act\",\"jobs\":0}"
+      title="CI RED: run $run — workflow-level failure (no jobs ran)"
+      text="oc-fanout: run $run FAILED at the WORKFLOW level — GitHub dispatched 0 jobs, so nothing was built or tested and no code is implicated. Your push ${head:0:8} is the actor. The usual cause is a workflow file GitHub cannot schedule (no jobs: key, or invalid YAML). Fix the workflow and re-push; no lane is blamed. (issue #303 mechanical notify)"
+      notify_one "$_act" actor "$title" "$text" "$run"
+    else
+      jline attributed 0 "{\"run\":\"$run\",\"owner\":\"-\",\"blamed\":[],\"suspect\":[],\"fallback\":\"workflow-level-no-actor\",\"actor\":\"-\",\"jobs\":0}"
+      printf '%s\n' "$OC_DEPLOY_PROG: CI RED: run $run — workflow-level failure (HUMAN-FLAG): GitHub dispatched 0 jobs, so nothing was built and no code is implicated, and head ${head:0:8} carries no Session-Id trailer. No address is derivable without sweeping the commit range — which is the #303 defect — so NO lane was notified; inspect the workflow manually. (issue #303)" >&2
+    fi
+    return 0
+  fi
+  # ARM B — the jobs list was READ and carries jobs: annotations decide, exactly
+  # as before #303. The payload already in hand is reused; no second API call.
+  sites="$(printf '%s' "$jobs_json" \
     | jq -r '.jobs[] | select(.conclusion=="failure") | .check_run_url' \
     | while IFS= read -r u; do
         [ -n "$u" ] || continue
@@ -486,7 +566,13 @@ red_leg() { # $1=run id $2=run json — RED blame attribution + suspect cc (issu
       done \
     | jq -r '.[]? | "\(.path):\(.start_line)"' 2>/dev/null | LC_ALL=C sort -u)" || true
   if [ -z "$sites" ]; then
-    # zero-site fallback: every session in the run range + HUMAN-FLAG
+    # ARM B — the jobs list was READ and carries jobs, but none yields a
+    # parseable file:line annotation. Behaviour here is UNCHANGED from #303's
+    # "existing HUMAN-FLAG": the whole range is named, HUMAN-FLAG is stamped,
+    # and the run is marked done. Its journal token stays `"no-sites"`, distinct
+    # from ARM A's `"workflow-level"` / `"workflow-level-no-actor"` and ARM C's
+    # `"jobs-unreadable"`, so a reader can tell all three apart from the journal
+    # alone.
     jline attributed 0 "{\"run\":\"$run\",\"owner\":\"-\",\"blamed\":[],\"suspect\":[],\"fallback\":\"no-sites\"}"
     title="CI RED: run $run — human review needed"
     text="oc-fanout: run $run FAILED with no parseable file:line annotations (HUMAN-FLAG). Sessions active in range ${range:0:19}…: $(git -C "$REPO_DIR" log --format='%b' "$range" 2>/dev/null | grep -Eo '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' | LC_ALL=C sort -u | paste -sd' ' -). Blame attribution impossible from annotations — inspect the run manually. (issue #24 mechanical notify)"

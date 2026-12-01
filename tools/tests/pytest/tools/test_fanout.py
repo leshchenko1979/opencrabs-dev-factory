@@ -259,3 +259,293 @@ def test_red_blames_the_culprit(fanout, red_repo, gh_stub, run_tool):
     state = json.loads(fanout.state.read_text())
     assert state["runs"]["666"]["notified"] == 1, \
         "RED fan-out state did not mark the notification: %r" % state["runs"]["666"]
+
+# =============================================================================
+# RED leg — issue #303: THREE arms, because two cannot separate the states
+# =============================================================================
+# The defect: a run whose workflow declared no `jobs:` key was created and failed
+# immediately with ZERO jobs dispatched, and the zero-site fallback then grepped
+# every Session-Id out of the whole commit range and mailed all of them (measured
+# 2026-12-01 on runs 46719281843 / 46719414501 — seven lanes each, for a tree
+# with no Rust change that never compiled).
+#
+# The issue as filed proposed branching on `.total_count`. That is one arm short:
+# the pre-fix pipeline discarded `gh`'s stderr and captured no rc, so an
+# UNREADABLE jobs list produced the SAME empty site list as a genuine zero-job
+# run. A two-way branch cannot tell them apart, and would report a gh blip as
+# "no code ran" — a false statement about the run, in the opposite direction.
+#
+# So the arms are:
+#   A  read OK, 0 jobs   -> workflow-level failure; notify the HEAD COMMIT'S
+#                           ACTOR only, never the range        token "workflow-level"
+#   B  read OK, >0 jobs  -> annotations decide (UNCHANGED)      token "no-sites"
+#   C  read FAILED       -> instrument fault; die 3, UNMARKED   token "jobs-unreadable"
+#
+# The acceptance test for A is the one that matters: a zero-job run must never
+# produce a message naming a session that did not cause it.
+
+@pytest.fixture
+def zero_job_repo(scratch, git_repo):
+    """A range whose OTHER lanes are loud, plus a head that names only LANE_C.
+
+    The range deliberately carries LANE_A and LANE_B trailers on commits that
+    have nothing to do with the head. If arm A ever sweeps the range again, those
+    two names appear in the notify log and the test reddens — which is the whole
+    point: a fix that notifies "somebody reasonable" is the bug wearing a hat.
+    """
+    bare = git_repo(bare=True)
+    work = git_repo(files={"a.txt": "a1\n"})
+    work.git("push", "-q", str(bare), "HEAD")
+
+    (work / "b.txt").write_text("b1\n")
+    work.git("add", "b.txt")
+    work.git("commit", "-q", "-m",
+             "feat: lane A work\n\nSession-Id: %s" % LANE_A)
+
+    (work / "c.txt").write_text("c1\n")
+    work.git("add", "c.txt")
+    work.git("commit", "-q", "-m",
+             "feat: lane B work\n\nSession-Id: %s" % LANE_B)
+
+    # the actor: the push that produced the zero-job run
+    (work / "d.txt").write_text("d1\n")
+    work.git("add", "d.txt")
+    work.git("commit", "-q", "-m",
+             "ci: add workflow\n\nSession-Id: %s" % LANE_C)
+    work.git("push", "-q", str(bare), "HEAD")
+    head = work.git("rev-parse", "HEAD").stdout.strip()
+
+    # a second head with NO trailer, for the no-actor arm
+    (work / "e.txt").write_text("e1\n")
+    work.git("add", "e.txt")
+    work.git("commit", "-q", "-m", "ci: add workflow (untrailered)")
+    work.git("push", "-q", str(bare), "HEAD")
+    head_notrailer = work.git("rev-parse", "HEAD").stdout.strip()
+
+    return cf.Node(work, bare=bare, head=head, head_notrailer=head_notrailer)
+
+
+@pytest.fixture
+def addr_notify(fanout):
+    """A notify stub that keys on the ADDRESS, not on the whole argv.
+
+    The shared ``fanout`` stub matches ``$*``, which carries ``--title/--text``
+    too — and arm B's message QUOTES the range's Session-Id trailers, so a
+    substring match on the argv answers "dead lane" for every recipient and the
+    leg silently measures nothing (the same trap ``deploy-selftest.sh`` records
+    for its own ``NOTIFY_LOG.addr``). This stub therefore reads the LAST
+    argument — the uuid actually being addressed — logs it on its own stream,
+    and refuses only LANE_B.
+    """
+    n = fanout / "notify-addr"
+    log = fanout / "notify-addr.log"
+    argv_log = fanout / "notify-addr.argv"
+    n.write_text(
+        "#!/usr/bin/env bash\n"
+        "printf '%s\\n' \"$*\" >> '%s'\n"
+        "for last; do :; done\n"
+        "printf '%s\\n' \"$last\" >> '%s'\n"
+        "[ \"$last\" = '%s' ] && exit 2\n"
+        "exit 0\n" % ("%s", argv_log, "%s", log, LANE_B))
+    n.chmod(0o755)
+    log.write_text("")
+    argv_log.write_text("")
+    return cf.Node(n, log=log, argv=argv_log)
+
+
+def _zero_job_env(fanout, repo, notify=None):
+    extra = {"OC_DEPLOY_REPO": str(repo), "OC_DEPLOY_REMOTE": str(repo.bare)}
+    if notify is not None:
+        extra["OC_DEPLOY_NOTIFY"] = str(notify)
+    return _env(fanout, **extra)
+
+
+def _journal_rows(fanout, run):
+    return [json.loads(l) for l in
+            "".join(p.read_text() for p in
+                    fanout.journal_dir.glob("fanout-%s-*.jsonl" % run)).splitlines()
+            if l.strip()]
+
+
+def test_red_zero_jobs_notifies_the_actor_and_no_range_lane(
+        fanout, zero_job_repo, addr_notify, gh_stub, run_tool):
+    """ARM A: 0 jobs read OK -> the head commit's actor, and NOTHING else.
+
+    ``total_count: 0`` with an empty ``jobs`` array is exactly the live shape
+    measured on 46719281843. The range carries LANE_A and LANE_B trailers; if
+    either is addressed, the fix has re-committed the #303 defect.
+    """
+    gh_stub(rules=[
+        ("actions/runs/3031/jobs", json.dumps({"total_count": 0, "jobs": []}), 0),
+        ("actions/runs/3031",
+         json.dumps({"status": "completed", "conclusion": "failure",
+                     "head_sha": zero_job_repo.head}), 0),
+    ])
+    res = run_tool([str(TOOL), "fanout", "--run", "3031"], timeout=180,
+                   env=_zero_job_env(fanout, zero_job_repo, addr_notify))
+    assert res.rc == 0, "ARM A rc=%s (want 0)\n%s" % (res.rc, res.combined[-1500:])
+
+    sent = addr_notify.log.read_text()
+    assert LANE_C in sent, (
+        "ARM A: the pushing session was never told its workflow is broken:\n%s" % sent)
+    for innocent, label in ((LANE_A, "A"), (LANE_B, "B")):
+        assert innocent not in sent, (
+            "ARM A: lane %s was woken for a run that dispatched ZERO jobs — the "
+            "#303 defect (a zero-job run must never name a session that did not "
+            "cause it):\n%s" % (label, sent))
+
+    rows = [r for r in _journal_rows(fanout, 3031) if r.get("step") == "attributed"]
+    assert rows, "ARM A: no attributed line — the verdict is unauditable"
+    row = rows[-1]
+    assert row.get("fallback") == "workflow-level", (
+        "ARM A: journal token is %r, want 'workflow-level' — a reader must be "
+        "able to tell the three arms apart from the journal alone" % row.get("fallback"))
+    assert row.get("jobs") == 0, "ARM A: journal does not record jobs=0: %r" % row
+    assert row.get("actor") == LANE_C, (
+        "ARM A: journal does not record the actor: %r" % row)
+
+    state = json.loads(fanout.state.read_text())
+    assert state["runs"]["3031"], (
+        "ARM A: a zero-job run is a PERMANENT fact and must be marked done, or "
+        "every poll re-strikes it forever (#42)")
+
+
+def test_red_zero_jobs_without_actor_trailer_notifies_nobody(
+        fanout, zero_job_repo, addr_notify, gh_stub, run_tool):
+    """ARM A, no actor: no trailer on head -> NOBODY, and it says so.
+
+    The honest option. There is no address derivable without sweeping the range,
+    and sweeping is the defect; so the fact goes to the journal under its own
+    token and onto the existing HUMAN-FLAG surface (stderr). This is also the
+    negative control that stops "suppress everything" from passing arm A: the
+    token and the HUMAN-FLAG must BOTH be present.
+    """
+    gh_stub(rules=[
+        ("actions/runs/3032/jobs", json.dumps({"total_count": 0, "jobs": []}), 0),
+        ("actions/runs/3032",
+         json.dumps({"status": "completed", "conclusion": "failure",
+                     "head_sha": zero_job_repo.head_notrailer}), 0),
+    ])
+    res = run_tool([str(TOOL), "fanout", "--run", "3032"], timeout=180,
+                   env=_zero_job_env(fanout, zero_job_repo, addr_notify))
+    assert res.rc == 0, "ARM A/no-actor rc=%s (want 0)\n%s" % (
+        res.rc, res.combined[-1500:])
+    assert addr_notify.log.read_text().strip() == "", (
+        "ARM A/no-actor: a lane was notified although no address was derivable:\n%s"
+        % addr_notify.log.read_text())
+
+    rows = [r for r in _journal_rows(fanout, 3032) if r.get("step") == "attributed"]
+    assert rows, "ARM A/no-actor: no attributed line"
+    assert rows[-1].get("fallback") == "workflow-level-no-actor", (
+        "ARM A/no-actor: token is %r, want 'workflow-level-no-actor'" %
+        rows[-1].get("fallback"))
+    assert "HUMAN-FLAG" in res.combined, (
+        "ARM A/no-actor: the fact was not raised on the HUMAN-FLAG surface, so "
+        "it is invisible to an operator:\n%s" % res.combined[-1200:])
+
+
+def test_red_jobs_read_failure_is_an_instrument_fault_not_a_verdict(
+        fanout, zero_job_repo, addr_notify, gh_stub, run_tool):
+    """ARM C: an UNREADABLE jobs list says nothing about the run.
+
+    This is the arm a `.total_count` branch cannot reach: `gh` exits 1, so there
+    is no payload and no total_count at all. It must die 3, notify nobody, and
+    leave the run UNMARKED so the next scan retries — never be reported as
+    "workflow-level failure, no code ran".
+    """
+    gh_stub(rules=[
+        ("actions/runs/3033/jobs", "HTTP 500: Server Error", 1),
+        ("actions/runs/3033",
+         json.dumps({"status": "completed", "conclusion": "failure",
+                     "head_sha": zero_job_repo.head}), 0),
+    ])
+    res = run_tool([str(TOOL), "fanout", "--run", "3033"], timeout=180,
+                   env=_zero_job_env(fanout, zero_job_repo, addr_notify))
+    assert res.rc == 3, (
+        "ARM C: rc=%s, want 3 (an unreadable jobs list is an instrument fault, "
+        "not a verdict on the run)\n%s" % (res.rc, res.combined[-1500:]))
+    assert addr_notify.log.read_text().strip() == "", (
+        "ARM C: a lane was mailed off a jobs list that could not be READ:\n%s"
+        % addr_notify.log.read_text())
+    assert "workflow-level" not in res.combined, (
+        "ARM C: a read failure was reported as a zero-job run — the exact "
+        "inversion this arm exists to prevent:\n%s" % res.combined[-1200:])
+
+    rows = [r for r in _journal_rows(fanout, 3033) if r.get("step") == "attributed"]
+    assert rows and rows[-1].get("fallback") == "jobs-unreadable", (
+        "ARM C: journal token is not 'jobs-unreadable': %r" % rows)
+
+    state = fanout.state.read_text() if fanout.state.exists() else ""
+    assert '"3033"' not in state, (
+        "ARM C: the run was MARKED despite the read failing — the next scan will "
+        "not retry it, converting a gh blip into a permanent loss of attribution: %s"
+        % state)
+
+
+def test_red_jobs_read_but_unparseable_is_also_an_instrument_fault(
+        fanout, zero_job_repo, addr_notify, gh_stub, run_tool):
+    """ARM C, second cause: rc 0 but a payload carrying NEITHER total_count NOR
+    a jobs array.
+
+    Without this, the arm-C predicate could be written as `jobs_rc != 0` alone and
+    a jq-parseable-but-empty answer would fall through to arm B — reporting an
+    uninterpretable payload as "code failed, no annotations".
+    """
+    gh_stub(rules=[
+        ("actions/runs/3034/jobs", '{"message": "Not Found"}', 0),
+        ("actions/runs/3034",
+         json.dumps({"status": "completed", "conclusion": "failure",
+                     "head_sha": zero_job_repo.head}), 0),
+    ])
+    res = run_tool([str(TOOL), "fanout", "--run", "3034"], timeout=180,
+                   env=_zero_job_env(fanout, zero_job_repo, addr_notify))
+    assert res.rc == 3, (
+        "ARM C/unparseable: rc=%s, want 3 — a payload with no total_count and no "
+        "jobs array is NOT 'zero jobs'\n%s" % (res.rc, res.combined[-1500:]))
+    assert addr_notify.log.read_text().strip() == "", (
+        "ARM C/unparseable: a lane was notified off an uninterpretable payload")
+    rows = [r for r in _journal_rows(fanout, 3034) if r.get("step") == "attributed"]
+    assert rows and rows[-1].get("fallback") == "jobs-unreadable", (
+        "ARM C/unparseable: token is not 'jobs-unreadable': %r" % rows)
+
+
+def test_red_nonzero_jobs_without_annotations_still_human_flags(
+        fanout, zero_job_repo, addr_notify, gh_stub, run_tool):
+    """ARM B: jobs WERE dispatched, no parseable annotation -> UNCHANGED.
+
+    This is the behaviour #303 must not narrow. The range sweep and HUMAN-FLAG
+    survive exactly as they were, and the journal token stays ``no-sites`` — the
+    discriminator that proves arm A did not swallow arm B.
+    """
+    gh_stub(rules=[
+        ("actions/runs/3035/jobs",
+         json.dumps({"total_count": 2, "jobs": [
+             {"name": "Linux amd64 (build)", "conclusion": "failure",
+              "check_run_url":
+                  "https://api.github.com/repos/x/y/check-runs/9301"}]}), 0),
+        ("check-runs/9301/annotations", "[]", 0),
+        ("actions/runs/3035",
+         json.dumps({"status": "completed", "conclusion": "failure",
+                     "head_sha": zero_job_repo.head}), 0),
+    ])
+    res = run_tool([str(TOOL), "fanout", "--run", "3035"], timeout=180,
+                   env=_zero_job_env(fanout, zero_job_repo, addr_notify))
+    assert res.rc == 0, "ARM B rc=%s (want 0)\n%s" % (res.rc, res.combined[-1500:])
+
+    sent = addr_notify.log.read_text()
+    assert LANE_A in sent, (
+        "ARM B: the range sweep stopped reaching a range lane — #303 must not "
+        "narrow the existing HUMAN-FLAG behaviour:\n%s" % sent)
+    # HUMAN-FLAG lives in the message TEXT, not the address, so it is read from
+    # the tool's own output/argv — asserting it on the address stream would be
+    # asserting on prose that stream never carries (the #192 trap).
+    assert "HUMAN-FLAG" in addr_notify.argv.read_text(), (
+        "ARM B: the HUMAN-FLAG stamp is gone from the message:\n%s"
+        % addr_notify.argv.read_text())
+
+    rows = [r for r in _journal_rows(fanout, 3035) if r.get("step") == "attributed"]
+    assert rows, "ARM B: no attributed line"
+    assert rows[-1].get("fallback") == "no-sites", (
+        "ARM B: token is %r, want 'no-sites' (arm A must not swallow arm B)" %
+        rows[-1].get("fallback"))
+

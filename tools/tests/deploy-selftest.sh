@@ -264,6 +264,25 @@ case "$*" in
   *actions/runs/333/jobs*) echo '{"jobs":[{"name":"ORDER gates"},{"name":"Linux amd64 (dddddddddddddddddddddddddddddddddddddddd, telegram)"}]}' ;;
   *actions/runs/668/jobs*) echo '{"jobs":[{"name":"Linux amd64 (ffffffffffffffffffffffffffffffffffffffff, telegram)","conclusion":"failure","check_run_url":"https://api.github.com/repos/leshchenko1979/opencrabs/check-runs/9002"}]}' ;;
   *check-runs/9002/annotations*) echo '[]' ;;
+  # --- factory #303 — THE ZERO-JOB / UNREADABLE-JOBS ARMS. A workflow file with
+  # no `jobs:` key (or unparseable YAML) makes GitHub CREATE a run, FAIL it, and
+  # dispatch NOTHING: `total_count: 0`, `jobs: []`. Measured on runs 46719281843 /
+  # 46719414501, which mailed seven lanes each for a tree with no Rust change.
+  #   680 = the jobs READ FAILS on a RED run  -> INSTRUMENT FAULT (rc 3, unmarked)
+  #   681 = zero jobs, head HAS a trailer     -> the ACTOR arm (exactly one notify)
+  #   682 = zero jobs, head has NO trailer    -> the no-actor arm (nobody mailed)
+  #   683 = jobs read, >0, NO annotations     -> arm 2 UNCHANGED (the range sweep)
+  # 683 is the NEGATIVE CONTROL: a "fix" that suppressed every RED notification
+  # would pass 680/681/682 while destroying the tool's core behaviour.
+  *actions/runs/680/jobs*) echo "HTTP 500: Server Error" >&2; exit 1 ;;
+  *actions/runs/681/jobs*|*actions/runs/682/jobs*) echo '{"total_count":0,"jobs":[]}' ;;
+  *actions/runs/683/jobs*) echo '{"total_count":1,"jobs":[{"name":"Linux amd64 (build)","conclusion":"failure","check_run_url":"https://api.github.com/repos/leshchenko1979/opencrabs/check-runs/9002"}]}' ;;
+  *actions/runs/680*|*actions/runs/681*|*actions/runs/682*|*actions/runs/683*)
+    if [ -f "${OC_DEPLOY_STATE_DIR:-}/red-head-303" ]; then
+      echo "{\"status\":\"completed\",\"conclusion\":\"failure\",\"head_sha\":\"$(cat "${OC_DEPLOY_STATE_DIR}/red-head-303")\"}"
+    else
+      echo '{"status":"completed","conclusion":"failure"}'
+    fi ;;
   *actions/runs/672/jobs*|*actions/runs/673/jobs*|*actions/runs/674/jobs*|*actions/runs/666/jobs*|*actions/runs/667/jobs*|*actions/runs/669/jobs*|*actions/runs/670/jobs*|*actions/runs/676/jobs*) echo '{"jobs":[{"name":"ORDER gates","conclusion":"success"},{"name":"Linux amd64 (eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee, telegram)","conclusion":"failure","check_run_url":"https://api.github.com/repos/leshchenko1979/opencrabs/check-runs/9001"}]}' ;;
   *check-runs/9001/annotations*) echo '[{"path":"bad.txt","start_line":3}]' ;;
   *actions/runs/444*) echo '{"status":"in_progress","conclusion":null}' ;;
@@ -1572,6 +1591,118 @@ Session-Id: 99999999-8888-7777-6666-555555555555"
   check_rc "fanout-nosite-rc" $rc 0
   grep -q "99999999-8888" "$NOTIFY_LOG" && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: fallback did not notify range session"; }
   grep -q "HUMAN-FLAG" "$NOTIFY_LOG" && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: fallback text missing HUMAN-FLAG"; }
+  # 17i-bis. (#303) THE THREE STATES OF THE JOBS LIST, told apart. Before this,
+  #      `red_leg` built its site list with `gh api ... 2>/dev/null | jq ...` and
+  #      never read `$?`, so a FAILED read and a genuinely EMPTY list produced
+  #      byte-identical output — and both fell into the zero-site fallback that
+  #      mails every Session-Id in the commit range. Measured: runs 46719281843
+  #      and 46719414501 (a workflow with no `jobs:` key) mailed SEVEN lanes each
+  #      for a tree containing no Rust change.
+  #
+  #      The arms below are the three facts and they must NOT be confusable:
+  #        681 zero jobs + head trailer      -> ONE notify, to the ACTOR
+  #        682 zero jobs + head NO trailer   -> ZERO notifies, journalled, still marked
+  #        680 jobs read FAILS               -> ZERO notifies, rc 3, NOT marked
+  #        683 jobs read, >0, no annotations -> the RANGE fallback, UNCHANGED
+  #
+  #      683 is the NEGATIVE CONTROL and it is the leg that makes the other three
+  #      mean anything: a "fix" that simply stopped mailing on any RED run would
+  #      satisfy 680/682 (and could be made to satisfy 681) while destroying the
+  #      one behaviour this tool exists for. It also pins arm 2 to today's shape.
+  #
+  #      FIXTURE. `f303` is a repo whose HEAD carries a trailer and whose parent
+  #      carries a DIFFERENT one, so "notified the actor" and "notified the range"
+  #      are distinguishable by ADDRESS: the actor is the HEAD uuid, the range
+  #      contains both. The zero-job run's head_sha is written per-run so 681 and
+  #      682 can share the repo and differ only in the head commit.
+  git init -q --bare -b main "$T/f303.git"
+  git init -q -b main "$T/f303c"; git -C "$T/f303c" remote add origin "$T/f303.git"; git -C "$T/f303c" config user.email t@t; git -C "$T/f303c" config user.name t
+  printf 'x\n' > "$T/f303c/f.txt"; git -C "$T/f303c" add f.txt
+  # The BASE commit exists only to sit outside the derived range: red_leg takes
+  # `rev-list --first-parent -n 21 <head> | tail -1` as the range's EXCLUSIVE
+  # lower bound, so the oldest commit never appears in it. Without this base the
+  # parent WAS the oldest and the range held the head alone, which silently
+  # emptied the negative control below.
+  git -C "$T/f303c" commit -qm "chore: base (outside the derived range)"
+  git -C "$T/f303c" commit -q --allow-empty -m "feat: range parent
+
+Session-Id: dddddddd-1111-2222-3333-444444444444"
+  local F303_PARENT; F303_PARENT="$(git -C "$T/f303c" rev-parse HEAD)"
+  git -C "$T/f303c" commit -q --allow-empty -m "ci: workflow with no jobs key
+
+Session-Id: aaaaaaaa-1111-2222-3333-444444444444"
+  local F303_HEAD; F303_HEAD="$(git -C "$T/f303c" rev-parse HEAD)"
+  git -C "$T/f303c" push -q "$T/f303.git" HEAD
+  # 681 — ZERO JOBS, head carries a trailer: the ACTOR only.
+  printf '%s\n' "$F303_HEAD" > "$SD/red-head-303"
+  rm -f "$SD/oc-deploy/journal/"fanout-681-*.jsonl
+  : > "$NOTIFY_LOG"; : > "$NOTIFY_LOG.addr"
+  out="$(OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_GH="$SD/gh" OC_DEPLOY_REPO="$T/f303c" OC_DEPLOY_REMOTE="$T/f303.git" \
+    OC_DEPLOY_NOTIFY="$SD/notify" "$FANOUT_BIN" fanout --run 681 2>&1)"; rc=$?
+  check_rc "303-zerojobs-actor-rc" $rc 0
+  grep -qx "aaaaaaaa-1111-2222-3333-444444444444" "$NOTIFY_LOG.addr" && pass=$((pass+1)) \
+    || { fail=$((fail+1)); echo "SELFTEST FAIL: #303 a zero-job run did not notify its ACTOR (addressed: $(tr '\n' ' ' < "$NOTIFY_LOG.addr" 2>/dev/null))"; }
+  grep -qx "dddddddd-1111-2222-3333-444444444444" "$NOTIFY_LOG.addr" \
+    && { fail=$((fail+1)); echo "SELFTEST FAIL: #303 a zero-job run SWEPT THE RANGE — the parent commit's lane was woken although no code ran"; } || pass=$((pass+1))
+  [ "$(grep -c . "$NOTIFY_LOG.addr" 2>/dev/null || echo 0)" = 1 ] && pass=$((pass+1)) \
+    || { fail=$((fail+1)); echo "SELFTEST FAIL: #303 a zero-job run sent $(grep -c . "$NOTIFY_LOG.addr" 2>/dev/null || echo 0) notifications, want exactly 1 (the actor)"; }
+  FJ303="$(ls "$SD/oc-deploy/journal/"fanout-681-*.jsonl 2>/dev/null | head -1)"
+  grep -q '"fallback":"workflow-level"' "$FJ303" 2>/dev/null && pass=$((pass+1)) \
+    || { fail=$((fail+1)); echo "SELFTEST FAIL: #303 the zero-job arm is not distinguishable in the journal (want fallback=workflow-level)"; }
+  jq -e '.runs["681"].notified == 1' "$SD/fanout.state" >/dev/null 2>&1 && pass=$((pass+1)) \
+    || { fail=$((fail+1)); echo "SELFTEST FAIL: #303 zero-job actor run not marked done"; }
+  # 682 — ZERO JOBS, head carries NO trailer: nobody is notified, and it is SAID.
+  git -C "$T/f303c" commit -q --allow-empty -m "ci: untrailered workflow with no jobs key"
+  local F303_BARE; F303_BARE="$(git -C "$T/f303c" rev-parse HEAD)"
+  git -C "$T/f303c" push -q "$T/f303.git" HEAD
+  printf '%s\n' "$F303_BARE" > "$SD/red-head-303"
+  rm -f "$SD/oc-deploy/journal/"fanout-682-*.jsonl
+  : > "$NOTIFY_LOG"; : > "$NOTIFY_LOG.addr"
+  out="$(OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_GH="$SD/gh" OC_DEPLOY_REPO="$T/f303c" OC_DEPLOY_REMOTE="$T/f303.git" \
+    OC_DEPLOY_NOTIFY="$SD/notify" "$FANOUT_BIN" fanout --run 682 2>&1)"; rc=$?
+  check_rc "303-zerojobs-noactor-rc" $rc 0
+  [ ! -s "$NOTIFY_LOG.addr" ] && pass=$((pass+1)) \
+    || { fail=$((fail+1)); echo "SELFTEST FAIL: #303 a zero-job run with an untrailered head still mailed $(tr '\n' ' ' < "$NOTIFY_LOG.addr" 2>/dev/null) — the honest fallback is to name the fact, not to sweep the range"; }
+  check_has "303-zerojobs-noactor-says-so" "$out" "workflow-level failure (HUMAN-FLAG)"
+  FJ303B="$(ls "$SD/oc-deploy/journal/"fanout-682-*.jsonl 2>/dev/null | head -1)"
+  grep -q '"fallback":"workflow-level-no-actor"' "$FJ303B" 2>/dev/null && pass=$((pass+1)) \
+    || { fail=$((fail+1)); echo "SELFTEST FAIL: #303 the no-actor arm is not distinguishable in the journal (want fallback=workflow-level-no-actor)"; }
+  jq -e '.runs["682"]' "$SD/fanout.state" >/dev/null 2>&1 && pass=$((pass+1)) \
+    || { fail=$((fail+1)); echo "SELFTEST FAIL: #303 a zero-job run is a PERMANENT fact about the run and must be marked done, else every scan re-derives it"; }
+  # 680 — THE JOBS READ FAILS on a RED run: an INSTRUMENT fault, not a run fact.
+  #       rc 3, nobody mailed, and NOT marked — the next scan must retry (#84).
+  rm -f "$SD/oc-deploy/journal/"fanout-680-*.jsonl
+  : > "$NOTIFY_LOG"; : > "$NOTIFY_LOG.addr"
+  out="$(OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_GH="$SD/gh" OC_DEPLOY_REPO="$T/f303c" OC_DEPLOY_REMOTE="$T/f303.git" \
+    OC_DEPLOY_NOTIFY="$SD/notify" "$FANOUT_BIN" fanout --run 680 2>&1)"; rc=$?
+  check_rc "303-jobs-unreadable-rc" $rc 3
+  [ ! -s "$NOTIFY_LOG.addr" ] && pass=$((pass+1)) \
+    || { fail=$((fail+1)); echo "SELFTEST FAIL: #303 an UNREADABLE jobs list still mailed $(tr '\n' ' ' < "$NOTIFY_LOG.addr" 2>/dev/null) — an unreadable predicate read as a negative answer (#84 class)"; }
+  jq -e '.runs["680"]' "$SD/fanout.state" >/dev/null 2>&1 \
+    && { fail=$((fail+1)); echo "SELFTEST FAIL: #303 an unreadable jobs list was MARKED done — a gh blip became a permanent, silent loss of attribution"; } || pass=$((pass+1))
+  FJ303C="$(ls "$SD/oc-deploy/journal/"fanout-680-*.jsonl 2>/dev/null | head -1)"
+  grep -q '"fallback":"jobs-unreadable"' "$FJ303C" 2>/dev/null && pass=$((pass+1)) \
+    || { fail=$((fail+1)); echo "SELFTEST FAIL: #303 the instrument-fault arm is not distinguishable in the journal (want fallback=jobs-unreadable)"; }
+  # 683 — NEGATIVE CONTROL: jobs READ, >0 jobs, NO annotations => the range
+  #       fallback MUST still fire, unchanged. Without this leg a fix that
+  #       suppressed every RED notification would pass all three arms above.
+  printf '%s\n' "$F303_HEAD" > "$SD/red-head-303"
+  rm -f "$SD/oc-deploy/journal/"fanout-683-*.jsonl
+  : > "$NOTIFY_LOG"; : > "$NOTIFY_LOG.addr"
+  out="$(OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_GH="$SD/gh" OC_DEPLOY_REPO="$T/f303c" OC_DEPLOY_REMOTE="$T/f303.git" \
+    OC_DEPLOY_NOTIFY="$SD/notify" "$FANOUT_BIN" fanout --run 683 2>&1)"; rc=$?
+  check_rc "303-realcode-nosites-rc" $rc 0
+  grep -qx "dddddddd-1111-2222-3333-444444444444" "$NOTIFY_LOG.addr" && pass=$((pass+1)) \
+    || { fail=$((fail+1)); echo "SELFTEST FAIL: #303 NEGATIVE CONTROL — a real code failure with no annotations stopped mailing the range (the whole-range fallback is arm 2 and must stay)"; }
+  grep -q "HUMAN-FLAG" "$NOTIFY_LOG" && pass=$((pass+1)) \
+    || { fail=$((fail+1)); echo "SELFTEST FAIL: #303 NEGATIVE CONTROL — arm 2 lost its HUMAN-FLAG text"; }
+  FJ303D="$(ls "$SD/oc-deploy/journal/"fanout-683-*.jsonl 2>/dev/null | head -1)"
+  grep -q '"fallback":"no-sites"' "$FJ303D" 2>/dev/null && pass=$((pass+1)) \
+    || { fail=$((fail+1)); echo "SELFTEST FAIL: #303 arm 2 no longer journals fallback=no-sites"; }
+  # and the three tokens must be DISTINCT — a reader has to tell them apart
+  _t303="$(cat "$FJ303" "$FJ303B" "$FJ303C" "$FJ303D" 2>/dev/null | grep -o '"fallback":"[^"]*"' | LC_ALL=C sort -u | paste -sd' ' -)"
+  [ "$_t303" = '"fallback":"jobs-unreadable" "fallback":"no-sites" "fallback":"workflow-level" "fallback":"workflow-level-no-actor"' ] && pass=$((pass+1)) \
+    || { fail=$((fail+1)); echo "SELFTEST FAIL: #303 the four arms do not carry four distinct journal tokens (got: $_t303)"; }
   # 17j. RED fixture 5 — culprit session DEAD: skip journal, run still completes
   git init -q --bare -b main "$T/red5.git"
   git init -q -b main "$T/redc5"; git -C "$T/redc5" remote add origin "$T/red5.git"; git -C "$T/redc5" config user.email t@t; git -C "$T/redc5" config user.name t
