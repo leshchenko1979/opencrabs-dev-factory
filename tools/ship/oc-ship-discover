@@ -129,8 +129,10 @@ usage: oc-ship-discover [--apply] [--dry-run] [--n <ledger-rows>] [--repo <path>
   --n <rows>    ledger window for `oc-ship --in-flight` (default 2000, env
                 OC_SHIPCHAIN_INFLIGHT_N). The 400-row default tail drops an
                 older chain, and a dropped chain reads as "never armed".
-  --repo <p>    the checkout whose origin/main is the trunk (default: the tree
-                this tool lives in).
+  --repo <p>    the TRUNK checkout whose origin/main is the manifest -- the FORK
+                BINARY repo, because deployed.sha names a commit in it (default:
+                $OC_TRUNK_REPO, else /root/opencrabs). The TOOLS are resolved
+                from this script's own tree, never from --repo.
   --selftest    run the offline self-tests; no ledger, no network.
 OC_USAGE
 }
@@ -154,20 +156,30 @@ done
 case "$N" in ''|*[!0-9]*) echo "oc-ship-discover: --n must be a positive integer (got '$N')" >&2; exit 2 ;; esac
 [ "$N" -gt 0 ] || { echo "oc-ship-discover: --n must be a positive integer (got '$N')" >&2; exit 2; }
 # ---- the trunk checkout, and the four commands this tick drives -------------
-# Every external action goes through a shell variable a fixture can override, and
-# each DEFAULT is resolved against the repo: the tools are NOT on PATH
-# (shipper.md, "Commands"), so a bare `./tools/...` would resolve only from the
-# skill directory and would silently act on the WRONG tree under `--repo`.
-# REPO is canonicalised FIRST so a relative or `..`-laden --repo cannot leak into
-# the defaults and point them at another tree's tools.
+# TWO TREES, and conflating them is what made this tick exit 1 on every live run
+# (measured 2026-12-01): the TRUNK is the FORK BINARY checkout (`deployed.sha`
+# carries a fork commit, and the fork has no `tools/` at all), while the TOOLS
+# live in the skills checkout this script sits in. Deriving the tool paths from
+# the trunk therefore pointed every one of them at a directory that does not
+# exist, and the tick died on its first read.
+#
+# So the two are resolved SEPARATELY, and each defaults to where its own kind of
+# thing lives: TRUNK -> the fork checkout, TOOLS -> $OC_TOOLS_DIR, which the
+# bootstrap above resolved from THIS SCRIPT's own location (so a lane running its
+# own worktree's copy gets that worktree's tools, which is what it wants).
+# Every external action still goes through a variable a fixture can override --
+# the tools are NOT on PATH (shipper.md, "Commands"), so a bare `./tools/...`
+# would resolve only from the cwd.
+TRUNK_DEFAULT="${OC_TRUNK_REPO:-/root/opencrabs}"
 resolve_cmds() {
-  [ -n "${REPO:-}" ] || REPO="$OC_TOOLS_DIR/.."
+  [ -n "${REPO:-}" ] || REPO="$TRUNK_DEFAULT"
   REPO="$(cd "$REPO" 2>/dev/null && pwd)" || return 1
-  : "${OC_DISCOVER_ARM:=$REPO/tools/ship/oc-ship --from-main}"
-  : "${OC_DISCOVER_COVER:=$REPO/tools/audit/oc-ship-reconcile --write-coverage}"
-  : "${OC_DISCOVER_INFLIGHT:=$REPO/tools/ship/oc-ship --in-flight}"
-  : "${OC_DISCOVER_RECONCILE:=$REPO/tools/audit/oc-ship-reconcile}"
-  : "${OC_DISCOVER_LEDGER:=$REPO/tools/state/oc-ledger}"
+  local tools="$OC_TOOLS_DIR"
+  : "${OC_DISCOVER_ARM:=$tools/ship/oc-ship --from-main}"
+  : "${OC_DISCOVER_COVER:=$tools/audit/oc-ship-reconcile --write-coverage}"
+  : "${OC_DISCOVER_INFLIGHT:=$tools/ship/oc-ship --in-flight}"
+  : "${OC_DISCOVER_RECONCILE:=$tools/audit/oc-ship-reconcile}"
+  : "${OC_DISCOVER_LEDGER:=$tools/state/oc-ledger}"
   return 0
 }
 
@@ -235,6 +247,18 @@ selftest() {
   case "$OC_DISCOVER_ARM" in
     *--branch*|*--sha*) bad "default arm command must never carry --sha/--branch: $OC_DISCOVER_ARM" ;;
     *) ok ;;
+  esac
+  # The TRUNK and the TOOLS are two trees. Deriving the tool paths from --repo
+  # pointed every one of them at the fork checkout, which has no `tools/` at all,
+  # and the tick died on its first read -- while this battery stayed green,
+  # because no leg looked at WHERE the default resolved to. Assert the tree.
+  case "$OC_DISCOVER_ARM" in
+    "$OC_TOOLS_DIR"/tools/*|"$OC_TOOLS_DIR"/*) ok ;;
+    *) bad "default arm command must resolve inside the TOOLS tree ($OC_TOOLS_DIR), not the trunk: $OC_DISCOVER_ARM" ;;
+  esac
+  case "$OC_DISCOVER_INFLIGHT" in
+    "$OC_TOOLS_DIR"/*) ok ;;
+    *) bad "default in-flight command must resolve inside the TOOLS tree ($OC_TOOLS_DIR): $OC_DISCOVER_INFLIGHT" ;;
   esac
 
   # ---- fixture repo: 3 commits, so a delta of 2 and a delta of 0 are both real
@@ -359,6 +383,49 @@ OC_LEDGER_STUB
   esac
   grep -q "^shipper tick chains=0 stale=0 rearmed=2$" "$d/o2" \
     && ok || bad "leg2 summary line: $(grep '^shipper tick' "$d/o2" || echo NONE)"
+
+  # ---- leg 2b: the publish leg's cycle bump is in the delta, and is NOT work --
+  # After every successful publish the shipper's own publish leg commits a new
+  # `fork-cycle`, which lands on the trunk. The next tick therefore sees it in
+  # the delta -- and arming it would build a binary identical to the one just
+  # shipped, publish it, bump the counter again, and arm that bump in turn. The
+  # guard must skip it and arm ONLY the real commit beside it.
+  mkdir -p "$d/crepo" "$d/cstate"
+  git -C "$d/crepo" init -q 2>/dev/null || { echo "selftest: git init failed (git absent?)" >&2; exit 2; }
+  _cc() { git -C "$d/crepo" -c user.email=t@t -c user.name=t -c commit.gpgsign=false "$@"; }
+  printf 'a\n' > "$d/crepo/code.txt"; _cc add -A >/dev/null 2>&1; _cc commit -qm k1 >/dev/null 2>&1
+  K1="$(_cc rev-parse HEAD)"
+  printf '553\n' > "$d/crepo/fork-cycle"; _cc add -A >/dev/null 2>&1; _cc commit -qm bump >/dev/null 2>&1
+  K2="$(_cc rev-parse HEAD)"
+  printf 'b\n' >> "$d/crepo/code.txt"; _cc add -A >/dev/null 2>&1; _cc commit -qm k3 >/dev/null 2>&1
+  K3="$(_cc rev-parse HEAD)"
+  _cc update-ref refs/remotes/origin/main HEAD
+  case "$K1$K2$K3" in
+    *[!0-9a-f]*|"") echo "selftest: cycle fixture repo did not produce 3 shas" >&2; exit 2 ;;
+  esac
+  _reset
+  printf '%s\n' "$K1" > "$d/cstate/deployed.sha"
+  _env "$d/cstate" "$d/inflight-empty.tsv" "$d/rec-empty.json"
+  "$SELF" --apply --repo "$d/crepo" > "$d/o2b" 2> "$d/e2b"; rc=$?
+  chk "leg2b cycle-bump delta rc" "0" "$rc"
+  chk "leg2b delta of 2 arms exactly 1" "1" "$(_arms)"
+  chk "leg2b the real commit IS armed" "1" "$(grep -c "$K3" "$d/arm.count" 2>/dev/null || true)"
+  chk "leg2b the cycle bump is NEVER armed" "0" "$(grep -c "$K2" "$d/arm.count" 2>/dev/null || true)"
+  grep -q "^SKIP cycle-bump sha=$K2" "$d/o2b" \
+    && ok || bad "leg2b printed no SKIP cycle-bump line for $K2 (out=$(head -3 "$d/o2b" | tr '\n' ' '))"
+  # And the guard must be NARROW: a commit that bumps the counter AND touches
+  # anything else is real work, or a landing that happened to edit the counter
+  # would vanish from the manifest.
+  printf '554\n' > "$d/crepo/fork-cycle"; printf 'c\n' >> "$d/crepo/code.txt"
+  _cc add -A >/dev/null 2>&1; _cc commit -qm both >/dev/null 2>&1
+  K4="$(_cc rev-parse HEAD)"
+  _cc update-ref refs/remotes/origin/main HEAD
+  _reset
+  printf '%s\n' "$K3" > "$d/cstate/deployed.sha"
+  _env "$d/cstate" "$d/inflight-empty.tsv" "$d/rec-empty.json"
+  "$SELF" --apply --repo "$d/crepo" > "$d/o2c" 2> "$d/e2c"; rc=$?
+  chk "leg2b counter+code commit rc" "0" "$rc"
+  chk "leg2b counter+code commit IS armed (guard is narrow)" "1" "$(grep -c "$K4" "$d/arm.count" 2>/dev/null || true)"
 
   # ---- leg 3: the SECOND pass over the same delta is a no-op --------------
   # This is the counting assertion the whole tool exists for. The in-flight
@@ -649,11 +716,48 @@ _owned() { # <sha> <chain-id> -- does this chain belong to THIS delta?
   return 1
 }
 
+# ---- the publish leg's cycle bump is NOT shippable work ---------------------
+# A successful publish commits a new `fork-cycle` (the counter that keeps
+# `fork_version` monotonic across a landing; see
+# reports/ship-task15-fork-version-decision.md). That commit lands on the trunk
+# like any other, so without this guard the shipper arms a chain for it -- the
+# chain builds an identical binary, publishes, bumps the counter again, and arms
+# the next one. A treadmill whose only product is its own next tick.
+#
+# Skip ONLY on a positive, complete reading: the diff is non-empty, EVERY path
+# in it is `fork-cycle`, and the content at that sha is a bare integer. ANY doubt
+# returns 1 and the commit is armed. That direction is deliberate -- an
+# unreadable diff means git is broken, not that the commit is disposable, and a
+# silently dropped commit is far worse than the loop this prevents: the loop is
+# loud on every tick, a dropped commit is invisible forever.
+shipchain_cycle_only() { # <sha> -- 0 = a cycle bump and nothing else
+  local s="$1" paths p content
+  case "$s" in ''|-) return 1 ;; esac
+  paths="$(git -C "$REPO" diff-tree --no-commit-id --name-only -r "$s" 2>/dev/null)" || return 1
+  [ -n "$paths" ] || return 1                  # empty or unreadable diff: arm it
+  while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    [ "$p" = "fork-cycle" ] || return 1        # any other path: real work
+  done <<OC_CYCLE_PATHS
+$paths
+OC_CYCLE_PATHS
+  content="$(git -C "$REPO" show "$s:fork-cycle" 2>/dev/null)" || return 1
+  case "$content" in ''|*[!0-9]*) return 1 ;; esac   # not a bare integer: arm it
+  return 0
+}
+
 # ---- step 7: arm one chain per unshipped sha -------------------------------
-rearmed=0; fails=0
+rearmed=0; fails=0; skipped=0
 while read -r _sha; do
   [ -n "$_sha" ] || continue
   _armed "$_sha" && continue          # its own ledger row already covers it
+  # The publish leg's own counter commit is not work to ship -- arming it builds
+  # an identical binary and bumps the counter again (see shipchain_cycle_only).
+  if shipchain_cycle_only "$_sha"; then
+    printf 'SKIP cycle-bump sha=%s (the publish leg fork-cycle commit is not shippable work)\n' "$_sha"
+    skipped=$((skipped + 1))
+    continue
+  fi
   _iss="$(_issues "$_sha")"; [ -n "$_iss" ] || _iss="-"
   _own="$(_session "$_sha")"; [ -n "$_own" ] || _own="-"
   if [ "$APPLY" = "1" ]; then
@@ -735,6 +839,7 @@ oc_log_extra "delta" "$DELTA_N"
 oc_log_extra "chains" "$chains"
 oc_log_extra "stale" "$stale"
 oc_log_extra "rearmed" "$rearmed"
+oc_log_extra "skipped" "$skipped"
 
 [ "$fails" -eq 0 ] || exit 3
 exit 0
