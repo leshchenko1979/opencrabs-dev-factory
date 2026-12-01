@@ -1,0 +1,686 @@
+#!/usr/bin/env bash
+# =============================================================================
+# oc-ship-discover — the SHIPPER lane's DISCOVERY LOOP (Duty S1, shipper.md).
+#
+# THE TRUNK DELTA IS THE MANIFEST. There is no queue to poll and no registry to
+# trust: the set of commits on origin/main that no deploy has covered yet IS the
+# work list. Each tick diffs origin/main against the host's deployed.sha marker
+# (a GLOBAL marker, not a per-chain one -- oc-ship:409), arms ONE chain per
+# unshipped sha, and stamps coverage for chains whose code already reached
+# production inside a LATER deploy.
+#
+# WHY A TIMER AND NOT AN EDITOR. Owner ruling 2026-11-30: once an editor has
+# pushed a gated commit and landed it, it STOPS -- it does not arm a chain and
+# does not wait for a swap. Nothing else in the fleet would notice the work left
+# on the trunk, so this loop is the only watcher of the landing->DEPLOYED half of
+# the pipeline. It is woken by a cron pacemaker, never by a session.
+#
+# READ-ONLY BY DEFAULT. A plain run (and --dry-run, which is the same run) prints
+# the plan and acts on nothing. --apply is the ONLY mode that arms or stamps, so
+# a probe can read what the tick would do before it does it.
+#
+# EXIT CODES ARE PART OF THE CONTRACT: a read that failed is NEVER dressed as a
+# clean answer. "delta is empty" is an ANSWER (rc 0); "deployed.sha is
+# unreadable", "git could not resolve origin/main or the delta" and "the
+# reconciler could not be read" are NOT, and each exits 1. Collapsing those into
+# rc 0 is how a broken tick reads as a quiet one -- and a quiet shipper is
+# indistinguishable from a dead one, which is the failure this lane exists to
+# make visible.
+#
+# IDEMPOTENCE -- the load-bearing property, and the reason this is safe to run
+# every 15 minutes: the FIRST arm's own ledger row is the dedupe. `oc-ship`
+# stamps a `kind=shipchain` row carrying the sha, so the next pass finds that sha
+# already ARMED (step 5 reads the fleet ledger through `--in-flight`) and arms
+# nothing. No state file is added: the fleet ledger already IS one, and a second
+# bookkeeping file inside a git repository whose clean-tree signal has already
+# been broken by a stray untracked file (#540 class) would need its own gitignore
+# treatment to be safe.
+#
+# WHY `--in-flight --n 2000` AND NOT ITS 400-ROW DEFAULT. The default tail is 400
+# ledger rows. A chain older than that window falls out of the tail and reads as
+# NEVER ARMED -- and "never armed" is exactly what makes this tool arm a SECOND
+# chain for a sha that is already shipping. A lost chain must read as a lost
+# chain, so the window is raised to 2000 rows (OC_SHIPCHAIN_INFLIGHT_N overrides,
+# --n overrides that). Measured on the live ledger: 432 chains, 8k+ rows.
+#
+# WHY `--from-main` AND NEVER `--sha <sha> --branch <branch>`. The editor already
+# landed the commit; `--from-main` asserts it is an ancestor of origin/main (the
+# assertion is NOT waived by the flag -- oc-ship:2488) and enters at LEG4,
+# skipping LEG1-LEG3 as a unit: no second gate, no second issue comment, no
+# ff-merge, no tip pin, no landing lock. `--sha`+`--branch` would re-run the
+# landing half against a branch that is already merged and may be deleted.
+#
+# WHY COVERAGE GOES THROUGH THE RECONCILER'S OWN FLAG. `--write-coverage` is
+# `oc-ship-reconcile`'s flag; `oc-ship` has none. The reconciler is CONSUMED and
+# never edited (factory #282 owns it) -- it holds the whole chain set, so it is
+# the only reader that can see that a chain's code shipped inside a descendant.
+# Its write is an idempotent, append-only ledger row per covered chain.
+#
+# WHY THE PER-CHAIN VERDICT MAP COMES FROM `--verbose`, NOT FROM `--json`. The
+# JSON census carries per-chain detail for TWO verdicts only: `gaps[]` (GAP) and
+# `in_flight[]` (IN_FLIGHT). Measured against tools/audit/oc-ship-reconcile:1193
+# (main()): the report keys are journal, deployed_marker, chains_total,
+# chains_landed, counts{}, gaps[], in_flight[], chains_with_no_terminal_row,
+# terminal_row_rate, coverage_write -- there is NO per-chain OK_* list. So a
+# chain that landed and deployed cleanly is INVISIBLE in the JSON, and a reader
+# that parsed only `--json` could never stamp coverage for one. The `--verbose`
+# text prints one row per landed chain (chain, verdict, landed), which is the
+# only per-chain verdict surface the reconciler exposes. It is read ONLY when at
+# least one owned chain has ENDED, because it costs a second full reconcile
+# (~13 s on the live fork -- the patch-id walk).
+#
+# A DEAD OR UNKNOWN CHAIN IS NOT RE-ARMED HERE. `--in-flight` reports UNKNOWN
+# for a chain row that carries no pid, and measured 2026-12-01: 0 of 571
+# `kind=shipchain` rows carried a pid, so UNKNOWN is the NORMAL verdict for a
+# historical row. "No evidence of death" is not evidence of life, and a blind
+# re-arm on UNKNOWN is how a live chain gets a second ship. This tick names the
+# chain, the sha and the owning editor session and leaves the repair ceiling to
+# the caller (Duty S2), which has one and this tool does not.
+#
+# Usage:
+#   oc-ship-discover [--apply] [--dry-run] [--n <ledger-rows>] [--repo <path>]
+#                    [--selftest]
+#
+# Output -- STDOUT is the plan and the summary; tool chatter goes to STDERR:
+#   delta=0 nothing to ship                       (delta empty; still a tick)
+#   PLAN arm --from-main <sha> issues=<...> owner=<session>
+#   PLAN cover chain=<CHAIN-id>
+#   ARMED sha=<sha> issues=<...> owner=<session>
+#   COVER chain=<CHAIN-id>
+#   NOTIFY chain=<CHAIN-id> sha=<sha> owner=<session> verdict=<DEAD|UNKNOWN>
+#   shipper tick chains=<n> stale=<n> rearmed=<n>
+# The last line is printed exactly once per tick -- a later reader greps it, and
+# a tick with no interventions is only distinguishable from a dead shipper
+# because the line is still there.
+#
+# Exit codes: 0 an answer was produced (INCLUDING "delta is empty" -- that IS
+#             the answer) / 1 a required read failed (unreadable deployed.sha,
+#             git could not resolve origin/main or the delta, unreadable
+#             `--in-flight` or reconcile output -- a read failure is never
+#             dressed as a clean answer) / 2 usage / 3 an action was attempted
+#             and failed (an arm or a coverage write returned non-zero).
+#
+# Env: OC_DEPLOY_STATE_DIR (deployed.sha lives there) · OC_SHIPCHAIN_INFLIGHT_N
+#      (ledger window, default 2000) · OC_DISCOVER_NO_FET=1 (skip the fetch) ·
+#      OC_DISCOVER_ARM / OC_DISCOVER_COVER / OC_DISCOVER_INFLIGHT /
+#      OC_DISCOVER_RECONCILE (command overrides, defaulted against --repo) ·
+#      OC_DISCOVER_INFLIGHT_FILE / OC_DISCOVER_RECONCILE_FILE /
+#      OC_DISCOVER_RECONCILE_VERBOSE_FILE (read the answer from a FILE instead
+#      of invoking the tool -- the hermetic-test seam).
+# =============================================================================
+set -u
+set -o pipefail   # pipeline failures are never masked
+# --- oc-root bootstrap: resolve the tools dir at ANY depth (tools/lib/oc-root.sh)
+_oc_r="$(cd "$(dirname "$0")" 2>/dev/null && pwd)" || _oc_r="."; _oc_d="$_oc_r"; while [ "$_oc_r" != "/" ] && [ "$_oc_r" != "." ] && ! { [ -f "$_oc_r/lib/oc-root.sh" ] && [ ! -L "$_oc_r/lib" ]; } && [ "$(basename "$_oc_r")" != "tools" ]; do _oc_r="$(dirname "$_oc_r")"; done
+if [ "$(basename "$_oc_r")" = "tools" ]; then _oc_d="$_oc_r"; fi
+if [ -f "$_oc_r/lib/oc-root.sh" ] && [ ! -L "$_oc_r/lib" ]; then . "$_oc_r/lib/oc-root.sh"; else OC_TOOLS_DIR="$(cd "$_oc_d" && pwd)"; fi
+_OC_LIB="$OC_TOOLS_DIR/lib/oc-log.sh"   # unified tools log (D0, 2026-08-28)
+if [ -f "$_OC_LIB" ]; then source "$_OC_LIB"; oc_log_init "oc-ship-discover" "$@"; else oc_log_finish() { :; }; fi
+trap 'oc_log_finish $?' EXIT
+
+usage_text() {
+  cat <<'OC_USAGE'
+usage: oc-ship-discover [--apply] [--dry-run] [--n <ledger-rows>] [--repo <path>] [--selftest]
+
+  --apply       arm one chain per unshipped sha, and stamp COVERED for ended
+                chains whose code is already in production. WITHOUT it nothing
+                is written: a plain run is the plan.
+  --dry-run     the default; accepted so a caller can be explicit about it.
+  --n <rows>    ledger window for `oc-ship --in-flight` (default 2000, env
+                OC_SHIPCHAIN_INFLIGHT_N). The 400-row default tail drops an
+                older chain, and a dropped chain reads as "never armed".
+  --repo <p>    the checkout whose origin/main is the trunk (default: the tree
+                this tool lives in).
+  --selftest    run the offline self-tests; no ledger, no network.
+OC_USAGE
+}
+
+usage() { usage_text >&2; exit 2; }
+
+APPLY=0; N="${OC_SHIPCHAIN_INFLIGHT_N:-2000}"; REPO=""; SELFTEST=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --apply)    APPLY=1; shift ;;
+    --dry-run)  APPLY=0; shift ;;
+    --n)        [ $# -ge 2 ] || { echo "oc-ship-discover: --n needs a value" >&2; exit 2; }; N="$2"; shift 2 ;;
+    --n=*)      N="${1#--n=}"; shift ;;
+    --repo)     [ $# -ge 2 ] || { echo "oc-ship-discover: --repo needs a value" >&2; exit 2; }; REPO="$2"; shift 2 ;;
+    --repo=*)   REPO="${1#--repo=}"; shift ;;
+    --selftest) SELFTEST=1; shift ;;
+    -h|--help)  usage_text; exit 0 ;;
+    *)          echo "oc-ship-discover: unknown arg: $1" >&2; usage ;;
+  esac
+done
+case "$N" in ''|*[!0-9]*) echo "oc-ship-discover: --n must be a positive integer (got '$N')" >&2; exit 2 ;; esac
+[ "$N" -gt 0 ] || { echo "oc-ship-discover: --n must be a positive integer (got '$N')" >&2; exit 2; }
+# ---- the trunk checkout, and the four commands this tick drives -------------
+# Every external action goes through a shell variable a fixture can override, and
+# each DEFAULT is resolved against the repo: the tools are NOT on PATH
+# (shipper.md, "Commands"), so a bare `./tools/...` would resolve only from the
+# skill directory and would silently act on the WRONG tree under `--repo`.
+# REPO is canonicalised FIRST so a relative or `..`-laden --repo cannot leak into
+# the defaults and point them at another tree's tools.
+resolve_cmds() {
+  [ -n "${REPO:-}" ] || REPO="$OC_TOOLS_DIR/.."
+  REPO="$(cd "$REPO" 2>/dev/null && pwd)" || return 1
+  : "${OC_DISCOVER_ARM:=$REPO/tools/ship/oc-ship --from-main}"
+  : "${OC_DISCOVER_COVER:=$REPO/tools/audit/oc-ship-reconcile --write-coverage}"
+  : "${OC_DISCOVER_INFLIGHT:=$REPO/tools/ship/oc-ship --in-flight}"
+  : "${OC_DISCOVER_RECONCILE:=$REPO/tools/audit/oc-ship-reconcile}"
+  return 0
+}
+# =============================================================================
+# selftest -- 7 hermetic legs. No ledger, no network, no live state: a throwaway
+# git repo (real `git init` + real commits, so `rev-list` is the REAL code path),
+# fixture files for the two reads, and stubs for the two actions that APPEND the
+# argv they were handed, so "how many times did it act, and on what" is a line
+# count rather than an inference.
+#
+# OC_TOOLS_NOLOG is exported FIRST: a fixture child that logged would put
+# synthetic shas into the production tools.log, where `oc-audit-ship` reads them
+# back as real dispatches (the 08-31 -> 09-12 incident: 93 rows per run).
+# =============================================================================
+selftest() {
+  export OC_TOOLS_NOLOG=1
+  local d; d="$(mktemp -d)" || { echo "oc-ship-discover: selftest mktemp failed" >&2; exit 2; }
+  trap '_rc=$?; rm -rf "$d"; oc_log_finish "$_rc"' EXIT
+  local SELF; SELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
+  local pass=0 fail=0
+  ok()  { pass=$((pass + 1)); }
+  bad() { fail=$((fail + 1)); echo "selftest: FAIL $*" >&2; }
+  chk() { if [ "$2" = "$3" ]; then ok; else bad "$1 (want '$2', got '$3')"; fi; }
+
+  # Resolve the DEFAULTS before any fixture overrides them, then assert on what a
+  # REAL tick reaches for: `oc-ship --from-main`, which enters at LEG4, and never
+  # a `--sha`+`--branch` pair, which would re-run the landing half of a commit
+  # the editor has already landed.
+  resolve_cmds
+  case "$OC_DISCOVER_ARM" in
+    *--from-main*) ok ;;
+    *) bad "default arm command lost --from-main: $OC_DISCOVER_ARM" ;;
+  esac
+  case "$OC_DISCOVER_ARM" in
+    *--branch*|*--sha*) bad "default arm command must never carry --sha/--branch: $OC_DISCOVER_ARM" ;;
+    *) ok ;;
+  esac
+
+  # ---- fixture repo: 3 commits, so a delta of 2 and a delta of 0 are both real
+  mkdir -p "$d/repo"
+  git -C "$d/repo" init -q 2>/dev/null || { echo "selftest: git init failed (git absent?)" >&2; exit 2; }
+  _gc() { git -C "$d/repo" -c user.email=t@t -c user.name=t -c commit.gpgsign=false "$@"; }
+  printf 'one\n' > "$d/repo/f"; _gc add -A >/dev/null 2>&1; _gc commit -qm c1 >/dev/null 2>&1
+  C1="$(_gc rev-parse HEAD)"
+  printf 'two\n' >> "$d/repo/f"; _gc add -A >/dev/null 2>&1; _gc commit -qm c2 >/dev/null 2>&1
+  C2="$(_gc rev-parse HEAD)"
+  printf 'three\n' >> "$d/repo/f"; _gc add -A >/dev/null 2>&1; _gc commit -qm c3 >/dev/null 2>&1
+  C3="$(_gc rev-parse HEAD)"
+  _gc update-ref refs/remotes/origin/main HEAD
+  case "$C1$C2$C3" in
+    *[!0-9a-f]*|"") echo "selftest: fixture repo did not produce 3 shas" >&2; exit 2 ;;
+  esac
+
+  # ---- action stubs: one line of argv per invocation -----------------------
+  mkdir -p "$d/bin"
+  cat > "$d/bin/arm" <<'OC_ARM_STUB'
+#!/bin/sh
+printf '%s\n' "$*" >> "${OC_DISCOVER_ARM_LOG:?}"
+OC_ARM_STUB
+  # The cover stub takes NO arguments (`--write-coverage` is a flag on the
+  # reconciler), so the record of one invocation IS an empty line -- and the
+  # counter below is `wc -l`, which counts it. A `grep -c .` here would read a
+  # real coverage write as no write at all.
+  cat > "$d/bin/cover" <<'OC_COVER_STUB'
+#!/bin/sh
+printf '%s\n' "$*" >> "${OC_DISCOVER_COVER_LOG:?}"
+OC_COVER_STUB
+  chmod +x "$d/bin/arm" "$d/bin/cover"
+
+  # ---- env: every seam pinned, so no leg can reach the fleet ---------------
+  _env() { # <state-dir> <inflight-file> <reconcile-file> [<reconcile-verbose-file>]
+    export OC_DEPLOY_STATE_DIR="$1"
+    export OC_DISCOVER_NO_FET=1
+    export OC_DISCOVER_ARM="$d/bin/arm --from-main"
+    export OC_DISCOVER_COVER="$d/bin/cover"
+    export OC_DISCOVER_ARM_LOG="$d/arm.count"
+    export OC_DISCOVER_COVER_LOG="$d/cover.count"
+    export OC_DISCOVER_INFLIGHT_FILE="$2"
+    export OC_DISCOVER_RECONCILE_FILE="$3"
+    if [ -n "${4:-}" ]; then
+      export OC_DISCOVER_RECONCILE_VERBOSE_FILE="$4"
+    else
+      unset OC_DISCOVER_RECONCILE_VERBOSE_FILE
+    fi
+  }
+  _reset() { : > "$d/arm.count"; : > "$d/cover.count"; }
+  _count() { wc -l < "$1" 2>/dev/null | tr -d ' '; }
+  _arms()  { _c="$(_count "$d/arm.count")"; printf '%s' "${_c:-0}"; }
+  _covers() { _c="$(_count "$d/cover.count")"; printf '%s' "${_c:-0}"; }
+
+  mkdir -p "$d/state"
+  printf '%s\n' "$C1" > "$d/state/deployed.sha"
+
+  # in-flight fixture: the verb's own TSV, header included (the parser keys on
+  # the header, so a fixture without one would exercise a different branch).
+  _inflight() { # <file> then rows as "chain|sha|verdict"
+    local f="$1"; shift
+    printf 'CHAIN\tISSUE\tSHA\tPID\tLAST\tAT\tVERDICT\n' > "$f"
+    local row
+    for row in "$@"; do
+      printf '%s\t-\t%s\t-\tDONE\t2026-12-01T00:00:00Z\t%s\n' \
+        "${row%%|*}" "$(printf '%s' "$row" | cut -d'|' -f2)" "${row##*|}" >> "$f"
+    done
+  }
+  _rec() { # <file> <counts-json> <gaps-json> [<in-flight-json>]
+    printf '{"journal":"%s","deployed_marker":"%s","chains_total":0,"chains_landed":0,"counts":%s,"gaps":%s,"in_flight":%s,"chains_with_no_terminal_row":0,"terminal_row_rate":null,"coverage_write":null}\n' \
+      "$d/rec" "$C1" "$2" "$3" "${4:-[]}" > "$1"
+  }
+
+  _inflight "$d/inflight-empty.tsv"
+  _rec "$d/rec-empty.json" '{}' '[]'
+
+  # ---- leg 1: empty delta ------------------------------------------------
+  _reset
+  printf '%s\n' "$C3" > "$d/state/deployed.sha"
+  _env "$d/state" "$d/inflight-empty.tsv" "$d/rec-empty.json"
+  "$SELF" --apply --repo "$d/repo" > "$d/o1" 2> "$d/e1"; rc=$?
+  chk "leg1 empty delta rc" "0" "$rc"
+  if grep -q '^delta=0 nothing to ship' "$d/o1"; then ok; else bad "leg1 did not print 'delta=0 nothing to ship' (rc=$rc, out=$(head -3 "$d/o1" | tr '\n' ' '))"; fi
+  chk "leg1 empty delta arms nothing" "0" "$(_arms)"
+  chk "leg1 empty delta covers nothing" "0" "$(_covers)"
+  grep -q '^shipper tick chains=0 stale=0 rearmed=0$' "$d/o1" \
+    && ok || bad "leg1 summary line missing or malformed: $(grep '^shipper tick' "$d/o1" || echo NONE)"
+
+  # ---- leg 2: two unshipped shas, nothing armed -> exactly 2 arms ---------
+  _reset
+  printf '%s\n' "$C1" > "$d/state/deployed.sha"
+  _env "$d/state" "$d/inflight-empty.tsv" "$d/rec-empty.json"
+  "$SELF" --apply --repo "$d/repo" > "$d/o2" 2> "$d/e2"; rc=$?
+  chk "leg2 delta-of-2 rc" "0" "$rc"
+  chk "leg2 exactly 2 arm invocations" "2" "$(_arms)"
+  chk "leg2 no coverage write" "0" "$(_covers)"
+  _want="$(printf '%s\n%s\n' "$C2" "$C3" | sort)"
+  _got="$(sed 's/^--from-main //' "$d/arm.count" 2>/dev/null | sort)"
+  if [ "$_got" = "$_want" ]; then
+    ok
+  else
+    bad "leg2 arms are not one per sha with --from-main (got: $(printf '%s' "$_got" | tr '\n' ' '))"
+  fi
+  case "$(cat "$d/arm.count" 2>/dev/null)" in
+    *"--from-main $C2"*) ok ;;
+    *) bad "leg2 the arm for $C2 did not carry --from-main" ;;
+  esac
+  grep -q "^shipper tick chains=0 stale=0 rearmed=2$" "$d/o2" \
+    && ok || bad "leg2 summary line: $(grep '^shipper tick' "$d/o2" || echo NONE)"
+
+  # ---- leg 3: the SECOND pass over the same delta is a no-op --------------
+  # This is the counting assertion the whole tool exists for. The in-flight
+  # fixture now lists both shas -- which is exactly what the first pass's own
+  # ledger rows would have made true -- and the pass must arm NOTHING and write
+  # NOTHING. The chains are GAP in the reconcile fixture so the coverage axis
+  # stays quiet and this leg measures the ARM dedupe alone.
+  _reset
+  _inflight "$d/inflight-armed.tsv" \
+    "CHAIN-${C2:0:8}-20261201T000000Z|$C2|ENDED" \
+    "CHAIN-${C3:0:8}-20261201T000001Z|$C3|ENDED"
+  _rec "$d/rec-gap2.json" '{"GAP":2}' \
+    "[{\"chain\":\"CHAIN-${C2:0:8}-20261201T000000Z\",\"landed\":\"${C2:0:9}\",\"verdict\":\"GAP\"},{\"chain\":\"CHAIN-${C3:0:8}-20261201T000001Z\",\"landed\":\"${C3:0:9}\",\"verdict\":\"GAP\"}]"
+  _env "$d/state" "$d/inflight-armed.tsv" "$d/rec-gap2.json"
+  "$SELF" --apply --repo "$d/repo" > "$d/o3" 2> "$d/e3"; rc=$?
+  chk "leg3 second-pass rc" "0" "$rc"
+  chk "leg3 second pass arms NOTHING" "0" "$(_arms)"
+  chk "leg3 second pass writes NOTHING" "0" "$(_covers)"
+  grep -q "^shipper tick chains=2 stale=0 rearmed=0$" "$d/o3" \
+    && ok || bad "leg3 summary line: $(grep '^shipper tick' "$d/o3" || echo NONE)"
+
+  # ---- leg 4: ENDED + OK_SUPERSEDED -> exactly one coverage write ---------
+  _reset
+  _inflight "$d/inflight-ended.tsv" \
+    "CHAIN-${C2:0:8}-20261201T000002Z|$C2|ENDED" \
+    "CHAIN-${C3:0:8}-20261201T000003Z|$C3|RUNNING"
+  _rec "$d/rec-ok.json" '{"OK_SUPERSEDED":1}' '[]'
+  printf '=== oc-ship reconciler (REPORT-ONLY) ===\n--- all landed chains ---\n  %-42s %-22s %s\n' \
+    "CHAIN-${C2:0:8}-20261201T000002Z" "OK_SUPERSEDED" "${C2:0:9}" > "$d/rec-ok.verbose"
+  _env "$d/state" "$d/inflight-ended.tsv" "$d/rec-ok.json" "$d/rec-ok.verbose"
+  "$SELF" --apply --repo "$d/repo" > "$d/o4" 2> "$d/e4"; rc=$?
+  chk "leg4 ENDED+OK_SUPERSEDED rc" "0" "$rc"
+  chk "leg4 exactly 1 coverage write" "1" "$(_covers)"
+  chk "leg4 arms nothing (both shas in flight)" "0" "$(_arms)"
+  grep -q '^COVER chain=' "$d/o4" && ok || bad "leg4 printed no COVER line"
+
+  # ---- leg 5: RUNNING is left alone --------------------------------------
+  _reset
+  _inflight "$d/inflight-running.tsv" \
+    "CHAIN-${C2:0:8}-20261201T000004Z|$C2|RUNNING" \
+    "CHAIN-${C3:0:8}-20261201T000005Z|$C3|RUNNING"
+  _env "$d/state" "$d/inflight-running.tsv" "$d/rec-ok.json"
+  "$SELF" --apply --repo "$d/repo" > "$d/o5" 2> "$d/e5"; rc=$?
+  chk "leg5 RUNNING rc" "0" "$rc"
+  chk "leg5 RUNNING covers nothing" "0" "$(_covers)"
+  chk "leg5 RUNNING arms nothing" "0" "$(_arms)"
+  grep -q '^NOTIFY ' "$d/o5" && bad "leg5 raised a NOTIFY for a RUNNING chain" || ok
+
+  # ---- leg 6: an unreadable marker is rc 1, never a clean answer ----------
+  _reset
+  mkdir -p "$d/state-empty"
+  _env "$d/state-empty" "$d/inflight-empty.tsv" "$d/rec-empty.json"
+  "$SELF" --apply --repo "$d/repo" > "$d/o6" 2> "$d/e6"; rc=$?
+  chk "leg6 absent deployed.sha rc" "1" "$rc"
+  chk "leg6 absent marker arms nothing" "0" "$(_arms)"
+  grep -q 'UNREADABLE' "$d/e6" && ok || bad "leg6 did not name the marker as unreadable"
+
+  # ---- leg 7: --dry-run over leg 2's fixture acts on nothing --------------
+  _reset
+  printf '%s\n' "$C1" > "$d/state/deployed.sha"
+  _env "$d/state" "$d/inflight-empty.tsv" "$d/rec-empty.json"
+  "$SELF" --dry-run --repo "$d/repo" > "$d/o7" 2> "$d/e7"; rc=$?
+  chk "leg7 dry-run rc" "0" "$rc"
+  chk "leg7 dry-run arms nothing" "0" "$(_arms)"
+  chk "leg7 dry-run covers nothing" "0" "$(_covers)"
+  grep -q '^PLAN arm --from-main ' "$d/o7" && ok || bad "leg7 dry-run printed no plan"
+  grep -q "^PLAN arm --from-main $C2 " "$d/o7" && ok || bad "leg7 plan does not name $C2"
+
+  echo "oc-ship-discover selftest: $pass passed, $fail failed"
+  [ "$fail" -eq 0 ] || exit 2
+  exit 0
+}
+
+if [ "$SELFTEST" = "1" ]; then selftest; fi
+
+# ---- the trunk checkout -----------------------------------------------------
+resolve_cmds || {
+  echo "oc-ship-discover: --repo is not a readable directory: ${REPO:-<empty>}" >&2
+  exit 1
+}
+
+# /usr/bin/python3 explicitly: a PATH-resolved `python3` under a cron pacemaker
+# is whatever that PATH says, and the JSON parser is stdlib-only, so the system
+# interpreter is always sufficient.
+PY="${OC_DISCOVER_PYTHON:-/usr/bin/python3}"
+[ -x "$PY" ] || PY="$(command -v python3 2>/dev/null || true)"
+[ -n "$PY" ] || { echo "oc-ship-discover: no python3 found to parse the reconciler's JSON" >&2; exit 1; }
+
+STATE_DIR="${OC_DEPLOY_STATE_DIR:-$HOME/.opencrabs/profiles/ops/opencrabs-dev}"
+_tmp="$(mktemp -d "${TMPDIR:-/tmp}/.oc-ship-discover.XXXXXX")" || exit 3
+trap '_rc=$?; rm -rf "$_tmp"; oc_log_finish "$_rc"' EXIT
+
+# ---- step 1: fetch ----------------------------------------------------------
+# A failed fetch is a READ failure: the local origin/main may be behind, so the
+# delta would be short and the tick would claim there is less to ship than there
+# is. Silence here is worse than a red tick.
+if [ "${OC_DISCOVER_NO_FET:-0}" != "1" ]; then
+  if ! git -C "$REPO" fetch --quiet origin main 2>"$_tmp/fetch.err"; then
+    echo "oc-ship-discover: git fetch origin main FAILED in $REPO -- the delta cannot be trusted, so no answer is produced" >&2
+    sed 's/^/  /' "$_tmp/fetch.err" >&2
+    exit 1
+  fi
+fi
+
+# ---- step 2: the deployed marker -------------------------------------------
+# GLOBAL, not per-chain (oc-ship:409): it names the last sha a deploy covered.
+# Measured 2026-12-01 on the live host: deployed.sha named a commit this clone
+# does not contain, and `rev-list` died with "Invalid revision range". An absent
+# or non-hex marker is the SAME class of failure -- it is NOT "nothing to ship",
+# and reading it as one is how a broken tick looks exactly like a quiet one.
+DEPLOYED_FILE="$STATE_DIR/deployed.sha"
+DEPLOYED=""
+if [ -r "$DEPLOYED_FILE" ]; then
+  DEPLOYED="$(tr -d ' \t\r\n' < "$DEPLOYED_FILE" 2>/dev/null)"
+fi
+case "$DEPLOYED" in
+  ''|*[!0-9a-f]*)
+    echo "oc-ship-discover: deployed.sha is UNREADABLE at $DEPLOYED_FILE (got '${DEPLOYED}') -- that is not 'nothing to ship', it is a broken marker, so no answer is produced" >&2
+    exit 1 ;;
+esac
+
+# ---- step 3: the delta ------------------------------------------------------
+TIP="$(git -C "$REPO" rev-parse --verify --quiet origin/main 2>"$_tmp/tip.err")"
+[ -n "$TIP" ] || {
+  echo "oc-ship-discover: could not resolve origin/main in $REPO -- no delta, no answer" >&2
+  sed 's/^/  /' "$_tmp/tip.err" >&2
+  exit 1
+}
+DELTA="$(git -C "$REPO" rev-list "$DEPLOYED..$TIP" 2>"$_tmp/delta.err")" || {
+  echo "oc-ship-discover: git rev-list $DEPLOYED..$TIP FAILED in $REPO -- the delta is unknown, not empty" >&2
+  sed 's/^/  /' "$_tmp/delta.err" >&2
+  exit 1
+}
+printf '%s' "$DELTA" > "$_tmp/delta.txt"
+if [ -z "$DELTA" ]; then
+  DELTA_N=0
+else
+  DELTA_N="$(printf '%s\n' "$DELTA" | awk 'END{print NR}')"
+fi
+
+if [ "$DELTA_N" -eq 0 ]; then
+  # An empty delta IS an answer: everything on the trunk is deployed. The
+  # summary line still prints, so "nothing to do" stays distinguishable from
+  # "the tick never ran".
+  echo 'delta=0 nothing to ship'
+  printf 'shipper tick chains=0 stale=0 rearmed=0\n'
+  oc_log_extra "mode" "$([ "$APPLY" = "1" ] && echo apply || echo dry-run)"
+  oc_log_extra "delta" "0"
+  exit 0
+fi
+
+# ---- step 4: per-sha trailers ----------------------------------------------
+# The delta is a list of shas; the ISSUE and the OWNING SESSION come from the
+# commit's trailers, which is what the editor's gated commit recorded. Both are
+# best-effort: a missing trailer is named as `-` rather than silently dropped,
+# because a chain nobody can attribute is a chain nobody can chase.
+_trailer() { # <key> <sha>
+  git -C "$REPO" log -1 --format="%(trailers:key=$1,valueonly)" "$2" 2>/dev/null \
+    | tr -d '\r' \
+    | awk 'NF{o = o (o ? "," : "") $1} END{printf "%s", o}'
+}
+_issues()  { _trailer Issue-Ref  "$1"; }
+_session() { _trailer Session-Id "$1"; }
+
+# ---- step 5: what is ALREADY armed -----------------------------------------
+# The fleet ledger is the dedupe: the first pass's own `kind=shipchain` row makes
+# the second pass a no-op, so no state file is introduced. `--n` widens the tail
+# past `--in-flight`'s 400-row default, because a chain that fell out of the
+# window reads as NEVER ARMED -- which is precisely what arms a second chain for
+# a sha that is already shipping.
+if [ -n "${OC_DISCOVER_INFLIGHT_FILE:-}" ]; then
+  [ -r "$OC_DISCOVER_INFLIGHT_FILE" ] || {
+    echo "oc-ship-discover: the in-flight source is unreadable: $OC_DISCOVER_INFLIGHT_FILE -- the armed set is unknown, so no answer is produced" >&2
+    exit 1
+  }
+  cp "$OC_DISCOVER_INFLIGHT_FILE" "$_tmp/inflight.tsv" 2>/dev/null || exit 1
+else
+  if ! $OC_DISCOVER_INFLIGHT --n "$N" > "$_tmp/inflight.tsv" 2>"$_tmp/inflight.err"; then
+    echo "oc-ship-discover: 'oc-ship --in-flight' FAILED -- an unknown armed set is what arms a SECOND chain for a sha already shipping, so no answer is produced" >&2
+    sed 's/^/  /' "$_tmp/inflight.err" >&2
+    exit 1
+  fi
+fi
+# columns: CHAIN ISSUE SHA PID LAST AT VERDICT (oc-ship:1358). The sha may be
+# `-` for a historical row, and a landing row carries a 9-char sha while a swap
+# row carries 40 -- so every comparison below is PREFIX-based on 8 chars, the
+# same width the chain id itself embeds.
+awk -F'\t' 'NF >= 7 && $1 != "CHAIN" && $1 != "" {printf "%s\t%s\t%s\n", $1, $3, $7}' \
+  "$_tmp/inflight.tsv" > "$_tmp/chains.tsv" 2>/dev/null || : > "$_tmp/chains.tsv"
+
+# ---- step 6: what the reconciler already knows -----------------------------
+# The reconciler holds the whole chain set, so it is the only reader that can
+# say "this chain's code reached production inside a LATER deploy". It is
+# CONSUMED, never edited (factory #282 owns it).
+: > "$_tmp/notok.txt"
+if [ -n "${OC_DISCOVER_RECONCILE_FILE:-}" ]; then
+  [ -r "$OC_DISCOVER_RECONCILE_FILE" ] || {
+    echo "oc-ship-discover: the reconcile source is unreadable: $OC_DISCOVER_RECONCILE_FILE -- no answer is produced" >&2
+    exit 1
+  }
+  cp "$OC_DISCOVER_RECONCILE_FILE" "$_tmp/rec.json" 2>/dev/null || exit 1
+else
+  if ! $OC_DISCOVER_RECONCILE --json > "$_tmp/rec.json" 2>"$_tmp/rec.err"; then
+    echo "oc-ship-discover: 'oc-ship-reconcile --json' FAILED -- the coverage census is unknown, so no answer is produced" >&2
+    sed 's/^/  /' "$_tmp/rec.err" >&2
+    exit 1
+  fi
+fi
+# gaps[] and in_flight[] are the ONLY per-chain arrays the JSON carries
+# (oc-ship-reconcile:1285). Every chain listed there is a chain whose code the
+# reconciler does NOT place in production, so it can never be stamped COVERED --
+# that exclusion is what keeps this tick from laundering a real gap into an OK.
+"$PY" - "$_tmp/rec.json" "$_tmp/notok.txt" <<'OC_PY' 2>"$_tmp/py.err"
+import json, sys
+src, out = sys.argv[1], sys.argv[2]
+with open(src) as fh:
+    rep = json.load(fh)
+ids = []
+for key in ('gaps', 'in_flight'):
+    for row in rep.get(key) or []:
+        chain = row.get('chain')
+        if chain:
+            ids.append(chain)
+with open(out, 'w') as fh:
+    fh.write(''.join(i + '\n' for i in ids))
+OC_PY
+[ $? -eq 0 ] || {
+  echo "oc-ship-discover: the reconciler's JSON could not be parsed -- the coverage census is unknown, so no answer is produced" >&2
+  sed 's/^/  /' "$_tmp/py.err" >&2
+  exit 1
+}
+
+# COVERABLE is the reconciler's own tuple (:476). OK_OWN_SWAP is deliberately
+# NOT in it: that verdict means the chain's own swap is the live one, which is
+# the ordinary landing, not a coverage repair.
+_ok_loaded=0
+_ok_avail=0
+_ok_load() {
+  [ "$_ok_loaded" = "1" ] && return 0
+  _ok_loaded=1
+  if [ -n "${OC_DISCOVER_RECONCILE_VERBOSE_FILE:-}" ]; then
+    cp "$OC_DISCOVER_RECONCILE_VERBOSE_FILE" "$_tmp/verbose.txt" 2>/dev/null && _ok_avail=1
+  elif $OC_DISCOVER_RECONCILE --verbose > "$_tmp/verbose.txt" 2>"$_tmp/verbose.err"; then
+    _ok_avail=1
+  fi
+  if [ "$_ok_avail" != "1" ]; then
+    # The delta answer still stands; the coverage axis degrades LOUDLY and
+    # writes nothing, because a coverage row is an assertion and this tick has
+    # no evidence for one.
+    echo "oc-ship-discover: the reconciler's --verbose census could not be read -- coverage is NOT stamped this tick (the arm dedupe is unaffected)" >&2
+    return 0
+  fi
+  awk '$2 ~ /^OK_(SUPERSEDED|IS_LIVE_MARKER|PATCH_ID_EQUIVALENT|DEPLOYED_BY_OTHER)$/ {print $1}' \
+    "$_tmp/verbose.txt" > "$_tmp/ok_raw.txt" 2>/dev/null || : > "$_tmp/ok_raw.txt"
+  if [ -s "$_tmp/notok.txt" ]; then
+    grep -vxF -f "$_tmp/notok.txt" "$_tmp/ok_raw.txt" > "$_tmp/ok.txt" 2>/dev/null || : > "$_tmp/ok.txt"
+  else
+    cp "$_tmp/ok_raw.txt" "$_tmp/ok.txt" 2>/dev/null || : > "$_tmp/ok.txt"
+  fi
+  return 0
+}
+_covered() { # <chain-id> -- is this chain's code ALREADY in production?
+  if [ -s "$_tmp/notok.txt" ] && grep -qxF "$1" "$_tmp/notok.txt" 2>/dev/null; then
+    return 1
+  fi
+  _ok_load
+  [ "$_ok_avail" = "1" ] || return 1
+  grep -qxF "$1" "$_tmp/ok.txt" 2>/dev/null
+}
+_armed() { # <sha> -- does ANY chain row already own this sha?
+  awk -F'\t' -v s="$1" -v p="${1:0:8}" '
+    index($1, p) || $2 == s || $2 == p { found = 1 }
+    END { exit !found }' "$_tmp/chains.tsv" 2>/dev/null
+}
+_owned() { # <sha> <chain-id> -- does this chain belong to THIS delta?
+  local s="$1" c="$2" p
+  case "$s" in ''|-) return 1 ;; esac
+  grep -qxF "$s" "$_tmp/delta.txt" 2>/dev/null && return 0
+  [ "${#s}" -ge 8 ] || return 1
+  p="${s:0:8}"
+  grep -q "^$p" "$_tmp/delta.txt" 2>/dev/null && return 0
+  case "$c" in *"$p"*) return 0 ;; esac
+  return 1
+}
+
+# ---- step 7: arm one chain per unshipped sha -------------------------------
+rearmed=0; fails=0
+while read -r _sha; do
+  [ -n "$_sha" ] || continue
+  _armed "$_sha" && continue          # its own ledger row already covers it
+  _iss="$(_issues "$_sha")"; [ -n "$_iss" ] || _iss="-"
+  _own="$(_session "$_sha")"; [ -n "$_own" ] || _own="-"
+  if [ "$APPLY" = "1" ]; then
+    # --from-main, never --sha/--branch: the editor already LANDED this commit,
+    # so the chain must enter at LEG4 and skip LEG1-LEG3 as a unit (no second
+    # gate, no second issue comment, no ff-merge). The ancestry assertion is NOT
+    # waived by the flag (oc-ship:2488), so a sha that is not on main fails here
+    # instead of shipping a branch that may already be deleted.
+    if $OC_DISCOVER_ARM "$_sha" 1>&2; then
+      printf 'ARMED sha=%s issues=%s owner=%s\n' "$_sha" "$_iss" "$_own"
+      rearmed=$((rearmed + 1))
+    else
+      _rc=$?
+      printf 'ACTION-FAILED arm sha=%s rc=%s\n' "$_sha" "$_rc" >&2
+      fails=$((fails + 1))
+    fi
+  else
+    printf 'PLAN arm --from-main %s issues=%s owner=%s\n' "$_sha" "$_iss" "$_own"
+  fi
+done <<OC_DELTA
+$DELTA
+OC_DELTA
+
+# ---- step 8: the chains this delta owns ------------------------------------
+chains=0; stale=0
+while IFS="$(printf '\t')" read -r _cid _csha _cverd; do
+  [ -n "$_cid" ] || continue
+  _owned "$_csha" "$_cid" || continue
+  chains=$((chains + 1))
+  case "$_cverd" in
+    ENDED)
+      if _covered "$_cid"; then
+        if [ "$APPLY" = "1" ]; then
+          # --write-coverage is the RECONCILER's flag (oc-ship has none). The
+          # write is idempotent and append-only: a chain that already carries
+          # its COVERED terminal is skipped by the reconciler itself.
+          if $OC_DISCOVER_COVER 1>&2; then
+            printf 'COVER chain=%s\n' "$_cid"
+          else
+            _rc=$?
+            printf 'ACTION-FAILED cover chain=%s rc=%s\n' "$_cid" "$_rc" >&2
+            fails=$((fails + 1))
+          fi
+        else
+          printf 'PLAN cover chain=%s\n' "$_cid"
+        fi
+      else
+        printf 'no-cover chain=%s (the reconciler does not place its code in production)\n' "$_cid"
+      fi
+      ;;
+    RUNNING)
+      # Left strictly alone: it needs nothing from this tick, and any
+      # intervention would race the chain for its own landing.
+      ;;
+    DEAD|UNKNOWN)
+      # NOT re-armed. UNKNOWN is the NORMAL verdict for a historical row (no
+      # pid recorded), and "no evidence of death" is not evidence of life -- a
+      # blind re-arm on it is how a live chain gets a second ship. The repair
+      # ceiling belongs to the caller (Duty S2), which has one.
+      stale=$((stale + 1))
+      _own="$(_session "${_csha:--}")"; [ -n "$_own" ] || _own="-"
+      printf 'NOTIFY chain=%s sha=%s owner=%s verdict=%s\n' "$_cid" "${_csha:--}" "$_own" "$_cverd"
+      ;;
+    *)
+      printf 'NOTIFY chain=%s sha=%s owner=- verdict=%s (unrecognised verdict, not acted on)\n' \
+        "$_cid" "${_csha:--}" "$_cverd"
+      ;;
+  esac
+done < "$_tmp/chains.tsv"
+
+# ---- step 9: the one line a later reader greps -----------------------------
+# Exactly once per tick: a tick with no interventions is only distinguishable
+# from a dead shipper because this line is still there.
+printf 'shipper tick chains=%s stale=%s rearmed=%s\n' "$chains" "$stale" "$rearmed"
+
+oc_log_extra "mode" "$([ "$APPLY" = "1" ] && echo apply || echo dry-run)"
+oc_log_extra "delta" "$DELTA_N"
+oc_log_extra "chains" "$chains"
+oc_log_extra "stale" "$stale"
+oc_log_extra "rearmed" "$rearmed"
+
+[ "$fails" -eq 0 ] || exit 3
+exit 0
