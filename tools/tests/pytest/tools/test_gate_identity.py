@@ -33,6 +33,28 @@ could drive a real invocation offline. That is fixed in the tool, and
 ``oc-build`` hands its own ``$GH`` down as ``OC_GH`` explicitly. The stub here
 is wired ONLY through those seams, so if the hand-off regresses the child
 reaches for the real ``gh`` and the leg fails rather than passing quietly.
+
+THE SECOND SEAM (#291). ``OC_DEPLOY_GH`` is not the only remote read in this
+chain. ``oc-build ship`` resolves an omitted ``--features`` through
+``oc-features``, which binds its OWN two seams::
+
+    tools/ship/oc-features:68    REPO="${OC_CARRIER_REPO:-$HOME/opencrabs}"
+    tools/ship/oc-features:131   GH_BIN="${OC_CARRIER_GH:-gh}"
+
+Pinning only the ``OC_DEPLOY_*`` family left the feature resolution falling
+through to the real ``gh`` against the real
+``leshchenko1979/opencrabs@ci/quick-build-linux`` — a LIVE ``gh api`` call on
+every leg. The failure it produced was about the carrier, never about the gate::
+
+    oc-features: carrier yml unreadable at leshchenko1979/opencrabs@ci/quick-build-linux
+                 (gh api rc=1) — no fallback read (rc 3)
+
+so any network blip or API rate limit reddened a leg that says nothing about
+the code under test (caught in the #289 C2 arm; passes isolated). Both carrier
+seams are pinned here, in the shape ``oc-features``' own selftest uses: a
+fixture repo whose origin is a GITHUB-SHAPED slug (so the read must be remote,
+by construction) plus a stub ``gh`` that serves the pinned yml. Nothing in this
+module reaches the network.
 """
 
 from __future__ import annotations
@@ -60,6 +82,39 @@ case "$*" in
   *"run view"*)             printf '{"status":"completed","conclusion":"success","displayTitle":"x","headSha":"%s","name":"x"}\\n' "${OC_TEST_GATED_SHA}" ;;
   *) echo '{}' ;;
 esac
+"""
+
+# The carrier yml the fixture repo serves. Same bytes the live carrier carries:
+# a `features:` input with a `default:`, which is the only thing `oc-features`
+# extracts. Held here rather than read from the checkout so the leg cannot go
+# red because somebody edited the workflow.
+CARRIER_YML = """name: quick-build-linux
+on:
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: full 40-char sha
+        required: true
+      features:
+        description: 'Cargo feature set passed to --features (comma-separated)'
+        required: false
+        default: 'telegram,code-graph,browser,eval'
+jobs:
+  build:
+    runs-on: ubuntu-latest
+"""
+
+# The carrier `gh` stub: serves the pinned yml for the ONE read `oc-features`
+# makes, and fails LOUDLY on anything else, so a seam that regresses to the
+# live `gh` cannot pass quietly here.
+CARRIER_GH_STUB = """#!/usr/bin/env bash
+for a in "$@"; do
+  case "$a" in
+    repos/*/contents/*) cat "$OC_CARRIER_FX"; exit 0 ;;
+  esac
+done
+echo "carrier-gh stub: unexpected args: $*" >&2
+exit 1
 """
 
 
@@ -93,11 +148,34 @@ def landing(git_repo, scratch):
     # is per-test, or two workers collide on a shared ``scratch.path``.
     state = scratch.path / ("land-state-" + tag)
     state.mkdir()
-    return repo, remote, sha, state, stub, val
+
+    # #291 — THE SECOND REMOTE SEAM. ``oc-features`` (reached by ``oc-build
+    # ship`` for an omitted ``--features``) binds ``OC_CARRIER_REPO`` and
+    # ``OC_CARRIER_GH``, NOT the ``OC_DEPLOY_*`` family this fixture already
+    # stubbed. Unpinned, feature resolution made a live ``gh api`` call against
+    # leshchenko1979/opencrabs and reddened the leg on any network blip.
+    # Same shape as oc-features' own selftest: the origin is a GITHUB-SHAPED
+    # slug (so the read must be remote — a local bare remote cannot serve it)
+    # and a stub ``gh`` answers the contents URL from the pinned yml.
+    carrier_repo = git_repo(name="land-carrier-" + tag)
+    carrier_repo.git("remote", "add", "origin",
+                     "git@github.com:fixture/carrier.git")
+    carrier_yml = scratch.path / ("carrier-yml-" + tag)
+    carrier_yml.write_text(CARRIER_YML)
+    carrier_gh = scratch.path / ("carrier-gh-" + tag)
+    carrier_gh.write_text(CARRIER_GH_STUB)
+    os.chmod(carrier_gh, 0o755)
+
+    carrier_env = {
+        "OC_CARRIER_REPO": str(carrier_repo.path),
+        "OC_CARRIER_GH": str(carrier_gh),
+        "OC_CARRIER_FX": str(carrier_yml),
+    }
+    return repo, remote, sha, state, stub, val, carrier_env
 
 
 def _ship(run_tool, landing, gated_sha):
-    repo, remote, sha, state, stub, val = landing
+    repo, remote, sha, state, stub, val, carrier_env = landing
     # Hold the remote behind the sha so "did not push" is a real observation.
     repo.git("push", "-q", "-f", str(remote), sha + "~1:refs/heads/main")
     before = repo.git("--git-dir", str(remote), "rev-parse",
@@ -114,6 +192,7 @@ def _ship(run_tool, landing, gated_sha):
             "OC_TEST_GATED_SHA": gated_sha,
             "OC_SHIPCHAIN_FREEZE_OVERRIDE": "1",
             "OC_TOOLS_NOLOG": "1",
+            **carrier_env,          # #291: OC_CARRIER_REPO / OC_CARRIER_GH / FX
         })
     after = repo.git("--git-dir", str(remote), "rev-parse",
                      "refs/heads/main").stdout.strip()
@@ -145,7 +224,7 @@ def test_green_run_for_this_sha_still_lands(run_tool, landing):
 
     Without this the leg above is satisfied by a gate that refuses everything.
     """
-    repo, remote, sha, state, stub, val = landing
+    repo, remote, sha, state, stub, val, _carrier = landing
     res, before, after = _ship(run_tool, landing, sha)
 
     assert res.rc == 0, (
@@ -160,7 +239,7 @@ def test_a_missing_jobverify_is_named_as_a_tree_fault(run_tool, landing):
     #932 discipline: "identity check failed" and "your tree is incomplete" have
     opposite remedies. The tool must say which one it is.
     """
-    repo, remote, sha, state, stub, val = landing
+    repo, remote, sha, state, stub, val, carrier_env = landing
     repo.git("push", "-q", "-f", str(remote), sha + "~1:refs/heads/main")
     res = run_tool(
         ["bash", str(BUILD), "ship", "--sha", sha, "--execute", "--wait", "0",
@@ -175,6 +254,7 @@ def test_a_missing_jobverify_is_named_as_a_tree_fault(run_tool, landing):
             "OC_TEST_GATED_SHA": sha,
             "OC_SHIPCHAIN_FREEZE_OVERRIDE": "1",
             "OC_TOOLS_NOLOG": "1",
+            **carrier_env,          # #291: same two carrier seams as _ship()
         })
     assert res.rc == 2, "rc=%s, want 2\n%s" % (res.rc, res.combined[-1200:])
     assert "jobverify-missing" in res.combined, (

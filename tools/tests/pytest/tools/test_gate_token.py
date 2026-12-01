@@ -16,11 +16,29 @@ no carrier read, no network, no git. The `OC_TOOLS_LOG` is pinned into the
 scratch tree, and `OC_TOOLS_NOLOG` is UNSET (the battery exports it as 1
 globally, which would suppress the journal and let every assertion here pass on
 a missing file).
+
+#291 — THE CARRIER SEAM. That "no network" claim was FALSE, and the legs were
+green by luck. `oc-build ship` resolves an omitted `--features` through
+`oc-features`, whose defaults are `OC_CARRIER_REPO` and `OC_CARRIER_GH`
+(tools/ship/oc-features:68, :131) — neither of which this module pinned, so
+`ship` (no `--sha`) reached the real `gh api` against
+`leshchenko1979/opencrabs@ci/quick-build-linux` BEFORE the missing-sha gate
+could fire::
+
+    oc-features: carrier yml unreadable at leshchenko1979/opencrabs@ci/quick-build-linux
+                 (gh api rc=1) — no fallback read (rc 3)
+
+Measured 2026-12-01: this leg took 88.6 s inside a full battery (a live API
+round trip that failed) and asserted `missing-sha` on a carrier error, while
+passing in 6 s standalone. Same sink as #291's `_ship()`; both seams are pinned
+here in the shape `oc-features`' own selftest uses (a fixture repo with a
+GITHUB-SHAPED origin, plus a stub `gh` serving the pinned yml).
 """
 
 from __future__ import annotations
 
 import json
+import os
 
 import pytest
 
@@ -45,12 +63,59 @@ def _rows(log_path):
     return out
 
 
+# The carrier yml the fixture repo serves: a `features:` input with a
+# `default:`, which is all `oc-features` extracts. Held here, not read from the
+# checkout, so the leg cannot go red because somebody edited the workflow.
+CARRIER_YML = """name: quick-build-linux
+on:
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: full 40-char sha
+        required: true
+      features:
+        description: 'Cargo feature set passed to --features (comma-separated)'
+        required: false
+        default: 'telegram,code-graph,browser,eval'
+jobs:
+  build:
+    runs-on: ubuntu-latest
+"""
+
+# The carrier `gh` stub: answers the ONE read `oc-features` makes and fails
+# LOUDLY on anything else, so a seam that regresses to the live `gh` cannot
+# pass quietly.
+CARRIER_GH_STUB = """#!/usr/bin/env bash
+for a in "$@"; do
+  case "$a" in
+    repos/*/contents/*) cat "$OC_CARRIER_FX"; exit 0 ;;
+  esac
+done
+echo "carrier-gh stub: unexpected args: $*" >&2
+exit 1
+"""
+
+
 @pytest.fixture
-def env(state_dir, scratch):
+def env(state_dir, scratch, git_repo):
     log = scratch.path / "tools256.log"
+    # #291: `ship` with no `--sha` reaches oc-features BEFORE the missing-sha
+    # gate, so an unpinned carrier seam turns these legs into live network
+    # calls. The origin is a GITHUB-SHAPED slug because the read is remote by
+    # construction — a local bare remote cannot serve it.
+    carrier = git_repo(name="token-carrier")
+    carrier.git("remote", "add", "origin", "git@github.com:fixture/carrier.git")
+    yml = scratch.path / "token-carrier.yml"
+    yml.write_text(CARRIER_YML)
+    gh = scratch.path / "token-carrier-gh"
+    gh.write_text(CARRIER_GH_STUB)
+    os.chmod(gh, 0o755)
     return {"OC_DEPLOY_STATE_DIR": str(state_dir),
             "OC_TOOLS_LOG": str(log),
-            "OC_TOOLS_NOLOG": "0"}, log
+            "OC_TOOLS_NOLOG": "0",
+            "OC_CARRIER_REPO": str(carrier.path),
+            "OC_CARRIER_GH": str(gh),
+            "OC_CARRIER_FX": str(yml)}, log
 
 
 def test_gate_refusal_reaches_the_journal_extra(run_tool, env):
