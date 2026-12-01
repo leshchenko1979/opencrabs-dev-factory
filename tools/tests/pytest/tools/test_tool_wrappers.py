@@ -826,11 +826,23 @@ def test_an_unbounded_cgroup_trusts_the_caller():
     for asked in (1, 2, 4):
         assert _clamp(asked, "max") == asked
 
-def test_the_default_slot_count_is_one():
+def test_the_default_slot_count_is_one(monkeypatch):
     """With no env override the module is the historical mutex, whatever the cap.
 
     The control the whole change is judged against: an unset OC_WRAPPER_SLOTS
     must reproduce today's single-lock behaviour exactly.
+
+    HERMETIC, and that is the whole point. An earlier cut read the AMBIENT
+    environment (``os.environ.get("OC_WRAPPER_SLOTS", 1)``) and asserted the
+    result was 1 -- so the test reddened the moment the feature was USED, i.e.
+    the control could only pass while the thing it controls was switched off.
+    The default is a property of the MODULE, not of the caller's env, so this
+    deletes the override and asks the module's own resolver. ``_wrapper_slots``
+    reads the live cap too, and every cap path (64 -> 1, 256 -> 2, 512 -> 4,
+    ``max`` -> unbounded) floors ``min(1, ...)`` at 1, so the claim holds on any
+    host rather than only on a 512-pid one.
     """
-    assert _clamp(os.environ.get("OC_WRAPPER_SLOTS", 1), 512) == \
-        _clamp(1, 512) == 1
+    monkeypatch.delenv("OC_WRAPPER_SLOTS", raising=False)
+    assert _wrapper_slots() == 1, (
+        "with OC_WRAPPER_SLOTS unset the module must be the historical mutex "
+        "(1 slot), whatever the live pids cap")
