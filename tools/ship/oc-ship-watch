@@ -247,10 +247,30 @@ EOF
   # --probe is the cron surface: ZERO BYTES on a healthy system. Only a STALE
   # chain (the one class that needs a human or the shipper) prints anything.
   if [ "$PROBE" = "1" ]; then
-    if [ "$n_stale" -gt 0 ]; then
-      printf '%s\n' "$summary"
-      printf '%s' "$stale_lines"
+    if [ "$n_stale" -eq 0 ]; then
+      return 0
     fi
+    # EXACTLY ONE LINE, and it must be SELF-SUFFICIENT. The cron carries this
+    # line to the shipper as the wake payload, so a second line is a second
+    # paragraph of a message nobody composed -- and a summary that does not name
+    # the chain makes the shipper re-run the tick to learn what broke, which
+    # costs more than the probe saved. So the names ride ON the summary line:
+    # capped at five (a wake is a pointer, not a census -- the full table is one
+    # `oc-ship-watch` away) with a `+N` tail when more are stale.
+    local named="" shown_stale=0 extra=0 _l
+    while IFS= read -r _l; do
+      [ -n "$_l" ] || continue
+      shown_stale=$((shown_stale + 1))
+      if [ "$shown_stale" -le 5 ]; then
+        named="${named}${named:+,}$(printf '%s' "$_l" | sed -n 's/^STALE chain=\([^ ]*\).*/\1/p')"
+      else
+        extra=$((extra + 1))
+      fi
+    done <<EOF2
+$stale_lines
+EOF2
+    [ "$extra" -gt 0 ] && named="${named},+${extra}more"
+    printf '%s stale-chains=%s\n' "$summary" "$named"
     return 0
   fi
 
@@ -466,6 +486,43 @@ EOF
   chk "watch-probe-stale-rc" "$rc" 0
   case "$out" in *"stale=1"*) ok "watch-probe-stale-summary" ;; *) bad "watch-probe-stale-summary: $out" ;; esac
   case "$out" in *"CHAIN-dead"*) ok "watch-probe-stale-names-chain" ;; *) bad "watch-probe-stale-names-chain: $out" ;; esac
+
+  # 3b. EXACTLY ONE LINE. The cron delivers this line verbatim as the wake
+  # payload; a second line is a second paragraph of a message nobody composed,
+  # and the plan's criterion for this step is one line, not "one or more".
+  local nlines; nlines="$(printf '%s' "$out" | grep -c '' || true)"
+  chk "watch-probe-stale-one-line" "$nlines" 1
+
+  # 3c. A SELF-SUFFICIENT LINE. If the payload does not name the stale chain the
+  # shipper must re-run the tick to learn what broke, and the probe has saved
+  # nothing. This is the leg that makes the zero-token design actually pay.
+  case "$out" in
+    *"stale-chains=CHAIN-dead"*) ok "watch-probe-names-in-payload" ;;
+    *) bad "watch-probe-names-in-payload: $out" ;;
+  esac
+
+  # 3d. The name cap: 7 stale chains must still produce ONE line, naming five
+  # and disclosing the remainder. Without the cap a large outage produces a
+  # message longer than the report it was meant to replace.
+  local US2; US2="$(printf '\037')"
+  cat > "$T/fake-ship-many" <<EOF
+#!/usr/bin/env bash
+printf 'CHAIN\tISSUE\tSHA\tPID\tLAST\tAT\tVERDICT\n'
+i=0
+while [ \$i -lt 7 ]; do
+  i=\$((i+1))
+  printf '%s\n' "CHAIN-m\${i}${US2}1${US2}aa${US2}${DEAD}${US2}LEG5${US2}2026-12-01T10:00:00Z${US2}DEAD"
+done
+EOF
+  chmod +x "$T/fake-ship-many"
+  rc=0; out="$(OC_WATCH_SHIP="$T/fake-ship-many" OC_WATCH_RECONCILE="$T/fake-reconcile" bash "$SELF" --probe)" || rc=$?
+  chk "watch-probe-many-rc" "$rc" 0
+  nlines="$(printf '%s' "$out" | grep -c '' || true)"
+  chk "watch-probe-many-one-line" "$nlines" 1
+  case "$out" in
+    *"+2more"*) ok "watch-probe-many-discloses-overflow" ;;
+    *) bad "watch-probe-many-discloses-overflow: $out" ;;
+  esac
 
   # 4. A FAILED READ IS NEVER A CLEAN ANSWER. Both readers are broken in turn;
   # each must exit 2 rather than report "nothing is shipping".
