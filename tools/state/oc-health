@@ -219,6 +219,88 @@ EOF_SIDE
   printf 'sidecars\t%s\t%s\n' "$n" "$sample"
 }
 
+# --- BOUNDED CONCURRENCY for the per-worktree `git status` fan-out (#286) ------
+# Check 18 runs `git status --porcelain -uno` inside EVERY registered worktree,
+# one after another. Measured on this box 2026-12-01: 135 such calls cost 268.9s
+# wall against 3.9s user+sys CPU — ~99% of the wall is I/O BLOCK, so the serial
+# loop is a latency problem, not a compute problem. The same 135 calls under
+# `xargs -P16` finished in 5.1s cold-cache; on a warm cache a 20-sample subset
+# ran 4.06s serial vs 1.80s parallel (2.25x). Those two figures differ by an
+# order of magnitude and BOTH are true — the cold number is a first-run census,
+# the warm one is the steady state an hourly check actually sees. Do not quote
+# the cold ratio as the general case.
+#
+# The worker count is BOUNDED and read from THIS scope, never hardcoded. Root is
+# exempt from RLIMIT_NPROC on this box, so the cgroup's pids.max is the only
+# binding cap, and a fork past it returns EAGAIN — which kills the SHELL, not
+# the command (#75; see tools/tests/flake-fanout.sh). So: a fork-free read of
+# pids.max, minus what is already running, floored at 1.
+oc_health_jobs() { # <desired> -> bounded worker count on stdout
+  local want="${1:-16}" rel="" line v="" cur="" head=""
+  case "$want" in ''|*[!0-9]*) want=16 ;; esac
+  while IFS= read -r line; do
+    case "$line" in 0:*) rel="${line#0:}"; rel="${rel#*:}" ;; esac
+  done < /proc/self/cgroup 2>/dev/null
+  if [ -n "$rel" ]; then
+    { IFS= read -r v; } < "/sys/fs/cgroup${rel}/pids.max" 2>/dev/null
+    { IFS= read -r cur; } < "/sys/fs/cgroup${rel}/pids.current" 2>/dev/null
+  fi
+  case "$v" in ''|max|*[!0-9]*) printf '%s\n' "$want"; return 0 ;; esac
+  case "$cur" in ''|*[!0-9]*) cur=0 ;; esac
+  # 4 pids of headroom per worker, and never eat the last 32 of the scope.
+  head=$(( (v - cur - 32) / 4 ))
+  [ "$head" -ge 1 ] || head=1
+  [ "$head" -lt "$want" ] && want="$head"
+  printf '%s\n' "$want"
+}
+
+# One fan-out worker: capture this tree's unstaged tracked deletions into
+# <outdir>/<idx> as two lines — count, then sample. The git pipeline is BYTE FOR
+# BYTE the serial one, so a worktree whose `git status` fails yields an empty
+# capture and reads as "0 deletions": that is the PRE-EXISTING serial verdict
+# (see the check-18 note), reproduced here deliberately rather than quietly
+# changed. What this arm does NOT swallow is a worker that produces no capture
+# at all — the consumer counts that as a MEASUREMENT FAILURE rather than letting
+# wt_scanned silently shrink.
+oc_wt_del_worker() { # <idx> <worktree> <outdir>
+  local i="$1" wt="$2" od="$3" d="" n=0 s=""
+  d="$(git -C "$wt" status --porcelain -uno 2>/dev/null | grep '^ D' || true)"
+  n="$(printf '%s\n' "$d" | grep -c . || true)"
+  case "$n" in ''|*[!0-9]*) n=0 ;; esac
+  [ -n "$d" ] && s="$(printf '%s\n' "$d" | awk '{print $2}' | head -3 | tr '\n' ' ')"
+  printf '%s\n%s\n' "$n" "$s" > "$od/$i" 2>/dev/null
+}
+
+# The pool. `wait -n` (bash 4.3+) keeps exactly <jobs> workers in flight instead
+# of draining in waves, which matters because the stragglers are the slow I/O
+# ones this exists to hide. Index-named captures make the result ORDER-FREE:
+# the consumer replays them in input order, so the aggregation and the
+# first-dirty sample are identical to the serial walk.
+#
+# `wait -n` is the ONLY thing making this bounded, so an old bash must not be
+# allowed to degrade it into an unbounded fork: the version is checked first,
+# and a bash without `wait -n` makes the pool decline (rc 4) instead of forking
+# 134 ways. The caller then takes the serial arm. Better a slow sweep than a
+# fork storm on a box whose pids cap kills the shell (#75).
+oc_wt_del_fanout() { # <listfile> <outdir> <jobs>
+  local lf="$1" od="$2" j="$3" i=0 inflight=0 w
+  if [ "${BASH_VERSINFO[0]:-0}" -lt 4 ] \
+     || { [ "${BASH_VERSINFO[0]:-0}" -eq 4 ] && [ "${BASH_VERSINFO[1]:-0}" -lt 3 ]; }; then
+    return 4
+  fi
+  while IFS= read -r w; do
+    [ -n "$w" ] || continue
+    i=$((i + 1))
+    oc_wt_del_worker "$(printf '%06d' "$i")" "$w" "$od" &
+    inflight=$((inflight + 1))
+    if [ "$inflight" -ge "$j" ]; then
+      wait -n 2>/dev/null || true
+      inflight=$((inflight - 1))
+    fi
+  done < "$lf"
+  wait 2>/dev/null || true
+}
+
 selftest_impl() {
   set -u
   T="$(mktemp -d)"
@@ -1392,11 +1474,68 @@ if is_class_active "git_vcs"; then
   # `-uno` skips the untracked walk (the expensive half on a large tree) and
   # cannot change this predicate, which only ever matches a tracked deletion:
   # measured 23s -> 6s across the fleet's 211 trees.
+  #
+  # #286 — THE LOOP ABOVE WAS SERIAL, AND THAT WAS THE WHOLE COST. 135 trees at
+  # one `git status` each measured 268.9s wall against 3.9s user+sys CPU: ~99% of
+  # the wall is a process BLOCKED ON I/O, so the run time was the SUM of the
+  # slowest tree's latency, not any work this tool does. So the walk is now a
+  # bounded fork fan-out (oc_health_jobs / oc_wt_del_fanout above) and the
+  # aggregation below is unchanged: same predicate, same counts, same sample,
+  # same message. The SERIAL arm is kept verbatim and reachable with
+  # `OC_HEALTH_WT_JOBS=1`, which is what makes the two comparable by diff rather
+  # than by assertion.
   _wrepos="$FORK"
   [ "$SKILL_CHECK" = "$FORK" ] || _wrepos="$FORK $SKILL_CHECK"
+  # The registered-worktree list, in the SERIAL order the old loop walked it:
+  # repo by repo, `git worktree list --porcelain` order within each repo. Order
+  # is load-bearing twice — `wt_del_sample` is the FIRST dirty tree's sample, and
+  # the zero-padded capture index is what lets out-of-order workers aggregate
+  # back into this order.
+  _wt_list="$(for _wrepo in $_wrepos; do
+      is_git_checkout "$_wrepo" || continue
+      git -C "$_wrepo" worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p'
+    done | while IFS= read -r _wt; do
+      [ -n "$_wt" ] || continue
+      [ -d "$_wt" ] || continue
+      printf '%s\n' "$_wt"
+    done)"
   wt_scanned=0; wt_del_trees=0; wt_del_files=0; wt_del_sample=""
-  for _wrepo in $_wrepos; do
-    is_git_checkout "$_wrepo" || continue
+  _wt_jobs="$(oc_health_jobs "${OC_HEALTH_WT_JOBS:-16}")"
+  _wt_out=""
+  if [ "$_wt_jobs" -ge 2 ] && [ -n "$_wt_list" ]; then
+    _wt_out="$(mktemp -d 2>/dev/null)" || _wt_out=""
+  fi
+  if [ -n "$_wt_out" ]; then
+    printf '%s\n' "$_wt_list" > "$_wt_out/.list"
+    _wt_fo_rc=0
+    oc_wt_del_fanout "$_wt_out/.list" "$_wt_out" "$_wt_jobs" || _wt_fo_rc=$?
+    if [ "$_wt_fo_rc" -ne 0 ]; then
+      # The pool declined (no `wait -n`: this bash cannot bound the fan-out).
+      # Take the serial arm below rather than forking 134 ways unbounded.
+      rm -rf "$_wt_out"; _wt_out=""
+    fi
+  fi
+  if [ -n "$_wt_out" ]; then
+    _wt_recs=0
+    for _wt_rec in "$_wt_out"/[0-9]*; do
+      [ -f "$_wt_rec" ] || continue
+      _wt_recs=$((_wt_recs + 1))
+      _wt_c=""; _wt_s=""
+      { IFS= read -r _wt_c; IFS= read -r _wt_s; } < "$_wt_rec" 2>/dev/null
+      case "$_wt_c" in ''|*[!0-9]*) _wt_c=0 ;; esac
+      wt_scanned=$((wt_scanned + 1))
+      [ "$_wt_c" -gt 0 ] || continue
+      wt_del_trees=$((wt_del_trees + 1))
+      wt_del_files=$((wt_del_files + _wt_c))
+      [ -n "$wt_del_sample" ] || wt_del_sample="${_wt_s:-}"
+    done
+    # A capture that never landed is a MEASUREMENT FAILURE, never a quiet
+    # shrink of wt_scanned — "could not check" and "clean" must not share a
+    # verdict (the rc-3 lesson). No tree is silently dropped.
+    _wt_want="$(printf '%s\n' "$_wt_list" | grep -c . || true)"
+    [ "$_wt_recs" -eq "${_wt_want:-0}" ] || FAILED=$((FAILED + 1))
+    rm -rf "$_wt_out"
+  else
     while IFS= read -r _wt; do
       [ -n "$_wt" ] || continue
       [ -d "$_wt" ] || continue
@@ -1409,9 +1548,9 @@ if is_class_active "git_vcs"; then
         wt_del_sample="$(printf '%s\n' "$_wtdel" | awk '{print $2}' | head -3 | tr '\n' ' ')"
       fi
     done <<EOF_WT
-$(git -C "$_wrepo" worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p')
+$_wt_list
 EOF_WT
-  done
+  fi
   if [ "$wt_del_trees" -gt 0 ]; then
     add_finding 18 QUIRK worktree-tracked-deleted "$wt_del_trees of $wt_scanned registered worktree(s) carry an UNSTAGED tracked-file deletion ($wt_del_files file(s), e.g. $wt_del_sample) — never a legitimate mid-work state (a deliberate removal is staged as 'D '); restore the file or stage the removal"
   else
