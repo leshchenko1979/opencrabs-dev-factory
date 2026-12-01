@@ -662,6 +662,21 @@ a2a_notify_retry() { # $1=text — retry up to OC_A2A_TRIES (default 6), sleepin
 _fork_release_name() { # $1=sha $2=offset (default 0) -> "<upstream-version>+fork.<cycle+offset>"
   # offset 0 = read AFTER the seal (publish leg: the counter already names this deploy).
   # offset 1 = read BEFORE the seal (dispatch leg: the seal will write cycle+1).
+  #
+  # THE COUNTER LIVES IN THE TREE, NOT ON THIS HOST (2026-12-01, task 15).
+  # It used to be `baseline.json`'s `.cycle` — a file that exists only on the
+  # ops box. That was fine while every build was a `gh workflow run` issued
+  # from here, and became a blocker the moment the carrier build also fires on
+  # a PUSH: a runner cannot read this host's baseline.json, so it could not
+  # produce the same string, and a binary whose version disagrees with its
+  # release name makes `evolve` re-download forever (is_newer_release).
+  #
+  # The committed `fork-cycle` file is now the ONE counter, read by BOTH sides
+  # from the SAME sha's tree — this function via `git show <sha>:fork-cycle`,
+  # the carrier workflow from its own checkout. Identical input, identical
+  # formula, so the two cannot diverge by construction rather than by
+  # agreement. baseline.json's `.cycle` stays as the FALLBACK for a tree that
+  # predates the file, so a pre-migration sha still resolves.
   local sha="${1:-}" offset="${2:-0}" repo base_dir baseline ver cyc
   repo="${OC_DEPLOY_REPO:-${HOME:-/root}/opencrabs}"
   base_dir="$(dirname "$(readlink -f "$LEDGER" 2>/dev/null || echo "$LEDGER")")"
@@ -670,8 +685,16 @@ _fork_release_name() { # $1=sha $2=offset (default 0) -> "<upstream-version>+for
   ver="$(git -C "$repo" show "$sha:Cargo.toml" 2>/dev/null | sed -n 's/^version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)"
   [ -n "$ver" ] || ver="$(sed -n 's/^version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$repo/Cargo.toml" 2>/dev/null | head -1)"
   [ -n "$ver" ] || ver="0.0.0"
-  cyc="$(jq -r '.cycle // 0' "$baseline" 2>/dev/null || true)"
-  [ -n "$cyc" ] || cyc=0
+  # The tree's own counter first — the value the carrier workflow also reads.
+  cyc="$(git -C "$repo" show "$sha:fork-cycle" 2>/dev/null | tr -dc '0-9')"
+  if [ -z "$cyc" ]; then
+    # Pre-migration tree: fall back to this host's baseline, which is what the
+    # old formula used. Audible, because a silent fallback hides the fact that
+    # a runner could not have derived this value.
+    cyc="$(jq -r '.cycle // 0' "$baseline" 2>/dev/null || true)"
+    [ -n "$cyc" ] || cyc=0
+    echo "$0: NOTE — $sha carries no fork-cycle; falling back to baseline.json cycle=$cyc (a runner could not derive this value)" >&2
+  fi
   printf '%s+fork.%s\n' "$ver" "$((cyc + offset))"
 }
 
