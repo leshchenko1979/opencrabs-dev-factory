@@ -303,6 +303,19 @@ case "$*" in
   #   arm answers for whatever sha the leg under test is deploying — a fixed
   #   sha would green-light only one leg and refuse the rest.
   #   OC_TEST_TRUNK_CONCL: success (default) | failure | in_progress
+  #     #292 (2026-12-01) added three more answers, because `cancelled` is the
+  #     conclusion the workflow's own `cancel-in-progress: true` manufactures on
+  #     every push to main and it used to read as RED:
+  #       cancelled           -> ONE completed run, conclusion=cancelled, nothing
+  #                              in flight (the sha was superseded and its gate
+  #                              never finished). MUST be absent, NOT red.
+  #       cancelled_inflight  -> that cancelled run PLUS a newer in_progress run
+  #                              for the same sha (the measured tip shape).
+  #       cancelled_failure   -> a NEWEST cancelled run beside an OLDER failure
+  #                              run: the failure is a real verdict about the
+  #                              tree, so the answer MUST stay red naming it.
+  #     Without `cancelled_failure` a fix that answered "absent for any run list
+  #     containing a cancel" would pass every other leg here.
   #   OC_TEST_TRUNK_EMPTY=1 : no run names the sha at all (the ABSENT case)
   #   OC_TEST_TRUNK_GARBAGE=1: the read returns non-JSON (parse-fail case)
   #   OC_TEST_TRUNK_FAIL=1 : the read itself fails (rc 1, network case)
@@ -330,6 +343,13 @@ case "$*" in
     case "${OC_TEST_TRUNK_CONCL:-success}" in
       in_progress) printf '[{"databaseId":991,"headSha":"%s","status":"in_progress","conclusion":null}]\n' "$_tsha" ;;
       failure)     printf '[{"databaseId":992,"headSha":"%s","status":"completed","conclusion":"failure"}]\n' "$_tsha" ;;
+      # #292: the concurrency-cancel shapes. `cancelled` alone is the sha whose
+      # gate was superseded and never re-ran; `cancelled_inflight` is the same
+      # sha with a newer run already going; `cancelled_failure` keeps a REAL
+      # failure in the list so a blanket "any cancel => absent" fix reddens here.
+      cancelled)          printf '[{"databaseId":994,"headSha":"%s","status":"completed","conclusion":"cancelled"}]\n' "$_tsha" ;;
+      cancelled_inflight) printf '[{"databaseId":995,"headSha":"%s","status":"in_progress","conclusion":null},{"databaseId":994,"headSha":"%s","status":"completed","conclusion":"cancelled"}]\n' "$_tsha" "$_tsha" ;;
+      cancelled_failure)  printf '[{"databaseId":996,"headSha":"%s","status":"completed","conclusion":"cancelled"},{"databaseId":992,"headSha":"%s","status":"completed","conclusion":"failure"}]\n' "$_tsha" "$_tsha" ;;
       *)           printf '[{"databaseId":993,"headSha":"%s","status":"completed","conclusion":"success"}]\n' "$_tsha" ;;
     esac ;;
   *) echo '{}' ;;
@@ -1981,6 +2001,56 @@ NSTUB3
   unset OC_TEST_TRUNK_CONCL
   check_rc "trunkgate-pending-rc" $TGRC 4
   check_has "trunkgate-pending-msg" "$TGERR" "in flight"
+  # 17t4b-17t4d. #292 — A CANCELLED RUN IS NOT A VERDICT (2026-12-01).
+  #       `fork-trunk-gate.yml` declares `concurrency: {group:
+  #       fork-trunk-gate-${{ github.ref }}, cancel-in-progress: true}`, so every
+  #       push to main CANCELS the in-flight run for the previous tip. That run
+  #       is `status=completed, conclusion=cancelled` — an artifact of the
+  #       concurrency rule, not a statement about the tree — and the pre-#292
+  #       selector (`select(.status == "completed")`) took it as the verdict.
+  #       Measured: deployed.sha stuck at 86ca1932 while origin/main reached
+  #       f1373864 (14 commits undeployed, five chains dead at LEG5/LEG4 between
+  #       10:48Z and 14:10Z), every refusal quoting a cancelled run.
+  #
+  #       THREE legs, because one direction is not a proof:
+  #        17t4b cancelled only, nothing in flight  -> ABSENT (was: red)
+  #        17t4c cancelled + newer run in flight    -> ABSENT, names the cancel
+  #        17t4d cancelled NEWEST + failure older   -> still RED on the failure
+  #       17t4d is the GUARD: it is what reddens a "blanket any-cancel => absent"
+  #       fix, which would hang the swap in the opposite direction. It sits
+  #       beside 17t2 (a lone failure) so the failure arm is pinned twice.
+  export OC_TEST_TRUNK_CONCL=cancelled
+  tg_swap
+  unset OC_TEST_TRUNK_CONCL
+  check_rc "trunkgate-cancelled-rc" $TGRC 4
+  check_has "trunkgate-cancelled-not-red" "$TGERR" "is absent"
+  check_has "trunkgate-cancelled-names-class" "$TGERR" "CANCELLED by the workflow's concurrency rule"
+  check_has "trunkgate-cancelled-names-run" "$TGERR" "cancelled run(s) 994"
+  check_has "trunkgate-cancelled-no-inflight" "$TGERR" "NO run for this sha is in flight"
+  [ "$(cat "$SDTG/deployed.sha")" = "$TGPREV" ] && pass=$((pass+1)) \
+    || { fail=$((fail+1)); echo "SELFTEST FAIL: cancelled-run refusal MOVED deployed.sha"; }
+  # the cancelled arm must NOT stamp the red terminal: nothing was measured.
+  TG_EV="$(OC_LEDGER="$SDTG/workers-ledger.json" "$OC_TOOLS_DIR/state/oc-ledger" \
+            events --kind manifest --json 2>/dev/null || echo '[]')"
+  _tg_can_n="$(printf '%s' "$TG_EV" | jq -r '[.[] | select(.state=="FAILED_TRUNK_RED")] | length' 2>/dev/null || echo 0)"
+  [ "${_tg_can_n:-1}" = "0" ] && pass=$((pass+1)) \
+    || { fail=$((fail+1)); echo "SELFTEST FAIL: a CANCELLED-only trunk verdict stamped FAILED_TRUNK_RED (${_tg_can_n:-?} rows) — a superseded run was recorded as 'measured red'"; }
+  export OC_TEST_TRUNK_CONCL=cancelled_inflight
+  tg_swap
+  unset OC_TEST_TRUNK_CONCL
+  check_rc "trunkgate-cancelled-inflight-rc" $TGRC 4
+  check_has "trunkgate-cancelled-inflight-verdict" "$TGERR" "is absent"
+  check_has "trunkgate-cancelled-inflight-names-run" "$TGERR" "cancelled run(s) 994"
+  check_has "trunkgate-cancelled-inflight-names-pending" "$TGERR" "Run 995 in_progress is in flight"
+  export OC_TEST_TRUNK_CONCL=cancelled_failure
+  tg_swap
+  unset OC_TEST_TRUNK_CONCL
+  check_rc "trunkgate-cancelled-failure-rc" $TGRC 4
+  check_has "trunkgate-cancelled-failure-verdict" "$TGERR" "is red"
+  check_has "trunkgate-cancelled-failure-names-run" "$TGERR" "run 992"
+  check_has "trunkgate-cancelled-failure-names-concl" "$TGERR" "concluded 'failure'"
+  [ "$(cat "$SDTG/deployed.sha")" = "$TGPREV" ] && pass=$((pass+1)) \
+    || { fail=$((fail+1)); echo "SELFTEST FAIL: cancelled+failure refusal MOVED deployed.sha"; }
   # 17t5. WRONG SUBJECT — a GREEN run for a DIFFERENT sha must not speak for this
   #       one. Without the client-side headSha re-check this leg SHIPS (rc 0): it
   #       is the difference between "the trunk is green" and "SOME commit's trunk
