@@ -201,10 +201,44 @@ case "$*" in
   "api -X PATCH"*refs/tags*)
     [ -n "${OC_TEST_REL_FAIL:-}" ] && exit 1
     exit 0 ;;
+  *trunk*runs?status=failure*)
+    # Phase 2 (trunk gate): the RED-ONLY trunk scan in oc-status poll asks its
+    # OWN workflow, and it must NEVER be asked for status=success (a trunk run
+    # carries no build sha, so the success arm of fanout_run would die 3). This
+    # arm is ordered BEFORE the generic failure arm so a trunk query cannot be
+    # answered by the carrier fixture.
+    #   unset                  => the trunk workflow has NO failures. This is
+    #       the default ON PURPOSE: every pre-existing poll leg must see exactly
+    #       what it saw before the trunk block existed, and it doubles as the
+    #       negative control for the trunk arms below.
+    #   OC_TEST_TRUNK_RED=<id> => the trunk workflow reports that run FAILED.
+    if [ -n "${OC_TEST_TRUNK_RED:-}" ]; then
+      echo "{\"workflow_runs\":[{\"id\":${OC_TEST_TRUNK_RED},\"status\":\"completed\",\"conclusion\":\"failure\"}]}"
+    else
+      echo '{"workflow_runs":[]}'
+    fi ;;
   *runs?status=failure*) echo '{"workflow_runs":[{"id":888,"status":"completed","conclusion":"failure"}]}' ;;
   *actions/runs/777/jobs*) echo '{"jobs":[{"name":"ORDER gates"},{"name":"Linux amd64 (bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb, telegram)","conclusion":"success"}]}' ;;
   *actions/runs/777*) echo '{"status":"completed","conclusion":"success"}' ;;
   *actions/runs/888/jobs*) echo '{"jobs":[{"name":"ORDER gates","conclusion":"success"},{"name":"Linux amd64 (eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee, telegram)","conclusion":"failure","check_run_url":"https://api.github.com/repos/leshchenko1979/opencrabs/check-runs/9001"}]}' ;;
+  # --- Phase 2 (trunk gate) fixture runs. A trunk run is BRANCH-AGNOSTIC: it
+  # carries a head_sha and a failed job, and NOTHING else — no embedded built
+  # sha, no PR, no base/head pair. These arms must precede the generic
+  # `*actions/runs/88*` arm below, which would otherwise swallow 889/890.
+  #   889 = the RED trunk run the positive leg dispatches (blame site 9001).
+  #   890 = the env-override leg's run (a DISTINCT id from 889, so it cannot
+  #         pass merely because 889 was already marked done).
+  #   891 = the OC_DEPLOY_NOFANOUT control's run — again distinct, because 890
+  #         is marked done by the leg above and a shared id would make the
+  #         "not marked" assertion read true for the wrong reason.
+  *actions/runs/889/jobs*|*actions/runs/890/jobs*|*actions/runs/891/jobs*)
+    echo '{"jobs":[{"name":"main is clippy-clean","conclusion":"success"},{"name":"main passes nextest","conclusion":"failure","check_run_url":"https://api.github.com/repos/leshchenko1979/opencrabs/check-runs/9001"}]}' ;;
+  *actions/runs/889*|*actions/runs/890*|*actions/runs/891*)
+    if [ -f "${OC_DEPLOY_STATE_DIR:-}/red-head" ]; then
+      echo "{\"status\":\"completed\",\"conclusion\":\"failure\",\"head_sha\":\"$(cat "${OC_DEPLOY_STATE_DIR}/red-head")\"}"
+    else
+      echo '{"status":"completed","conclusion":"failure"}'
+    fi ;;
   *runs?status=success*)
     if [ -n "${OC_TEST_GATES_FIRST:-}" ]; then echo '{"workflow_runs":[{"id":334}]}'
     elif [ -n "${OC_TEST_STALE_FIRST:-}" ]; then echo '{"workflow_runs":[{"id":999},{"id":111}]}'; else echo '{"workflow_runs":[{"id":111}]}'; fi ;;
@@ -2050,6 +2084,72 @@ NSTUB3
   NEWJ="$(ls -t "$SD/oc-deploy/journal/"fanout-888-*.jsonl 2>/dev/null | head -1)"
   { [ "$NJ2" = "$((NJ1+1))" ] && grep -q '"reason":"done"' "$NEWJ"; } \
     && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: idempotent RED scan journal wrong (before=$NJ1 after=$NJ2 skipline=$(grep -c '"reason":"done"' "$NEWJ" 2>/dev/null || echo na))"; }
+  # ------------------------------------------------------------------ Phase 2 --
+  # 17m-ter. TRUNK GATE RED SCAN (the ship ontology's Phase 2). A RED trunk must
+  #          reach the responsible editor unattended, through the SAME
+  #          `fanout_run` -> `red_leg` attribution the carrier path uses.
+  #
+  #          WHY THE ARMS ARE SHAPED THIS WAY. The trunk block is deliberately a
+  #          SECOND, RED-ONLY query rather than another entry in $WF: the carrier
+  #          list also feeds the SUCCESS query below, and `fanout_run`'s success
+  #          arm decodes a built sha from a JOB NAME (oc-fanout:675-689). The
+  #          trunk jobs embed none — they build nothing — so a trunk success on
+  #          that path would die 3. The legs below therefore pin BOTH halves:
+  #          (a) a failed trunk run DOES dispatch and blame, and
+  #          (b) NO trunk failure => NO dispatch (negative control), and
+  #          (c) the workflow NAME is a real seam (env override reaches gh), and
+  #          (d) OC_DEPLOY_NOFANOUT=1 brakes it exactly like the carrier block.
+  #          Without (b) an arm that dispatched every run id it saw would pass;
+  #          without (c) a tool that ignored $TRUNK_WF would pass (a).
+  local TRUNK_WF_SAVE="${OC_DEPLOY_TRUNK_WF:-}"
+  rm -f "$SD/oc-deploy/journal/"fanout-889-*.jsonl "$SD/oc-deploy/journal/"fanout-890-*.jsonl "$SD/oc-deploy/journal/"fanout-891-*.jsonl
+  printf '%s\n' "$(git -C "$T/redw1" rev-parse HEAD)" > "$SD/red-head"
+  # (a) POSITIVE: a failed TRUNK run is dispatched and blames the culprit.
+  : > "$NOTIFY_LOG"
+  out="$(OC_TEST_TRUNK_RED=889 OC_DEPLOY_TRUNK_WF=fork-trunk-gate.yml \
+    OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_GH="$SD/gh" OC_DEPLOY_REPO="$T/redc1" OC_DEPLOY_REMOTE="$T/red1.git" \
+    OC_DEPLOY_NOTIFY="$SD/notify" OC_DEPLOY_ATTRIB="$SD/tools/attrib-stub" "$STATUS_BIN" poll 2>&1)"; rc=$?
+  check_rc "poll-trunk-red-rc" $rc 0
+  check_has "poll-trunk-red-line" "$out" "RED scan (trunk): run=889"
+  check_has "poll-trunk-red-notified" "$out" "notified=1"
+  grep -q "cccccccc-1111" "$NOTIFY_LOG" && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: Phase 2 a RED trunk did not reach the blamed editor"; }
+  jq -e '.runs["889"]' "$SD/fanout.state" >/dev/null 2>&1 && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: Phase 2 trunk RED run left UNMARKED — it would re-notify on every poll"; }
+  # the carrier scan must be UNAFFECTED by the trunk block living beside it
+  check_has "poll-trunk-red-carrier-still-scans" "$out" "RED scan: run=888"
+  # (b) NEGATIVE CONTROL: the trunk workflow reports NO failure -> NO dispatch.
+  #     890 is a DIFFERENT id from 889, so this cannot pass by idempotence.
+  : > "$NOTIFY_LOG"
+  out="$(OC_DEPLOY_TRUNK_WF=fork-trunk-gate.yml \
+    OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_GH="$SD/gh" OC_DEPLOY_REPO="$T/redc1" OC_DEPLOY_REMOTE="$T/red1.git" \
+    OC_DEPLOY_NOTIFY="$SD/notify" OC_DEPLOY_ATTRIB="$SD/tools/attrib-stub" "$STATUS_BIN" poll 2>&1)"; rc=$?
+  check_rc "poll-trunk-nored-rc" $rc 0
+  case "$out" in
+    *"RED scan (trunk)"*) fail=$((fail+1)); echo "SELFTEST FAIL: Phase 2 the trunk block dispatched with NO trunk failure reported (the block is not red-only)";;
+    *) pass=$((pass+1));;
+  esac
+  jq -e '.runs["890"]' "$SD/fanout.state" >/dev/null 2>&1 \
+    && { fail=$((fail+1)); echo "SELFTEST FAIL: Phase 2 the trunk block marked 890 done though no trunk failure was reported"; } || pass=$((pass+1))
+  # (c) the workflow NAME is a real seam: a non-default name must reach gh.
+  : > "$GH_LOG"
+  out="$(OC_TEST_TRUNK_RED=890 OC_DEPLOY_TRUNK_WF=fork-trunk-gate-alt.yml \
+    OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_GH="$SD/gh" OC_DEPLOY_REPO="$T/redc1" OC_DEPLOY_REMOTE="$T/red1.git" \
+    OC_DEPLOY_NOTIFY="$SD/notify" OC_DEPLOY_ATTRIB="$SD/tools/attrib-stub" "$STATUS_BIN" poll 2>&1)"; rc=$?
+  grep -q 'workflows/fork-trunk-gate-alt.yml/runs?status=failure' "$GH_LOG" \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: Phase 2 OC_DEPLOY_TRUNK_WF override not honoured (gh saw: $(grep -o 'workflows/[^/]*/runs[^ ]*' "$GH_LOG" 2>/dev/null | head -3 | tr '\n' ' '))"; }
+  # (d) OC_DEPLOY_NOFANOUT=1 brakes the trunk block too — it is a NEW fanout
+  #     side effect and must inherit the same suppression as the carrier one.
+  rm -f "$SD/oc-deploy/journal/"fanout-891-*.jsonl; : > "$NOTIFY_LOG"
+  out="$(OC_TEST_TRUNK_RED=891 OC_DEPLOY_NOFANOUT=1 OC_DEPLOY_TRUNK_WF=fork-trunk-gate.yml \
+    OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_GH="$SD/gh" OC_DEPLOY_REPO="$T/redc1" OC_DEPLOY_REMOTE="$T/red1.git" \
+    OC_DEPLOY_NOTIFY="$SD/notify" OC_DEPLOY_ATTRIB="$SD/tools/attrib-stub" "$STATUS_BIN" poll 2>&1)"; rc=$?
+  check_rc "poll-trunk-nofanout-rc" $rc 0
+  case "$out" in
+    *"RED scan (trunk)"*) fail=$((fail+1)); echo "SELFTEST FAIL: Phase 2 the trunk block ran under OC_DEPLOY_NOFANOUT=1";;
+    *) pass=$((pass+1));;
+  esac
+  jq -e '.runs["891"]' "$SD/fanout.state" >/dev/null 2>&1 \
+    && { fail=$((fail+1)); echo "SELFTEST FAIL: Phase 2 the trunk block marked 891 under NOFANOUT"; } || pass=$((pass+1))
+  [ -z "$TRUNK_WF_SAVE" ] || OC_DEPLOY_TRUNK_WF="$TRUNK_WF_SAVE"
   # 17g. concurrent fanouts (issue #42 flock): two sweeps on the same run
   #      -> exactly one delivery set; the loser exits 0 reason=inflight.
   #      notify-slow sleeps 1s per call so the winner's lock hold (~2s)
