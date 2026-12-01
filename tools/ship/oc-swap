@@ -192,6 +192,286 @@ post_verify() { # $1=expected_sha  $2=expected_marker_sha  $3=expect_meta(0/1) ;
   PV_DETAIL="$(jq -cn --arg a "$ACTIVE" --arg d "${DISK_SHA:-}" --arg e "$1" --arg mm "$MARK_MARKER" --arg mt "$MARK_META" --argjson x "$3" --argjson m "$PV_MATCH" '{is_active:$a, disk_sha256:$d, expected_sha256:$e, marker_sha:$mm, marker_meta:$mt, meta_expect:($x==1), match:($m==1)}')"
 }
 
+# ------------------------------------------------ trunk gate (Phase 4) -----
+# "No green trunk, no swap" (ship ontology Phase 4, 2026-11-30).
+#
+# THE DEFECT THIS CLOSES. The post-merge gate `.github/workflows/fork-trunk-gate.yml`
+# ("Fork trunk gate", push: branches: [main], jobs "main is clippy-clean" and
+# "main passes nextest") proves the TREE THAT JUST LANDED. Until this check
+# existed nothing read its verdict: `oc-swap` deployed whatever sha the carrier
+# built, so a commit that lands red on main (or that the trunk gate never even
+# ran on) could reach the host and stay there. Red or absent now means the host
+# KEEPS THE LAST GOOD SHA — deployed.sha does not advance.
+#
+# MATCHED BY HEAD SHA, NEVER BY BRANCH. A push-triggered run sets headSha to the
+# pushed commit, and the fork's main is shared with every other lane, so "the
+# newest run of the workflow" answers a question about SOMEONE ELSE'S commit.
+# `--commit <sha>` filters server-side; the jq select below re-checks headSha
+# client-side, because a gh that ignores the flag (or a proxy that rewrites the
+# query) must not turn a wrong-subject run into a green verdict.
+#
+# NEVER HANGS. The read is bounded by OC_SWAP_TRUNK_TIMEOUT (default 60 s) and a
+# timeout is an ABSENT verdict with its own message — an unbounded gh call in
+# the deployment path is a stalled ship with no diagnosis.
+#
+# NEVER PASSES SILENTLY ON DOUBT. gh missing (rc 127), network failure, a
+# timeout, or output that is not a JSON array all land on `absent` and refuse.
+# The ONLY ways past a non-green verdict are a green run or the audited
+# --allow-red-trunk "<justification>" override (parsed in oc-deploy-lib.sh,
+# journaled below with the actor), which exists for exactly one case: the gate
+# itself is broken and an operator has decided to ship anyway, on the record.
+#
+# DRILL is skipped, exactly as the features-compat gate above is: a drill
+# installs a byte-copy of the running binary and never touches a real verdict.
+#
+# Test seams (all unset in production): OC_SWAP_TRUNK_TIMEOUT (seconds),
+# OC_SWAP_TRUNK_WORKFLOW (workflow file name), OC_DEPLOY_GH / OC_DEPLOY_FORK
+# (the gh binary and repo slug every other read in this tool already uses).
+trunk_gate_read() { # $1 = sha (40-hex) ; sets TG_VERDICT green|red|absent, TG_RUN_ID, TG_WHY
+  local sha="$1" secs="${OC_SWAP_TRUNK_TIMEOUT:-60}" wf="${OC_SWAP_TRUNK_WORKFLOW:-fork-trunk-gate.yml}"
+  local out rc n runs
+  TG_VERDICT="absent"; TG_RUN_ID=""; TG_WHY=""
+  # The argv is built as an ARRAY so a gh path carrying spaces (a fixture
+  # stub under a tmpdir) is not word-split into a different command.
+  local -a argv
+  argv=("$GH" run list --repo "$FORK" --workflow "$wf" --commit "$sha" \
+        --limit 20 --json databaseId,headSha,status,conclusion,url)
+  if command -v timeout >/dev/null 2>&1; then
+    out="$(timeout "$secs" "${argv[@]}" 2>&1)"; rc=$?
+  else
+    # No coreutils timeout: still bounded, by a watchdog on the child's pid.
+    local _tmp _pid _i=0
+    _tmp="$(mktemp 2>/dev/null)" || _tmp=""
+    if [ -n "$_tmp" ]; then
+      "${argv[@]}" >"$_tmp" 2>&1 & _pid=$!
+      while kill -0 "$_pid" 2>/dev/null; do
+        _i=$((_i+1))
+        if [ "$_i" -ge "$secs" ]; then kill -TERM "$_pid" 2>/dev/null; kill -KILL "$_pid" 2>/dev/null; break; fi
+        sleep 1
+      done
+      wait "$_pid" 2>/dev/null; rc=$?
+      out="$(cat "$_tmp" 2>/dev/null)"; rm -f "$_tmp"
+      [ "$_i" -ge "$secs" ] && rc=124
+    else
+      out=""; rc=99
+    fi
+  fi
+  if [ "$rc" -ne 0 ]; then
+    case "$rc" in
+      124|137) TG_WHY="the trunk-gate read TIMED OUT after ${secs}s (treated as absent, not as green)";;
+      127)     TG_WHY="gh is not installed (rc 127), so the trunk verdict cannot be read";;
+      *)       TG_WHY="the trunk-gate read FAILED (rc $rc): $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-200)";;
+    esac
+    TG_VERDICT="absent"
+    return 0
+  fi
+  if ! printf '%s' "$out" | jq -e 'type == "array"' >/dev/null 2>&1; then
+    TG_WHY="the trunk-gate read returned something that is not a JSON array: $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-200)"
+    TG_VERDICT="absent"
+    return 0
+  fi
+  # Only runs whose headSha IS this sha may speak for it.
+  runs="$(printf '%s' "$out" | jq -c --arg s "$sha" '[.[] | select((.headSha // "") == $s)]' 2>/dev/null)"
+  if [ -z "$runs" ] || [ "$runs" = "null" ]; then
+    TG_WHY="the read returned no usable JSON for $sha (parse fail)"
+    TG_VERDICT="absent"
+    return 0
+  fi
+  n="$(printf '%s' "$runs" | jq -r 'length' 2>/dev/null)"; case "$n" in ''|*[!0-9]*) n=0 ;; esac
+  if [ "$n" -eq 0 ]; then
+    TG_WHY="NO completed run of '$wf' names head sha $sha (absent)"
+    TG_VERDICT="absent"
+    return 0
+  fi
+  # A green RE-RUN re-proves the tree, so any completed success wins; otherwise
+  # the newest completed run's conclusion is the verdict.
+  local green_id
+  green_id="$(printf '%s' "$runs" | jq -r '[.[] | select(.status == "completed" and .conclusion == "success")][0].databaseId // empty' 2>/dev/null)"
+  if [ -n "$green_id" ]; then
+    TG_VERDICT="green"; TG_RUN_ID="$green_id"
+    TG_WHY="run $green_id concluded success"
+    return 0
+  fi
+  local done_id done_concl pending
+  done_id="$(printf '%s' "$runs" | jq -r '[.[] | select(.status == "completed")][0].databaseId // empty' 2>/dev/null)"
+  if [ -n "$done_id" ]; then
+    done_concl="$(printf '%s' "$runs" | jq -r --argjson i "$done_id" '[.[] | select(.databaseId == $i)][0].conclusion // "unknown"' 2>/dev/null)"
+    TG_VERDICT="red"; TG_RUN_ID="$done_id"
+    TG_WHY="run $done_id concluded '${done_concl:-unknown}' (not success)"
+    return 0
+  fi
+  pending="$(printf '%s' "$runs" | jq -r '[.[] | select(.status != "completed")][0] | "\(.databaseId // "?") \(.status // "unknown")"' 2>/dev/null)"
+  TG_VERDICT="absent"
+  TG_WHY="no COMPLETED run of '$wf' names head sha $sha yet — run ${pending:-?} is still in flight (not green)"
+  return 0
+}
+
+# ------------------------------------------------- trunk red terminal (P4) --
+# Stamp the ship-ontology terminal FAILED_TRUNK_RED on the ONE path that earns
+# it: `trunk_gate_read` returned `red`, i.e. a completed run of the trunk
+# workflow named THIS sha and concluded not-success. The ontology defines it as
+# a terminal of the Manifest, reached from BUILT/LANDED when "the trunk verdict
+# is RED and it holds the swap" — exactly what the gate below refuses on.
+#
+# DELIBERATELY NOT EMITTED FOR `absent`. "The gate never ran" is not "the gate
+# said red": an absent verdict is a missing measurement, a red one is a
+# negative measurement, and stamping the same terminal for both is the
+# conflate-the-two defect class the ontology exists to remove. `absent` keeps
+# its shadow_log row and its rc 4 and stamps nothing.
+#
+# Never fatal. The row is evidence ABOUT a refusal that has already been
+# decided, so a ledger that is locked, missing or slow must not turn a clean
+# rc-4 refusal into a different rc, a hang, or a silent pass. Bounded by
+# timeout when available, and every failure is reported on stderr only.
+trunk_red_terminal() { # $1=sha  $2=run id  $3=why
+  local sha="$1" rid="${2:-none}" why="${3:-}"
+  [ -x "$LEDGER_TOOL" ] || return 0
+  local what
+  what="trunk verdict RED holds the swap for sha=$sha (run=$rid): ${why}; oc-swap refused — the host keeps the last good sha and deployed.sha did NOT advance"
+  local rc=0
+  if command -v timeout >/dev/null 2>&1; then
+    OC_LEDGER="$LEDGER" timeout 20 "$LEDGER_TOOL" stamp manifest \
+      --what "$what" --state FAILED_TRUNK_RED --by "oc-swap (trunk gate)" >/dev/null 2>&1 || rc=$?
+  else
+    OC_LEDGER="$LEDGER" "$LEDGER_TOOL" stamp manifest \
+      --what "$what" --state FAILED_TRUNK_RED --by "oc-swap (trunk gate)" >/dev/null 2>&1 || rc=$?
+  fi
+  [ "$rc" -eq 0 ] || echo "$OC_DEPLOY_PROG: WARNING — could not stamp FAILED_TRUNK_RED (rc=$rc); the refusal stands and deployed.sha is unchanged, but the manifest terminal for sha=$sha was NOT recorded" >&2
+  return 0
+}
+
+# ------------------------------------------- QUEUED (swap-lane contention) --
+# Stamp the manifest state QUEUED on the ONE path that earns it: this sha is
+# BUILT and the swap lane cannot start it because ANOTHER manifest's deploy
+# already holds the host-wide swap lock. That is exactly what the ontology
+# means by QUEUED (reports/ship-ontology-20261130.md, the 2026-12-01 decision):
+# "admitted and built, not yet deployed, held behind another manifest's
+# in-flight deploy".
+#
+# WHY HERE AND NOT IN oc-ship. The wait is a fact about the SWAP LANE, and the
+# swap lane is oc-swap: `host-swap.lock` is taken in this file and nowhere else.
+# oc-ship's landing lock (`SHIP-LOCK ... waiting in queue`) serializes
+# LANDINGS, which is a different resource and a different subject — stamping
+# QUEUED there would put a swap-lane fact on a landing-lock wait, which is the
+# conflate-the-two-subjects defect class I6 exists to prevent.
+#
+# DELIBERATELY NOT EMITTED when the lock is FREE. QUEUED is an exceptional
+# edge, not a stage every manifest passes through: the ordinary path is
+# BUILT -> DEPLOYED, and a stamp on the uncontended path would make every
+# deploy read as having queued when it never waited.
+#
+# Never fatal, same contract as trunk_red_terminal above: the wait has already
+# been decided by the time this runs, so a locked or slow ledger must not turn
+# a clean wait into a different rc.
+queued_terminal() { # $1=sha  $2=holder-pid-or-?
+  local sha="$1" holder="${2:-?}"
+  [ -x "$LEDGER_TOOL" ] || return 0
+  case "$sha" in *[!0-9a-f]*) return 0 ;; esac
+  [ "${#sha}" -ge 7 ] && [ "${#sha}" -le 40 ] || return 0
+  local what rc=0
+  what="manifest QUEUED for sha=$sha: BUILT but not deployed — the host-wide swap lock (host-swap.lock) is held by another manifest's in-flight deploy (holder pid=$holder). The ordinary path is BUILT->DEPLOYED; this is the exceptional edge, and the swap starts as soon as the lock frees."
+  if command -v timeout >/dev/null 2>&1; then
+    OC_LEDGER="$LEDGER" timeout 20 "$LEDGER_TOOL" stamp manifest \
+      --what "$what" --state QUEUED --tip "$sha" --by "oc-swap (swap lane)" >/dev/null 2>&1 || rc=$?
+  else
+    OC_LEDGER="$LEDGER" "$LEDGER_TOOL" stamp manifest \
+      --what "$what" --state QUEUED --tip "$sha" --by "oc-swap (swap lane)" >/dev/null 2>&1 || rc=$?
+  fi
+  [ "$rc" -eq 0 ] || echo "$OC_DEPLOY_PROG: WARNING — could not stamp QUEUED (rc=$rc); the wait stands, but the manifest state for sha=$sha was NOT recorded" >&2
+  return 0
+}
+
+# ------------------------------------- FAILED_DEPLOY_LOST (sha left main) --
+# Stamp the manifest terminal FAILED_DEPLOY_LOST on the ONE path that earns it:
+# a sha was BUILT and is now NOT contained in the fork's main. The ontology
+# defines the terminal as "the BUILT sha is no longer on main" (a force-push or
+# a rewrite dropped it), and Q3 rules that such a manifest is never repaired in
+# place — it terminates and is replaced by a manifest with a new tip.
+#
+# WHY THIS IS NOT THE LINEAGE GUARD. `lineage_verdict` answers a DIFFERENT
+# question — "does the incoming sha carry the currently DEPLOYED change?" — and
+# its `absent` arm already refuses the swap. That is a statement about the
+# PREVIOUS deployment; this is a statement about THIS manifest's own tip, and
+# the two can disagree (a built sha can vanish from main while the deployed
+# sha is untouched). Conflating them is why this terminal had no producer.
+#
+# ONLY MEASURED ABSENCE STAMPS. `git merge-base --is-ancestor` returns 1 for
+# "not an ancestor" and 128 for "cannot answer" (shallow clone, missing object,
+# repo unreachable). Treating 128 as lost would file a terminal on a FAILED
+# MEASUREMENT — the exact class this ontology exists to remove — so the guard
+# below requires a POSITIVE 1 and an object that actually resolves.
+#
+# Never fatal: the swap outcome is already decided, and a ledger fault must not
+# change an rc.
+deploy_lost_terminal() { # $1=sha  $2=repo
+  local sha="$1" repo="${2:-}"
+  [ -x "$LEDGER_TOOL" ] || return 0
+  case "$sha" in *[!0-9a-f]*) return 0 ;; esac
+  [ "${#sha}" -ge 7 ] && [ "${#sha}" -le 40 ] || return 0
+  [ -n "$repo" ] || return 0
+  git -C "$repo" cat-file -e "$sha^{commit}" 2>/dev/null || return 0   # unreadable is not lost
+  git -C "$repo" rev-parse --verify --quiet origin/main >/dev/null 2>&1 || return 0
+  local arc=0
+  git -C "$repo" merge-base --is-ancestor "$sha" origin/main 2>/dev/null || arc=$?
+  [ "$arc" -eq 1 ] || return 0          # 0 = still on main; 128 = could not measure
+  local what rc=0
+  what="manifest FAILED_DEPLOY_LOST for sha=$sha: the sha was BUILT and is no longer contained in origin/main of $repo (a force-push or rewrite dropped it). Q3: a manifest that landed but never deployed is never repaired in place — it terminates here and is replaced by a manifest with a NEW tip (replaced_by). The deployed sha on the host is unaffected."
+  if command -v timeout >/dev/null 2>&1; then
+    OC_LEDGER="$LEDGER" timeout 20 "$LEDGER_TOOL" stamp manifest \
+      --what "$what" --state FAILED_DEPLOY_LOST --tip "$sha" --by "oc-swap (deploy lost)" >/dev/null 2>&1 || rc=$?
+  else
+    OC_LEDGER="$LEDGER" "$LEDGER_TOOL" stamp manifest \
+      --what "$what" --state FAILED_DEPLOY_LOST --tip "$sha" --by "oc-swap (deploy lost)" >/dev/null 2>&1 || rc=$?
+  fi
+  [ "$rc" -eq 0 ] || echo "$OC_DEPLOY_PROG: WARNING — could not stamp FAILED_DEPLOY_LOST (rc=$rc); the finding stands, but the manifest terminal for sha=$sha was NOT recorded" >&2
+  return 0
+}
+
+# ------------------------------------------------- SUPERSEDED (order state) --
+# Stamp the ORDER state SUPERSEDED on the manifest this swap replaces. The
+# ontology's definition is "a later manifest deployed a descendant" — and a
+# successful swap IS that later manifest deploying. The Order object is keyed
+# by sha (`orders.json`'s `unique_by(.sha)`, I1), and the sha being superseded
+# is precisely the PREVIOUSLY DEPLOYED one, which this function is handed.
+#
+# DELIBERATELY NOT EMITTED FOR THE FIRST EVER DEPLOY. With no previous sha
+# there is no Order to supersede, and stamping one would mint an order for a
+# commit nobody accepted.
+#
+# DELIBERATELY NOT EMITTED WHEN THE PREVIOUS SHA IS UNCHANGED OR ABSENT from
+# the local object DB: SUPERSEDED asserts a real predecessor, so an unresolvable
+# predecessor is a measurement that did not happen, not a state.
+#
+# Never fatal.
+superseded_terminal() { # $1=prev_sha  $2=by_sha  $3=repo
+  local prev="$1" by="$2" repo="${3:-}"
+  [ -x "$LEDGER_TOOL" ] || return 0
+  [ -n "$prev" ] && [ "$prev" != "none" ] || return 0
+  [ "$prev" != "$by" ] || return 0
+  case "$prev" in *[!0-9a-f]*) return 0 ;; esac
+  [ "${#prev}" -ge 7 ] && [ "${#prev}" -le 40 ] || return 0
+  # A REPO IS REQUIRED, and the predecessor must RESOLVE in it. An empty repo
+  # used to skip this check, which made the function's own contract ("refuses a
+  # predecessor that does not resolve locally") true only when the caller
+  # remembered to pass one — measured 2026-12-01: with repo="" the guard was
+  # bypassed and SUPERSEDED was stamped for a sha the repo has never seen. A
+  # guard that the caller can disable by omission is not a guard; both call
+  # sites pass the fork checkout, so requiring it costs nothing.
+  [ -n "$repo" ] || return 0
+  git -C "$repo" cat-file -e "$prev^{commit}" 2>/dev/null || return 0
+  local what rc=0
+  what="order SUPERSEDED for sha=$prev: a later manifest deployed $by, a descendant. The order's own life is PENDING->LANDED->SUPERSEDED and this is the third; the previous deployment is replaced, not overwritten."
+  if command -v timeout >/dev/null 2>&1; then
+    OC_LEDGER="$LEDGER" timeout 20 "$LEDGER_TOOL" stamp manifest \
+      --what "$what" --state SUPERSEDED --tip "$prev" --by "oc-swap (superseded)" >/dev/null 2>&1 || rc=$?
+  else
+    OC_LEDGER="$LEDGER" "$LEDGER_TOOL" stamp manifest \
+      --what "$what" --state SUPERSEDED --tip "$prev" --by "oc-swap (superseded)" >/dev/null 2>&1 || rc=$?
+  fi
+  [ "$rc" -eq 0 ] || echo "$OC_DEPLOY_PROG: WARNING — could not stamp SUPERSEDED (rc=$rc); the swap stands, but the order state for sha=$prev was NOT recorded" >&2
+  return 0
+}
+
 # ------------------------------------------------------------- swap-execute --
 # Phase B body (spec: s2-swap-journal-spec.md). Runs under a systemd transient
 # in prod; env overrides sandbox every side effect for selftest.
@@ -201,6 +481,42 @@ swap_execute() {
   local SHORT="${SHA:0:8}"
   local STAGE; STAGE="$(stage)"
   [ "$STAGE" = "S2" ] || [ "$STAGE" = "S3" ] || { shadow_log swap "$SHA" "$FEATURES" "stage-gate"; die 4 "swap requires stage >= S2 (current: $STAGE)"; }
+
+  # --- 0. TRUNK GATE (ship ontology Phase 4, 2026-11-30): no green trunk, no
+  #     swap. Read the post-merge verdict for THIS sha and refuse when it is red
+  #     or absent, so production keeps the last good sha. Third check of the
+  #     same shape as the stage gate above and the features gate below: rc 4,
+  #     a shadow row, and a message that names the run, the sha and the remedy.
+  #     Skipped under --drill exactly as the features gate is. ---
+  if [ "$DRILL" != "1" ]; then
+    trunk_gate_read "$SHA"
+    if [ "$TG_VERDICT" != "green" ]; then
+      if [ "${ALLOW_RED_TRUNK:-0}" = "1" ]; then
+        # Audited override: the gate itself is broken and an operator decided to
+        # ship anyway. The justification is MANDATORY at the arg boundary
+        # (oc-deploy-lib.sh dies 2 on an empty one), so this row always carries
+        # text and an actor — never a silent bypass.
+        #
+        # The justification goes INTO the row's result field, not only to
+        # stderr: a comment promising "never a silent bypass" beside a
+        # shadow_log that records neither the text nor the actor is exactly the
+        # defect class this gate exists to remove (caught by the pytest arm
+        # `test_the_escape_hatch_lets_a_red_trunk_ship_on_the_record`, which
+        # asserted the text was journaled and found it was not).
+        shadow_log swap "$SHA" "$FEATURES" \
+          "trunk-gate-${TG_VERDICT}-override actor=${RW_ACTOR:-unknown} justification=${RED_TRUNK_JUSTIFY:--}"
+        echo "$OC_DEPLOY_PROG: WARNING — trunk gate OVERRIDDEN via --allow-red-trunk (verdict=$TG_VERDICT run=${TG_RUN_ID:-none} actor=${RW_ACTOR:-unknown}): ${RED_TRUNK_JUSTIFY:-}" >&2
+      else
+        shadow_log swap "$SHA" "$FEATURES" "trunk-gate-${TG_VERDICT}"
+        # Ship-ontology terminal, RED ONLY (see trunk_red_terminal above): a
+        # completed trunk run for this sha said not-success. `absent` reaches
+        # the same die below and stamps nothing, because "never measured" is
+        # not "measured red".
+        [ "$TG_VERDICT" = "red" ] && trunk_red_terminal "$SHA" "${TG_RUN_ID:-none}" "${TG_WHY:-}"
+        die 4 "OC_DEPLOY_GATE=red-trunk: trunk gate (ship ontology Phase 4): the post-merge verdict for $SHA is ${TG_VERDICT} — $TG_WHY. Read it with: gh run list --repo $FORK --workflow ${OC_SWAP_TRUNK_WORKFLOW:-fork-trunk-gate.yml} --commit $SHA. The host keeps the last good sha; deployed.sha does NOT advance. Wait for the trunk gate to finish green (or repair main and let the gate re-run), then re-run the swap. If the GATE ITSELF is broken and you mean to ship anyway, say so on the record: --allow-red-trunk \"<justification>\"."
+      fi
+    fi
+  fi
 
   # --- 0. features-compat gate (HQ LAW 2026-09-04, ruling on the 06:36Z rogue
   #     swap: run 33844429519 shipped features="telegram" over a live
@@ -528,6 +844,27 @@ swap_execute() {
     fi
     ledger_stamp "$BY_LBL" "swap-result DEPLOYED sha=$SHA run=$RUN_ID features=$FEATURES: install(seq5)+post-verify(seq$SEQ match=true)+marker-write+receipt; priority=$PRIORITY nice=${PRIORITY_NICE:-?} ioprio=${PRIORITY_IOPRIO:-?}; journal=$JF backup=$BAK auth=auto-swap fanout=$FO_NOTE publish=$PUB_NOTE" "swap-result"
     shadow_log swap "$SHA" "$FEATURES" "deployed"
+    # --- ORDER LIFECYCLE + DEPLOY-LOST PROBE (ship ontology 2026-12-01) -----
+    # Both run on the ONE path where "this manifest deployed" is a measured
+    # fact: post-verify matched, markers written, receipt sent. Neither can
+    # change the outcome — the swap is complete and `exit 0` below is already
+    # earned, so both are non-fatal by construction (same contract as the
+    # trunk_red_terminal above).
+    #
+    # SUPERSEDED is the ORDER's third state (PENDING->LANDED->SUPERSEDED) and
+    # its trigger is "a later manifest deployed a descendant" — which is this
+    # swap, naming the sha it replaces. PREV_SHA is the value read before
+    # install; the helper itself refuses "none", an empty value, a
+    # self-supersede, and a predecessor that does not resolve locally.
+    superseded_terminal "${PREV_SHA:-}" "$SHA" "${OC_DEPLOY_REPO:-${HOME:-/root}/opencrabs}"
+    # FAILED_DEPLOY_LOST is a statement about THIS manifest's own tip, not
+    # about the previous deployment (that is the lineage guard's job, and it
+    # asks the opposite question). Here we ask: is the sha we just deployed
+    # still contained in origin/main? A force-push or rewrite between BUILT and
+    # now would drop it. The helper requires a POSITIVE "not an ancestor" — an
+    # unreadable repo or a 128 from git is a failed measurement and stamps
+    # nothing.
+    deploy_lost_terminal "$SHA" "${OC_DEPLOY_REPO:-${HOME:-/root}/opencrabs}"
     # #219: close the SWAP-PENDING receipt oc-build leaves when a ship ends
     # BUILT-but-not-deployed. Only this verified-GREEN path clears it — the
     # rollback arm below deliberately leaves it in place, because a failed swap
@@ -685,6 +1022,15 @@ case "$MODE" in
     (
       if command -v flock >/dev/null 2>&1; then
         exec 200>"$SWAP_LOCK"
+        # QUEUED (ship ontology 2026-12-01): a CONTENDED lock is the one
+        # condition that earns the manifest state QUEUED — built, not deployed,
+        # held behind another manifest's in-flight deploy. Probe with -n FIRST
+        # so the blocking acquire below is not the thing that discovers the
+        # wait; the stamp then records a wait that has already happened.
+        if ! flock -n 200 2>/dev/null; then
+          _q_holder="$(cat "$SWAP_LOCK" 2>/dev/null | tr -d ' \n\r\t' || true)"
+          queued_terminal "$SHA" "${_q_holder:-unknown}"
+        fi
         flock -x 200 || die 2 "failed to acquire host-swap.lock ($SWAP_LOCK)"
       fi
       swap_execute "$SHA" "$RUN_ID" "$FEATURES" "$DRILL" "$ARTDIR" "$ALLOW_DROP"

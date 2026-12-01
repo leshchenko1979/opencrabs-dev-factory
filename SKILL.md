@@ -15,7 +15,7 @@ globs:
   - ~/.opencrabs/profiles/*/skills/opencrabs-dev/**
   - ~/.opencrabs/profiles/*/opencrabs-dev/**
   - ~/.opencrabs/profiles/*/projects/opencrabs-dev/**
-version: 0.4.362
+version: 0.4.363
 author: leshchenko1979
 metadata:
   tags: [opencrabs, rust, ci, quick-build, binary-swap, worktree, session-notify]
@@ -95,8 +95,7 @@ sole register is `tools/docs/RC-CONTRACT.md`.
 
 **Instrument references** — the WHY behind a law's mechanism, loaded on demand: `reference-glossary.md`
 (the official vocabulary), `reference-upstream-refs.md` (the fork-ref lint's precision requirements,
-measured corpus, and the maintainer's refusal that killed the qualifier remedy — load before changing
-the lint or quoting a census figure).
+measured corpus, and the refusal that killed the qualifier remedy — load before changing the lint).
 
 Tests: `python3 -m pytest` from `tools/tests/pytest/` — one command, exit 0 only if all pass (the SELFTEST BATTERY — tool
 selftests, distinct from the CI-gate CODE TESTS cargo triad). Must stay green before any version
@@ -189,7 +188,7 @@ section grows (this one did, twice — c29 lens G).
 
 ## Glossary — official terms (v0.4.62; one concept = one name)
 
-*(Definitions moved to `reference-glossary.md`: the official vocabulary — FIRE, carrier, fan-out, state dir vs skill dir, single-flight, CI gate, ORDER gates, S2/S3, lane, disk absorption, roster, lens, HQ, selftest/battery, GREEN/RED, TOOL_ACCUM, PARKED-OWNER-EYE, 4-Leg Smoke Rubric, issue cluster, upstream-rooted. Load it when a term is unfamiliar, or before naming a NEW concept — one concept, one name.)*
+*(Definitions moved to `reference-glossary.md`: the official vocabulary — FIRE, carrier, fan-out, state dir vs skill dir, single-flight, CI gate, ORDER gates, S2/S3, lane, disk absorption, roster, lens, HQ, selftest/battery, GREEN/RED, TOOL_ACCUM, PARKED-OWNER-EYE, 4-Leg Smoke Rubric, issue cluster, upstream-rooted, **and § Ship ontology**. Load it when a term is unfamiliar, or before naming a NEW concept — one concept, one name.)*
 
 ## Red-run triage heuristics (shared core)
 
@@ -199,8 +198,9 @@ HQ in RED triage. No second copy here.
 ## Shared environment facts (all roles)
 
 **Full text: `environment.md`** — the skill glob gate's exact matching semantics, branch namespaces,
-the carrier/feature-set/dispatch rules, **which workflow files exist on which branch (all fork CI lives
-on `ci/quick-build-linux`; `main` carries upstream's, so it has no post-merge net)**, the daemon facts,
+the carrier/feature-set/dispatch rules, **which workflow files exist on which branch (fork CI lives
+on `ci/quick-build-linux`; `main` carries upstream's plus a post-merge net — `fork-fmt-net.yml` and
+`fork-trunk-gate.yml`, the TRUNK VERDICT)**, the daemon facts,
 the cargo ban, the `origin`/`adolfousier` split and actor attribution. One fact is inlined, because no
 §Hard rules bullet carries it:
 

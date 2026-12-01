@@ -178,9 +178,11 @@ class SwapBox:
             "OC_DEPLOY_SEAL": str(self.shims / "seal"),
             "OC_DEPLOY_REPO": str(self.repo),
             # No carrier read, no network: the download path is only reached
-            # when --artifact-dir is absent, and /bin/false makes it fail fast
-            # and loudly instead of reaching for a real GitHub.
-            "OC_DEPLOY_GH": "/bin/false",
+            # when --artifact-dir is absent, and the stub makes it fail fast
+            # and loudly instead of reaching for a real GitHub. The stub DOES
+            # answer the trunk-gate query (Phase 4's pre-swap read); every
+            # other gh invocation still exits 1.
+            "OC_DEPLOY_GH": str(self.shims / "gh"),
         }
         e.update({k: str(v) for k, v in over.items()})
         return e
@@ -322,6 +324,36 @@ def swap_box(scratch, git_repo):
             p.write_text("#!/bin/sh\n%s\n" % body)
             p.chmod(0o755)
 
+        # `gh` stub — Phase 4 (ship ontology) made oc-swap read the post-merge
+        # trunk verdict BEFORE it touches anything, so a box whose gh is
+        # /bin/false now refuses EVERY leg rc 4 "verdict absent". That is the
+        # gate working, not a fixture bug, but it means the sandbox must answer
+        # the read. Everything that is NOT the trunk-gate query still fails
+        # fast (rc 1) so no leg can silently reach the network — the property
+        # /bin/false was there to guarantee.
+        #
+        # GH_STUB_TRUNK selects the verdict a leg wants:
+        #   success (default) -> a completed green run for the asked sha
+        #   failure           -> a completed red run (exercises the refusal)
+        #   empty             -> [] (the gate never ran: also a refusal, and a
+        #                        DIFFERENT one — absent is not red)
+        gh = shims / "gh"
+        gh.write_text(
+            "#!/bin/sh\n"
+            "case \"$*\" in\n"
+            "  *\"run list\"*fork-trunk-gate.yml*)\n"
+            "    sha=\"\"; prev=\"\"\n"
+            "    for a in \"$@\"; do [ \"$prev\" = \"--commit\" ] && sha=\"$a\"; prev=\"$a\"; done\n"
+            "    case \"${GH_STUB_TRUNK:-success}\" in\n"
+            "      empty) printf '[]\\n' ;;\n"
+            "      failure) printf '[{\"databaseId\":999,\"headSha\":\"%s\",\"status\":\"completed\",\"conclusion\":\"failure\",\"url\":\"https://example.invalid/run/999\"}]\\n' \"$sha\" ;;\n"
+            "      *) printf '[{\"databaseId\":999,\"headSha\":\"%s\",\"status\":\"completed\",\"conclusion\":\"success\",\"url\":\"https://example.invalid/run/999\"}]\\n' \"$sha\" ;;\n"
+            "    esac\n"
+            "    exit 0 ;;\n"
+            "esac\n"
+            "exit 1\n")
+        gh.chmod(0o755)
+
         return SwapBox(root, repo, target, artifact, root / "state",
                        root / "backups", shims, base, new, side)
 
@@ -426,6 +458,61 @@ def test_stage_s3_is_allowed(swap_box, run_tool):
     box = swap_box(stage="S3")
     res = box.run(run_tool, *_swap_args(box))
     assert res.rc == 0, "stage S3: rc=%s want 0\n%s" % (res.rc, res.combined[-800:])
+    assert box.shadow()[-1][4] == "deployed", box.shadow()
+
+
+# =============================================================================
+# Phase 4 — the post-merge trunk verdict gates the swap
+# =============================================================================
+# The three arms below exist because the sandbox's `gh` stub answers GREEN by
+# default. Without them the fixture change that let 15 legs pass would be a
+# default nobody proved is refusable — a gate whose only tested branch is the
+# permissive one. Each drives a DIFFERENT verdict, and they must be
+# distinguishable: `red` is a negative measurement, `empty` is a missing one,
+# and the ontology treats them as different terminals (FAILED_TRUNK_RED vs
+# nothing at all).
+def test_a_red_trunk_verdict_refuses_the_swap(swap_box, run_tool):
+    """A completed trunk run that concluded not-success must HOLD the swap."""
+    box = swap_box()
+    res = box.run(run_tool, *_swap_args(box), env={"GH_STUB_TRUNK": "failure"})
+    assert res.rc == 4, "red trunk: rc=%s want 4\n%s" % (res.rc, res.combined[-800:])
+    assert "OC_DEPLOY_GATE=red-trunk" in res.err, res.combined[-800:]
+    # The host keeps its binary: a refusal that still swapped would be worse
+    # than no gate at all.
+    assert box.target.read_text() == "v0-original\n", "a refused swap touched the target"
+    assert box.shadow() == [] or box.shadow()[-1][4] != "deployed", box.shadow()
+
+
+def test_an_absent_trunk_verdict_also_refuses(swap_box, run_tool):
+    """No run at all is NOT green. The gate never ran is a missing measurement,
+    and shipping on a missing measurement is the defect the gate exists to
+    stop — so this leg must refuse exactly like the red one, but for its own
+    reason."""
+    box = swap_box()
+    res = box.run(run_tool, *_swap_args(box), env={"GH_STUB_TRUNK": "empty"})
+    assert res.rc == 4, "absent trunk: rc=%s want 4\n%s" % (res.rc, res.combined[-800:])
+    assert "OC_DEPLOY_GATE=red-trunk" in res.err, res.combined[-800:]
+    assert box.target.read_text() == "v0-original\n", "an absent-verdict swap touched the target"
+
+
+def test_the_escape_hatch_lets_a_red_trunk_ship_on_the_record(swap_box, run_tool):
+    """The refusal must be OVERRIDABLE by a human who says so in writing — a
+    gate with no escape hatch gets bypassed by editing the script, which leaves
+    no record. The justification must land in the journal, or the hatch is a
+    silent hole."""
+    box = swap_box()
+    res = box.run(run_tool, *_swap_args(box), "--allow-red-trunk", "gate is broken, shipping",
+                  env={"GH_STUB_TRUNK": "failure"})
+    assert res.rc == 0, "escape hatch: rc=%s want 0\n%s" % (res.rc, res.combined[-800:])
+    # The override row lives in the SHADOW log (tab-separated), not the JSON
+    # journal: `shadow_log` is the per-ship audit trail this gate writes to, and
+    # the justification must be readable THERE — a row naming only
+    # "trunk-gate-red-override" with no text would record that someone bypassed
+    # the gate without recording why.
+    rows = [r for r in box.shadow() if any("trunk-gate" in f for f in r)]
+    assert rows, "no trunk-gate override row in the shadow log:\n%s" % box.shadow()
+    assert "gate is broken, shipping" in " ".join(rows[-1]), (
+        "the justification was not in the shadow row: %r" % (rows[-1],))
     assert box.shadow()[-1][4] == "deployed", box.shadow()
 
 

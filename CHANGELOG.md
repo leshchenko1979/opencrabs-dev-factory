@@ -2,6 +2,60 @@
 
 # Changelog — opencrabs-dev
 
+## v0.4.363 — the ship ontology lands, and the skill finally documents what shipped
+
+**Bundled commits:** 19 since v0.4.362 (the v0.4.362 bump commit `35d0607dd`).
+The CODE landed across them; **this bump is the DOCUMENTATION**, which had fallen 8 hours
+behind: every law file was last touched 2026-11-29 or 2026-11-30 22:52, before any of the
+work below existed. Measured before writing: `FAILED_TRUNK_RED` 0 files, `FAILED_GATE_RED` 0,
+`FAILED_DEPLOY_LOST` 0, `ACCUMULATING` 0, `fork-trunk-gate` 0, `"trunk gate"` 0 across the
+whole skill tree.
+
+**The trunk verdict exists and nothing said so** (`265b75259` Phase 4, `04aa3f84c` Phase 2,
+their merges `b865f43bf` / `5665734bc`, plus `7911a57ea`). `fork-trunk-gate.yml` runs on every
+push to fork `main` — lint + the shipped feature set — and `oc-swap`'s `trunk_gate_read()`
+(`tools/ship/oc-swap:230`) queries a COMPLETED run of it, setting `TG_VERDICT=green|red|absent`
+under a 60 s bound. A non-green verdict HOLDS THE SWAP (`:493`). **`environment.md` said the
+opposite**, in as many words: *"fork `main`'s post-merge net is ONE fmt check, nothing more"* —
+false since 2026-11-30, and the reason an editor lane could believe a red trunk was unobservable.
+Corrected there, and the one-line summary in `SKILL.md §Shared environment facts` with it.
+
+**The ontology vocabulary is now in the glossary** (`05d36ac09` Phase 1 typed state + manifest
+rows, `895b4f4b3` the coverage instrument, `8b54bde3c` `COVERED`, `0f29e841c` `BUILT` +
+`FAILED_GATE_RED`, `9b4619689` the six remaining producers, `e610f7a23` the "no producer by
+design" fix). `reference-glossary.md § Ship ontology` carries the objects (Manifest, Order,
+Commit, GateVerdict, TrunkVerdict, Deployment), the six terminals, and the owner's five rulings.
+**`CLEARED` is the term, not `GATED`** — the owner's own correction (*"when we land, then the CI
+gate starts working"*) named the defect: `GATED` recorded the BRANCH verdict, and the gate that
+starts at landing is the TRUNK gate, which gets no state at all.
+
+**Process law that was only in chat** (`4ac454035` Phase 3, `66146d747`/`c72122f6d` #282,
+`b8de37cdf`/`c90320f9a` #281). The merge-method ruling — squash and merge-commit off, rebase-merge
+the sole survivor, ff-push the only landing path, and the residual that a rebase-button landing
+re-mints SHAs — lived in a topic message. It is now
+`fleet-directives.md § Landing & the trunk verdict`, together with editor passivity (no lane polls
+GitHub), who owns a manifest to terminal, and repair-is-a-new-manifest.
+
+**The reconciler that produced the 15 false gaps** (`a31696b78`, its fixture cleanup
+`958be820f`, battery `114d7de0a`). `oc-ship-reconcile` compares what LANDED against what was
+DEPLOYED and reports the difference; it is report-only, and it is the tool whose `GAP` verdict
+turned out to be right at the sha level and wrong at the content level (Q3's patch-id finding).
+
+**The instrument is registered in both rc homes** — `reference-tools.md` (invocation + purpose)
+and `tools/docs/RC-CONTRACT.md` (the sole rc register). **STRICT IS ITS DEFAULT and there is no
+`--strict` flag:** `--allow-scheduled` is the sole opt-out. Reading rc through a pipe to `tail`
+returns tail's status, which is how a false `STRICT_RC=0` got recorded mid-build.
+
+**Battery:** 783 passed, 0 failed (`tools/tests/battery-last.json`, `ts 2026-12-01T03:41:03Z`,
+`tree_changed: false`) — the receipt committed here. Two receipts that had been cited earlier were
+stale and are withdrawn: a "783 passed" log that actually read 4 failed from a mid-edit tree, and
+the committed battery artifact recording those same phantom failures (`5067c27d7` replaced it).
+
+**Two facts stated because they are load-bearing and easy to get wrong:** the ontology DESIGN doc
+lives at `reports/ship-ontology-20261130.md` in this skill repo, and `reports/` is **not a git
+repo** — it persists on disk only. And `tools/instruments/` is where a corpus-agnostic analysis
+tool belongs, not the `oc-*` fleet namespace.
+
 ## v0.4.362 — two gates judging the wrong baseline, a 4% flaky leg that was a real defect, and a CHANGELOG that fits in memory
 
 **Bundled commits:** 12 since v0.4.361 — three factory issues

@@ -94,6 +94,16 @@ REMOTE="${OC_DEPLOY_REMOTE:-https://github.com/leshchenko1979/opencrabs.git}"
 FORK="${OC_DEPLOY_FORK:-leshchenko1979/opencrabs}"
 CARRIER_REF="ci/quick-build-linux"
 WF="quick-build-linux.yml"
+# TRUNK_WF: the fork's TRUNK GATE workflow (fork main push -> clippy + nextest).
+# It is deliberately NOT a second entry in $WF and MUST NOT become one: the
+# carrier list feeds oc-status's SUCCESS query, and a trunk run reaching
+# `fanout_run`'s success arm would die 3 "no job name decodes a built sha" —
+# the trunk jobs embed no sha (there is nothing to embed: they build nothing).
+# So it is scanned by its OWN red-only block in oc-status poll, where failures
+# route to `red_leg` (branch-agnostic: head_sha + blame, no PR, no base/head
+# pair) and the bsha path is never touched. Env-overridable for the same reason
+# as every other seam here: a battery leg points it at a fixture workflow.
+TRUNK_WF="${OC_DEPLOY_TRUNK_WF:-fork-trunk-gate.yml}"
 GH="${OC_DEPLOY_GH:-gh}"
 SELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
 
@@ -805,6 +815,9 @@ WAIT_SECS=0; NOTIFY_SESSION=""   # C-#2: poll --wait / --notify-session
 WAIT_EXPLICIT=0
 ALLOW_REWRITTEN_LINEAGE=0; RW_JUSTIFY=""; RW_ACTOR="${OC_DEPLOY_ACTOR:-$(id -un 2>/dev/null || echo unknown)}"   # v0.4.151: audited swap-guard override
 GATED_RUN=""; GATED_SHA=""; ALLOW_UNGATED=0; UNGATED_JUSTIFY=""   # #355: gate-before-land (reuses oc-ship's --gated-run/--gated-sha contract)
+# Ship ontology Phase 4 (2026-11-30): no green trunk, no swap. Same audited-override
+# shape as --allow-ungated-push because it guards the same surface (the deploy).
+ALLOW_RED_TRUNK=0; RED_TRUNK_JUSTIFY=""
 # #77: scheduling class. `low` (nice 19 + ionice class idle) is the default
 # because ship/poll sit in remote-CI waits for minutes and must not compete with
 # the daemon. `normal` is the opt-out.
@@ -827,6 +840,9 @@ while [ $# -gt 0 ]; do
     --allow-ungated-push)   # #355: audited escape hatch, mirrors --allow-rewritten-lineage (justification MANDATORY)
       [ -n "${2:-}" ] || die 2 "OC_DEPLOY_GATE=override-needs-justification: --allow-ungated-push requires a non-empty justification string (it is journaled with the actor)"
       ALLOW_UNGATED=1; UNGATED_JUSTIFY="${2:-}"; shift ;;
+    --allow-red-trunk)   # Phase 4: audited escape hatch when the TRUNK GATE ITSELF is broken
+      [ -n "${2:-}" ] || die 2 "TRUNK-GATE=override-needs-justification: --allow-red-trunk requires a non-empty justification string (it is journaled with the actor)"
+      ALLOW_RED_TRUNK=1; RED_TRUNK_JUSTIFY="${2:-}"; shift ;;
     --dry-run)  DRYRUN=1 ;;   # issue #24: fanout rehearsal — never marks done
     --with-delta) WITH_DELTA=1 ;;   # merge B (v0.4.48): watch rides oc-upstream-delta too
     --wait)     WAIT_SECS="${2:-}"; WAIT_EXPLICIT=1; shift ;;   # C-#2: poll blocks until a NEW green run (or timeout, rc 5). #176: WAIT_EXPLICIT marks it as OPERATOR-SUPPLIED

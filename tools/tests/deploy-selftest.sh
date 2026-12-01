@@ -201,10 +201,44 @@ case "$*" in
   "api -X PATCH"*refs/tags*)
     [ -n "${OC_TEST_REL_FAIL:-}" ] && exit 1
     exit 0 ;;
+  *trunk*runs?status=failure*)
+    # Phase 2 (trunk gate): the RED-ONLY trunk scan in oc-status poll asks its
+    # OWN workflow, and it must NEVER be asked for status=success (a trunk run
+    # carries no build sha, so the success arm of fanout_run would die 3). This
+    # arm is ordered BEFORE the generic failure arm so a trunk query cannot be
+    # answered by the carrier fixture.
+    #   unset                  => the trunk workflow has NO failures. This is
+    #       the default ON PURPOSE: every pre-existing poll leg must see exactly
+    #       what it saw before the trunk block existed, and it doubles as the
+    #       negative control for the trunk arms below.
+    #   OC_TEST_TRUNK_RED=<id> => the trunk workflow reports that run FAILED.
+    if [ -n "${OC_TEST_TRUNK_RED:-}" ]; then
+      echo "{\"workflow_runs\":[{\"id\":${OC_TEST_TRUNK_RED},\"status\":\"completed\",\"conclusion\":\"failure\"}]}"
+    else
+      echo '{"workflow_runs":[]}'
+    fi ;;
   *runs?status=failure*) echo '{"workflow_runs":[{"id":888,"status":"completed","conclusion":"failure"}]}' ;;
   *actions/runs/777/jobs*) echo '{"jobs":[{"name":"ORDER gates"},{"name":"Linux amd64 (bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb, telegram)","conclusion":"success"}]}' ;;
   *actions/runs/777*) echo '{"status":"completed","conclusion":"success"}' ;;
   *actions/runs/888/jobs*) echo '{"jobs":[{"name":"ORDER gates","conclusion":"success"},{"name":"Linux amd64 (eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee, telegram)","conclusion":"failure","check_run_url":"https://api.github.com/repos/leshchenko1979/opencrabs/check-runs/9001"}]}' ;;
+  # --- Phase 2 (trunk gate) fixture runs. A trunk run is BRANCH-AGNOSTIC: it
+  # carries a head_sha and a failed job, and NOTHING else — no embedded built
+  # sha, no PR, no base/head pair. These arms must precede the generic
+  # `*actions/runs/88*` arm below, which would otherwise swallow 889/890.
+  #   889 = the RED trunk run the positive leg dispatches (blame site 9001).
+  #   890 = the env-override leg's run (a DISTINCT id from 889, so it cannot
+  #         pass merely because 889 was already marked done).
+  #   891 = the OC_DEPLOY_NOFANOUT control's run — again distinct, because 890
+  #         is marked done by the leg above and a shared id would make the
+  #         "not marked" assertion read true for the wrong reason.
+  *actions/runs/889/jobs*|*actions/runs/890/jobs*|*actions/runs/891/jobs*)
+    echo '{"jobs":[{"name":"main is clippy-clean","conclusion":"success"},{"name":"main passes nextest","conclusion":"failure","check_run_url":"https://api.github.com/repos/leshchenko1979/opencrabs/check-runs/9001"}]}' ;;
+  *actions/runs/889*|*actions/runs/890*|*actions/runs/891*)
+    if [ -f "${OC_DEPLOY_STATE_DIR:-}/red-head" ]; then
+      echo "{\"status\":\"completed\",\"conclusion\":\"failure\",\"head_sha\":\"$(cat "${OC_DEPLOY_STATE_DIR}/red-head")\"}"
+    else
+      echo '{"status":"completed","conclusion":"failure"}'
+    fi ;;
   *runs?status=success*)
     if [ -n "${OC_TEST_GATES_FIRST:-}" ]; then echo '{"workflow_runs":[{"id":334}]}'
     elif [ -n "${OC_TEST_STALE_FIRST:-}" ]; then echo '{"workflow_runs":[{"id":999},{"id":111}]}'; else echo '{"workflow_runs":[{"id":111}]}'; fi ;;
@@ -258,6 +292,46 @@ case "$*" in
     else
       printf 'on:\n  workflow_dispatch:\n    inputs:\n      source_repository:\n        required: false\n'
     fi ;;
+  # Ship ontology Phase 4 (2026-11-30): the TRUNK GATE arm. `oc-swap` now reads
+  # the post-merge verdict for the sha it is about to deploy, and REFUSES (rc 4)
+  # unless a completed run of the trunk workflow names that very sha and
+  # concluded success. This arm has to answer GREEN BY DEFAULT, or every
+  # pre-existing swap-execute leg below would stop at the new gate and measure
+  # it instead of the behaviour it was written to measure (the same fixture-gap
+  # class the `run view` arm above documents).
+  #   The headSha echoed back is the --commit value the CALLER passed, so the
+  #   arm answers for whatever sha the leg under test is deploying — a fixed
+  #   sha would green-light only one leg and refuse the rest.
+  #   OC_TEST_TRUNK_CONCL: success (default) | failure | in_progress
+  #   OC_TEST_TRUNK_EMPTY=1 : no run names the sha at all (the ABSENT case)
+  #   OC_TEST_TRUNK_GARBAGE=1: the read returns non-JSON (parse-fail case)
+  #   OC_TEST_TRUNK_FAIL=1 : the read itself fails (rc 1, network case)
+  #   OC_TEST_TRUNK_WRONGSUBJ=1: a GREEN run for a DIFFERENT sha (the case the
+  #     client-side headSha re-check exists to catch).
+  #   OC_TEST_TRUNK_SLEEP=n  : the read SLEEPS n seconds (the timeout case)
+  #
+  #   The pattern is `*--commit*` ON PURPOSE: only the trunk read passes
+  #   --commit, so every OTHER `gh run list` call in the suite keeps the old
+  #   `{}` answer from the `*)` arm below and no pre-existing leg changes
+  #   meaning. Broadening this to a bare `"run list"*)` would silently rewrite
+  #   the answers oc-ship's gate-resume reads.
+  "run list"*--commit*)
+    [ -n "${OC_TEST_TRUNK_SLEEP:-}" ] && sleep "$OC_TEST_TRUNK_SLEEP"
+    [ -n "${OC_TEST_TRUNK_FAIL:-}" ] && { echo "HTTP 502: Bad Gateway" >&2; exit 1; }
+    [ -n "${OC_TEST_TRUNK_GARBAGE:-}" ] && { echo "not json at all"; exit 0; }
+    [ -n "${OC_TEST_TRUNK_EMPTY:-}" ] && { echo '[]'; exit 0; }
+    # the sha the CALLER asked about, taken from --commit
+    _tsha=""; _prev=""
+    for _w in "$@"; do
+      [ "$_prev" = "--commit" ] && { _tsha="$_w"; _prev=""; continue; }
+      [ "$_w" = "--commit" ] && _prev="--commit"
+    done
+    [ -n "${OC_TEST_TRUNK_WRONGSUBJ:-}" ] && _tsha="eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+    case "${OC_TEST_TRUNK_CONCL:-success}" in
+      in_progress) printf '[{"databaseId":991,"headSha":"%s","status":"in_progress","conclusion":null}]\n' "$_tsha" ;;
+      failure)     printf '[{"databaseId":992,"headSha":"%s","status":"completed","conclusion":"failure"}]\n' "$_tsha" ;;
+      *)           printf '[{"databaseId":993,"headSha":"%s","status":"completed","conclusion":"success"}]\n' "$_tsha" ;;
+    esac ;;
   *) echo '{}' ;;
 esac
 STUB
@@ -1796,6 +1870,173 @@ NSTUB3
     "$SWAP_BIN" swap-execute --sha dddddddddddddddddddddddddddddddddddddddd \
     --run 883 --features telegram,code-graph,voice --artifact-dir "$T/art" 2>&1)"; rc=$?
   check_rc "featadd-passes-rc" $rc 0
+
+
+
+
+  # 17t1-17t9. TRUNK GATE — "no green trunk, no swap" (ship ontology Phase 4,
+  #   2026-11-30). `oc-swap` reads the post-merge verdict of
+  #   `.github/workflows/fork-trunk-gate.yml` for the VERY sha it is about to
+  #   deploy and refuses (rc 4) unless a COMPLETED run names that sha and
+  #   concluded success. The point is that the host KEEPS THE LAST GOOD SHA, so
+  #   every refusal leg below asserts the marker did NOT advance and the target
+  #   binary was NOT replaced — not merely that the exit code was 4.
+  #
+  #   POSITIVE CONTROLS: 17t1 (green) proves the gate does not block the happy
+  #   path, and 17t7 (the audited override) proves the escape hatch works. A
+  #   check that can never pass is as broken as one that never fires.
+  #   NEGATIVE CONTROLS: 17t2 red, 17t3 absent, 17t4 still-running, 17t5
+  #   WRONG-SUBJECT (a GREEN run for a DIFFERENT sha — the leg the whole gate
+  #   rests on, because fork main is shared by every lane), 17t6 unreadable
+  #   (parse fail, then a failed read), 17t8 TIMEOUT, 17t9 the bare flag.
+  local SDTG="$T/state-tg"
+  mkdir -p "$SDTG/tools/ship" "$SDTG/backups"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$SDTG/tools/ship/oc-verify-artifact"; chmod +x "$SDTG/tools/ship/oc-verify-artifact"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$SDTG/tools/ship/oc-seal";          chmod +x "$SDTG/tools/ship/oc-seal"
+  printf 'v0-current' > "$T/bin/oc-tg"; chmod +x "$T/bin/oc-tg"
+  printf 'v1-artifact' > "$T/art/opencrabs"; chmod +x "$T/art/opencrabs"
+  local TGSHA="9999999999999999999999999999999999999999"
+  local TGPREV="8888888888888888888888888888888888888888"
+  # One helper, so every leg below differs ONLY in the gh answer it drives or the
+  # flag it passes. It RESETS the state dir each time: a leg that inherited the
+  # previous leg's marker would "pass" on state it never produced.
+  tg_swap() { # [extra swap-execute args...]
+    printf '{"meta":{"oc_deploy_stage":"S2"},"events":[]}' > "$SDTG/workers-ledger.json"
+    printf '%s\n' "$TGPREV" > "$SDTG/deployed.sha"
+    printf '{"sha":"%s","run_id":42,"artifact_sha256":"aa","features":"telegram","swapped_at":"2026-09-04T06:36:06Z","auth":"auto-swap","prev_sha":"old"}' "$TGPREV" > "$SDTG/deployed.meta.json"
+    printf 'v0-current' > "$T/bin/oc-tg"
+    rm -rf "$SDTG/oc-deploy/journal" "$SDTG/oc-deploy-shadow.log"
+    TGOUT="$(OC_DEPLOY_STATE_DIR="$SDTG" OC_SWAP_TARGET="$T/bin/oc-tg" \
+      OC_SWAP_BACKUP_DIR="$SDTG/backups" OC_SWAP_RESTART_CMD=true \
+      OC_SWAP_ACTIVE_CMD="echo active" OC_SWAP_SKIP_PROC=1 OC_SWAP_SETTLE=0 OC_SWAP_TRIES=1 \
+      OC_A2A_URL="" OC_DEPLOY_NOTIFY="$SD/notify" OC_DEPLOY_GH="$SD/gh" \
+      OC_DEPLOY_ATTRIB="$SD/tools/attrib-stub" OC_DEPLOY_NOFANOUT=1 \
+      OC_DEPLOY_SEAL="$SDTG/tools/ship/oc-seal" OC_DEPLOY_ARTVERIFY="$SDTG/tools/ship/oc-verify-artifact" \
+      "$SWAP_BIN" swap-execute --sha "$TGSHA" --run 886 --features telegram \
+      --artifact-dir "$T/art" "$@" 2>"$T/tg.err")"
+    TGRC=$?; TGERR="$(cat "$T/tg.err")"
+  }
+  # 17t1. POSITIVE CONTROL — a completed, successful trunk run for THIS sha lets
+  #       the swap through and the marker ADVANCES.
+  tg_swap
+  check_rc "trunkgate-green-rc" $TGRC 0
+  check_has "trunkgate-green-complete" "$TGOUT" "SWAP COMPLETE"
+  [ "$(cat "$SDTG/deployed.sha")" = "$TGSHA" ] && pass=$((pass+1)) \
+    || { fail=$((fail+1)); echo "SELFTEST FAIL: green trunk did not advance deployed.sha"; }
+  # 17t2. RED trunk -> rc 4, marker UNMOVED, binary UNREPLACED, and the message
+  #       names the verdict, the run, the workflow, the sha and the remedy.
+  export OC_TEST_TRUNK_CONCL=failure
+  tg_swap
+  unset OC_TEST_TRUNK_CONCL
+  check_rc "trunkgate-red-rc" $TGRC 4
+  check_has "trunkgate-red-msg" "$TGERR" "trunk gate (ship ontology Phase 4)"
+  check_has "trunkgate-red-names-run" "$TGERR" "run 992"
+  check_has "trunkgate-red-names-workflow" "$TGERR" "fork-trunk-gate.yml"
+  check_has "trunkgate-red-names-sha" "$TGERR" "$TGSHA"
+  check_has "trunkgate-red-names-remedy" "$TGERR" "--allow-red-trunk"
+  check_has "trunkgate-red-token" "$TGERR" "OC_DEPLOY_GATE=red-trunk"
+  [ "$(cat "$SDTG/deployed.sha")" = "$TGPREV" ] && pass=$((pass+1)) \
+    || { fail=$((fail+1)); echo "SELFTEST FAIL: red-trunk refusal MOVED deployed.sha"; }
+  [ "$(cat "$T/bin/oc-tg")" = "v0-current" ] && pass=$((pass+1)) \
+    || { fail=$((fail+1)); echo "SELFTEST FAIL: red-trunk refusal replaced the binary"; }
+  grep -q 'trunk-gate-red' "$SDTG/oc-deploy-shadow.log" 2>/dev/null && pass=$((pass+1)) \
+    || { fail=$((fail+1)); echo "SELFTEST FAIL: red-trunk refusal left no shadow row"; }
+  [ -z "$(ls "$SDTG/oc-deploy/journal/" 2>/dev/null)" ] && pass=$((pass+1)) \
+    || { fail=$((fail+1)); echo "SELFTEST FAIL: red-trunk refusal wrote a swap journal"; }
+  # 17t2b. THE ONTOLOGY TERMINAL, RED ONLY. A red verdict is a MEASUREMENT (a
+  #        completed run named this sha and said not-success), so the manifest
+  #        terminal FAILED_TRUNK_RED must be stamped. Read back through the
+  #        ledger itself, not through a grep of our own stdout: the claim is
+  #        "a reader selecting state==FAILED_TRUNK_RED finds this row", and only
+  #        the ledger's own view can answer that.
+  TG_EV="$(OC_LEDGER="$SDTG/workers-ledger.json" "$OC_TOOLS_DIR/state/oc-ledger" \
+            events --kind manifest --json 2>/dev/null || echo '[]')"
+  _tg_red_n="$(printf '%s' "$TG_EV" | jq -r '[.[] | select(.state=="FAILED_TRUNK_RED")] | length' 2>/dev/null || echo 0)"
+  [ "${_tg_red_n:-0}" = "1" ] && pass=$((pass+1)) \
+    || { fail=$((fail+1)); echo "SELFTEST FAIL: red-trunk refusal did not stamp exactly one FAILED_TRUNK_RED manifest row (got ${_tg_red_n:-none})"; }
+  printf '%s' "$TG_EV" | jq -e '[.[] | select(.state=="FAILED_TRUNK_RED")][0]
+      | (.what | test("run=992")) and (.what | test("'"$TGSHA"'")) and (.by | test("oc-swap"))' >/dev/null 2>&1 \
+    && pass=$((pass+1)) \
+    || { fail=$((fail+1)); echo "SELFTEST FAIL: FAILED_TRUNK_RED row does not name the run, the sha and the tool (row: $(printf '%s' "$TG_EV" | jq -c '[.[]|select(.state=="FAILED_TRUNK_RED")][0]' 2>/dev/null))"; }
+  # 17t3. ABSENT — no run names this sha at all (the gate never ran on it).
+  export OC_TEST_TRUNK_EMPTY=1
+  tg_swap
+  unset OC_TEST_TRUNK_EMPTY
+  check_rc "trunkgate-absent-rc" $TGRC 4
+  check_has "trunkgate-absent-msg" "$TGERR" "NO completed run"
+  check_has "trunkgate-absent-verdict" "$TGERR" "is absent"
+  # 17t3b. ABSENT MUST NOT STAMP THE RED TERMINAL. This is the whole point of
+  #        the distinction: "the gate never ran" is a MISSING measurement, and
+  #        recording it as FAILED_TRUNK_RED would tell every downstream reader
+  #        that this sha was proven red when in fact nobody ever looked. tg_swap
+  #        resets the ledger each leg, so zero rows here means THIS leg wrote none.
+  TG_EV="$(OC_LEDGER="$SDTG/workers-ledger.json" "$OC_TOOLS_DIR/state/oc-ledger" \
+            events --kind manifest --json 2>/dev/null || echo '[]')"
+  _tg_abs_n="$(printf '%s' "$TG_EV" | jq -r '[.[] | select(.state=="FAILED_TRUNK_RED")] | length' 2>/dev/null || echo 0)"
+  [ "${_tg_abs_n:-1}" = "0" ] && pass=$((pass+1)) \
+    || { fail=$((fail+1)); echo "SELFTEST FAIL: an ABSENT trunk verdict stamped FAILED_TRUNK_RED (${_tg_abs_n:-?} rows) — 'never measured' was recorded as 'measured red'"; }
+  # 17t4. STILL RUNNING is NOT green — an in-flight trunk run must not ship.
+  export OC_TEST_TRUNK_CONCL=in_progress
+  tg_swap
+  unset OC_TEST_TRUNK_CONCL
+  check_rc "trunkgate-pending-rc" $TGRC 4
+  check_has "trunkgate-pending-msg" "$TGERR" "in flight"
+  # 17t5. WRONG SUBJECT — a GREEN run for a DIFFERENT sha must not speak for this
+  #       one. Without the client-side headSha re-check this leg SHIPS (rc 0): it
+  #       is the difference between "the trunk is green" and "SOME commit's trunk
+  #       is green", and fork main is shared by every lane.
+  export OC_TEST_TRUNK_WRONGSUBJ=1
+  tg_swap
+  unset OC_TEST_TRUNK_WRONGSUBJ
+  check_rc "trunkgate-wrongsubject-rc" $TGRC 4
+  check_has "trunkgate-wrongsubject-msg" "$TGERR" "NO completed run"
+  # 17t6. UNREADABLE — a non-array read and a FAILED read are both ABSENT. Never a
+  #       silent pass, and gh's own words survive into the message.
+  export OC_TEST_TRUNK_GARBAGE=1
+  tg_swap
+  unset OC_TEST_TRUNK_GARBAGE
+  check_rc "trunkgate-garbage-rc" $TGRC 4
+  check_has "trunkgate-garbage-msg" "$TGERR" "not a JSON array"
+  export OC_TEST_TRUNK_FAIL=1
+  tg_swap
+  unset OC_TEST_TRUNK_FAIL
+  check_rc "trunkgate-readfail-rc" $TGRC 4
+  check_has "trunkgate-readfail-msg" "$TGERR" "HTTP 502"
+  # 17t8. TIMEOUT — bounded by OC_SWAP_TRUNK_TIMEOUT, and a timeout is an ABSENT
+  #       verdict with its own message; an unbounded read would HANG the ship.
+  export OC_SWAP_TRUNK_TIMEOUT=1 OC_TEST_TRUNK_SLEEP=10
+  tg_swap
+  unset OC_SWAP_TRUNK_TIMEOUT OC_TEST_TRUNK_SLEEP
+  check_rc "trunkgate-timeout-rc" $TGRC 4
+  check_has "trunkgate-timeout-msg" "$TGERR" "TIMED OUT"
+  [ "$(cat "$SDTG/deployed.sha")" = "$TGPREV" ] && pass=$((pass+1)) \
+    || { fail=$((fail+1)); echo "SELFTEST FAIL: timeout refusal moved deployed.sha"; }
+  # 17t7. POSITIVE CONTROL for the escape hatch — the same red trunk with
+  #       --allow-red-trunk "<justification>" ships anyway, LOUDLY, with the
+  #       actor, and the shadow row says OVERRIDE rather than plain refusal.
+  export OC_TEST_TRUNK_CONCL=failure
+  tg_swap --allow-red-trunk "selftest: gate itself is broken" --actor selftest
+  unset OC_TEST_TRUNK_CONCL
+  check_rc "trunkgate-override-rc" $TGRC 0
+  check_has "trunkgate-override-complete" "$TGOUT" "SWAP COMPLETE"
+  check_has "trunkgate-override-warning" "$TGERR" "OVERRIDDEN"
+  check_has "trunkgate-override-justification" "$TGERR" "gate itself is broken"
+  check_has "trunkgate-override-actor" "$TGERR" "actor=selftest"
+  grep -q 'trunk-gate-red-override' "$SDTG/oc-deploy-shadow.log" 2>/dev/null && pass=$((pass+1)) \
+    || { fail=$((fail+1)); echo "SELFTEST FAIL: override not journaled as an override"; }
+  # 17t9. the override cannot be used BARE — rc 2 at the arg boundary, so there
+  #       is no silent bypass and no justification-less override on the record.
+  tg_swap --allow-red-trunk
+  check_rc "trunkgate-override-nojust-rc" $TGRC 2
+  check_has "trunkgate-override-nojust-token" "$TGERR" "TRUNK-GATE=override-needs-justification"
+  # 17t0. DRILL skips the gate exactly as the features-compat gate is skipped: a
+  #       drill installs a byte-copy of the running binary and needs no verdict.
+  #       Driven with a RED stub, so a gate that ran anyway would die here.
+  export OC_TEST_TRUNK_CONCL=failure
+  tg_swap --drill
+  unset OC_TEST_TRUNK_CONCL
+  check_rc "trunkgate-drill-rc" $TGRC 0
+
   # 17r-17u. #766 fork-release publish tail (design fork#766, owner-approved
   #      2026-10-04T21:14:29Z). The swap path publishes the ALREADY-VERIFIED
   #      binary as fork release assets and is NON-FATAL by contract.
@@ -2056,6 +2297,72 @@ NSTUB3
   NEWJ="$(ls -t "$SD/oc-deploy/journal/"fanout-888-*.jsonl 2>/dev/null | head -1)"
   { [ "$NJ2" = "$((NJ1+1))" ] && grep -q '"reason":"done"' "$NEWJ"; } \
     && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: idempotent RED scan journal wrong (before=$NJ1 after=$NJ2 skipline=$(grep -c '"reason":"done"' "$NEWJ" 2>/dev/null || echo na))"; }
+  # ------------------------------------------------------------------ Phase 2 --
+  # 17m-ter. TRUNK GATE RED SCAN (the ship ontology's Phase 2). A RED trunk must
+  #          reach the responsible editor unattended, through the SAME
+  #          `fanout_run` -> `red_leg` attribution the carrier path uses.
+  #
+  #          WHY THE ARMS ARE SHAPED THIS WAY. The trunk block is deliberately a
+  #          SECOND, RED-ONLY query rather than another entry in $WF: the carrier
+  #          list also feeds the SUCCESS query below, and `fanout_run`'s success
+  #          arm decodes a built sha from a JOB NAME (oc-fanout:675-689). The
+  #          trunk jobs embed none — they build nothing — so a trunk success on
+  #          that path would die 3. The legs below therefore pin BOTH halves:
+  #          (a) a failed trunk run DOES dispatch and blame, and
+  #          (b) NO trunk failure => NO dispatch (negative control), and
+  #          (c) the workflow NAME is a real seam (env override reaches gh), and
+  #          (d) OC_DEPLOY_NOFANOUT=1 brakes it exactly like the carrier block.
+  #          Without (b) an arm that dispatched every run id it saw would pass;
+  #          without (c) a tool that ignored $TRUNK_WF would pass (a).
+  local TRUNK_WF_SAVE="${OC_DEPLOY_TRUNK_WF:-}"
+  rm -f "$SD/oc-deploy/journal/"fanout-889-*.jsonl "$SD/oc-deploy/journal/"fanout-890-*.jsonl "$SD/oc-deploy/journal/"fanout-891-*.jsonl
+  printf '%s\n' "$(git -C "$T/redw1" rev-parse HEAD)" > "$SD/red-head"
+  # (a) POSITIVE: a failed TRUNK run is dispatched and blames the culprit.
+  : > "$NOTIFY_LOG"
+  out="$(OC_TEST_TRUNK_RED=889 OC_DEPLOY_TRUNK_WF=fork-trunk-gate.yml \
+    OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_GH="$SD/gh" OC_DEPLOY_REPO="$T/redc1" OC_DEPLOY_REMOTE="$T/red1.git" \
+    OC_DEPLOY_NOTIFY="$SD/notify" OC_DEPLOY_ATTRIB="$SD/tools/attrib-stub" "$STATUS_BIN" poll 2>&1)"; rc=$?
+  check_rc "poll-trunk-red-rc" $rc 0
+  check_has "poll-trunk-red-line" "$out" "RED scan (trunk): run=889"
+  check_has "poll-trunk-red-notified" "$out" "notified=1"
+  grep -q "cccccccc-1111" "$NOTIFY_LOG" && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: Phase 2 a RED trunk did not reach the blamed editor"; }
+  jq -e '.runs["889"]' "$SD/fanout.state" >/dev/null 2>&1 && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: Phase 2 trunk RED run left UNMARKED — it would re-notify on every poll"; }
+  # the carrier scan must be UNAFFECTED by the trunk block living beside it
+  check_has "poll-trunk-red-carrier-still-scans" "$out" "RED scan: run=888"
+  # (b) NEGATIVE CONTROL: the trunk workflow reports NO failure -> NO dispatch.
+  #     890 is a DIFFERENT id from 889, so this cannot pass by idempotence.
+  : > "$NOTIFY_LOG"
+  out="$(OC_DEPLOY_TRUNK_WF=fork-trunk-gate.yml \
+    OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_GH="$SD/gh" OC_DEPLOY_REPO="$T/redc1" OC_DEPLOY_REMOTE="$T/red1.git" \
+    OC_DEPLOY_NOTIFY="$SD/notify" OC_DEPLOY_ATTRIB="$SD/tools/attrib-stub" "$STATUS_BIN" poll 2>&1)"; rc=$?
+  check_rc "poll-trunk-nored-rc" $rc 0
+  case "$out" in
+    *"RED scan (trunk)"*) fail=$((fail+1)); echo "SELFTEST FAIL: Phase 2 the trunk block dispatched with NO trunk failure reported (the block is not red-only)";;
+    *) pass=$((pass+1));;
+  esac
+  jq -e '.runs["890"]' "$SD/fanout.state" >/dev/null 2>&1 \
+    && { fail=$((fail+1)); echo "SELFTEST FAIL: Phase 2 the trunk block marked 890 done though no trunk failure was reported"; } || pass=$((pass+1))
+  # (c) the workflow NAME is a real seam: a non-default name must reach gh.
+  : > "$GH_LOG"
+  out="$(OC_TEST_TRUNK_RED=890 OC_DEPLOY_TRUNK_WF=fork-trunk-gate-alt.yml \
+    OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_GH="$SD/gh" OC_DEPLOY_REPO="$T/redc1" OC_DEPLOY_REMOTE="$T/red1.git" \
+    OC_DEPLOY_NOTIFY="$SD/notify" OC_DEPLOY_ATTRIB="$SD/tools/attrib-stub" "$STATUS_BIN" poll 2>&1)"; rc=$?
+  grep -q 'workflows/fork-trunk-gate-alt.yml/runs?status=failure' "$GH_LOG" \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: Phase 2 OC_DEPLOY_TRUNK_WF override not honoured (gh saw: $(grep -o 'workflows/[^/]*/runs[^ ]*' "$GH_LOG" 2>/dev/null | head -3 | tr '\n' ' '))"; }
+  # (d) OC_DEPLOY_NOFANOUT=1 brakes the trunk block too — it is a NEW fanout
+  #     side effect and must inherit the same suppression as the carrier one.
+  rm -f "$SD/oc-deploy/journal/"fanout-891-*.jsonl; : > "$NOTIFY_LOG"
+  out="$(OC_TEST_TRUNK_RED=891 OC_DEPLOY_NOFANOUT=1 OC_DEPLOY_TRUNK_WF=fork-trunk-gate.yml \
+    OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_GH="$SD/gh" OC_DEPLOY_REPO="$T/redc1" OC_DEPLOY_REMOTE="$T/red1.git" \
+    OC_DEPLOY_NOTIFY="$SD/notify" OC_DEPLOY_ATTRIB="$SD/tools/attrib-stub" "$STATUS_BIN" poll 2>&1)"; rc=$?
+  check_rc "poll-trunk-nofanout-rc" $rc 0
+  case "$out" in
+    *"RED scan (trunk)"*) fail=$((fail+1)); echo "SELFTEST FAIL: Phase 2 the trunk block ran under OC_DEPLOY_NOFANOUT=1";;
+    *) pass=$((pass+1));;
+  esac
+  jq -e '.runs["891"]' "$SD/fanout.state" >/dev/null 2>&1 \
+    && { fail=$((fail+1)); echo "SELFTEST FAIL: Phase 2 the trunk block marked 891 under NOFANOUT"; } || pass=$((pass+1))
+  [ -z "$TRUNK_WF_SAVE" ] || OC_DEPLOY_TRUNK_WF="$TRUNK_WF_SAVE"
   # 17g. concurrent fanouts (issue #42 flock): two sweeps on the same run
   #      -> exactly one delivery set; the loser exits 0 reason=inflight.
   #      notify-slow sleeps 1s per call so the winner's lock hold (~2s)

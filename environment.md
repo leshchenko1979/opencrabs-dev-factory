@@ -211,13 +211,24 @@ codegen-units=16 — carrier yml since fork 8994be14)*. Upstream #1186 (missing 
   **0 success · 233 cancelled · 67 failed**, 292 of the 300 firing on `main` pushes (~5 merges/day,
   each run cancelling the previous via `concurrency`). The red is Cargo Audit, not a compile
   failure.
-  **CONSEQUENCE — fork `main`'s post-merge net is ONE fmt check, nothing more:** `fork-fmt-net.yml`
-  is the only workflow on `main` that fires on a push (every other one there is
-  `disabled_manually`), and it runs a single `cargo fmt --check` job. There is no compile, test or
-  audit net on `main`. The PRE-merge PR-lane gate (`oc-ship` LEG1) remains the ONLY substantive
-  gate, and the only thing between a red commit and the carrier build. **Never read `main`'s
-  workflow files as evidence about the fork's CI** — and never read `fork-fmt-net.yml` green as
-  "main is healthy"; it proves `main` is fmt-clean and nothing else.
+  **CONSEQUENCE — fork `main`'s post-merge net is the TRUNK VERDICT, and it was fmt-only until 2026-11-30:**
+  TWO workflows on `main` fire on a push. `fork-fmt-net.yml` (2026-11-21) runs a single
+  `cargo fmt --check` job — seconds, and it proves `main` is fmt-clean and nothing else.
+  `fork-trunk-gate.yml` (2026-11-30, ship-ontology Phase 0) runs the real verdict: lint + the
+  shipped feature set (`FEATURES: telegram,code-graph,browser,eval`, inlined because a
+  push-triggered workflow has no carrier ref to read it from — it MUST be kept in step with
+  `quick-build-linux.yml`'s dispatch default). Every other workflow on `main` is
+  `disabled_manually`.
+  **The trunk gate is read, not remembered.** `oc-swap`'s `trunk_gate_read()`
+  (`tools/ship/oc-swap:230`) queries a COMPLETED run of `fork-trunk-gate.yml` at the sha and
+  sets `TG_VERDICT=green|red|absent` — bounded by `OC_SWAP_TRUNK_TIMEOUT` (60 s default), so it
+  never hangs. A non-green verdict holds the SWAP (`:493`), and the `red` arm stamps the
+  ship-ontology terminal `FAILED_TRUNK_RED`; `absent` stamps nothing, because "never measured"
+  is not "measured red". The PRE-merge PR-lane gate (`oc-ship` LEG1) remains the substantive
+  gate on the way IN; the trunk gate is what proves the MERGED tree. **Never read `main`'s
+  workflow files as evidence about the fork's CI** — and never read either push-net green as
+  "main is healthy": they prove fmt-clean and the shipped feature set compile/lint/test-clean,
+  nothing about the carrier matrix.
   **AND `ci.yml` was never that gate:** `ci-lane-impl.yml` has four jobs — `order-gates`,
   `linux-amd64`, `lint`, `pr-gates-nextest` — and **no audit job at all** (the only `audit`
   strings in it name the `oc-audit-ship` TOOL). So a red Cargo Audit in `ci.yml` never blocked a
