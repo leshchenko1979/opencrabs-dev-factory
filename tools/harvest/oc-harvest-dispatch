@@ -102,7 +102,7 @@ EOF
 run_engine() {
   python3 - "$@" <<'OCPY'
 
-import sys, os, json, re, subprocess, argparse, time, datetime, glob
+import sys, os, json, re, subprocess, argparse, time, glob  # #284: datetime moved to oc_harvest_shared
 
 # The claim-CLOSURE, claim-TARGET and claim-FOOTPRINT predicates are NOT local
 # to this tool (#307, #425). tools/lib/oc_claims.py owns all three; a copy here
@@ -120,14 +120,18 @@ except ImportError as _oc_err:
     sys.stderr.write('oc-harvest-dispatch: cannot import tools/lib/oc_claims.py (%s)\n' % _oc_err)
     sys.exit(3)
 
-def parse_iso_ts(ts_str):
-    if not ts_str: return 0
-    try:
-        if ts_str.endswith('Z'):
-            ts_str = ts_str[:-1] + '+00:00'
-        return int(datetime.datetime.fromisoformat(ts_str).timestamp())
-    except Exception:
-        return 0
+# #284: the four helpers this engine shared verbatim with its sibling are now
+# ONE module (tools/lib/oc_harvest_shared.py), imported exactly the way oc_claims
+# and oc_base_red above are -- same sys.path entry, same loud rc-3 on failure.
+try:
+    from oc_harvest_shared import (
+        parse_iso_ts, get_issue_smoke_pass_ts, filter_substantive_overlap,
+        swap_suffix_start_cached as _shared_swap_suffix_start_cached,
+        SHARED_DECLARATION_REGISTRIES,
+    )
+except ImportError as _oc_err:  # pragma: no cover - fail loud, never guess
+    sys.stderr.write('oc-harvest-dispatch: cannot import tools/lib/oc_harvest_shared.py (%s)\n' % _oc_err)
+    sys.exit(3)
 
 def load_swap_history(state_dir):
     swaps = []
@@ -171,7 +175,6 @@ def load_swap_history(state_dir):
             dedup[s_sha] = s_ts
     return sorted(dedup.items(), key=lambda x: x[1])
 
-_SWAP_LINEAGE_CACHE = {}
 _TWIN_SCAN_CACHE = {}
 
 def _swap_suffix_start(repo_path, swaps):
@@ -189,11 +192,9 @@ def _swap_suffix_start(repo_path, swaps):
         i -= 1
     return i
 
-def swap_suffix_start_cached(repo_path, swaps):
-    key = (repo_path, tuple(s for s, _ in swaps))
-    if key not in _SWAP_LINEAGE_CACHE:
-        _SWAP_LINEAGE_CACHE[key] = _swap_suffix_start(repo_path, swaps)
-    return _SWAP_LINEAGE_CACHE[key]
+# #284: the memoizer is shared; the WALKER is not (it differs between the pair),
+# so every call passes THIS tool's `_swap_suffix_start` in explicitly.
+swap_suffix_start_cached = _shared_swap_suffix_start_cached
 
 def range_patch_ids(repo_path, base_sha, tip_sha):
     # Yield (patch_id, commit_sha) for every non-merge commit introduced by base..tip.
@@ -252,87 +253,6 @@ def get_issue_from_commit(commit_sha, repo_path):
     refs = oc_claims.commit_issue_refs(issue_ref, subject)
     return refs[0] if refs else None
 
-def get_issue_smoke_pass_ts(issue_num, state_dir=None):
-    if not issue_num:
-        return 0
-    smoke_file = None
-    if state_dir:
-        cand = os.path.join(state_dir, 'smoke-verdicts.log')
-        if os.path.isfile(cand):
-            smoke_file = cand
-    if not smoke_file:
-        cands = [
-            os.path.expanduser('~/.opencrabs/profiles/ops/opencrabs-dev/smoke-verdicts.log'),
-            '/root/.opencrabs/profiles/ops/opencrabs-dev/smoke-verdicts.log',
-        ]
-        for c in cands:
-            if os.path.isfile(c):
-                smoke_file = c
-                break
-    if not smoke_file:
-        return 0
-
-    earliest_ts = 0
-    target_pattern = re.compile(rf'(?:issue=#?|#|\bissue\s+){issue_num}\b', re.IGNORECASE)
-    pattern_ts = re.compile(r'^\[?(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?Z)\]?')
-    try:
-        with open(smoke_file, 'r', encoding='utf-8', errors='ignore') as f:
-            for line in f:
-                line_str = line.strip()
-                if not line_str:
-                    continue
-                if 'PASS' not in line_str and 'PARKED-OWNER-EYE' not in line_str:
-                    continue
-                prefix = line_str.split('evidence=')[0] if 'evidence=' in line_str else line_str
-                if any(k in prefix for k in ('FAIL', 'DOWNGRADED', 'SUPERSEDED', 'CORRECTION', 'RETRACTED')):
-                    continue
-                parts = line_str.split('\t')
-                # #415 (Design B defect 2): on a TAB row the structured issue=
-                # field is AUTHORITATIVE -- it alone decides the anchor. The
-                # prose regex below is a LEGACY FALLBACK only, because it cannot
-                # tell a verdict's own issue from one its evidence merely
-                # CROSS-REFERENCES: measured over the live 1358-row log, 92 of
-                # the 254 field-carrying rows name a second issue in prose
-                # ('the SAME leg already parked under issue #155', 'already on
-                # record for #175 ... and #188', 'that is F3, tracked under
-                # #138'), so a row whose field reads issue=#402 would anchor
-                # #341 merely for citing it.
-                #
-                # The field is a SET, never a scalar: 15 live rows carry comma
-                # lists (issue=#92,#69, issue=#35,#234,#238,#253,#258) and every
-                # member must still anchor -- a scalar == here silently drops
-                # all 15. Non-numeric fields (issue=-, issue=cutover-sync-...) and
-                # empty ones yield the empty set and match NOTHING, which is the
-                # fail-closed direction.
-                #
-                # Structured fields live before evidence=, which is free prose
-                # and may itself contain tabs.
-                issue_field = None
-                for p in parts:
-                    if p.startswith('evidence='):
-                        break
-                    if p.startswith('issue='):
-                        issue_field = {t.lstrip('#').strip()
-                                       for t in p.split('=', 1)[1].split(',')
-                                       if t.lstrip('#').strip().isdigit()}
-                        break
-                matched = False
-                if issue_field is not None:
-                    matched = str(issue_num) in issue_field
-                elif len(parts) >= 2 and (parts[1] == str(issue_num) or (len(parts) >= 3 and parts[2] == str(issue_num))):
-                    matched = True
-                elif target_pattern.search(line_str):
-                    matched = True
-                if not matched:
-                    continue
-                m = pattern_ts.match(line_str)
-                if m:
-                    ts = parse_iso_ts(m.group(1))
-                    if ts > 0 and (earliest_ts == 0 or ts < earliest_ts):
-                        earliest_ts = ts
-    except Exception:
-        pass
-    return earliest_ts
 
 def get_commit_deploy_ts(commit_sha, repo_path, swaps, state_dir=None):
     mock_env = os.environ.get('OC_HARVEST_MOCK_DEPLOYED_TS')
@@ -346,7 +266,7 @@ def get_commit_deploy_ts(commit_sha, repo_path, swaps, state_dir=None):
     if not os.path.isdir(repo_path):
         return 0
     latest_sha = swaps[-1][0]
-    suffix_start = swap_suffix_start_cached(repo_path, swaps)
+    suffix_start = swap_suffix_start_cached(repo_path, swaps, _swap_suffix_start)
     ts = 0
     if check_ancestor(commit_sha, latest_sha, repo_path):
         # Bounded to the contiguous lineage suffix: below it the predicate is not monotone.
@@ -636,21 +556,6 @@ def is_issue_harvested_upstream(issue_num, upstream_repo, repo_path, base_ref, s
                 return True
     return False
 
-SHARED_DECLARATION_REGISTRIES = {
-    'src/tests/mod.rs',
-    'src/brain/tools/mod.rs',
-    'src/channels/telegram/mod.rs',
-    'src/channels/telegram/rich/mod.rs',
-    'src/db/repository/mod.rs',
-    'src/memory/mod.rs',
-    'src/services/mod.rs',
-    'src/utils/mod.rs',
-    'src/brain/mod.rs',
-    'src/cron/mod.rs',
-}
-
-def filter_substantive_overlap(overlap_set):
-    return {f for f in overlap_set if f not in SHARED_DECLARATION_REGISTRIES}
 
 def get_affected_files(commits, repo_path):
     files = set()
