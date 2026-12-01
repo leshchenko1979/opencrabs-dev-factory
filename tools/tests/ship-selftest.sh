@@ -1358,9 +1358,27 @@ FGHEOF
   #   FAKE_GH_JOB_SHA     the 40-hex token in the job name (default $FSHA)
   #   FAKE_GH_JOB_SUFFIX  text appended AFTER the token (the substring trap)
   #   FAKE_GH_JOB_CONC    that job's conclusion (default success)
-  # Run 22222 is permanently a `push` run: it must always be SKIPPED as
-  # not-a-carrier-dispatch, which is what makes the positive control prove the
-  # scan DISCRIMINATES rather than merely returning the first run it sees.
+  # Run 22222 is permanently a `push` run on refs/heads/main: it must always be
+  # SKIPPED by the DISPATCH arm, which is what makes the positive control prove
+  # that arm DISCRIMINATES rather than merely returning the first run it sees.
+  #
+  # PUSH ARM (factory #295): pr-checks.yml now lives on fork main with
+  # `on: push`, so a branch-head push gates itself with no dispatch. The scan
+  # queries `api repos/<slug>/actions/runs?head_sha=<40hex>` and adopts a green
+  # run on EXACTLY the sha being shipped. Parameterised so each leg varies one
+  # field:
+  #   FAKE_GH_PUSH_ROWS   rows the api arm returns (id<TAB>head_sha<TAB>path);
+  #                       EMPTY by default, so every pre-#295 leg keeps reading
+  #                       a scan with no push run in it at all
+  #   FAKE_GH_PUSH_JOB_SHA  the 40-hex token in the PUSH run's job name
+  #   FAKE_GH_PUSH_JOB_CONC that job's conclusion (default success)
+  # Run 33333 is permanently a push run for a DIFFERENT sha: it exists so a leg
+  # can prove head_sha discrimination cannot be bought by a matching job name.
+  # A 40-hex that is NOT $FSHA, for the "push run on a different sha" control.
+  # Computed by flipping FSHA's FIRST character so it stays a well-formed sha
+  # without claiming to name a commit that exists: the scan must refuse it on
+  # the head_sha comparison, which happens BEFORE any git lookup.
+  if [ "${FSHA:0:1}" = "a" ]; then OTHER_SHA_AT_FIXTURE="b${FSHA:1}"; else OTHER_SHA_AT_FIXTURE="a${FSHA:1}"; fi
   cat > "$T/fake-gh" <<EOF
 #!/usr/bin/env bash
 case "\$*" in
@@ -1375,6 +1393,41 @@ case "\$*" in
     ;;
   *"run view 22222"*"event,headBranch"*)
     printf '%s\n' "push refs/heads/main"
+    ;;
+  # PUSH ARM (#295): the exact-sha query. Default EMPTY so no pre-#295 leg
+  # suddenly finds a push run it never expected.
+  #
+  # THE SHA IS READ FROM THE QUERY, never restated by the fixture. An earlier
+  # leg rewrites the clone's branch, so $FSHA (the fixture's original HEAD) is
+  # NOT the sha a later leg ships — a fixture that hard-coded $FSHA into the
+  # rows answered "no push run for this sha" and the positive arm went red for
+  # a reason that had nothing to do with the scan. FAKE_GH_PUSH_ROWS carries NO
+  # sha: the row's head_sha is taken from the URL, so the answer always agrees
+  # with the question. FAKE_GH_PUSH_SHA overrides it, for the negative control
+  # that must return a run for a DIFFERENT commit than the one queried.
+  # NOTE: `?` is a ONE-CHARACTER GLOB in a case pattern, so it must live in
+  # single quotes. Written in double quotes this arm never matched the literal
+  # `runs?head_sha=` URL and the push arm silently saw zero rows.
+  *"api repos/"*'actions/runs?head_sha='*)
+    if [ -n "\${FAKE_GH_PUSH_ROWS:-}" ]; then
+      # EVERY `$` here is `\$` on purpose: this heredoc delimiter is UNQUOTED,
+      # so the parent shell expands what it sees while WRITING the shim. A bare
+      # `$*` was expanded to the selftest's own (empty) argv, baking `_all=""`
+      # into the shim — so the row's head_sha came out empty, the caller dropped
+      # it on the 40-hex test, and the push arm reported zero rows for a reason
+      # that lived entirely in the fixture. Escaping is what makes the body the
+      # CHILD's code rather than the parent's.
+      # Also: `\${*##pat}` strips from EACH positional parameter and re-joins
+      # them, yielding "api <sha>" — a non-sha. Capture into a SCALAR first.
+      _all="\$*"; _q="\${_all##*head_sha=}"; _q="\${_q%%&*}"
+      printf '%s\t%s\t%s\n' "\${FAKE_GH_PUSH_ROWS}" "\${FAKE_GH_PUSH_SHA:-\$_q}" "\${FAKE_GH_PUSH_PATH:-.github/workflows/pr-checks.yml}"
+    fi
+    ;;
+  *"run view 44444"*"--json jobs"*)
+    printf 'PR-lane gates (%s)\t%s\n' "\${FAKE_GH_PUSH_JOB_SHA:-$FSHA}" "\${FAKE_GH_PUSH_JOB_CONC:-success}"
+    ;;
+  *"run view 33333"*"--json jobs"*)
+    printf 'PR-lane gates (%s)\t%s\n' "\${FAKE_GH_PUSH_JOB_SHA_OTHER:-$OTHER_SHA_AT_FIXTURE}" "\${FAKE_GH_PUSH_JOB_CONC:-success}"
     ;;
   *)
     exit 1
@@ -1906,12 +1959,102 @@ EOF
   # (c) A RUN OF ANOTHER EVENT is not this gate at all. Reading one as the gate
   # would verify a tree nobody asked about, so it is skipped and COUNTED.
   rm -f "$T/journal.log"
-  RC=0; OUT="$(FAKE_GH_REF="push refs/heads/main" OC_GH="$T/fake-gh" run_chain --sha "$FSHA" --branch feat --gated-sha "$FSHA" 2>&1)" || RC=$?
+  # THE FOREIGN EVENT MOVED WITH #295: a `push` run is now a legitimate gate
+  # receipt, so pinning this leg to `push` would assert the PRE-widening reading
+  # and go red for the widening working. `pull_request` is still nobody's gate:
+  # pr-checks.yml has no pull_request trigger, so such a run cannot be evidence.
+  RC=0; OUT="$(FAKE_GH_REF="pull_request refs/pull/1/merge" OC_GH="$T/fake-gh" run_chain --sha "$FSHA" --branch feat --gated-sha "$FSHA" 2>&1)" || RC=$?
   check_rc "153-non-carrier-event-refused" "$RC" 4
   # FAIL-CLOSED VISIBILITY (#153): an unestablished identity must never read as
   # "no run exists" when the real cause is "none of these runs were this gate".
   grep -q "LEG1 identity scan:" "$T/journal.log" && ok "153-population-journalled" || bad "153-population-journalled"
-  grep -q "2 not a carrier workflow_dispatch" "$T/journal.log" && ok "153-population-counts-both-nondispatch" || bad "153-population-counts-both-nondispatch"
+  # THE COUNT MOVED WITH THE WIDENING (#295). Run 22222 is a push run, so it is
+  # now COUNTED BY THE PUSH ARM ("1 push run(s) considered") instead of being
+  # skipped as a non-dispatch — the old "2 not a carrier workflow_dispatch"
+  # assertion pinned the pre-#295 reading, and keeping it would have made the
+  # widening look like a regression. Both halves are asserted: the dispatch arm
+  # must see ONE skip (run 11111, whose FAKE_GH_REF is overridden to push here)
+  # and the push arm must see ONE considered run.
+  # THE PRECISE CLAIM OF THE WIDENING: a push run is no longer filed under
+  # "not a carrier workflow_dispatch". Both fixture runs are push here, so that
+  # counter must be ZERO — before #295 it read 2. Asserting a specific push-arm
+  # count is left to its own leg below, because how many runs the chain scans in
+  # a given pass is incidental; what MUST hold is that push runs stopped being
+  # counted as non-dispatches.
+  # (c) overrode run 11111's event to a foreign one, so the dispatch arm sees
+  # ONE skip here (22222 is the push run, counted by the push arm).
+  grep -q "1 not a carrier workflow_dispatch" "$T/journal.log" && ok "153-population-counts-dispatch-skip" || bad "153-population-counts-dispatch-skip: $(grep -o 'LEG1 identity scan:.*' "$T/journal.log" | tail -1)"
+  grep -q "push run(s) considered" "$T/journal.log" && ok "153-population-counts-push-arm" || bad "153-population-counts-push-arm: $(grep -o 'LEG1 identity scan:.*' "$T/journal.log" | tail -1)"
+
+  # 5e. PUSH-ARM ADOPTION (factory #295). A green push run on EXACTLY the sha
+  # being shipped is a valid gate: pr-checks.yml runs on every feature-branch
+  # push now, so re-dispatching over an existing verdict is the #210 failure
+  # shape one layer up. This is the POSITIVE arm; 5f/5g are its controls.
+  rm -f "$T/journal.log"
+  # DISARM THE DISPATCH ARM: run 11111 is permanently green for $FSHA, so
+  # without this the dispatch arm adopts it first and the push arm is never
+  # reached — the leg would pass while testing nothing. Pointing that run's job
+  # token at another sha leaves the push rows as the only possible source.
+  RC=0; OUT="$(FAKE_GH_JOB_SHA="$OTHER_SHA_AT_FIXTURE" FAKE_GH_PUSH_ROWS="44444" OC_GH="$T/fake-gh" \
+    run_chain --sha "$FSHA" --branch feat --gated-sha "$FSHA" 2>&1)" || RC=$?
+  check_rc "295-push-adopt-rc" "$RC" 0
+  [ "$RC" = 0 ] || { printf 'DIAG 5e journal:\n'; sed -n '/LEG1/,$p' "$T/journal.log" | head -20; printf 'DIAG 5e out:\n%.600s\n' "$OUT"; }
+  grep -q "LEG1 gate pre-verified GREEN (gh run 44444" "$T/journal.log" && ok "295-push-adopt-journalled" || bad "295-push-adopt-journalled: $(grep -o 'LEG1 gate.*' "$T/journal.log" | tail -2)"
+  # No second gate may be dispatched on an adopted run — the whole point.
+  grep -q "LEG1 gate start" "$T/journal.log" && bad "295-push-adopt-no-redispatch (a gate was dispatched over an existing verdict)" || ok "295-push-adopt-no-redispatch"
+  # ...and the banner must say CARRIED-FORWARD, not FAST (same law as #672).
+  case "$OUT" in *"GATE MODE = CARRIED-FORWARD"*) ok "295-push-adopt-banner-carried-forward" ;; *) bad "295-push-adopt-banner-carried-forward: $OUT" ;; esac
+
+  # 5f. NEGATIVE CONTROL — the SAME green job name on a run whose head_sha is a
+  # DIFFERENT commit must be REFUSED. Without this leg, "adopt any green job
+  # whose name matches" would pass 5e and verify a tree nobody shipped.
+  rm -f "$T/journal.log"
+  RC=0; OUT="$(FAKE_GH_JOB_SHA="$OTHER_SHA_AT_FIXTURE" FAKE_GH_PUSH_ROWS="33333" FAKE_GH_PUSH_SHA="$OTHER_SHA_AT_FIXTURE" OC_GH="$T/fake-gh" \
+    run_chain --sha "$FSHA" --branch feat --gated-sha "$FSHA" 2>&1)" || RC=$?
+  check_rc "295-push-other-sha-refused" "$RC" 4
+  if grep -q "LEG1 gate pre-verified GREEN" "$T/journal.log" 2>/dev/null; then
+    bad "295-push-other-sha-not-adopted (adopted a run whose head_sha is another commit)"
+  else
+    ok "295-push-other-sha-not-adopted"
+  fi
+  grep -q "1 push run(s) on another sha" "$T/journal.log" && ok "295-push-other-sha-counted" || bad "295-push-other-sha-counted: $(grep -o 'LEG1 identity scan:.*' "$T/journal.log" | tail -1)"
+
+  # 5g. NEGATIVE CONTROL — a green run on the RIGHT sha but from ANOTHER workflow
+  # is not the gate. head_sha alone says which commit ran, never which workflow
+  # produced the verdict.
+  rm -f "$T/journal.log"
+  RC=0; OUT="$(FAKE_GH_JOB_SHA="$OTHER_SHA_AT_FIXTURE" FAKE_GH_PUSH_ROWS="44444" FAKE_GH_PUSH_PATH=".github/workflows/release.yml" OC_GH="$T/fake-gh" \
+    run_chain --sha "$FSHA" --branch feat --gated-sha "$FSHA" 2>&1)" || RC=$?
+  check_rc "295-push-other-workflow-refused" "$RC" 4
+  if grep -q "LEG1 gate pre-verified GREEN" "$T/journal.log" 2>/dev/null; then
+    bad "295-push-other-workflow-not-adopted (adopted a non-gate workflow's run)"
+  else
+    ok "295-push-other-workflow-not-adopted"
+  fi
+
+  # 5h. NEUTER CONTROL for the push arm: with the adoption write removed the
+  # positive arm 5e MUST go red. A leg that passes on a scan with the feature
+  # deleted is not testing the feature.
+  _neuter="$T/oc-ship-neutered-push"
+  sed 's/^          MATCHED_RUN="\$_prid"$/          : # NEUTERED/' "$SELF" > "$_neuter"
+  chmod +x "$_neuter"
+  if cmp -s "$SELF" "$_neuter"; then
+    bad "295-push-neuter-control: sed matched nothing (the control is vacuous)"
+  else
+    rm -f "$T/journal.log"
+    RC=0; OUT="$(FAKE_GH_JOB_SHA="$OTHER_SHA_AT_FIXTURE" FAKE_GH_PUSH_ROWS="44444" OC_GH="$T/fake-gh" \
+      OC_SHIPCHAIN_IMPL=0 OC_PRCHECKS_BIN="$T/fake-prchecks" OC_DEPLOY_BIN="$T/fake-deploy" \
+      OC_ISSUELOG_BIN="$T/fake-issuelog" OC_FORK_REPO="$T/clone" \
+      OC_TOOLS_NOLOG=0 OC_TOOLS_LOG="$_rl2" OC_SHIPCHAIN_NO_ISSUE_PROBE=1 OC_SHIPCHAIN_LEDGER="$T/journal.log" \
+      OC_SHIPCHAIN_FREEZE_OVERRIDE=1 OC_DEPLOY_STATE_DIR="$T/state" OC_SHIPCHAIN_IN_UNIT_CGROUP=0 \
+        bash "$_neuter" --sha "$FSHA" --branch feat --gated-sha "$FSHA" 2>&1)" || RC=$?
+    if grep -q "LEG1 gate pre-verified GREEN (gh run 44444" "$T/journal.log" 2>/dev/null; then
+      bad "295-push-neuter-control: the NEUTERED copy still adopted run 44444 (5e is vacuous)"
+    else
+      ok "295-push-neuter-control: neutered copy does NOT adopt (5e is not vacuous)"
+    fi
+  fi
+  rm -f "$_neuter"
 
 
   # 6. gated-run with fake gh shim

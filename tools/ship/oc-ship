@@ -1174,6 +1174,24 @@ SHIP_VERIFY_JOB_REF=""
 SHIP_VERIFY_ARTIFACT_SHA256=""
 SHIP_VERIFY_ARTIFACT_SRC=""
 
+# shipchain_push_runs_for_sha <repo> <sha> -> "id<TAB>head_sha<TAB>path" rows
+# The PUSH arm of LEG1's identity scan (2026-12-01, factory #295). pr-checks.yml
+# moved onto fork main with `on: push`, so a branch-head push now runs the gate
+# WITHOUT a dispatch — and on a push run headSha IS the tested sha, the one fact
+# a carrier dispatch can never supply (its headSha names the carrier branch).
+# Querying runs on the exact sha is therefore the strongest identity query
+# available; the job-name token is still required on top of it, because a run's
+# own head_sha says nothing about WHICH tree its gate job read.
+# Fail-closed: an unreadable API yields nothing, and the caller journals the
+# zero rather than reading it as "no run exists".
+shipchain_push_runs_for_sha() { # $1=repo $2=sha
+  local repo="${1:?repo}" sha="${2:?sha}"
+  [ "${#sha}" -eq 40 ] || return 0
+  "$GH_BIN" api "repos/$repo/actions/runs?head_sha=$sha&per_page=20" \
+    --jq '.workflow_runs[]? | select(.status=="completed" and .conclusion=="success")
+          | "\(.id)\t\(.head_sha)\t\(.path)"' 2>/dev/null || true
+}
+
 shipchain_verify_job_binding() { # $1=carrier run id $2=sha about to ship ; 0 = BOUND
   local rid="${1:-}" want="${2:-}" d rc verified embed concl
   SHIP_VERIFY_JOB_WHY=""; SHIP_VERIFY_JOB_EMBED=""; SHIP_VERIFY_JOB_REF=""
@@ -2682,7 +2700,7 @@ elif [ -n "$GATED_SHA" ]; then
   MATCHED_RUN=""
   CARRIER="${OC_SHIP_CARRIER:-ci/quick-build-linux}"
   RUNS_LIST="$("$GH_BIN" run list -R "${REPO:-leshchenko1979/opencrabs}" -w pr-checks.yml -L 20 --json databaseId,status,conclusion -q '.[] | select(.status=="completed" and .conclusion=="success") | .databaseId' 2>/dev/null || true)"
-  _CAND=0; _NOTDISPATCH=0; _NOPIN=0; _FOUND=0
+  _CAND=0; _NOTDISPATCH=0; _PUSHROWS=0; _NOTPUSH=0; _NOPIN=0; _FOUND=0
   for RID in $RUNS_LIST; do
     _CAND=$((_CAND+1))
     # A run of another EVENT or another REF is not this gate at all: reading one
@@ -2691,7 +2709,17 @@ elif [ -n "$GATED_SHA" ]; then
     # discriminator that precedes the job-name read.
     _RMETA="$("$GH_BIN" run view "$RID" -R "${REPO:-leshchenko1979/opencrabs}" --json event,headBranch -q '[.event, .headBranch] | join(" ")' 2>/dev/null || true)"
     case "$_RMETA" in
+      # ARM 1 — a carrier dispatch. Its headSha names the CARRIER, so the gated
+      # ref lives only in the job-name token (see the #153 note above).
       "workflow_dispatch $CARRIER") : ;;
+      # ARM 2 — a PUSH run (factory #295). pr-checks.yml now lives on fork main
+      # with `on: push`, so a branch-head push gates itself with no dispatch at
+      # all. Skipping this arm is what would send the chain off to dispatch a
+      # SECOND gate over a sha whose verdict already exists — four runs for two
+      # shas in forty minutes, the #210 failure shape one layer up. Adoption
+      # still requires the job-name token to EQUAL the sha: a run's head_sha
+      # says which commit it built, never which tree its gate job read.
+      "push "*) _PUSHROWS=$((_PUSHROWS+1)) ;;
       *) _NOTDISPATCH=$((_NOTDISPATCH+1)); continue ;;
     esac
     _JOB_NAMES="$("$GH_BIN" run view "$RID" -R "${REPO:-leshchenko1979/opencrabs}" --json jobs -q '.jobs[]? | "\(.name)\t\(.conclusion)"' 2>/dev/null || true)"
@@ -2716,11 +2744,53 @@ $_JOB_NAMES
 EOF_JOBS
     if [ "$_FOUND" = 1 ]; then break; fi
   done
+
+  # ARM 2 of the identity scan (factory #295): a green PUSH run for THIS sha.
+  # On a push, headSha IS the tested sha — the one fact a carrier dispatch can
+  # never supply — so the query is keyed on the exact 40-hex. The job-name token
+  # is STILL required on top of it (oc_job_sha, exact compare): head_sha says
+  # which commit the run was launched for, not which tree its gate job read.
+  # Only reached when the dispatch arm found nothing, so a receipted dispatch
+  # run keeps precedence and the fallback below stays intact.
+  if [ -z "$MATCHED_RUN" ]; then
+    _PUSH_ROWS="$(shipchain_push_runs_for_sha "${REPO:-leshchenko1979/opencrabs}" "$SHA" || true)"
+    while IFS=$'\t' read -r _prid _phsha _ppath; do
+      [ -n "$_prid" ] || continue
+      [ "${#_phsha}" -eq 40 ] || continue
+      # A push run on a DIFFERENT sha is not this gate, whatever its job names
+      # say — refused HERE so the job-name read cannot resurrect it.
+      [ "$_phsha" = "$SHA" ] || { _NOTPUSH=$((_NOTPUSH+1)); continue; }
+      # ...and the run must be the GATE workflow, not some other workflow that
+      # happened to run on the same commit.
+      case "$_ppath" in
+        *"pr-checks.yml"*) : ;;
+        *) _NOTPUSH=$((_NOTPUSH+1)); continue ;;
+      esac
+      _PJOB_NAMES="$("$GH_BIN" run view "$_prid" -R "${REPO:-leshchenko1979/opencrabs}" --json jobs -q '.jobs[]? | "\(.name)\t\(.conclusion)"' 2>/dev/null || true)"
+      while IFS=$'\t' read -r _jn _jc; do
+        [ -n "$_jn" ] || continue
+        _js="$(oc_job_sha "$_jn")"
+        if [ -z "$_js" ]; then _NOPIN=$((_NOPIN+1)); continue; fi
+        if [ "$_js" = "$SHA" ] && [ "$_jc" = "success" ]; then
+          MATCHED_RUN="$_prid"
+          MATCHED_SHA="$SHA"
+          MATCHED_EVENT="push"
+          _FOUND=1
+          break
+        fi
+      done <<EOF_PUSHJOBS
+$_PJOB_NAMES
+EOF_PUSHJOBS
+      if [ "$_FOUND" = 1 ]; then break; fi
+    done <<EOF_PUSHROWS
+$_PUSH_ROWS
+EOF_PUSHROWS
+  fi
   # FAIL-CLOSED VISIBILITY (#153): an unestablished identity must never read as
   # "no run exists" when the real cause is "the runs were not this gate" or "no
   # job name carried a 40-hex token". Name the population, so the next reader
   # does not hunt a dispatch that was never missing.
-  journal "LEG1 identity scan: ${_CAND} completed-success run(s); ${_NOTDISPATCH} not a carrier workflow_dispatch; ${_NOPIN} job name(s) carried no 40-hex token"
+  journal "LEG1 identity scan: ${_CAND} completed-success run(s); ${_NOTDISPATCH} not a carrier workflow_dispatch; ${_PUSHROWS} push run(s) considered; ${_NOTPUSH} push run(s) on another sha; ${_NOPIN} job name(s) carried no 40-hex token"
 
   if [ -n "$MATCHED_RUN" ]; then
     # #672: NO leg runs on this path either -- the chain only VERIFIED an
@@ -2891,6 +2961,24 @@ fi
 # states the same fact downstream).
 if [ "$GATE_SKIPPED_DOCS" = "1" ]; then
   journal "LEG1 gate receipt NOT REQUIRED (docs-only skip: no gate ran in this chain, none is claimed)"
+elif [ "${MATCHED_EVENT:-}" = "push" ]; then
+  # A PUSH RUN HAS NO RECEIPT, BY CONSTRUCTION (factory #295). The receipt exists
+  # to answer "which sha was this GREEN about?" for a carrier DISPATCH, whose
+  # headSha names the carrier branch and whose gated ref survives only in a job
+  # name — so oc-gate has to persist what it verified, and a run that nobody
+  # watched has nothing on disk. A push run needs no such translation: its
+  # head_sha IS the tested sha (the same inversion oc-gate:419 documents for
+  # dispatch runs), the run was selected by querying exactly that sha, and the
+  # job-name token was then required to EQUAL it. Requiring a receipt here would
+  # refuse every autonomous push run and send the chain off to dispatch a second
+  # gate over a verdict that already exists — four runs for two shas in forty
+  # minutes, the #210 failure shape one layer up.
+  #
+  # THE SKIP IS NAMED, never silent: the journal states which run, which sha, and
+  # why no receipt is owed, so an auditor reads an ABSENT receipt as this fact
+  # rather than as a check that quietly did not run.
+  journal "LEG1 gate receipt NOT REQUIRED (push run ${MATCHED_RUN}: head_sha ${MATCHED_SHA} IS the tested sha, so no dispatch-translation receipt is owed)"
+  printf 'oc-ship: LEG1 gate receipt not required — run %s is a PUSH run on %s, whose head_sha is the tested sha by construction (factory #295).\n' "${MATCHED_RUN:-?}" "${MATCHED_SHA:-?}" >&2
 else
   GATE_RECEIPT_RUN=""
   if [ -n "$GATED_RUN" ]; then
