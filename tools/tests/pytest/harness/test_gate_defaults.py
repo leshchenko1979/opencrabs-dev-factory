@@ -8,11 +8,16 @@ makes ``pytest.ini`` load-bearing code that nothing was testing.
 WHAT EACH TERM PREVENTS (the receipts, kept because they are why the numbers are
 what they are, not provenance)
 
-* ``-n 2`` — at ``-n 4`` on this 3.9 GB box, seventeen unrelated tests reddened
-  with identical jemalloc ``EAGAIN`` (errno 11) thread-creation noise: overlapping
-  ``--selftest`` process trees against the scope's ``TasksMax``. Zero real
-  defects; the box, not the code. A gate that reddens for reasons unrelated to
-  the change is a gate people learn to ignore.
+* ``-n 4`` — NOT the old ``-n 2``. ``-n 2`` existed because at ``-n 4`` on this
+  3.9 GB box seventeen unrelated tests reddened with identical jemalloc
+  ``EAGAIN`` (errno 11) thread-creation noise: overlapping ``--selftest``
+  process trees against a box-wide ``pids.max = 64``. ``caps_for(n)`` re-execs
+  into a per-run scope with ``TasksMax = 128 x n``, so that cause is gone and
+  ``-n 4`` runs under 512. Re-measured in #289 against full batteries: warm
+  175.9 s vs the old ``-n 2``'s 294.7 s, cold 276.4 s vs 283.2 s, 798 passed
+  2 skipped and zero EAGAIN in every arm. A gate that reddens for reasons
+  unrelated to the change is a gate people learn to ignore; so is one that
+  leaves 40% of the wall on the table for a cap that no longer binds.
 * ``-m "not slow"`` — ``slow`` means "on request". Those legs drive full tool
   selftests and take minutes each; in the gate they would make every run a
   half-hour.
@@ -57,16 +62,135 @@ def addopts() -> list[str]:
     return shlex.split(m.group(1))
 
 
-def test_gate_runs_at_two_workers_never_four():
-    """``-n 2`` is the box's measured capacity; ``-n 4`` is the EAGAIN trap."""
+def test_gate_runs_at_four_workers_and_the_cap_allows_it():
+    """``-n 4`` is the gate — the fastest full battery measured, in BOTH regimes.
+
+    This leg was rewritten twice, and the history matters because the obvious
+    "cleanup" here is to put the number back down.
+
+    THE OLD CLAIM was "``-n 2`` is the box's capacity; ``-n 4`` is the EAGAIN
+    trap", justified by a box-wide ``pids.max = 64`` where four overlapping
+    ``--selftest`` trees reddened seventeen unrelated tests with jemalloc
+    EAGAIN. THAT CAUSE IS GONE: ``caps_for(n)`` re-execs into a per-run scope
+    with ``TasksMax = 128 x n``, so ``-n 4`` runs under 512, and a measured
+    four-tree peak was 69 pids (13% of the cap). The assertion below pins that
+    scaling, so if it is ever dropped ``-n 4`` IS the EAGAIN trap again and this
+    reddens here rather than in seventeen unrelated legs.
+
+    SO ``-n 4`` WAS RE-TESTED against full batteries, serially, on a quiet box,
+    with warm and cold runs kept apart. Six arms, every one ``798 passed,
+    2 skipped`` except the one red described below, and ZERO EAGAIN rows in all:
+
+        arm  n  cold/warm    wall
+        C2   2  cold        283.2 s
+        W2   2  warm        294.7 s   <- the incumbent, in the gate's own regime
+        D3   3  cold        239.1 s
+        W3   3  warm        196.6 s
+        D4   4  cold        276.4 s
+        W4   4  warm        175.9 s
+
+    A CANDIDATE DEFAULT IS JUDGED AGAINST THE INCUMBENT IN THE INCUMBENT'S OWN
+    REGIME, and that is the trap this leg exists to keep shut. The setting being
+    replaced is ``-n 2``, so the deciding pair is W2 vs W4: 294.7 s against
+    175.9 s, a 40% cut. Cold, ``-n 4`` leads the incumbent too, narrowly (276.4 s
+    vs 283.2 s). ``-n 4`` therefore has no losing arm against ``-n 2``. An
+    earlier cut of this docstring compared ``-n 4`` against ``-n 3`` — a setting
+    that is not the gate — and "proved" a 15% cold regression that the incumbent
+    comparison does not show. ``-n 3`` is the cold-optimal NARROWING (239.1 s
+    cold), documented and supported, not adopted.
+
+    WHY WARM IS THE DECIDING ROW: nothing in CI runs this battery — there is no
+    workflow that invokes pytest. The gate runs on this box, by hand, warm, so
+    warm is the steady state a committed default serves. Cold is the rare
+    first-run-after-reboot case, and ``-n 4`` leads there as well. Note the warm
+    row is not uniformly faster than the cold one: W2 came in slightly SLOWER
+    than C2 (294.7 s vs 283.2 s). Warm/cold is a property of the box's cache
+    state, not a monotonic discount, which is exactly why the comparison is made
+    same-regime and not across it.
+
+    One leg reddened ONCE at ``-n 2`` (arm C2) and it is worth recording what it
+    was NOT: ``test_green_run_for_this_sha_still_lands`` failed on
+    ``oc-features: carrier yml unreadable ... (gh api rc=1)``. That leg makes a
+    LIVE network call — ``_ship()`` stubs ``OC_DEPLOY_GH`` but not
+    ``OC_CARRIER_GH``/``OC_CARRIER_REPO``, which is the seam ``oc-features``
+    actually reads. Re-running it isolated passed in 2.05 s, and poisoning
+    ``OC_CARRIER_GH=/bin/false`` reproduced the failure byte-for-byte. It is a
+    hermeticity defect and a latent flake on EVERY arm, not a ``-n 2`` result.
+
+    The leg therefore pins BOTH halves: the value is 4, AND the cap that admits
+    it is asserted to be the per-worker-scaled one rather than luck.
+    """
     opts = addopts()
     assert "-n" in opts, (
         "addopts lost -n: the gate now runs at pytest's default (one worker per "
         "CPU via xdist auto, or serial) — neither is the measured-safe value")
     n = opts[opts.index("-n") + 1]
-    assert n == "2", (
-        "the gate runs at -n %s. -n 4 is the documented EAGAIN trap on this box "
-        "(17 unrelated reds, jemalloc errno 11, zero real defects)" % n)
+    assert n == "4", (
+        "the gate runs at -n %s. #289 measured -n 4 as the fastest full battery "
+        "in both regimes against the former -n 2 incumbent: warm 175.9 s vs "
+        "294.7 s (-40%%), cold 276.4 s vs 283.2 s (-2.4%%), 798 passed 2 "
+        "skipped, zero EAGAIN in every arm (see the docstring). If this reddens, "
+        "the default was lowered without new measurements — -n 3 (cold-optimal, "
+        "239.1 s) and -n 2 (conservative) remain supported narrowings" % n)
+
+    # The cap must ADMIT 4, and by the per-worker scaling rather than by luck:
+    # assert the mechanism, so a silent drop of the scaling is caught here.
+    from lib import cgroup as C
+    caps = C.caps_for(4)
+    tasks = next(int(v.split("=")[1]) for k, v in zip(caps, caps[1:])
+                 if k == "-p" and v.startswith("TasksMax="))
+    assert tasks == C.PER_WORKER["TasksMax"] * 4, (
+        "caps_for(4) gave TasksMax=%d, not %d — the per-worker scaling is gone, "
+        "so -n 4 IS the EAGAIN trap again and the docstring above is now wrong"
+        % (tasks, C.PER_WORKER["TasksMax"] * 4))
+
+def test_gate_schedules_the_wrapper_slots_it_declares():
+    """The wrapper module's slot count must be >= the worker count, or a split
+    group serialises back onto the same worker.
+
+    The slot split is the #288 win: at ``-n 2`` it took the 42 wrapper legs from
+    162.5 s to 91.2 s (1.78x) in a full battery, all 42 passing. The legs are ONE
+    ``xdist_group`` today, so without a split they all land on one worker and the
+    second worker idles through the entire tool lane — which is why the gate's
+    wall time is ``max(lane)`` rather than ``sum(legs)/workers``.
+
+    HERMETIC BY CONSTRUCTION: the leg compares the gate's DECLARED worker count
+    against the slot count the SAME declared run would resolve, so it injects
+    that run's cap instead of reading the live one.
+    """
+    import importlib
+    import sys
+
+    opts = addopts()
+    n = int(opts[opts.index("-n") + 1])
+    sys.path.insert(0, str(cf.PYTEST_DIR))
+    try:
+        W = importlib.import_module("tools.test_tool_wrappers")
+    finally:
+        sys.path.pop(0)
+    # HERMETIC, and this is the whole point: the leg compares the gate's DECLARED
+    # worker count against the slot count the SAME declared run would resolve, so
+    # it must inject that run's cap rather than read the live one. An earlier cut
+    # read `_wrapper_slots()` with no env override and compared it to `-n 4` from
+    # the ini — so the leg reddened on a `-n 2` run (cap 256 -> 2 slots) while the
+    # gate it was guarding was fine. That is the "guard whose verdict depends on
+    # the invocation" defect this file's docstring warns about, reproduced in the
+    # guard itself. The cap a `-n 4` gate runs under is `PER_WORKER["TasksMax"]*4`.
+    from lib import cgroup as C
+    gate_cap = C.PER_WORKER["TasksMax"] * n
+    saved = os.environ.pop("OC_WRAPPER_SLOTS", None)
+    try:
+        # The module's own clamp, with the gate's cap injected instead of read.
+        slots = W._clamp(4, gate_cap)
+    finally:
+        if saved is not None:
+            os.environ["OC_WRAPPER_SLOTS"] = saved
+    assert slots >= n, (
+        "the gate runs -n %d under a %d-pid scope, where the wrapper module "
+        "resolves to %d slot(s): the tool-selftest legs will pack into %d "
+        "group(s) and serialise on %d worker(s), so the extra workers buy nothing "
+        "(measured: -n 4 slots=1 = 171 s vs -n 4 slots=4 = 65.7 s)"
+        % (n, gate_cap, slots, slots, slots))
 
 
 def test_gate_deselects_the_slow_legs():
@@ -134,7 +258,7 @@ def test_the_gate_writes_its_receipt_under_xdist(tmp_path):
     r = subprocess.run(
         [sys.executable, "-m", "pytest", "harness/test_gate_defaults.py",
          "-q", "-n", "2", "-p", "no:randomly",
-         "--no-header", "-k", "test_gate_runs_at_two_workers"],
+         "--no-header", "-k", "test_gate_runs_at_four_workers"],
         capture_output=True, text=True, timeout=300, env=env,
         cwd=str(cf.PYTEST_DIR))
     assert r.returncode == 0, (r.stdout[-2000:] + r.stderr[-2000:])

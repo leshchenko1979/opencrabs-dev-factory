@@ -300,8 +300,42 @@ LOAD_SENSITIVE = frozenset({"oc-ledger", "oc-attrib", "oc-features"})
 # trees under any dist mode, exactly as before -- it now bounds to N instead of 1.
 WRAPPER_GROUP = "tool-selftests"
 
-# Slots. 1 == the historical mutex. Read from the environment so the gate's
-# value is visible and a lane can pin it for a control run.
+# Slots. Read from the environment so the gate's value is visible and a lane can
+# pin it for a control run.
+#
+# DEFAULT = 4, CLAMPED DOWN BY THE LIVE pids CAP (#288, measured 2026-12-01).
+# The default was 1 -- the historical mutex -- because the old premise was that
+# one selftest tree already sat at 64% of a box-wide ``pids.max = 64``. That
+# premise is gone: ``pytest-cgroup`` re-execs into a per-run scope whose
+# ``TasksMax`` is ``128 x n``, so at ``-n 4`` the cap is 512 and four trees
+# measured a peak of 69 pids (13% of the cap). The mutex was leaving 2.5x on the
+# table for a cap that no longer exists:
+#
+#     arm                       -n  slots   wall     (this module, 42 legs)
+#     A control                  2    1     162.5 s
+#     B                          4    1     171.0 s   (-n alone gains nothing)
+#     C                          2    4      91.2 s   (clamp 4->2, 256 cap)
+#     D                          4    4      65.7 s   <- 2.47x, the default now
+#     D repeat x2                4    4      52.7 / 52.1 s, 42 passed each
+#
+# WHY A DEFAULT OF 4 IS STILL SAFE, and not just fast: ``_wrapper_slots`` clamps
+# to ``min(asked, cap // 128)``, so a task-runner scope that fails open at
+# ``pids.max = 64`` still gets exactly ONE slot -- the historical mutex -- with
+# no environment change and no caller action. The clamp is the safety property;
+# the default only sets what happens when the cap is large enough to allow it.
+# A caller wanting the old behaviour byte-for-byte sets ``OC_WRAPPER_SLOTS=1``,
+# which is exactly how arm A above was measured.
+#
+# SCOPE OF THOSE ARMS: they measure the wrapper LANE, not the whole battery.
+# A full battery is a different question, and #289 measured it separately (six
+# serial arms, warm and cold kept apart). The gate moved to ``-n 4`` there,
+# judged against the incumbent ``-n 2`` in the incumbent's own regime: warm
+# 175.9 s vs 294.7 s (-40%), cold 276.4 s vs 283.2 s (-2.4%). Those are
+# WORKER-COUNT results and they do not touch this default -- slots=4 at ``-n 4``
+# costs ~1.9 s over slots=1 in isolation (21.0 s vs 22.9 s on test_swap.py), so
+# the slot split is not what makes a battery slower or faster. The two levers
+# are independent and both moved in the same direction. See the ``-n 4`` block
+# in pytest.ini.
 #
 # CLAMPED BY THE LIVE pids CAP, NOT BY THE REQUESTED NUMBER.
 #
@@ -349,10 +383,17 @@ def _live_pids_cap():
         return None              # "max" or unreadable: unbounded
 
 def _wrapper_slots() -> int:
+    """The semaphore width: the caller's ask, clamped by the LIVE pids cap.
+
+    ``OC_WRAPPER_SLOTS`` defaults to 4 (see the block above ``PIDS_PER_SLOT`` for
+    the arms behind that number). The default is only a REQUEST: the clamp below
+    is what decides, and it can only ever REDUCE the width, so a run can never be
+    wider than its cgroup's pids budget allows.
+    """
     try:
-        asked = max(1, int(os.environ.get("OC_WRAPPER_SLOTS", "1")))
+        asked = max(1, int(os.environ.get("OC_WRAPPER_SLOTS", "4")))
     except ValueError:
-        asked = 1
+        asked = 4
     cap = _live_pids_cap()
     if cap is None:
         return asked
@@ -826,23 +867,52 @@ def test_an_unbounded_cgroup_trusts_the_caller():
     for asked in (1, 2, 4):
         assert _clamp(asked, "max") == asked
 
-def test_the_default_slot_count_is_one(monkeypatch):
-    """With no env override the module is the historical mutex, whatever the cap.
+def test_the_default_slot_count_is_four_clamped_by_the_live_cap(monkeypatch):
+    """With no env override the module asks for 4, and the LIVE cap decides.
 
-    The control the whole change is judged against: an unset OC_WRAPPER_SLOTS
-    must reproduce today's single-lock behaviour exactly.
+    The default moved from 1 to 4 in #288: the mutex was justified by a
+    box-wide ``pids.max = 64`` that no longer exists (``pytest-cgroup`` re-execs
+    into a scope with ``TasksMax = 128 x n``, so ``-n 4`` runs under 512). Four
+    trees measured a peak of 69 pids -- 13% of that cap -- and split the 42
+    wrapper legs from 162.5 s to 65.7 s.
 
-    HERMETIC, and that is the whole point. An earlier cut read the AMBIENT
-    environment (``os.environ.get("OC_WRAPPER_SLOTS", 1)``) and asserted the
-    result was 1 -- so the test reddened the moment the feature was USED, i.e.
-    the control could only pass while the thing it controls was switched off.
-    The default is a property of the MODULE, not of the caller's env, so this
-    deletes the override and asks the module's own resolver. ``_wrapper_slots``
-    reads the live cap too, and every cap path (64 -> 1, 256 -> 2, 512 -> 4,
-    ``max`` -> unbounded) floors ``min(1, ...)`` at 1, so the claim holds on any
-    host rather than only on a 512-pid one.
+    THE ASSERTION IS THE CLAMP, NOT THE NUMBER 4. A bare ``== 4`` would be false
+    on the fail-open task-scope path (``pids.max = 64`` -> 1 slot), which is a
+    real launch path on this box, so the leg states the contract instead: the
+    module's default is the clamp of 4 against whatever cap is live. That is
+    true on a 64-cap host (1), a 256-cap host (2), a 512-cap host (4) and an
+    unbounded one (4), so it holds wherever the suite runs.
+
+    HERMETIC: the env override is DELETED and the module's own resolver asked, so
+    the leg does not redden the moment the feature is used (the defect an earlier
+    cut had, when it read the ambient env and could only pass while the thing it
+    controlled was switched off).
     """
     monkeypatch.delenv("OC_WRAPPER_SLOTS", raising=False)
+    cap = _live_pids_cap()
+    expected = _clamp(4, "max" if cap is None else cap)
+    assert _wrapper_slots() == expected, (
+        "with OC_WRAPPER_SLOTS unset the module must ask for 4 and let the live "
+        "pids cap clamp it: cap=%r -> expected %d slots, got %d"
+        % (cap, expected, _wrapper_slots()))
+    # And the clamp can never widen a run past its budget, whatever the ask.
+    if cap is not None:
+        assert _wrapper_slots() <= cap // PIDS_PER_SLOT, (
+            "the default resolved wider than the live pids budget: %d slots "
+            "under pids.max=%d" % (_wrapper_slots(), cap))
+
+def test_one_slot_is_still_available_and_byte_identical(monkeypatch):
+    """``OC_WRAPPER_SLOTS=1`` is the historical mutex, and stays exact.
+
+    This is the CONTROL the #288 change is judged against, kept as a live
+    assertion rather than a note: a caller pinning 1 must get 1 on any cap, one
+    group name and one lock file. If the default of 4 ever made 1 unreachable,
+    the measurement that justified 4 could not be reproduced.
+    """
+    monkeypatch.setenv("OC_WRAPPER_SLOTS", "1")
     assert _wrapper_slots() == 1, (
-        "with OC_WRAPPER_SLOTS unset the module must be the historical mutex "
-        "(1 slot), whatever the live pids cap")
+        "OC_WRAPPER_SLOTS=1 must resolve to exactly 1 slot on any cap; got %d"
+        % _wrapper_slots())
+    assert wrapper_group(0) == "tool-selftests", (
+        "slot 0 must keep the historical group name so a slots=1 run is "
+        "identical to the pre-#288 shape; got %r" % wrapper_group(0))
