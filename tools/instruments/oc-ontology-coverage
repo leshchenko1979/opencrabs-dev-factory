@@ -74,7 +74,11 @@ CONTRACT = {
     "TrunkVerdict": {
         "kind": "object",
         "defined_by": ("fork:.github/workflows/fork-trunk-gate.yml", r"branches:\s*\[?\s*main"),
-        "emitted_by": None,
+        # oc-swap's trunk_gate_read() sets TG_VERDICT=green|red|absent from a completed
+        # run of the trunk workflow. Anchored rather than None so the term flips the
+        # moment that producer lands, instead of the checker asserting "no producer by
+        # design" about a producer that exists (it read None while Phase 4 was writing it).
+        "emitted_by": ("tools/ship/oc-swap", r'TG_VERDICT="(green|red|absent)"'),
     },
     "Deployment": {
         "kind": "object",
@@ -100,7 +104,11 @@ CONTRACT = {
                           "emitted_by": ("tools/audit/oc-ship-reconcile",
                                          r"'COVERED_BY %s -- %s'|COVERED_BY %s")},
     "FAILED_GATE_RED":   {"kind": "state", "defined_by": ("tools/state/oc-ledger", r"FAILED_\[A-Z_\]\+"), "emitted_by": None},
-    "FAILED_TRUNK_RED":  {"kind": "state", "defined_by": ("tools/state/oc-ledger", r"FAILED_\[A-Z_\]\+"), "emitted_by": None},
+    "FAILED_TRUNK_RED":  {"kind": "state", "defined_by": ("tools/state/oc-ledger", r"FAILED_\[A-Z_\]\+"),
+                          # Phase 4: oc-swap stamps this terminal on the ONE path that earns it
+                          # (trunk_gate_read returned `red`). `absent` stamps nothing, because
+                          # "never measured" is not "measured red".
+                          "emitted_by": ("tools/ship/oc-swap", r"--state FAILED_TRUNK_RED")},
     "FAILED_DEPLOY_LOST":{"kind": "state", "defined_by": ("tools/state/oc-ledger", r"FAILED_\[A-Z_\]\+"), "emitted_by": None},
     "ABANDONED":         {"kind": "state", "defined_by": ("tools/state/oc-ledger", r"STATE_RE=.*ABANDONED"), "emitted_by": None},
     # ---- order states ----------------------------------------------------------

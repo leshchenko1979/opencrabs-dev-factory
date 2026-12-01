@@ -200,3 +200,28 @@ def test_emitted_anchor_can_fail(tmp_path):
     assert r.returncode == 1, (
         f"a not-emitted term must fail the strict run, got rc={r.returncode}"
     )
+
+
+# The defect this arm exists for, measured 2026-12-01: FAILED_TRUNK_RED and
+# TrunkVerdict carried `emitted_by: None`, which the tool renders as "no producer
+# by design" — a FALSE claim, because oc-swap's trunk_gate_read()/stamp path was
+# being written at that very moment and does produce both. A None anchor is
+# indistinguishable from "deliberately unproduced", so it silently absorbs a
+# producer that exists. The rule enforced here: an unproduced term must NAME its
+# phase. Anything else is either an anchored term (which can go red) or an
+# unexplained gap (which already fails the run).
+
+def test_every_unproduced_term_names_a_phase():
+    """A term with no emitted_by anchor MUST appear in SCHEDULED, with a phase."""
+    r = subprocess.run([sys.executable, str(TOOL), "--json"],
+                       capture_output=True, text=True,
+                       cwd=str(cf.REPO_ROOT), timeout=180)
+    assert r.stdout.strip(), f"instrument produced no stdout: {r.stderr[-400:]}"
+    data = json.loads(r.stdout)
+    silent = [row["term"] for row in data["rows"]
+              if row["emitted"] is None and not row["scheduled"]]
+    assert silent == [], (
+        "NEGATIVE CONTROL FAILED: term(s) with no producer anchor and no named "
+        f"phase — the tool renders these as 'no producer by design': {silent}. "
+        "Either anchor the real producer or declare the phase in SCHEDULED."
+    )
