@@ -1,4 +1,4 @@
-"""ontology-coverage — the ship ontology's document-to-code coverage check.
+"""oc-ontology-coverage — the ship ontology's document-to-code coverage check.
 
 The instrument answers one question: does every term the ontology defines exist as
 code? Its own worst failure mode is the one every scanner has — a checker that
@@ -33,7 +33,7 @@ import pytest
 
 import conftest as cf
 
-TOOL = cf.TOOLS_DIR / "instruments" / "ontology-coverage"
+TOOL = cf.TOOLS_DIR / "instruments" / "oc-ontology-coverage"
 
 # ``reports/`` IS versioned (git ls-tree shows it), but this particular document
 # was never committed, so no checkout has it. A test that cannot pass in ANY
