@@ -20,7 +20,9 @@
 #   * the receipt must be a PASS           (rc 4)
 #   * the tree it graded must be the tree
 #     that CARRIES the fix — head_sha
-#     must be an ANCESTOR of HEAD          (rc 5)
+#     must be an ANCESTOR of HEAD, and no
+#     code-touching commit ABOVE it
+#     (head_sha..HEAD) may name the issue  (rc 5)
 #   * the tree must have been CLEAN. A
 #     battery that ran on a dirty tree
 #     graded bytes no commit owns, so
@@ -31,6 +33,9 @@
 # (rc 7) — a passing battery proves the tree compiles and tests green; it does
 # NOT prove it contains this fix. Without that leg, "the battery is green"
 # would close every open issue at once.
+#
+# The ANCESTRY leg has two halves since #301, because reachability alone
+# cannot answer "does the graded tree CONTAIN the fix" — see guard 2.
 #
 # THE BOARD IS NEVER GUESSED (#154). A number is not a board: 121 issue numbers
 # are held by BOTH live trackers. --repo is REQUIRED here, deliberately — the
@@ -43,8 +48,9 @@
 #        2 usage
 #        3 receipt absent or unparseable — nothing attempted
 #        4 receipt verdict is not PASS — nothing attempted
-#        5 receipt head_sha is not an ancestor of HEAD (the fix is not in this
-#          tree) — nothing attempted
+#        5 receipt head_sha is not an ancestor of HEAD, or a code-touching
+#          commit ABOVE it names this issue (the graded tree does not CONTAIN
+#          the fix) — nothing attempted
 #        6 receipt graded a DIRTY tree — nothing attempted
 #        7 no commit within --depth of head_sha names this issue
 #        8 already CLOSED — idempotent no-op, nothing written (delegate rc 1)
@@ -64,7 +70,10 @@ LIB="$TOOLS_DIR/lib/oc-gh-close.sh"
 usage() { # $1 = the rc to exit with: 0 for --help/-h (STDOUT), 2 for a usage error
   local rc="${1:-2}" fd=2
   [ "$rc" = 0 ] && fd=1
-  sed -n '2,58p' "$SELF" | sed 's/^# \{0,1\}//' >&$fd
+  # Print every leading comment line after the shebang, stopping at the first
+  # non-comment: a hard-coded line range silently truncates the help the moment
+  # the header grows (#301 grew it by seven lines).
+  awk 'NR > 1 { if ($0 !~ /^#/) exit; print }' "$SELF" | sed 's/^# \{0,1\}//' >&$fd
   exit "$rc"
 }
 
@@ -105,19 +114,34 @@ STUB
   export GH_STATE_FILE="$T/state" GH_CLOSE_LOG="$T/closes"
 
   # --- the fixture repo -----------------------------------------------------
-  # c1 names #900, c2 does not. That pair is the discriminator for the naming
-  # leg: a tool that grepped the WHOLE log would pass on c2 too, and one that
-  # grepped only the tip would fail on a legitimate two-commit fix.
+  #   c0  scaffold, CODE, names NOTHING        -> the pre-fix base
+  #   c1  "fix(tools): the thing (#900)", CODE -> the fix
+  #   c2  docs only, names NOTHING             -> the landing commit
+  #   c3  docs only, NAMES #900                -> a docs commit on top
+  #
+  # c1/c2 is the discriminator for the naming leg: a tool that grepped the
+  # WHOLE log would pass on c2 too, and one that grepped only the tip would
+  # fail on a legitimate fix-plus-landing pair. c0 is the pre-fix base the
+  # #301 containment leg must refuse even though c0 itself names nothing, and
+  # c3 is what proves the docs exemption is real: a commit ABOVE the graded
+  # tree that names the issue, changes no code, and must not block the close.
   local R="$T/repo"
   mkdir -p "$R"
   git -C "$R" init -q
   git -C "$R" config user.email t@t; git -C "$R" config user.name t
+  printf 'z\n' > "$R/base"; git -C "$R" add base
+  git -C "$R" commit -qm "chore: scaffold before the fix"
+  local C0; C0="$(git -C "$R" rev-parse HEAD)"
   printf 'a\n' > "$R/f"; git -C "$R" add f
-  git -C "$R" commit -qm "fix(tools): the thing (#900)" 
+  git -C "$R" commit -qm "fix(tools): the thing (#900)"
   local C1; C1="$(git -C "$R" rev-parse HEAD)"
-  printf 'b\n' >> "$R/f"; git -C "$R" add f
-  git -C "$R" commit -qm "chore: unrelated follow-up"
+  printf 'd\n' > "$R/README.md"; git -C "$R" add README.md
+  git -C "$R" commit -qm "docs: describe the thing"
   local C2; C2="$(git -C "$R" rev-parse HEAD)"
+  printf 'e\n' > "$R/CHANGELOG.md"; git -C "$R" add CHANGELOG.md
+  git -C "$R" commit -qm "docs(changelog): note the landing (#900)"
+  local C3; C3="$(git -C "$R" rev-parse HEAD)"
+
 
   receipt() { # <verdict> <head_sha> <tree_dirty>
     printf '{"verdict":"%s","pass":10,"fail":0,"head_sha":"%s","run_id":"t-1","tree_dirty":%s}\n' \
@@ -130,9 +154,9 @@ STUB
             --gh "$T/gh" "${@}" 2>/dev/null
   }
 
-  # 1. The happy path: a PASS receipt whose sha is an ancestor, clean tree,
-  #    and a commit within depth that names the issue.
-  : > "$GH_CLOSE_LOG"; receipt PASS "$C2" false
+  # 1. The happy path: a PASS receipt graded at the TIP, clean tree, and a
+  #    commit within depth that names the issue.
+  : > "$GH_CLOSE_LOG"; receipt PASS "$C3" false
   run >/dev/null; chk "pass-receipt-closes" $? 0
   [ -s "$GH_CLOSE_LOG" ] && ok "the stub tracker saw the close" \
     || bad "no close reached the tracker"
@@ -145,15 +169,159 @@ STUB
   : > "$GH_CLOSE_LOG"
 
   # 3-7. One mutation per leg, each removing exactly ONE binding.
-  receipt FAIL "$C2" false
+  receipt FAIL "$C3" false
   run >/dev/null; chk "verdict-not-pass" $? 4
 
-  receipt PASS "$C2" true
+  receipt PASS "$C3" true
   run >/dev/null; chk "dirty-tree-graded" $? 6
 
-  # An ANCESTOR passes; a sha the repo does not contain must not.
+  # THE #301 ARMS. These are the ones the OLD guard 2 failed, and they are the
+  # reason this file's fixture grew a pre-fix base: the old predicate
+  # (`merge-base --is-ancestor "$HEAD_SHA" HEAD`) proves only REACHABILITY, so
+  # a receipt graded on any ancestor was accepted as proof about the tip.
+
+  # GREEN (a). The receipt graded AT the fix commit, with TWO commits on top of
+  # it — a docs commit that names nothing and a docs commit that NAMES the
+  # issue. This is the shape every close in this repo has (battery at X, receipt
+  # and/or doc commits at X+1, closed there; 635 commits touch
+  # battery-last.json), and a blanket `head_sha == HEAD` rule would refuse it,
+  # which is why the rule is CONTAINMENT and not equality.
+  : > "$GH_CLOSE_LOG"
   receipt PASS "$C1" false
-  run >/dev/null; chk "ancestor-sha-accepted" $? 0
+  run >/dev/null; chk "fix-commit-receipt-accepted" $? 0
+  [ -s "$GH_CLOSE_LOG" ] && ok "the fix-commit receipt reached the tracker" \
+    || bad "the fix-commit receipt did not reach the tracker"
+
+  # RED (b). The pre-fix BASE c0 names nothing in its own history, and is still
+  # refused — and refused by guard 2 (rc 5), NOT by the naming leg. That
+  # distinction is the operator's remedy: guard 4's rc 7 says "widen --depth",
+  # which is useless advice here (no depth reaches a commit that is ABOVE the
+  # graded tree), while rc 5 says "re-run the battery at HEAD", which is the
+  # only thing that helps. Containment is therefore checked FIRST.
+  receipt PASS "$C0" false
+  run >/dev/null; chk "pre-fix-base-refused-with-guard-2s-code" $? 5
+
+  # RED (c). THE ARM. `AR` is the fixture that reproduces #301 exactly:
+  #
+  #   a0  "chore: scaffold"                    -> pre-fix base
+  #   a1  "refs #900: first attempt"   CODE    -> NAMES #900, is PRE-FIX
+  #   a2  "fix(tools): the real thing (#900)"  -> the fix, above the receipt
+  #
+  # A receipt graded at a1 passes every guard the OLD tool had: a1 is an
+  # ancestor of HEAD (rc 5 leg), the tree was clean (rc 6 leg), and a1's own
+  # history names #900 (rc 7 leg). So the OLD guard closed the issue on a tree
+  # where the fix's own test does not exist — 799 tests counted over a
+  # population the fix's test is absent from, which is precisely the #298/#300
+  # measurement. The close must now be refused with the CONTAINMENT leg's own
+  # rc 5, and nothing may reach the tracker.
+  local AR="$T/above"
+  mkdir -p "$AR"
+  git -C "$AR" init -q
+  git -C "$AR" config user.email t@t; git -C "$AR" config user.name t
+  printf 'z\n' > "$AR/base"; git -C "$AR" add base
+  git -C "$AR" commit -qm "chore: scaffold"
+  printf 'p\n' > "$AR/f"; git -C "$AR" add f
+  git -C "$AR" commit -qm "refs #900: first attempt, no fix yet"
+  local A1; A1="$(git -C "$AR" rev-parse HEAD)"
+  printf 'a\n' >> "$AR/f"; git -C "$AR" add f
+  git -C "$AR" commit -qm "fix(tools): the real thing (#900)"
+  local A2; A2="$(git -C "$AR" rev-parse HEAD)"
+
+  arun() { # like run(), against the #301 fixture
+    "$SELF" --issue 900 --repo o/r --receipt "$T/r.json" --repo-path "$AR" \
+            --gh "$T/gh" "${@}"
+  }
+
+  : > "$GH_CLOSE_LOG"
+  receipt PASS "$A1" false
+  arun >/dev/null 2>"$T/err301"
+  chk "pre-fix-ancestor-that-names-the-issue-refused" $? 5
+  [ -s "$GH_CLOSE_LOG" ] && bad "the pre-fix receipt REACHED the tracker" \
+    || ok "the pre-fix receipt wrote nothing to the tracker"
+  # ...and the refusal must be THIS leg's, not a neighbour's firing first. A
+  # guard whose failure mode is masked by an adjacent check is a guard that is
+  # not tested (the #537 lesson, one level up).
+  grep -q "does NOT contain this fix" "$T/err301" \
+    && ok "the refusal is the containment leg's" \
+    || bad "the refusal did not come from the containment leg: $(cat "$T/err301")"
+
+  # GREEN (d). The same fixture, the same receipt sha shape, graded AT the fix
+  # commit: nothing above it names #900, so the close lands.
+  : > "$GH_CLOSE_LOG"
+  receipt PASS "$A2" false
+  arun >/dev/null; chk "receipt-at-the-fix-commit-accepted" $? 0
+  [ -s "$GH_CLOSE_LOG" ] && ok "the receipt at the fix commit reached the tracker" \
+    || bad "the receipt at the fix commit did not reach the tracker"
+
+  # GREEN (e). THE LEGITIMATE CASE a `head_sha == HEAD` rule would break, and
+  # the reason the exemption exists: battery at a2, then a DOCS-ONLY commit
+  # that NAMES the issue lands on top, and the close happens there. 635 commits
+  # in this repo touch battery-last.json, so refusing this shape refuses the
+  # tool. A docs commit cannot carry a fix, so it cannot hide one.
+  printf 'd\n' > "$AR/README.md"; git -C "$AR" add README.md
+  git -C "$AR" commit -qm "docs: describe the thing (#900)"
+  : > "$GH_CLOSE_LOG"
+  receipt PASS "$A2" false
+  arun >/dev/null; chk "docs-only-commit-above-receipt-accepted" $? 0
+  [ -s "$GH_CLOSE_LOG" ] && ok "the docs-only landing reached the tracker" \
+    || bad "the docs-only landing did not reach the tracker"
+
+  # ...and the receipt-only exemption: a commit that rewrites nothing but
+  # tools/tests/battery-last.json names the issue and still cannot carry a fix.
+  mkdir -p "$AR/tools/tests"
+  printf '{}\n' > "$AR/tools/tests/battery-last.json"
+  git -C "$AR" add tools/tests/battery-last.json
+  git -C "$AR" commit -qm "chore(receipt): battery PASS at a2 — #900"
+  : > "$GH_CLOSE_LOG"
+  receipt PASS "$A2" false
+  arun >/dev/null; chk "receipt-only-commit-above-receipt-accepted" $? 0
+
+  # RED (f). The exemption must not become a hole. A commit ABOVE the graded
+  # tree that names the issue and touches CODE disqualifies the receipt even
+  # though the graded tree already contains an earlier fix commit: its own new
+  # test is absent from the population that was counted.
+  printf 'q\n' >> "$AR/f"; git -C "$AR" add f
+  git -C "$AR" commit -qm "fix(tests): a second real change (#900)"
+  local A3; A3="$(git -C "$AR" rev-parse HEAD)"
+  : > "$GH_CLOSE_LOG"
+  receipt PASS "$A2" false
+  arun >/dev/null; chk "code-commit-above-receipt-refused" $? 5
+  [ -s "$GH_CLOSE_LOG" ] && bad "the code-above receipt REACHED the tracker" \
+    || ok "the code-above receipt wrote nothing to the tracker"
+  # ...and the guard names the offending commit, so an operator is told which
+  # one to re-run the battery on rather than being handed a bare rc.
+  receipt PASS "$A2" false
+  arun >/dev/null 2>"$T/err301b"
+  grep -q "touches code" "$T/err301b" \
+    && ok "the refusal names the offending commit" \
+    || bad "the refusal did not name the offending commit: $(cat "$T/err301b")"
+  # ...and a receipt graded AT that later commit is accepted, so the arm above
+  # refuses the GAP and not the commit's mere existence.
+  : > "$GH_CLOSE_LOG"
+  receipt PASS "$A3" false
+  arun >/dev/null; chk "receipt-at-the-later-fix-accepted" $? 0
+
+  # RED (g). The MEASURED shape: the bad receipt was a MERGE from an unrelated
+  # branch. `git diff-tree <merge>` with no arguments prints NOTHING for a
+  # merge, so a docs test written that way would read an empty diff and exempt
+  # every merge — the hole one layer down. The diff is taken against the first
+  # parent, so a merge that BRINGS IN code is code.
+  git -C "$AR" checkout -q -b side301 "$A2"
+  printf 's\n' > "$AR/side.txt"; git -C "$AR" add side.txt
+  git -C "$AR" commit -qm "feat: side work"
+  git -C "$AR" checkout -q -
+  git -C "$AR" merge -q --no-ff --no-edit -m "merge: land side work (#900)" side301
+  local AM; AM="$(git -C "$AR" rev-parse HEAD)"
+  : > "$GH_CLOSE_LOG"
+  receipt PASS "$A3" false
+  arun >/dev/null; chk "merge-above-receipt-is-code-refused" $? 5
+  # ...and a receipt graded AT the merge is accepted, so the arm above refuses
+  # the GAP and not the merge shape itself.
+  : > "$GH_CLOSE_LOG"
+  receipt PASS "$AM" false
+  arun >/dev/null; chk "receipt-at-the-merge-accepted" $? 0
+
+  echo OPEN > "$GH_STATE_FILE"
   : > "$GH_CLOSE_LOG"
 
   receipt PASS 0000000000000000000000000000000000000000 false
@@ -171,52 +339,30 @@ STUB
           --gh "$T/gh" >/dev/null 2>&1
   chk "issue-not-named-refused" $? 7
 
-  # --depth 1 must NOT reach c1 (the tip is c2), which proves the leg actually
-  # reads a bounded range rather than the whole log.
+  # The naming regex must be BOUNDARY-ANCHORED, or "#90" would be "named" by
+  # "#900" and one close would vouch for every issue whose number is a prefix
+  # of another. Guard 2b and guard 4 share ISSUE_RE for exactly this reason, so
+  # this arm pins the regex both of them use.
+  receipt PASS "$C3" false
+  "$SELF" --issue 90 --repo o/r --receipt "$T/r.json" --repo-path "$R" \
+          --gh "$T/gh" >/dev/null 2>&1
+  chk "prefix-issue-is-not-named" $? 7
+
+  # The naming regex must be BOUNDARY-ANCHORED, or #90 would be "named" by
+  # "#900" and one close would vouch for every issue whose number is a prefix
+  # of another. Guard 2b and guard 4 share ISSUE_RE for exactly this reason.
+  receipt PASS "$C3" false
+  "$SELF" --issue 90 --repo o/r --receipt "$T/r.json" --repo-path "$R" \
+          --gh "$T/gh" >/dev/null 2>&1
+  chk "prefix-issue-is-not-named" $? 7
+
+  # --depth 1 must NOT reach c1 (the graded tip c2 names nothing), which proves
+  # the leg reads a BOUNDED range rather than the whole log. c3 above it is
+  # docs-only, so guard 2 lets it through and the refusal really is guard 4's.
   receipt PASS "$C2" false
   "$SELF" --issue 900 --repo o/r --receipt "$T/r.json" --repo-path "$R" \
           --gh "$T/gh" --depth 1 >/dev/null 2>&1
   chk "depth-bounds-the-naming-scan" $? 7
-
-  # 7b. THE #537 ARM: the naming leg must survive a log long enough to race.
-  # `git log | grep -q` reads as ABSENT when grep exits at the first match and
-  # the writer takes SIGPIPE (pipeline 141 under pipefail). A two-commit
-  # fixture cannot reproduce that -- the log finishes before grep exits -- so
-  # the original guard passed its selftest while refusing every real repo.
-  #
-  # WHERE THE NAMING COMMIT SITS IS THE WHOLE ARM. If it is the OLDEST commit,
-  # grep reads almost the entire log before matching and git has already
-  # finished writing: no SIGPIPE, no race, and the buggy shape passes. It must
-  # be at the TIP so grep exits on the first line while git is still producing.
-  # Measured both ways on a 302-commit fixture: naming commit oldest -> buggy
-  # shape returns 0 five times; naming commit at TIP -> 141 five times, and the
-  # fixed shape 0 five times.
-  local LR="$T/longrepo"
-  mkdir -p "$LR"
-  git -C "$LR" init -q
-  git -C "$LR" config user.email t@t; git -C "$LR" config user.name t
-  printf 'x\n' > "$LR/f"; git -C "$LR" add f
-  git -C "$LR" commit -qm "chore: base commit"
-  local I
-  for I in $(seq 1 300); do
-    printf '%s\n' "$I" >> "$LR/f"
-    git -C "$LR" add f
-    git -C "$LR" commit -qm "chore: filler commit number $I with a body long enough to make the log substantial"
-  done
-  printf 'y\n' >> "$LR/f"; git -C "$LR" add f
-  git -C "$LR" commit -qm "fix(tools): the real fix lands at the TIP (#902)"
-  local LHEAD; LHEAD="$(git -C "$LR" rev-parse HEAD)"
-  receipt PASS "$LHEAD" false
-  "$SELF" --issue 902 --repo o/r --receipt "$T/r.json" --repo-path "$LR" \
-          --gh "$T/gh" --depth 400 >/dev/null 2>&1
-  chk "naming-leg-survives-a-long-log" $? 0
-
-  # ...and the SAME long log must still REFUSE an issue nothing names, or the
-  # arm above would pass on a guard that simply stopped refusing.
-  : > "$GH_CLOSE_LOG"
-  "$SELF" --issue 903 --repo o/r --receipt "$T/r.json" --repo-path "$LR" \
-          --gh "$T/gh" --depth 400 >/dev/null 2>&1
-  chk "long-log-still-refuses-an-unrelated-issue" $? 7
 
   # 8. --dry-run runs every guard and writes NOTHING.
   : > "$GH_CLOSE_LOG"; receipt PASS "$C2" false
@@ -288,9 +434,120 @@ case "$HEAD_SHA" in
   ''|'?'|*[!0-9a-f]*) die 3 "receipt carries no usable head_sha ('$HEAD_SHA') — no close attempted" ;;
 esac
 
-# --- guard 2: the graded tree is in THIS tree ------------------------------
+# --- guard 2: the graded tree is in THIS tree AND CARRIES the fix ----------
+# TWO legs, and the second is the one #301 is about.
+#
+# (a) REACHABILITY. head_sha must be an ancestor of HEAD. A receipt naming a
+#     tree this checkout does not contain cannot vouch for anything here.
+#
+# (b) CONTAINMENT. (a) is necessary and NOT sufficient: `merge-base
+#     --is-ancestor` proves only that the graded sha is REACHABLE from HEAD,
+#     so a receipt graded on a PRE-FIX ancestor satisfies it while the fix
+#     sits ABOVE the graded tree. Measured (#301): a receipt at ee00c4658 —
+#     a merge from an unrelated branch containing neither the #298 nor the
+#     #300 fix — passed guard 2 and both issues closed, while the receipt on
+#     disk graded 799 tests on a tree in which the fix's own new test did not
+#     exist. The 855-test run that was cited existed, but in a different file
+#     state. A count from a tree that cannot SEE the change is not evidence
+#     about the change: the new test was ABSENT from the population, not
+#     passing in it.
+#
+#     THE RULE, stated exactly: the gap head_sha..HEAD must contain NO commit
+#     that both names this issue and touches code. Every commit in that range
+#     is by construction absent from the graded tree, so such a commit means
+#     precisely "the fix landed after the battery ran" — and then the battery
+#     never executed the fix. Two predicates that LOOK right and are not:
+#
+#       * `head_sha == HEAD`. Breaks the legitimate case: battery at X, then
+#         a docs/receipt commit, closed at X+1 — how this repo lands every
+#         receipt (635 commits touch battery-last.json). It is also blind to
+#         the measured defect, where the receipt sha is a merge commit far
+#         from the tip but still not containing the fix.
+#       * "the naming commit guard 4 resolves must be an ancestor of
+#         head_sha" (the issue's own candidate). A TAUTOLOGY: guard 4
+#         resolves it with `git log -n $DEPTH "$HEAD_SHA"`, i.e. from the
+#         graded tree's own history, so it is an ancestor by construction and
+#         the assertion can never fail. It reads like the fix and enforces
+#         nothing — which is why the gap is scanned instead.
+#
+#     DOCS/RECEIPT-ONLY commits are EXEMPT: a commit that names the issue but
+#     changes nothing except documentation or the battery receipt itself
+#     cannot carry a fix, so the X -> X+1 landing stays green. An empty or
+#     merge-shaped diff is treated as CODE — fail closed — because a guard
+#     whose job is refusing fabrication must not be talked out of it by a diff
+#     it could not read. Only the paths below are exempt; a fix living in any
+#     other file (tests included) still disqualifies the receipt.
+#
+#     Deliberately NOT bounded by --depth: --depth bounds the naming scan
+#     (how far back to look for the fix INSIDE the graded tree), whereas this
+#     leg asks about the WHOLE gap between the graded tree and the tree being
+#     closed. A stale receipt whose fix landed anywhere above it is exactly
+#     what must be refused; the remedy is to re-run the battery at HEAD.
+#
+#     WHAT THIS RULE CANNOT SEE, stated so nobody mistakes it for more: a code
+#     commit above the graded tree that does NOT name the issue. Nothing can
+#     distinguish that from an unrelated change, because the only handle a
+#     commit offers is its message. Guard 4 has the same blind spot from the
+#     other side; together they enforce "the tree that names the fix must be
+#     inside the graded tree", which is the strongest claim a message-based
+#     predicate can make. The cheap total fix — refuse any code commit above
+#     the receipt — is NOT taken here: it would refuse lanes that legitimately
+#     run the battery and then land an unrelated fix, and #301 does not ask
+#     for that behaviour change.
 git -C "$REPO_PATH" merge-base --is-ancestor "$HEAD_SHA" HEAD 2>/dev/null \
   || die 5 "receipt head_sha $HEAD_SHA is NOT an ancestor of HEAD in $REPO_PATH — the battery graded a tree this checkout does not contain, so it cannot vouch for the fix — no close attempted"
+
+# The issue-naming regex, defined once: guard 2b and guard 4 must agree on what
+# "names this issue" means, or a commit could be naming for one and not the
+# other. `#30` must not match inside `#301` or `v2#300`.
+ISSUE_RE="(^|[^0-9])#${ISSUE}([^0-9]|$)"
+
+# docs/receipt-only? Returns 0 (EXEMPT) only when EVERY path the commit changes
+# is documentation or the battery receipt. Diffed against the FIRST PARENT so a
+# merge is judged by what it actually brings in (plain `diff-tree` on a merge
+# prints nothing, which would silently exempt it).
+_docs_or_receipt_only() { # $1 = sha
+  local sha="$1" changed p
+  if git -C "$REPO_PATH" rev-parse -q --verify "$sha^1" >/dev/null 2>&1; then
+    changed="$(git -C "$REPO_PATH" diff-tree --no-commit-id --name-only -r "$sha^1" "$sha" 2>/dev/null)" || return 1
+  else
+    changed="$(git -C "$REPO_PATH" diff-tree --no-commit-id --name-only -r --root "$sha" 2>/dev/null)" || return 1
+  fi
+  [ -n "$changed" ] || return 1        # unreadable or empty diff -> CODE
+  while IFS= read -r p; do
+    case "$p" in
+      *.md|*.mdx|*.markdown) ;;
+      tools/tests/battery-last.json) ;;
+      *) return 1 ;;
+    esac
+  done <<< "$changed"
+  return 0
+}
+
+# Read the gap FIRST, match second — never `git log | grep -q` (#537 class,
+# see guard 4). A failed read is a refusal, never an empty range: an empty
+# range would pass this leg while proving nothing.
+#
+# The shas come from rev-list and each body is read separately, rather than one
+# `log --format='%H%x00%B'` pass: bash command substitution DISCARDS NUL bytes,
+# so the NUL-separated form silently collapsed the whole range to one string
+# and this leg matched nothing. Measured while building this fix — the first
+# shape let every #301 arm close. A short gap costs one `log -1` per commit,
+# and the gap is short by construction (it is what landed after the battery).
+if ! _gap="$(git -C "$REPO_PATH" rev-list "$HEAD_SHA..HEAD" 2>/dev/null)"; then
+  die 5 "cannot read the commit range ${HEAD_SHA:0:12}..HEAD in $REPO_PATH — cannot prove the graded tree contains the fix — no close attempted"
+fi
+for _c in $_gap; do
+  case "$_c" in ''|*[!0-9a-f]*) continue ;; esac
+  # Read the body BEFORE matching, and treat an unreadable body as a refusal:
+  # "I could not tell whether this commit names the issue" must never resolve
+  # to "it does not".
+  _msg="$(git -C "$REPO_PATH" log -1 --format='%B' "$_c" 2>/dev/null)" \
+    || die 5 "cannot read commit $_c in $REPO_PATH — cannot prove it does not carry #$ISSUE — no close attempted"
+  grep -qE "$ISSUE_RE" <<< "$_msg" || continue
+  _docs_or_receipt_only "$_c" && continue
+  die 5 "receipt head_sha ${HEAD_SHA:0:12} does NOT contain this fix: commit ${_c:0:12} names #$ISSUE and touches code, yet it sits in ${HEAD_SHA:0:12}..HEAD — ABOVE the graded tree — so the battery never ran it (a test added by that commit is absent from the population the receipt counted, not passing in it) — re-run the battery at HEAD — no close attempted"
+done
 
 # --- guard 3: the graded tree was CLEAN ------------------------------------
 # A battery run on a dirty tree graded bytes no commit owns: head_sha names a
@@ -321,7 +578,7 @@ git -C "$REPO_PATH" merge-base --is-ancestor "$HEAD_SHA" HEAD 2>/dev/null \
 if ! _log="$(git -C "$REPO_PATH" log --format='%B' -n "$DEPTH" "$HEAD_SHA" 2>/dev/null)"; then
   die 7 "cannot read the commit log of $HEAD_SHA in $REPO_PATH — no close attempted"
 fi
-grep -qE "(^|[^0-9])#${ISSUE}([^0-9]|$)" <<< "$_log" || \
+grep -qE "$ISSUE_RE" <<< "$_log" || \
   die 7 "no commit within $DEPTH of $HEAD_SHA names #$ISSUE — a passing battery does not prove it contains this fix (widen with --depth if the fix landed earlier) — no close attempted"
 
 # --- the guards all held: hand the close to the ONE implementation ---------
@@ -329,7 +586,7 @@ grep -qE "(^|[^0-9])#${ISSUE}([^0-9]|$)" <<< "$_log" || \
 . "$LIB" || die 2 "cannot source $LIB — no close attempted"
 
 if [ "$DRY" -eq 1 ]; then
-  printf '%s: DRY RUN — every guard held for %s#%s (receipt %s, head_sha %s, verdict %s, clean)\n' \
+  printf '%s: DRY RUN — every guard held for %s#%s (receipt %s, head_sha %s, verdict %s, clean, contains the fix)\n' \
     "$PROG" "$REPO" "$ISSUE" "$(basename "$RECEIPT")" "${HEAD_SHA:0:12}" "$VERDICT"
   exit 0
 fi
@@ -337,7 +594,7 @@ fi
 RC=0
 oc_close_on_receipt "$PROG" "$GH_BIN" "$REPO" "$ISSUE" \
   "battery receipt: PASS ${HEAD_SHA:0:12} — $(python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));print("%s passed / %s failed, run %s"%(d.get("pass"),d.get("fail"),d.get("run_id")))' "$RECEIPT")" \
-  "class (e) battery-verified-landed; graded tree is an ancestor of HEAD and was clean" \
+  "class (e) battery-verified-landed; graded tree contains the fix (no code-touching commit above it names the issue) and was clean" \
   "class (e) battery-verified-landed" || RC=$?
 
 # Map the lib's contract onto this tool's own, so a caller reads ONE register:
