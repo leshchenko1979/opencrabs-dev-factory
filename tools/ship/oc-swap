@@ -364,7 +364,15 @@ swap_execute() {
         # ship anyway. The justification is MANDATORY at the arg boundary
         # (oc-deploy-lib.sh dies 2 on an empty one), so this row always carries
         # text and an actor — never a silent bypass.
-        shadow_log swap "$SHA" "$FEATURES" "trunk-gate-${TG_VERDICT}-override"
+        #
+        # The justification goes INTO the row's result field, not only to
+        # stderr: a comment promising "never a silent bypass" beside a
+        # shadow_log that records neither the text nor the actor is exactly the
+        # defect class this gate exists to remove (caught by the pytest arm
+        # `test_the_escape_hatch_lets_a_red_trunk_ship_on_the_record`, which
+        # asserted the text was journaled and found it was not).
+        shadow_log swap "$SHA" "$FEATURES" \
+          "trunk-gate-${TG_VERDICT}-override actor=${RW_ACTOR:-unknown} justification=${RED_TRUNK_JUSTIFY:--}"
         echo "$OC_DEPLOY_PROG: WARNING — trunk gate OVERRIDDEN via --allow-red-trunk (verdict=$TG_VERDICT run=${TG_RUN_ID:-none} actor=${RW_ACTOR:-unknown}): ${RED_TRUNK_JUSTIFY:-}" >&2
       else
         shadow_log swap "$SHA" "$FEATURES" "trunk-gate-${TG_VERDICT}"
