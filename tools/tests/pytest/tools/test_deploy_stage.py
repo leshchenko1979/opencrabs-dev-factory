@@ -3,6 +3,16 @@
 Each leg here is a REAL process that dies on its own argument validation in a
 couple of seconds — no carrier read, no fanout sweep, no network:
 
+(#291) THAT LAST CLAUSE WAS FALSE. ``oc-status`` calls ``oc_features_resolve``
+at top level, BEFORE the ``poll`` arm validates ``--wait``, and the resolver's
+defaults are ``OC_CARRIER_REPO`` / ``OC_CARRIER_GH`` (tools/ship/oc-features:68,
+:131). Unpinned, the ``--wait abc`` leg read the live carrier over the network
+first: with networking cut it took 54.8 s and answered rc 2 (carrier read
+failed) instead of rc 1 (bad ``--wait``), and it passed on a box with working
+network — i.e. green by luck, and 54.8 s of live API in the battery. The
+``carrier`` fixture below pins both seams in the shape ``oc-features``' own
+selftest uses. Verified failing on origin/main (83fadbdb7) with networking cut.
+
 * usage rc 1 (no args)
 * unknown arg rc 1
 * the kill-file brake at 9 (it sits at the TOP of every real-mode arm, and must
@@ -23,9 +33,63 @@ assertion is a gate nobody runs.
 
 from __future__ import annotations
 
+import os
+
+import pytest
+
 import conftest as cf
 
 STATUS = cf.tool_path("oc-status")
+
+# The carrier yml the fixture repo serves: a `features:` input with a
+# `default:`, which is all `oc-features` extracts.
+CARRIER_YML = """name: quick-build-linux
+on:
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: full 40-char sha
+        required: true
+      features:
+        description: 'Cargo feature set passed to --features (comma-separated)'
+        required: false
+        default: 'telegram,code-graph,browser,eval'
+jobs:
+  build:
+    runs-on: ubuntu-latest
+"""
+
+# The carrier `gh` stub: answers the ONE read `oc-features` makes and fails
+# LOUDLY on anything else, so a seam that regresses to the live `gh` cannot
+# pass quietly.
+CARRIER_GH_STUB = """#!/usr/bin/env bash
+for a in "$@"; do
+  case "$a" in
+    repos/*/contents/*) cat "$OC_CARRIER_FX"; exit 0 ;;
+  esac
+done
+echo "carrier-gh stub: unexpected args: $*" >&2
+exit 1
+"""
+
+
+@pytest.fixture
+def carrier(git_repo, scratch):
+    """#291: the two env seams ``oc-features`` actually reads, pinned offline.
+
+    The origin is a GITHUB-SHAPED slug because the read is remote by
+    construction — a local bare remote cannot serve it.
+    """
+    repo = git_repo(name="stage-carrier")
+    repo.git("remote", "add", "origin", "git@github.com:fixture/carrier.git")
+    yml = scratch.path / "stage-carrier.yml"
+    yml.write_text(CARRIER_YML)
+    gh = scratch.path / "stage-carrier-gh"
+    gh.write_text(CARRIER_GH_STUB)
+    os.chmod(gh, 0o755)
+    return {"OC_CARRIER_REPO": str(repo.path),
+            "OC_CARRIER_GH": str(gh),
+            "OC_CARRIER_FX": str(yml)}
 
 # --- oc-status boundary ------------------------------------------------------
 
@@ -46,14 +110,15 @@ def test_status_kill_file_brake_is_rc9(run_tool, state_dir):
     res = run_tool([str(STATUS), "poll"], timeout=180)
     assert res.rc == 9, "kill file: rc=%s, want 9 (real-mode brake)" % res.rc
 
-def test_status_bad_wait_dies_before_side_effects(run_tool, scratch):
+def test_status_bad_wait_dies_before_side_effects(run_tool, scratch, carrier):
     """Duty-6 lens F task 5: ``--wait`` is validated FIRST, so a bad value must
     not burn a fanout sweep or write state."""
     sd = scratch.path / "wait-state"
     sd.mkdir()
     res = run_tool([str(STATUS), "poll", "--wait", "abc"], timeout=180,
                    env={"OC_DEPLOY_STATE_DIR": str(sd),
-                        "OC_DEPLOY_GH": "/bin/false"})
+                        "OC_DEPLOY_GH": "/bin/false",
+                        **carrier})          # #291: no live carrier read
     assert res.rc == 1, "bad --wait: rc=%s, want 1" % res.rc
     left = sorted(p.name for p in sd.iterdir())
     assert left in ([], ["oc-deploy-shadow.log"]), (
