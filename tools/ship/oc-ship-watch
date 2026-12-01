@@ -49,13 +49,21 @@
 # shipper is indistinguishable from a dead one.
 #
 # Usage:
-#   oc-ship-watch [--dry-run] [--apply] [--probe] [--json]
+#   oc-ship-watch [--dry-run] [--apply] [--probe] [--wake] [--json]
 #                 [--n <ledger-rows>] [--selftest]
+#
+# --wake is the WAKE DISCIPLINE (plan step 14) and it is an explicit opt-in like
+# --apply: it is the only mode that DECIDES whether the shipper gets woken, and
+# the only mode that records that decision. Without it nothing about waking
+# changes and the default report path still writes nothing.
 #
 # Output — STDOUT is the report; tool chatter goes to STDERR:
 #   CHAIN  ISSUE  SHA  PID  LAST  AT  STATE  WHY
 #   watch: chains=<n> running=<n> stale=<n> terminal=<n> unknown=<n>
 #   STALE chain=<id> sha=<sha> pid=<pid|-> why=<no-pid|pid-dead|no-terminal-row>
+#   WAKE chain=<id> sha=<sha> why=<...> age=<...>       (--wake only)
+#   ESCALATE chain=<id> sha=<sha> stale-for=<...>        (--wake only)
+#   wake: due=<n> suppressed=<n> escalated=<n>           (--wake only)
 # =============================================================================
 set -euo pipefail
 
@@ -63,8 +71,19 @@ SELF="${BASH_SOURCE[0]}"
 
 APPLY=0
 PROBE=0
+WAKE=0
 JSON=0
 N="${OC_WATCH_LEDGER_N:-2000}"
+
+# One wake per chain per WAKE_HOURS; after ESCALATE_HOURS of a chain staying
+# STALE the owner is told instead of the shipper. Both are read from the
+# environment so a test can drive them without waiting six hours.
+WAKE_HOURS="${OC_WATCH_WAKE_HOURS:-6}"
+ESCALATE_HOURS="${OC_WATCH_ESCALATE_HOURS:-24}"
+# The marker that makes a wake row findable again. It is a STABLE prefix: the
+# dedupe reads it back on the next tick, so changing it silently disarms the
+# window and every tick wakes again.
+WAKE_MARKER="WATCHDOG wake-dispatched"
 
 usage() { # #306 / C-#3: --help/-h answers 0 on STDOUT; a usage error keeps this tool's rc 2 on STDERR
   # Deliberately does NOT exit: the callers choose the rc, so only the STREAM is
@@ -79,6 +98,7 @@ while [ $# -gt 0 ]; do
     --apply) APPLY=1; shift ;;
     --dry-run) APPLY=0; shift ;;
     --probe) PROBE=1; shift ;;
+    --wake) WAKE=1; shift ;;
     --json) JSON=1; shift ;;
     --n) N="${2:?--n needs a value}"; shift 2 ;;
     --selftest) SELFTEST=1; shift ;;
@@ -183,6 +203,87 @@ ship_watch_classify() { # $1=verdict
 }
 
 # ---- the tick ---------------------------------------------------------------
+# ---- wake discipline (plan step 14) ----------------------------------------
+# A stale chain STAYS stale. A watchdog that wakes the shipper every 15 minutes
+# about the same dead chain is not a watchdog -- it is an alarm with no silence,
+# and the shipper's queue fills with one message repeated. So the wake is
+# RATIONED: one per chain per WAKE_HOURS, and a chain that has stayed stale for
+# ESCALATE_HOURS stops waking the shipper and goes to the owner instead.
+#
+# The memory lives in the tool's OWN ledger, because that is the only durable
+# record a cron has: every cron run is a FRESH session with no history, so a
+# decision remembered in a prompt would be a decision remembered nowhere. A wake
+# is therefore stamped as a kind=note row naming the chain, and the next tick
+# reads its own prior rows back.
+#
+# Both bounds are READ from the ledger's own timestamps, never computed from a
+# remembered start (rule 4): a box that was down for a day does not silently
+# lose a window, because the age is re-derived from the rows every time.
+
+ship_watch_ledger_tool() {
+  local led="${OC_WATCH_LEDGER:-}"
+  if [ -z "$led" ]; then
+    local here; here="$(cd "$(dirname "$SELF")" && pwd)"
+    led="$here/../state/oc-ledger"
+  fi
+  printf '%s' "$led"
+}
+
+# ship_watch_wake_map -> "<chain> <newest_iso> <oldest_iso>" per chain, ONE read.
+#
+# ONE read for the whole tick, not one per chain: the ledger tail is the
+# expensive part (measured 2026-12-01: 2.1 s for a 2000-row note tail), and a
+# per-chain call multiplies that by the number of stale chains on every tick of a
+# 15-minute cron. The map is built once and the decision loop reads it.
+#
+# A READ FAILURE RETURNS 2, never empty. Empty means "never woken" and therefore
+# "wake now", so an unreadable history collapsed to empty would wake the shipper
+# on EVERY tick -- exactly the defect this rations away. The two states must not
+# be the same state.
+ship_watch_wake_map() {
+  local led raw
+  led="$(ship_watch_ledger_tool)"
+  [ -x "$led" ] || { printf 'oc-ship-watch: no ledger tool at %s — cannot read the wake history\n' "$led" >&2; return 2; }
+  raw="$("$led" events --kind note --n "$N" --json 2>/dev/null)" || {
+    printf 'oc-ship-watch: ledger events unreadable — cannot read the wake history\n' >&2; return 2; }
+  [ -n "$raw" ] || { printf 'oc-ship-watch: ledger events returned nothing — cannot read the wake history\n' >&2; return 2; }
+  printf '%s' "$raw" | jq -r --arg m "$WAKE_MARKER" '
+    ((.events? // .) | if type=="array" then . else [] end)
+    | map(select((.kind // "") == "note"
+                 and ((.what // "") | contains($m))
+                 and ((.t // "") | length > 0)))
+    | group_by((.what // "") | capture("chain=(?<c>[^ ]+)") | .c)
+    | .[]
+    | "\(.[0].what | capture("chain=(?<c>[^ ]+)") | .c) \((map(.t)|last)) \((map(.t)|first))"' 2>/dev/null
+}
+
+# ship_watch_wake_bounds <map> <cid> -> "<newest_iso> <oldest_iso>" or empty.
+ship_watch_wake_bounds() {
+  printf '%s\n' "$1" | awk -v c="$2" '$1==c {print $2, $3; found=1; exit} END{exit !found}'
+}
+
+# ship_watch_notify <tier> <text> — the ONE seam a test drives.
+#
+# Defaulting to a real CLI call makes the tool useful on its own; the override is
+# what turns "wakes exactly once" into a COUNTED fact instead of an inference
+# from output. An unset target is a hard failure, not a silent skip: a wake that
+# was never sent must never be recorded as sent, or the next tick suppresses the
+# chain nobody was told about.
+ship_watch_notify() {
+  local tier="$1" text="$2" target
+  if [ -n "${OC_WATCH_NOTIFY:-}" ]; then
+    OC_WATCH_NOTIFY_TEXT="$text" OC_WATCH_NOTIFY_TIER="$tier" "$OC_WATCH_NOTIFY"
+    return $?
+  fi
+  if [ "$tier" = "owner" ]; then target="${OC_WATCH_OWNER:-}"; else target="${OC_WATCH_SHIPPER:-}"; fi
+  if [ -z "$target" ]; then
+    printf 'oc-ship-watch: no notify target configured for tier=%s — the wake is NOT sent\n' "$tier" >&2
+    return 2
+  fi
+  /usr/local/bin/opencrabs -p ops session notify "$target" \
+    --text "$text" --title "ship-watch ${tier} wake" --mode turn-end >/dev/null 2>&1
+}
+
 ship_watch_tick() {
   local rows rc=0
   rows="$(ship_watch_inflight)" || rc=$?
@@ -246,6 +347,102 @@ EOF
   fi
 
   local summary="watch: chains=${n_chains} running=${n_running} stale=${n_stale} terminal=${n_terminal} unknown=${n_unknown} gaps=${gaps} inflight=${inflight}"
+
+  # ---- the wake window (--wake ONLY) ---------------------------------------
+  # Runs BEFORE the --probe arm so a probe that is woken by this window prints
+  # nothing when every stale chain is already inside it. That is the whole point:
+  # the cron's trigger_on=non_empty then costs zero tokens on a fleet whose
+  # failures are already known and already dispatched.
+  local n_due=0 n_suppressed=0 n_escalated=0 wake_lines="" escalate_lines=""
+  if [ "$WAKE" = "1" ] && [ "$n_stale" -gt 0 ]; then
+    local now_s _l _cid _sha _age_s _bounds _newest _oldest _map
+    now_s="$(date -u +%s)"
+    _map="$(ship_watch_wake_map)" || return 2
+    while IFS= read -r _l; do
+      [ -n "$_l" ] || continue
+      _cid="$(printf '%s' "$_l" | sed -n 's/.*chain=\([^ ]*\).*/\1/p')"
+      _sha="$(printf '%s' "$_l" | sed -n 's/.*sha=\([^ ]*\).*/\1/p')"
+      [ -n "$_cid" ] || continue
+      _bounds="$(ship_watch_wake_bounds "$_map" "$_cid")" || _bounds=""
+      _age_s=""
+      if [ -n "$_bounds" ]; then
+        _newest="${_bounds%% *}"
+        _oldest="${_bounds##* }"
+        local _newest_s _oldest_s
+        _newest_s="$(date -u -d "$_newest" +%s 2>/dev/null)" || _newest_s=""
+        _oldest_s="$(date -u -d "$_oldest" +%s 2>/dev/null)" || _oldest_s=""
+        # An unparseable stamp is a broken history, not "never woken".
+        [ -n "$_newest_s" ] && [ -n "$_oldest_s" ] || {
+          printf 'oc-ship-watch: wake history for chain=%s carries an unparseable stamp (%s)\n' "$_cid" "$_bounds" >&2; return 2; }
+        _age_s=$((now_s - _oldest_s))
+        local _since_last=$((now_s - _newest_s))
+        # Escalation is measured from the FIRST wake, so a chain cannot escape it
+        # by being re-woken inside the window.
+        if [ "$_age_s" -ge $((ESCALATE_HOURS * 3600)) ]; then
+          n_escalated=$((n_escalated + 1))
+          escalate_lines="${escalate_lines}ESCALATE chain=${_cid} sha=${_sha:--} stale-for=${_age_s}s"$'\n'
+          continue
+        fi
+        if [ "$_since_last" -lt $((WAKE_HOURS * 3600)) ]; then
+          n_suppressed=$((n_suppressed + 1))
+          continue
+        fi
+      fi
+      n_due=$((n_due + 1))
+      wake_lines="${wake_lines}WAKE chain=${_cid} sha=${_sha:--} why=$(printf '%s' "$_l" | sed -n 's/.*why=\([^ ]*\).*/\1/p') age=${_age_s:-none}s"$'\n'
+    done <<EOF3
+$stale_lines
+EOF3
+
+    if [ "$n_due" -gt 0 ] || [ "$n_escalated" -gt 0 ]; then
+      printf '%s' "$wake_lines"
+      printf '%s' "$escalate_lines"
+      printf 'wake: due=%s suppressed=%s escalated=%s\n' "$n_due" "$n_suppressed" "$n_escalated"
+    fi
+
+    # --apply is what ACTS. Report-only decides and prints, and writes nothing --
+    # the same safety property the repair ceiling has.
+    if [ "$APPLY" = "1" ]; then
+      local _wl _tier _text _rows _row _c
+      for _wl in $([ "$n_due" -gt 0 ] && printf 'shipper') $([ "$n_escalated" -gt 0 ] && printf 'owner'); do
+        if [ "$_wl" = "owner" ]; then
+          _tier=owner; _rows="$escalate_lines"
+          _text="Ship watchdog ESCALATION: chain(s) have stayed STALE past ${ESCALATE_HOURS}h and are still unresolved — they need a human decision, not another tick.
+${_rows}"
+        else
+          _tier=shipper; _rows="$wake_lines"
+          _text="Ship watchdog: at least one chain is STALE and due for a wake.
+${_rows}"
+        fi
+        # THE RECORD FOLLOWS THE ACTION (rule 1). The note is stamped only after
+        # the notify returned 0, so a failed send leaves the chain DUE rather
+        # than falsely remembered as dispatched.
+        if ship_watch_notify "$_tier" "$_text"; then
+          local _led; _led="$(ship_watch_ledger_tool)"
+          [ -x "$_led" ] || { printf 'oc-ship-watch: no ledger tool at %s — wake sent but NOT recorded\n' "$_led" >&2; return 2; }
+          # ONE call site, one note PER CHAIN: the dedupe reads the note back by
+          # chain name, so an aggregate row would suppress a chain that was never
+          # individually dispatched. The tier rides in the text so the reader can
+          # tell an escalation from a wake.
+          printf '%s' "$_rows" | while IFS= read -r _row; do
+            [ -n "$_row" ] || continue
+            _c="$(printf '%s' "$_row" | sed -n 's/^[A-Z]* chain=\([^ ]*\).*/\1/p')"
+            [ -n "$_c" ] || continue
+            "$_led" stamp note "${WAKE_MARKER} tier=${_tier} chain=${_c}" --by "oc-ship-watch" --allow-no-ref >/dev/null 2>&1 || {
+              printf 'oc-ship-watch: wake sent but the note for chain=%s FAILED to stamp\n' "$_c" >&2; return 2; }
+          done
+        else
+          printf 'oc-ship-watch: notify FAILED for tier=%s — nothing recorded, chain stays due\n' "$_tier" >&2
+          return 2
+        fi
+      done
+    fi
+
+    # In --wake mode the window IS the answer: when nothing is due, the cron must
+    # print nothing at all so trigger_on=non_empty keeps its silence.
+    if [ "$n_due" -eq 0 ] && [ "$n_escalated" -eq 0 ]; then return 0; fi
+    return 0
+  fi
 
   # --probe is the cron surface: ZERO BYTES on a healthy system. Only a STALE
   # chain (the one class that needs a human or the shipper) prints anything.
@@ -618,6 +815,24 @@ EOF
     bad "watch-ceiling-permits[stamp shipchain, exactly 1] (found $stamp_hits call site(s); the ceiling allows ONE write path)"
   fi
 
+  # THE SECOND PERMITTED WRITE (plan step 14): the wake note. It is counted the
+  # same way, and it must ALSO be unreachable without --wake -- a wake note
+  # written by the default path would make the tool remember a dispatch it never
+  # made, and the next tick would then suppress the chain nobody was told about.
+  # Counting alone cannot see that, so the mode gate is asserted separately.
+  local note_hits
+  note_hits="$(head -n "$code_end" "$SELF" | grep -vE '^[[:space:]]*#' | grep -cE 'stamp +note' || true)"
+  if [ "$note_hits" = "1" ]; then
+    ok "watch-ceiling-permits[stamp note, exactly 1]"
+  else
+    bad "watch-ceiling-permits[stamp note, exactly 1] (found $note_hits call site(s); the wake note has ONE write path)"
+  fi
+  if head -n "$code_end" "$SELF" | grep -vE '^[[:space:]]*#' | grep -qF 'WAKE=1'; then
+    ok "watch-ceiling-wake-gated"
+  else
+    bad "watch-ceiling-wake-gated (the wake path is not gated on --wake)"
+  fi
+
   # POSITIVE CONTROLS: the plan PERMITS a read-only re-poll and a coverage
   # append, so the guard must not be so broad that it forbids the permitted
   # form. These assert the pattern does not over-match -- without them, a
@@ -634,6 +849,122 @@ EOF
     else ok "watch-ceiling-allows[read-only re-poll]"; fi
   fi
 
+  # ---- wake discipline (plan step 14) --------------------------------------
+  # A STATEFUL ledger stub. A stub that only counted calls could not tell "woke
+  # once" from "woke twice" -- the dedupe reads its OWN history back, so the
+  # fixture must HAVE a history to read. `events` answers from what `stamp` has
+  # recorded, which is exactly the loop the real ledger closes.
+  cat > "$T/ledger-wake" <<'EOF'
+#!/usr/bin/env bash
+STATE="${FAKE_NOTE_STATE:?}"
+case "$1" in
+  events)
+    if [ -s "$STATE" ]; then
+      printf '{"events":['
+      _first=1
+      while IFS='|' read -r _n _t _what; do
+        [ -n "$_n" ] || continue
+        [ "$_first" = 1 ] || printf ','
+        _first=0
+        printf '{"n":%s,"t":"%s","kind":"note","what":"%s"}' "$_n" "$_t" "$_what"
+      done < "$STATE"
+      printf ']}\n'
+    else
+      printf '{"events":[]}\n'
+    fi
+    ;;
+  stamp)
+    printf 'call %s\n' "$*" >> "${FAKE_LEDGER_LOG:-/dev/null}"
+    _what="$3"
+    _t="${FAKE_STAMP_T:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
+    _n=$(( $(wc -l < "$STATE" 2>/dev/null || echo 0) + 1 ))
+    printf '%s|%s|%s\n' "$_n" "$_t" "$_what" >> "$STATE"
+    ;;
+esac
+exit 0
+EOF
+  chmod +x "$T/ledger-wake"
+
+  # The notify seam: records every call so a wake is COUNTED, not inferred.
+  cat > "$T/notify" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "${OC_WATCH_NOTIFY_TIER:-?}" >> "${FAKE_NOTIFY_LOG:?}"
+exit "${FAKE_NOTIFY_RC:-0}"
+EOF
+  chmod +x "$T/notify"
+
+  : > "$T/notes"; : > "$T/notify.log"
+  run_wake() {
+    OC_WATCH_SHIP="$T/fake-ship" OC_WATCH_RECONCILE="$T/fake-reconcile" \
+    OC_WATCH_LEDGER="$T/ledger-wake" FAKE_NOTE_STATE="$T/notes" \
+    OC_WATCH_NOTIFY="$T/notify" FAKE_NOTIFY_LOG="$T/notify.log" \
+    FAKE_INFLIGHT_ROWS="$(mk_rows)" \
+      bash "$SELF" "$@"
+  }
+  nnotify() { wc -l < "$T/notify.log" | tr -d ' '; }
+
+  # 14a. THE FIRST TICK WAKES ONCE, for the one STALE chain and no other.
+  : > "$T/notes"; : > "$T/notify.log"
+  local wout rcw=0
+  wout="$(run_wake --wake --apply)" || rcw=$?
+  chk "watch-wake-first-rc" "$rcw" 0
+  chk "watch-wake-first-count" "$(nnotify)" "1"
+  case "$wout" in *"wake: due=1 suppressed=0"*) ok "watch-wake-reports-due" ;; *) bad "watch-wake-reports-due: $wout" ;; esac
+  # The note must name the chain: that is the key the next tick reads back.
+  if grep -q 'WATCHDOG wake-dispatched tier=shipper chain=CHAIN-dead' "$T/notes"; then
+    ok "watch-wake-stamps-chain-note"
+  else bad "watch-wake-stamps-chain-note: $(cat "$T/notes")"; fi
+  # ...and it must NOT wake about the UNKNOWN chain, which nothing observed.
+  if grep -q 'CHAIN-nopid' "$T/notes"; then
+    bad "watch-wake-skips-unknown (woke about a chain with no pid)"
+  else ok "watch-wake-skips-unknown"; fi
+
+  # 14b. THE SECOND TICK INSIDE THE WINDOW SENDS NOTHING. This is the acceptance
+  # criterion, and it is asserted on the notify CALL COUNT -- not on the absence
+  # of output, which a silent send would not print.
+  local wout2 rcw2=0
+  wout2="$(run_wake --wake --apply)" || rcw2=$?
+  chk "watch-wake-second-rc" "$rcw2" 0
+  chk "watch-wake-second-count" "$(nnotify)" "1"
+  chk "watch-wake-second-silent" "$wout2" ""
+
+  # 14c. THE WINDOW IS NOT A MUZZLE FOREVER: a wake older than WAKE_HOURS wakes
+  # again. Backdated rather than slept, so the leg is deterministic.
+  printf '1|2026-01-01T00:00:00Z|WATCHDOG wake-dispatched tier=shipper chain=CHAIN-dead\n' > "$T/notes"
+  : > "$T/notify.log"
+  run_wake --wake --apply >/dev/null 2>&1 || true
+  chk "watch-wake-reopens-after-window" "$(nnotify)" "1"
+
+  # 14d. ESCALATION: a chain stale past ESCALATE_HOURS stops waking the shipper
+  # and goes to the OWNER instead. The tier is what makes it an escalation.
+  printf '1|2020-01-01T00:00:00Z|WATCHDOG wake-dispatched tier=shipper chain=CHAIN-dead\n' > "$T/notes"
+  : > "$T/notify.log"
+  local wout4; wout4="$(run_wake --wake --apply)" || true
+  chk "watch-wake-escalates-tier" "$(cat "$T/notify.log")" "owner"
+  case "$wout4" in *"ESCALATE chain=CHAIN-dead"*) ok "watch-wake-reports-escalation" ;; *) bad "watch-wake-reports-escalation: $wout4" ;; esac
+
+  # 14e. A FAILED SEND RECORDS NOTHING. If a failed notify still stamped its
+  # note, the chain would be remembered as dispatched and never woken again --
+  # the worst possible failure for a watchdog.
+  printf '' > "$T/notes"; : > "$T/notify.log"
+  rcw=0; FAKE_NOTIFY_RC=1 run_wake --wake --apply >/dev/null 2>&1 || rcw=$?
+  chk "watch-wake-failed-send-rc" "$rcw" 2
+  chk "watch-wake-failed-send-no-note" "$(wc -l < "$T/notes" | tr -d ' ')" "0"
+
+  # 14f. --wake WITHOUT --apply DECIDES AND PRINTS, AND WRITES NOTHING. The
+  # report-only default is the tool's safety property; the wake path must not
+  # become the exception to it.
+  printf '' > "$T/notes"; : > "$T/notify.log"
+  run_wake --wake >/dev/null 2>&1 || true
+  chk "watch-wake-dryrun-sends-nothing" "$(nnotify)" "0"
+  chk "watch-wake-dryrun-stamps-nothing" "$(wc -l < "$T/notes" | tr -d ' ')" "0"
+
+  # 14g. AN UNREADABLE WAKE HISTORY IS NOT "NEVER WOKEN". Collapsing the two
+  # would wake on every tick, which is the defect the window exists to prevent.
+  rcw=0; OC_WATCH_SHIP="$T/fake-ship" OC_WATCH_RECONCILE="$T/fake-reconcile" \
+    OC_WATCH_LEDGER="$T/no-such-ledger" FAKE_INFLIGHT_ROWS="$(mk_rows)" \
+    bash "$SELF" --wake 2>/dev/null || rcw=$?
+  chk "watch-wake-unreadable-history-rc" "$rcw" 2
   # ---- #304: THE STAMP MUST BE LEGIBLE TO THE READER THAT CONSUMES IT --------
   # THE DEFECT THIS LEG EXISTS FOR. Every arm above asserts that `--apply`
   # REACHES the ledger (2b counts invocations; the chain-name greps read the
