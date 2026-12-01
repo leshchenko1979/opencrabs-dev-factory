@@ -74,7 +74,13 @@ def test_live_contract_table_is_clean():
 
 # --- §45: every executable has a row, every row has an executable -----------
 
-SKIP_DIR = {"lib", "tests", "archive", "__pycache__", "docs", "instruments"}
+# ``instruments/`` is NOT skipped: it holds corpus-agnostic instruments, and
+# v0.4.363 registered one of them (oc-ontology-coverage) in RC-CONTRACT.md. A
+# SKIP_DIR that hides a directory the register documents turns every such row
+# into a phantom — the scanner's blind spot inventing a defect. Measured
+# 2026-12-01: with "instruments" skipped, test_no_phantom_rows reported
+# oc-ontology-coverage as nonexistent while the executable sat in the tree.
+SKIP_DIR = {"lib", "tests", "archive", "__pycache__", "docs"}
 # Library-resident rows: they document a shared library, not an executable of
 # their own. Named explicitly so a THIRD one cannot join silently.
 LIB_RESIDENT = {"oc-base-red", "oc-mutate"}

@@ -82,6 +82,11 @@ SUPPORT_DIR_TOOL_EXEMPT = {
     "lib": "shared shell/python helpers sourced by the group tools",
     "tests": "the battery's own harness",
     "archive": "retired tools, kept for provenance",
+    # A corpus-agnostic instrument is NOT a dispatchable fleet tool, but it MAY
+    # carry the prefix: v0.4.363 shipped oc-ontology-coverage here, referenced by
+    # RC-CONTRACT.md and three skill docs. Renaming a peer's shipped tool to fit
+    # this guard is the guard overreaching, not the tree being wrong.
+    "instruments": "corpus-agnostic instruments; may carry the oc- prefix",
 }
 
 # Suffixes that look like tools to a naive glob but are never live code.
