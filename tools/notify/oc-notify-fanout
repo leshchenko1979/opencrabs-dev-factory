@@ -411,7 +411,12 @@ JSON
 
   # LAW 17 (owner order 2026-09-13): dormancy/activity filter
   # L8 is a dormant editor without claim/worktree -> SKIP DORMANT
-  grep -q "SKIP $L8 .*DORMANT(idle_hours=" <<< "$out" && chk 0 skip-dormant-worker || chk 1 skip-dormant-worker
+  # #296: the field must be a REAL one-decimal hour count, not merely present.
+  # Before this change the assertion was `DORMANT(idle_hours=` -- an arm that
+  # matched the prefix and so could not go red when the arithmetic itself broke
+  # (measured: replacing the value with the literal `BROKEN` left the suite
+  # 103/103 green). `[0-9]+\.[0-9]` is what the DORMANT line promises.
+  grep -qE "SKIP $L8 .*DORMANT\(idle_hours=[0-9]+\.[0-9]\)" <<< "$out" && chk 0 skip-dormant-worker || chk 1 skip-dormant-worker
   grep -qF "$L8" "$T/fake-notify-log" && chk 1 dormant-never-sent || chk 0 dormant-never-sent
   # L9 is a dormant core role (toolsmith) -> core role bypasses dormancy and is SENT
   oc_has "$out" "SENT $L9" && chk 0 dormant-core-role-sent || chk 1 dormant-core-role-sent
@@ -1468,7 +1473,16 @@ while IFS=$'\t' read -r uuid role topic wstate; do
     idle_s=$(( now_s - upd ))
     if [ "$idle_s" -ge 43200 ]; then
       if ! grep -qxF "$uuid" "$ACTIVE_HOLDERS" 2>/dev/null; then
-        idle_h="$(python3 -c "import sys; print(f'{(int(sys.argv[1])) / 3600.0:.1f}')" "$idle_s" 2>/dev/null || awk -v s="$idle_s" 'BEGIN { printf "%.1f", s/3600.0 }')"
+        # #296: `awk` FIRST. The python3 arm was tried first and the awk arm was
+        # only its fallback, so every call paid 46 ms (bare spawn; 105 ms if the
+        # snippet had needed json -- it does not) to divide one integer by 3600.
+        # awk is 8 ms and, across 60 sampled values including every boundary this
+        # leg can see (0, 43200, 86340, 86399, 86400, 129600, 1e6), `printf
+        # "%.1f"` is byte-identical to Python's f-string `:.1f` -- same round-half
+        # -to-even, same output. python3 stays as the fallback so a host without
+        # awk still produces the field, exactly as before the change it was the
+        # other way round.
+        idle_h="$(awk -v s="$idle_s" 'BEGIN { printf "%.1f", s/3600.0 }' 2>/dev/null || python3 -c "import sys; print(f'{(int(sys.argv[1])) / 3600.0:.1f}')" "$idle_s" 2>/dev/null || echo "?")"
         receipts+="SKIP ${uuid} ${role} DORMANT(idle_hours=${idle_h})"$'
 '
         skipped=$((skipped+1))

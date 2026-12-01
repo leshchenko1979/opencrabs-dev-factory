@@ -306,14 +306,22 @@ BINSCRIPT
   # happen is a notify for a run that cannot be resumed.
   local out15b
   out15b="$(OC_GH="$d/bin/fake-gh" OC_DEV_STATE="$d/t15/state" OC_DEPLOY_STATE_DIR="$d/t15/state" "$SELF" --dir "$d/t15/detached" --notify-orphans --json 2>/dev/null)" || true
-  local orph_live=0
-  orph_live="$(python3 -c "import json,sys; d=json.loads(sys.argv[1]); print(len(d.get('orphans_recovered', [])))" "$out15b" 2>/dev/null || echo 0)"
+  # #297: ONE python3 for three fields of the SAME document. These were three
+  # separate `python3 -c` processes, each importing json and re-parsing $out15b
+  # from scratch -- 3 x 105 ms to read one object that one process reads once.
+  # One line per field, never a whitespace IFS: an empty field would shift
+  # every field after it, and `orphans_recovered` is legitimately empty on some
+  # fixtures. `mapfile` is a builtin, so the split costs no process.
+  local orph_live=0 term_notified=0 term_supp=0
+  _b=()
+  mapfile -t _b <<< "$(python3 -c "import json,sys
+d=json.loads(sys.argv[1]); o=d.get('orphans_recovered', [])
+print(len(o))
+print(sum(1 for r in o if r.get('notified')))
+print(sum(1 for r in o if r.get('suppressed_terminal')))" "$out15b" 2>/dev/null || printf '0\n-1\n-1\n')"
+  orph_live="${_b[0]:-0}"; term_notified="${_b[1]:--1}"; term_supp="${_b[2]:--1}"
   assert_eq "terminal live run still records 2 orphans" "2" "$orph_live"
-  local term_notified=0
-  term_notified="$(python3 -c "import json,sys; d=json.loads(sys.argv[1]); print(sum(1 for r in d.get('orphans_recovered', []) if r.get('notified')))" "$out15b" 2>/dev/null || echo -1)"
   assert_eq "terminal run notifies 0 watchers (suppressed)" "0" "$term_notified"
-  local term_supp=0
-  term_supp="$(python3 -c "import json,sys; d=json.loads(sys.argv[1]); print(sum(1 for r in d.get('orphans_recovered', []) if r.get('suppressed_terminal')))" "$out15b" 2>/dev/null || echo -1)"
   assert_eq "both terminal orphans recorded as suppressed_terminal" "2" "$term_supp"
   # The suppression must be RECORDED, not merely skipped: a terminal run never
   # becomes resumable, so re-querying it every sweep is pure waste.
@@ -359,20 +367,30 @@ BINSCRIPT
 JSON
   local out15d
   out15d="$(OC_GH="$d/bin/fake-gh-running" OC_DEV_STATE="$d/t15d/state" OC_DEPLOY_STATE_DIR="$d/t15d/state" OC_FAKE_NOTIFY_RC=0 "$t17bin/oc-watcher-audit" --dir "$d/t15d/detached" --notify-orphans --json 2>/dev/null)" || true
-  local run_notified=0
-  run_notified="$(python3 -c "import json,sys; d=json.loads(sys.argv[1]); print(sum(1 for r in d.get('orphans_recovered', []) if r.get('notified')))" "$out15d" 2>/dev/null || echo -1)"
+  # #297: two fields of $out15d in ONE process, same reason as 15b above.
+  local run_notified=0 run_supp=0
+  _d=()
+  mapfile -t _d <<< "$(python3 -c "import json,sys
+d=json.loads(sys.argv[1]); o=d.get('orphans_recovered', [])
+print(sum(1 for r in o if r.get('notified')))
+print(sum(1 for r in o if r.get('suppressed_terminal')))" "$out15d" 2>/dev/null || printf -- '-1\n-1\n')"
+  run_notified="${_d[0]:--1}"; run_supp="${_d[1]:--1}"
   assert_eq "NON-terminal (in_progress) run still notifies" "1" "$run_notified"
-  local run_supp=0
-  run_supp="$(python3 -c "import json,sys; d=json.loads(sys.argv[1]); print(sum(1 for r in d.get('orphans_recovered', []) if r.get('suppressed_terminal')))" "$out15d" 2>/dev/null || echo -1)"
   assert_eq "NON-terminal run is not marked suppressed" "0" "$run_supp"
 
   # Test 15e: the notice that DOES fire must name branch + issue + age -- the
   # contract's second half, read from the record's own carried payload.
-  local n_bran=1ch=1
-  python3 -c "import json,sys; d=json.loads(sys.argv[1]); n=[r['notice'] for r in d.get('orphans_recovered',[]) if r.get('notified')]; sys.exit(0 if n and 'issue #487' in n[0] else 1)" "$out15d" 2>/dev/null && n_bran=0
+  # #297: both notice predicates read the SAME notice list from the SAME
+  # document. Two processes became one emitting two bits; the shell turns each
+  # bit back into the 0/1 the assertions already compare against.
+  local n_bran=1 n_age=1
+  _n=()
+  mapfile -t _n <<< "$(python3 -c "import json,sys
+d=json.loads(sys.argv[1]); n=[r['notice'] for r in d.get('orphans_recovered',[]) if r.get('notified')]
+print(0 if n and 'issue #487' in n[0] else 1)
+print(0 if n and 'old' in n[0] else 1)" "$out15d" 2>/dev/null || printf -- '1\n1\n')"
+  n_bran="${_n[0]:-1}"; n_age="${_n[1]:-1}"
   assert_eq "fired notice names the branch's issue (#487)" "0" "$n_bran"
-  local n_age=1
-  python3 -c "import json,sys; d=json.loads(sys.argv[1]); n=[r['notice'] for r in d.get('orphans_recovered',[]) if r.get('notified')]; sys.exit(0 if n and 'old' in n[0] else 1)" "$out15d" 2>/dev/null && n_age=0
   assert_eq "fired notice names the run age" "0" "$n_age"
   # Fail-open guard: an unreadable conclusion must NOT suppress. An API fault
   # may never silently swallow a real recovery.

@@ -92,8 +92,12 @@ selftest() {
     '  status*) printf "%s\n" "$STUB_VIEW" ;;' \
     'esac' \
     'exit 0' > "$d/bin/gh"
-  python3 -c 'import os,sys; os.chmod(sys.argv[1],0o755)' "$d/bin/gh" 2>/dev/null \
-    || chmod +x "$d/bin/gh"
+  # #296: this was `python3 -c 'os.chmod(...,0o755)' || chmod +x` -- a 49 ms python3
+  # spawn whose own fallback already does the job in 0.3 ms. The stub is written
+  # fresh above, so there is no pre-existing mode to preserve: `chmod +x` IS the
+  # operation, and it cannot fail differently from the python form (both are a
+  # single chmod(2) on the same path, and both are non-fatal here by design).
+  chmod +x "$d/bin/gh" 2>/dev/null || true
   # Bind the stub through the seam the tool actually reads, and put it back on
   # exit so the selftest cannot leak an override into the caller's environment.
   local _gh_prev="${OC_GH-}" _gh_prev_set="${OC_GH+1}"

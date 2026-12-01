@@ -255,11 +255,47 @@ if [ "${1:-}" = "validate" ]; then
   # would contradict the ruling it just read. Absent means closed (JSON Schema's
   # default is permissive, but the ruling we are closing against is the key set
   # itself -- see hq.md: "every key ⊆ the ruled set").
-  VOUT="$(python3 - "$VSTATE" "$VSCHEMA" <<'PY'
+  #
+  # #297: ONE python3 process, not seven. This block used to print a JSON object
+  # and then hand that text back to SIX further `python3 -c` processes, each of
+  # which re-parsed the same bytes to pull out one field (`rc`, `error`, the two
+  # joined key lists, `additionalProperties`, `ruled`, `present`). Measured on
+  # this box: a `python3 -c` that imports json costs 105 ms, so one `validate`
+  # paid 630 ms of pure re-parsing for data the first process already held in
+  # memory -- and the selftest calls `validate` 17x, i.e. ~8.6 s of its 15.3 s.
+  #
+  # The reader now emits line 1 = the JSON object, verbatim, so this IS $VOUT and
+  # `--json` emits exactly the bytes it always did; lines 2..8 = the seven shell
+  # fields, one per line. `mapfile` splits them with a BUILTIN -- no process, and
+  # no IFS-collapsing hazard: an empty field is an empty LINE, which survives,
+  # whereas a whitespace-IFS `read` would shift every field after an empty one.
+  #
+  # The failure contract is unchanged: a reader that dies before emitting the
+  # fields leaves ${_vf[1]} unset, VRC defaults to 3 (BROKEN INSTRUMENT) and never
+  # to 0, and the `|| die 3` still catches a non-zero reader exit. The #932
+  # discipline stands -- a box fault is not a clean cycle.
+VRAW="$(python3 - "$VSTATE" "$VSCHEMA" <<'PY'
 import json, sys
 state_p, schema_p = sys.argv[1], sys.argv[2]
+
+def _clean(x):
+    # One field per LINE, so a newline inside a value would split it in two and
+    # shift every later field. Collapse the whitespace that could do that.
+    return str(x).replace("\r", " ").replace("\n", " ").replace("\t", " ")
+
+def emit(d):
+    """Line 1 = the JSON object callers already parse. Lines 2.. = shell fields."""
+    print(json.dumps(d))
+    print(_clean(d.get("rc", 3)))
+    print(_clean(d.get("error", "")))
+    print(_clean(" ".join(d.get("unknown") or [])))
+    print(_clean(" ".join(d.get("missing") or [])))
+    print(_clean(d.get("additionalProperties", "<absent>")))
+    print(_clean(d.get("ruled", "")))
+    print(_clean(d.get("present", "")))
+
 def bad(msg):
-    print(json.dumps({"rc": 3, "error": msg})); raise SystemExit(0)
+    emit({"rc": 3, "error": msg}); raise SystemExit(0)
 try:
     st = json.load(open(state_p))
 except Exception as e:
@@ -278,7 +314,7 @@ if not isinstance(st, dict):
 keys = set(st.keys())
 unknown = sorted(keys - ruled)
 missing = sorted(ruled - keys)
-print(json.dumps({
+emit({
     "rc": 0,
     "state": state_p,
     "schema": schema_p,
@@ -288,25 +324,31 @@ print(json.dumps({
     "present": len(keys),
     "unknown": unknown,
     "missing": missing,
-}))
+})
 PY
 )" || die 3 "validate: schema/state reader failed (rc=$?) -- nothing was validated"
 
+  # Split with the `mapfile` BUILTIN -- no process, and no IFS collapsing.
+  # ${_vf[N]:-} keeps this safe under `set -u` when the reader emitted fewer
+  # lines (a short reader is a broken instrument, and VRC below turns it into 3).
+  _vf=()
+  mapfile -t _vf <<< "$VRAW"
+  VOUT="${_vf[0]:-}"
+  VRC="${_vf[1]:-}"
+  VER="${_vf[2]:-}"
+  VUNK="${_vf[3]:-}"
+  VMISS="${_vf[4]:-}"
+  VADD="${_vf[5]:-}"
+  VRULED="${_vf[6]:-}"
+  VPRES="${_vf[7]:-}"
   # Extract the verdict. A reader that produced no object is a BROKEN instrument,
   # never a clean cycle (the #932 discipline: a box fault is not a test result).
-  VRC="$(printf '%s' "$VOUT" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("rc", 3))' 2>/dev/null)" || VRC=3
   [ -n "$VRC" ] || VRC=3
   if [ "$VRC" = "3" ]; then
-    VER="$(printf '%s' "$VOUT" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("error","unreadable"))' 2>/dev/null)"
     die 3 "validate: ${VER:-schema UNDERIVABLE}"
   fi
 
   # report
-  VUNK="$(printf '%s' "$VOUT" | python3 -c 'import json,sys; print(" ".join(json.load(sys.stdin)["unknown"]))')"
-  VMISS="$(printf '%s' "$VOUT" | python3 -c 'import json,sys; print(" ".join(json.load(sys.stdin)["missing"]))')"
-  VADD="$(printf '%s' "$VOUT" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["additionalProperties"])')"
-  VRULED="$(printf '%s' "$VOUT" | python3 -c 'import json,sys; print(json.load(sys.stdin)["ruled"])')"
-  VPRES="$(printf '%s' "$VOUT" | python3 -c 'import json,sys; print(json.load(sys.stdin)["present"])')"
 
   if [ "$VJSON" = "1" ]; then
     printf '%s\n' "$VOUT"
