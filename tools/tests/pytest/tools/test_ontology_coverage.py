@@ -1,4 +1,4 @@
-"""oc-ontology-coverage — the ship ontology's document-to-code coverage check.
+"""ontology-coverage — the ship ontology's document-to-code coverage check.
 
 The instrument answers one question: does every term the ontology defines exist as
 code? Its own worst failure mode is the one every scanner has — a checker that
@@ -29,9 +29,22 @@ import json
 import subprocess
 import sys
 
+import pytest
+
 import conftest as cf
 
-TOOL = cf.TOOLS_DIR / "instruments" / "oc-ontology-coverage"
+TOOL = cf.TOOLS_DIR / "instruments" / "ontology-coverage"
+
+# ``reports/`` IS versioned (git ls-tree shows it), but this particular document
+# was never committed, so no checkout has it. A test that cannot pass in ANY
+# checkout is not a test -- skip the live-doc legs when the document is absent
+# instead of dying on an empty stdout (#285). The negative controls below build
+# their own doc in ``tmp_path`` and therefore ALWAYS run.
+LIVE_DOC = cf.REPO_ROOT / "reports" / "ship-ontology-20261130.md"
+needs_live_doc = pytest.mark.skipif(
+    not LIVE_DOC.is_file(),
+    reason=f"live ontology document absent ({LIVE_DOC}); never committed (#285)",
+)
 
 
 def run(*args, cwd=None):
@@ -134,6 +147,7 @@ def test_defined_but_unemitted_fails_by_default():
         assert strict.returncode == 0, "no gaps reported but rc != 0"
 
 
+@needs_live_doc
 def test_allow_scheduled_downgrades_to_zero():
     r = run("--audit-terms", "--allow-scheduled", "--json")
     data = json.loads(r.stdout)
@@ -145,6 +159,7 @@ def test_allow_scheduled_downgrades_to_zero():
 
 # --- the real document and contract must agree ------------------------------
 
+@needs_live_doc
 def test_live_doc_audit_is_clean():
     """The doc, its diagrams and the contract must agree TODAY. This is a real
     assertion, not a placeholder: it went red on the LANDED/§I6 contradiction."""

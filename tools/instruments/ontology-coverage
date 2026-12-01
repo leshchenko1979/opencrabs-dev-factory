@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""oc-ontology-coverage — is every term in the ship ontology actually implemented?
+"""ontology-coverage — is every term in the ship ontology actually implemented?
 
 The ontology (reports/ship-ontology-20261130.md) names objects and states. A document
 that names a noun is worth nothing unless code carries it. This tool answers ONE
@@ -42,6 +42,7 @@ import json
 import os
 import re
 import subprocess
+import pathlib
 import sys
 
 TOOLS_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -252,7 +253,13 @@ def main(argv):
                          "re-reads itself.")
     ap.add_argument("--audit-terms", action="store_true",
                     help="cross-check the ontology document's own vocabulary against this table")
-    ap.add_argument("--doc", default="../../reports/ship-ontology-20261130.md")
+    # Default resolved from THIS script's location, never from the caller's cwd:
+    # a cwd-relative default silently breaks every invocation that runs the tool
+    # from anywhere else (measured: pytest runs it with cwd=<repo>, where
+    # "../../reports" lands outside the tree -- #285).
+    _default_doc = str(pathlib.Path(__file__).resolve().parents[2]
+                       / "reports" / "ship-ontology-20261130.md")
+    ap.add_argument("--doc", default=_default_doc)
     args = ap.parse_args(argv)
 
     rows, missing, unexplained, scheduled_gaps = [], [], [], []
@@ -272,10 +279,10 @@ def main(argv):
         doc = read(args.doc)
         if not doc:
             sys.stderr.write(
-                "oc-ontology-coverage: --audit-terms needs the ontology document; "
+                "ontology-coverage: --audit-terms needs the ontology document; "
                 f"not found at {args.doc}\n"
-                "  The reports/ directory is NOT versioned in this repo, so a fresh "
-                "clone has no document to audit. Pass --doc <path> explicitly.\n")
+                "  The document is not present in this checkout. reports/ IS versioned, "
+                "but this file was never committed. Pass --doc <path> explicitly.\n")
             return 2
         else:
             structural, problems = doc_vocabulary(doc)
