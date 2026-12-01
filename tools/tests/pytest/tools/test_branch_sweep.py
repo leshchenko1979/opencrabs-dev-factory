@@ -315,6 +315,61 @@ def _calibrated_window(run_tool, scratch, repo):
              100.0 * bound_s / full_s))
     return bound_s
 
+# --- #300: a COMPLETED sweep is a STALE BOUND, not a verdict -----------------
+#
+# The bound above is derived from ONE calibration sweep (#267), so it describes
+# the box at ONE instant. Under xdist the real sweep can run on a box that has
+# since gone quiet: measured on #300, the calibration budgeted a 43.881s full
+# sweep and set the bound at 11.22s while the real sweep finished in 5.882s --
+# a 7.5x divergence, 5.3s before the signal. The leg then reddened on `rc=1`,
+# which is the tool's CONTRACT-NORMAL "deletions happened" (0 nothing-deleted /
+# 1 deletions / 2 usage / 3 git-fail). The tool was correct; the measurement
+# was old.
+#
+# A single sample cannot be made safe by WIDENING it. A bound wide enough to
+# survive a 7.5x divergence is wide enough to let a quiet sweep run to the end,
+# which makes the leg vacuous -- and vacuous is worse than red (the same reason
+# `_calibrated_bound` refuses an incoherent measurement rather than averaging
+# it away). So the leg RE-MEASURES instead: a run that COMPLETED is not a
+# verdict, it is a stale bound, and the leg takes ONE more measurement on a
+# FRESH fixture and retries. Only a retry that ALSO completes is a failure --
+# at that point the box has been measured twice, moments apart, and the sweep
+# beat both bounds.
+#
+# The fixture must be fresh on the retry, not reused: the completed sweep
+# deleted every branch the first one held, and a second sweep over an empty
+# repo has nothing to interrupt.
+INTERRUPTED_RC = (124, 143)
+
+# One re-measure. Not a loop: a second completed sweep means the derivation is
+# not tracking this box at all, and a third sample would only delay the verdict.
+MAX_SWEEP_ATTEMPTS = 2
+
+def _sweep_until_interrupted(run_tool, scratch, git_repo, log_name):
+    """Run the #257 sweep until it is INTERRUPTED, re-measuring at most once.
+
+    Returns ``(repo, res, log, attempts)``. Each attempt gets a FRESH fixture
+    and a FRESH calibration -- the calibration is what went stale (#300), so
+    reusing either would re-apply the number that just failed. The retry is
+    recorded in the captured output so a run that needed it is visible rather
+    than silent.
+    """
+    for attempt in range(1, MAX_SWEEP_ATTEMPTS + 1):
+        repo, _base = _big_merged_repo(git_repo)
+        log = scratch.path / ("%s-%d.log" % (log_name, attempt))
+        bound_s = _calibrated_window(run_tool, scratch, repo)
+        res = _sweep(run_tool, repo, log, timeout=LEG_TIMEOUT_S, bound_s=bound_s)
+        if res.rc in INTERRUPTED_RC:
+            return repo, res, log, attempt
+        # rc 0/1 = the sweep COMPLETED. The bound outlived the sweep, so it was
+        # measured on a slower box than the one the sweep just ran on (#300).
+        print("\n#257 retry: attempt %d/%d COMPLETED inside a %.2fs bound "
+              "(rc=%s, sweep ran %.2fs) -- re-measuring on a fresh fixture "
+              "and retrying once (#300)"
+              % (attempt, MAX_SWEEP_ATTEMPTS, bound_s, res.rc,
+                 res.duration_ms / 1000.0))
+    return repo, res, log, MAX_SWEEP_ATTEMPTS
+
 def test_sigterm_mid_loop_keeps_the_deletions_already_made(run_tool, scratch,
                                                            git_repo):
     """#257 THE LEG: SIGTERM mid-sweep must not lose the journal.
@@ -326,20 +381,21 @@ def test_sigterm_mid_loop_keeps_the_deletions_already_made(run_tool, scratch,
     number of journaled tips equals the number of branches the tool actually
     deleted (read from its own stdout), so it cannot pass on a sweep that had
     not started, nor on one that had already finished.
+
+    Since #300 the leg re-measures ONCE if its first run completes instead of
+    being interrupted: one calibration sample can go stale between the two runs
+    under xdist, and the four controls below are unchanged by that retry.
     """
-    repo, base = _big_merged_repo(git_repo)
-    log = scratch.path / "bs257-tools.log"
-
-    # CALIBRATE FIRST, on this box, now: both ends of the window are measured,
-    # so the bound describes the sweep that is about to run rather than a box
-    # that was quiet when a number was typed into this file (#267).
-    bound_s = _calibrated_window(run_tool, scratch, repo)
-
-    res = _sweep(run_tool, repo, log, timeout=LEG_TIMEOUT_S, bound_s=bound_s)
+    repo, res, log, attempts = _sweep_until_interrupted(
+        run_tool, scratch, git_repo, "bs257-tools")
     # 124 is `timeout`'s "the bound fired"; the sweep's own row then carries
-    # exit 143 (SIGTERM) from the trap chain.
-    assert res.rc in (124, 143), "rc=%s, want 124/143 (SIGTERM); %s" % (
-        res.rc, res.combined[-400:])
+    # exit 143 (SIGTERM) from the trap chain. A run that COMPLETED (rc 0/1) has
+    # already been re-measured once inside the helper, so one reaching this
+    # assertion is a sweep that beat two independently derived bounds.
+    assert res.rc in INTERRUPTED_RC, (
+        "rc=%s, want 124/143 (SIGTERM) after %d calibrated attempt(s): the "
+        "sweep COMPLETED inside every bound this box produced, so no interrupt "
+        "was ever tested (#300); %s" % (res.rc, attempts, res.combined[-400:]))
 
     deleted_in_stdout = res.out.count("deleted(tip=")
     assert deleted_in_stdout > 0, (
@@ -376,13 +432,20 @@ def test_sigterm_still_records_the_signal(run_tool, scratch, git_repo):
     A tool that flushed the journal but dropped `extra.signal` would trade one
     silent loss for another: an interrupted run reading as a clean one.
     """
-    repo, base = _big_merged_repo(git_repo, n=120)
-    log = scratch.path / "bs257-signal.log"
     # Same measured window as the leg above, for the same reason: a hard-coded
     # second is a claim about the box's speed, and this leg needs the interrupt
-    # to arrive while the sweep is mid-loop just as much (#267).
-    bound_s = _calibrated_window(run_tool, scratch, repo)
-    _sweep(run_tool, repo, log, timeout=LEG_TIMEOUT_S, bound_s=bound_s)
+    # to arrive while the sweep is mid-loop just as much (#267). It carries the
+    # SAME #300 retry: this leg reads `signal: TERM` off the last row, so a run
+    # that completed inside a stale bound would journal `signal` absent and red
+    # for a reason that has nothing to do with #74's trap.
+    _repo, res, log, attempts = _sweep_until_interrupted(
+        run_tool, scratch, git_repo, "bs257-signal")
+    # Say WHY there is no signal row rather than letting the assert below read
+    # as a #74 trap regression when the real cause is a completed sweep (#300).
+    assert res.rc in INTERRUPTED_RC, (
+        "rc=%s after %d calibrated attempt(s): no interrupt happened, so no "
+        "signal could be recorded (#300); %s"
+        % (res.rc, attempts, res.combined[-400:]))
     rows = [json.loads(x) for x in log.read_text().splitlines() if x.strip()]
     rows = [r for r in rows if r.get("tool") == "oc-branch-sweep"]
     assert rows, "no row journaled at all"
