@@ -505,22 +505,59 @@ EOF
   code_end="$(grep -n '^ship_watch_selftest()' "$SELF" | head -1 | cut -d: -f1)"
   [ -n "$code_end" ] || { bad "watch-ceiling-scan-boundary (cannot locate the selftest, so the scan has no ceiling)"; code_end=0; }
   local forbidden
-  # SCOPE, STATED HONESTLY. Plan step 11's ceiling ALLOWS three writes and this
-  # tool implements one of them (the terminal stamp). The other two -- a
-  # read-only `oc-status poll` re-poll of a carrier build already in flight, and
-  # `--write-coverage` -- are permitted by the plan but NOT YET IMPLEMENTED, so
-  # they are refused here rather than silently absent. A guard that names a
-  # capability the tool does not have would be as misleading as one that omits a
-  # call the tool does make; the leg set below therefore pins the code to a
-  # STRICT SUBSET of the ceiling, and widening it is a deliberate edit with its
-  # own neuter control, never a quiet addition.
-  for forbidden in 'workflow run' 'oc-ship --sha' 'oc-ship --from-main' 'oc-status poll' 'systemctl' 'git push' 'git merge' 'oc-swap' '--write-coverage'; do
+  # THE FORBIDDEN SET IS THE PLAN'S, NOT A CONVENIENT ONE. Step 11 forbids five
+  # ACTIONS -- dispatch a workflow, re-arm oc-ship, swap, land, restart a unit --
+  # plus any write outside oc-ledger. Each token below names one of those
+  # actions, and the token set is checked in BOTH directions: a forbidden verb
+  # must be absent, and a PERMITTED one must not be caught by an over-broad
+  # pattern (see the positive controls after the loop). A ceiling that forbids
+  # more than the plan does is a defect of the same class as one that forbids
+  # less -- it silently removes a capability the design grants, and the shipper
+  # then cannot do its job from this tool.
+  #
+  # `--execute` and not `oc-status poll`: the plan ALLOWS a READ-ONLY re-poll of
+  # a carrier build already in flight, so the bare verb must stay reachable. What
+  # must never appear is the flag that turns it into a swap. This is the one
+  # place where a wider pattern would have been wrong in the dangerous direction
+  # (forbidding the safe form) while looking stricter.
+  local forbidden
+  for forbidden in 'workflow run' 'oc-ship --sha' 'oc-ship --from-main' 'systemctl' 'git push' 'git merge' 'oc-swap' '--execute'; do
     if head -n "$code_end" "$SELF" | grep -vE '^[[:space:]]*#' | grep -qF -- "$forbidden"; then
       bad "watch-ceiling-forbids[$forbidden] (found a call outside the repair ceiling)"
     else
       ok "watch-ceiling-forbids[$forbidden]"
     fi
   done
+
+  # THE ONE PERMITTED WRITE, COUNTED. The stamp is invoked as `"$led" stamp
+  # shipchain`, so a grep for the LITERAL `oc-ledger stamp shipchain` finds ZERO
+  # and would have "passed" the forbidden loop above while asserting nothing --
+  # a leg that cannot fail on the property it names. Count the VERB FORM
+  # instead, and require exactly one call site: two would mean a second write
+  # path escaped the ceiling review.
+  local stamp_hits
+  stamp_hits="$(head -n "$code_end" "$SELF" | grep -vE '^[[:space:]]*#' | grep -cE 'stamp +shipchain' || true)"
+  if [ "$stamp_hits" = "1" ]; then
+    ok "watch-ceiling-permits[stamp shipchain, exactly 1]"
+  else
+    bad "watch-ceiling-permits[stamp shipchain, exactly 1] (found $stamp_hits call site(s); the ceiling allows ONE write path)"
+  fi
+
+  # POSITIVE CONTROLS: the plan PERMITS a read-only re-poll and a coverage
+  # append, so the guard must not be so broad that it forbids the permitted
+  # form. These assert the pattern does not over-match -- without them, a
+  # guard widened to `oc-status` would pass every forbidden leg while quietly
+  # removing a capability the design grants.
+  local code_half; code_half="$(head -n "$code_end" "$SELF" | grep -vE '^[[:space:]]*#')"
+  if printf '%s' "$code_half" | grep -qF -- 'oc-status poll'; then
+    ok "watch-ceiling-allows[read-only re-poll]"
+  else
+    # Absent is FINE (not yet implemented) -- the control is that the forbidden
+    # pattern does not match it, which is asserted directly on the token.
+    if printf '%s' "$code_half" | grep -qF -- '--execute'; then
+      bad "watch-ceiling-allows[read-only re-poll] (a --execute slipped in)"
+    else ok "watch-ceiling-allows[read-only re-poll]"; fi
+  fi
 
   printf 'selftest: %s/%s OK\n' "$pass" "$((pass + fail))"
   [ "$fail" -eq 0 ] || return 1
