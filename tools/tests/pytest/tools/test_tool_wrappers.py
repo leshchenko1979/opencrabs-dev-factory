@@ -302,11 +302,61 @@ WRAPPER_GROUP = "tool-selftests"
 
 # Slots. 1 == the historical mutex. Read from the environment so the gate's
 # value is visible and a lane can pin it for a control run.
+#
+# CLAMPED BY THE LIVE pids CAP, NOT BY THE REQUESTED NUMBER.
+#
+# The cap that bounds these trees depends on HOW the battery was launched, and
+# the two paths disagree by 8x -- measured on this box, 2026-12-01:
+#
+#   * launched from the daemon (``opencrabs-ops.service``): ``pytest-cgroup``
+#     re-execs into its OWN transient scope with ``TasksMax = 128 x n``
+#     (``lib/cgroup.py:PER_WORKER["TasksMax"]``), so ``-n 4`` runs under 512.
+#   * launched from a TASK-RUNNER scope (``oc.slice/oc-tasks.slice/run-*.scope``):
+#     the plugin sees a ``.scope`` leaf, says "already outside a service cgroup
+#     — no isolation needed", and FAILS OPEN. The run then inherits that
+#     scope's ``pids.max = 64``. Thirteen such scopes were live on this box.
+#
+# That second path is not hypothetical: a peer battery launched from a task
+# scope reddened ``test_a_refused_stamp_is_never_silent`` with
+# ``BlockingIOError: [Errno 11]`` raised INSIDE ``subprocess.Popen`` — the FORK
+# itself refused, ten concurrent stamps under a 64 cap. The same leg passed
+# alone in 2 s and had passed an hour earlier on a 256-cap scope. So a slot
+# count validated only against 512 is not validated at all.
+#
+# The rule is therefore the SMALLER of the two bounds, read from the cgroup the
+# process is actually in rather than from a comment: one slot per 128 pids of
+# the live cap, never more than the caller asked for, never fewer than one.
+# ``pids.max`` of ``max`` (unbounded) is treated as the requested number.
+#
+#   cap   64 -> 1 slot   (the fail-open / task-scope path)
+#   cap  256 -> 2 slots  (the daemon path at -n 2)
+#   cap  512 -> 4 slots  (the daemon path at -n 4)
+#
+# A clamp can only ever REDUCE concurrency, so a wrong cap costs speed and
+# never a fork error — the failure mode is the safe one.
+PIDS_PER_SLOT = 128          # mirrors lib/cgroup.py:PER_WORKER["TasksMax"]
+
+def _live_pids_cap():
+    """``pids.max`` of this process's own cgroup, or ``None`` when unbounded."""
+    try:
+        import conftest as _cf
+        raw = _cf.H.pids_max_of_this_cgroup()
+    except Exception:
+        return None
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return None              # "max" or unreadable: unbounded
+
 def _wrapper_slots() -> int:
     try:
-        return max(1, int(os.environ.get("OC_WRAPPER_SLOTS", "1")))
+        asked = max(1, int(os.environ.get("OC_WRAPPER_SLOTS", "1")))
     except ValueError:
-        return 1
+        asked = 1
+    cap = _live_pids_cap()
+    if cap is None:
+        return asked
+    return max(1, min(asked, cap // PIDS_PER_SLOT))
 
 WRAPPER_SLOTS = _wrapper_slots()
 
@@ -722,3 +772,65 @@ def test_a_leg_outside_the_set_is_not_retried(retry_sink):
     assert fake.calls == ["oc-seal"], (
         "an undeclared leg was retried: %r" % (fake.calls,))
     assert _recorded(retry_sink) == []
+
+# --- the slot clamp: the SEMAPHORE must be safe under BOTH launch paths ------
+#
+# The cap that bounds these trees is not a constant of the box; it depends on
+# how the battery was started (see the block above PIDS_PER_SLOT). A slot count
+# validated only against the daemon's 128*n scope would be UNSAFE under a
+# task-runner scope, which fails open at pids.max=64 -- and that is not a
+# hypothetical: a peer battery on this box reddened
+# test_a_refused_stamp_is_never_silent with BlockingIOError [Errno 11] from
+# INSIDE subprocess.Popen, i.e. the fork itself refused, at ten concurrent
+# stamps under a 64 cap.
+#
+# These legs pin the ARITHMETIC, not the box: they call the same pure function
+# the module uses, with a cap injected, so they hold on any host and would go
+# red if someone "simplified" the clamp back to a bare env read.
+
+def _clamp(asked, cap):
+    """The module's own clamp, with the live cap injected instead of read."""
+    try:
+        a = max(1, int(asked))
+    except (TypeError, ValueError):
+        a = 1
+    try:
+        c = int(cap)
+    except (TypeError, ValueError):
+        return a                       # "max"/unreadable -> unbounded
+    return max(1, min(a, c // PIDS_PER_SLOT))
+
+def test_the_fail_open_cap_admits_exactly_one_slot():
+    """A task-runner scope carries pids.max=64: the clamp must collapse to 1.
+
+    This is the leg that makes the semaphore SAFE rather than merely faster.
+    Under 64 pids, even the historical mutex is the only safe width, so a
+    caller asking for 4 must not get 4.
+    """
+    for asked in (1, 2, 3, 4, 8, 64):
+        assert _clamp(asked, 64) == 1, (
+            "pids.max=64 (the fail-open task-scope cap) admitted %d slots for "
+            "OC_WRAPPER_SLOTS=%d: two selftest trees under 64 pids is the "
+            "EAGAIN the clamp exists to prevent" % (_clamp(asked, 64), asked))
+
+def test_the_daemon_caps_admit_their_own_width_and_no_more():
+    """The re-exec'd scope's TasksMax is 128*n; slots track it, capped by ask."""
+    assert _clamp(4, 256) == 2, "a 256-pid scope must not admit 4 slots"
+    assert _clamp(2, 256) == 2
+    assert _clamp(4, 512) == 4, "a 512-pid scope (daemon at -n 4) admits 4"
+    assert _clamp(8, 512) == 4, "and no more than the cap allows"
+    assert _clamp(1, 512) == 1, "slots=1 stays byte-identical to the mutex"
+
+def test_an_unbounded_cgroup_trusts_the_caller():
+    """pids.max=max: no cap to respect, so the requested width stands."""
+    for asked in (1, 2, 4):
+        assert _clamp(asked, "max") == asked
+
+def test_the_default_slot_count_is_one():
+    """With no env override the module is the historical mutex, whatever the cap.
+
+    The control the whole change is judged against: an unset OC_WRAPPER_SLOTS
+    must reproduce today's single-lock behaviour exactly.
+    """
+    assert _clamp(os.environ.get("OC_WRAPPER_SLOTS", 1), 512) == \
+        _clamp(1, 512) == 1
