@@ -116,6 +116,11 @@ OWNER_MARKER = ".oc-battery-owner"
 # (#19, oc-ledger:1302), so a fixture without one asserts nothing — it gets rc 2
 # and the section reports green.
 LEDGER_ACTOR = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+# The version the oc-health fixture corpus (#288) declares in its SKILL.md,
+# stamps into its ledger and tags in git. ONE value, because check-version
+# compares all three and a fixture that disagrees with itself reddens the
+# leg for a reason unrelated to the code under test.
+HEALTH_FIXTURE_VERSION = "0.0.1"
 _SEQ = itertools.count()
 
 
@@ -346,6 +351,234 @@ def state_dir(scratch, monkeypatch):
 # =============================================================================
 _UNSET = object()
 
+# --- oc-health's fixture corpus (factory #288) --------------------------------
+# ``oc-health`` resolves SIX of its own inputs to LIVE state, and not one of them
+# was in ``live_state_redirects``:
+#
+#   OC_HEALTH_FORK          $HOME/opencrabs           the real checkout
+#   OC_HEALTH_SKILL_DIR     this repo                 the real skill checkout
+#   OC_HEALTH_WT_PATTERNS   /root/oc-work/* ...       every worktree on the box
+#   OC_HEALTH_STATE         the live profile dir      AND THE TOOL WRITES THERE
+#   OC_HEALTH_DETACHED_DIR  the live detached corpus  ~19,651 files
+#   OC_HEALTH_TMP_GLOB      /tmp/oc-*                 the whole host's scratch
+#
+# So a leg that ran the tool bare measured the BOX, not the code. Measured
+# 2026-12-01, one leg, same binary, rotation pinned to each class in turn:
+# filesystem 25.3 s, runtime_procs 183.3 s, persistence 31.7 s, git_vcs 13.2 s,
+# logs 12.0 s, issue_portfolio 3.3 s, fleet_lanes 0.8 s, schedulers 0.5 s. The
+# spread IS the defect: check 18 runs one ``git status --porcelain`` per
+# REGISTERED worktree (95 in the fork + 45 in the skill checkout today), so the
+# leg's runtime was a function of what happened to be on disk, and ``battery-
+# last.json`` recorded 38.6 s for it on a class that happened to be cheap. A
+# busier box reddens the 600 s bound with no defect present.
+#
+# The tool's OWN selftest has always pinned these (tools/state/oc-health:341,
+# :678). The battery did not. That is the hole, and it is closed HERE rather
+# than at the call site so the next ported section inherits it.
+#
+# MATERIALISED, not merely named — the docstring of ``live_state_redirects``
+# states the reason and it applies verbatim: ``oc-health`` counts a path it
+# cannot measure as a MEASUREMENT FAILURE (rc 3), so a redirect to a directory
+# nobody created turns a green leg red for a reason unrelated to the code under
+# test. This builds a real corpus: two git repos with commits, a LINKED
+# worktree, a parseable ledger, a schedulers DB and a well-formed tools.log.
+def health_corpus(root, name="default", dirty=False, materialise=True):
+    """Materialise a corpus ``oc-health`` can measure with no live input.
+
+    ``materialise=False`` builds only the DIRECTORY skeleton and returns, and
+    that is not a micro-optimisation — it is what keeps this helper legal on the
+    GUARD path. ``live_state_redirects`` is applied by BOTH autouse guards, so
+    everything here runs on EVERY TEST IN THE SUITE, and the full corpus shells
+    out to ``git`` and to ``tools/lib/oc_sqlite``. Measured 2026-12-01: with the
+    full build on that path, ``harness/test_receipt_selection.py`` went red —
+    it copies ``conftest.py`` into a throwaway tree that carries no
+    ``tools/lib/``, so ``oc_sqlite`` was a FileNotFoundError at fixture setup and
+    TWO tests failed for a reason that has nothing to do with receipts. A
+    redirect helper that every test depends on must not depend on the tooling it
+    is redirecting FOR.
+
+    A skeleton is the right shape for the guards anyway: their contract is that
+    nothing resolves into live state, and empty directories satisfy it. The legs
+    that actually DRIVE ``oc-health`` ask for the real corpus via
+    ``health_env``, which passes ``materialise=True``.
+
+    Returns the corpus root. Layout: ``state/`` (ledger, tools.log, rotation),
+    ``fork/`` (the repo the census walks), ``skill/`` (check 6's subject),
+    ``wt/`` (its linked worktrees), ``db.sqlite``, ``logs/``, ``detached/``,
+    ``tmp{,,2,3}/``.
+
+    ``dirty=True`` adds a SECOND linked worktree whose tracked file is deleted
+    and left UNSTAGED (porcelain `` D``) — the exact state check 18 exists to
+    report. That is what keeps the leg able to go RED: a corpus that can only
+    ever be clean would make the leg fast and vacuous, which is the failure mode
+    this whole factory exists to prevent.
+
+    CACHED on a marker file: ``live_state_redirects`` is applied by BOTH guards
+    (module- and function-scoped), so it runs twice per test. A git build on that
+    path would cost more than the leg it is speeding up.
+    """
+    base = Path(root) / "health" / name
+    if (base / ".built").is_file():
+        return base
+
+    for sub in ("state", "logs", "detached", "tmp", "tmp2", "tmp3", "wt"):
+        (base / sub).mkdir(parents=True, exist_ok=True)
+    if not materialise:
+        return base
+
+    # FORK and SKILL_DIR: both must be real checkouts. SKILL_DIR also needs an
+    # ``origin/main`` ref (else check 6 reports a divergence that has nothing to
+    # do with the code under test) and a ``v<version>`` TAG, because
+    # ``oc-ledger check-version`` reads the tag as the artifact that makes a
+    # version real (#221) and reports HALF-LANDED-BUMP when it is missing.
+    fork, skill = base / "fork", base / "skill"
+    for repo in (fork, skill):
+        repo.mkdir(parents=True, exist_ok=True)
+        _git(repo, "init", "-q", "-b", "main")
+        (repo / "base.txt").write_text("base\n")
+    (skill / "SKILL.md").write_text("name: fixture\nversion: %s\n---\n# fixture\n"
+                                    % HEALTH_FIXTURE_VERSION)
+    for repo in (fork, skill):
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "base")
+    _git(skill, "update-ref", "refs/remotes/origin/main", "HEAD")
+    _git(skill, "tag", "v" + HEALTH_FIXTURE_VERSION)
+
+    # One CLEAN linked worktree, always.
+    _git(fork, "worktree", "add", "-q", str(base / "wt" / "clean"), "-b", "wt-clean")
+    if dirty:
+        dw = base / "wt" / "dirty"
+        _git(fork, "worktree", "add", "-q", str(dw), "-b", "wt-dirty")
+        # `` D`` (unstaged), never ``D ``: the staged form is a DELIBERATE
+        # removal and check 18 must not flag it.
+        (dw / "base.txt").unlink()
+
+    # The schedulers class counts a MISSING DB as a measurement failure
+    # (oc-health:1739 ``else FAILED=$((FAILED + 1))``), so the corpus carries a
+    # real one, built through the sanctioned reader (#371: never the sqlite3
+    # CLI). Rows are ENABLED and carry no telegram route — the quiet side of
+    # both cron checks, so the class has something to read and nothing to say.
+    db = base / "db.sqlite"
+    subprocess.run([str(TOOLS_DIR / "lib" / "oc_sqlite"), str(db),
+                    "CREATE TABLE cron_jobs (name TEXT, enabled INTEGER, "
+                    "deliver_to TEXT, prompt TEXT);"], check=True)
+    subprocess.run([str(TOOLS_DIR / "lib" / "oc_sqlite"), str(db),
+                    "INSERT INTO cron_jobs VALUES "
+                    "('oc-roster-detached-sweep',1,'','silent');"], check=True)
+
+    # A VALID ledger, so persistence's syntax check, fleet_lanes' roster read and
+    # git_vcs' ``check-version`` have a SUBJECT instead of silently skipping — a
+    # class that skips asserts nothing, and its clean line reads the same as a
+    # pass. Both files are needed and both are consistent with the fixture
+    # SKILL.md: the events row satisfies JSONL-mode's ``tail -n1 | jq`` gate, and
+    # workers.json carries the three version fields check-version compares.
+    # ``last_acked`` is null, which check-version treats as "no claim" rather
+    # than "behind", so it cannot fire LANE-LEVEL drift.
+    (base / "state" / "events.jsonl").write_text(
+        '{"n":1,"t":"2026-01-01T00:00:00Z","by":"seed","kind":"note",'
+        '"what":"seed"}\n')
+    (base / "state" / "workers.json").write_text(json.dumps({
+        "workers": [{"uuid": LEDGER_ACTOR, "role": "tester", "topic_id": 1,
+                     "feature": "-", "confirmed": True, "last_acked": None,
+                     "notes": [], "events": []}],
+        "current_skill_version": HEALTH_FIXTURE_VERSION,
+        "meta": {"current_skill_version": HEALTH_FIXTURE_VERSION,
+                 "skill_version": HEALTH_FIXTURE_VERSION},
+        "updated_at": "2026-01-01T00:00:00Z",
+    }) + "\n")
+    (base / "state" / "workers-ledger.json").write_text(_LEDGER_JSON)
+    # A well-formed tools.log, for the same reason: the logs class's ABSENT
+    # branch is also a clean line, so a corpus without one would exercise no
+    # parsing at all.
+    (base / "state" / "tools.log").write_text(
+        '{"ts":"2026-01-01T00:00:00Z","tool":"oc-demo","args":"",'
+        '"exit":0,"secs":0.1,"extra":{}}\n')
+
+    (base / ".built").write_text("")
+    return base
+
+
+def health_redirects(root, name="default", dirty=False, materialise=False):
+    """The ``OC_HEALTH_*`` sinks, pointed at a corpus under ``root``.
+
+    ``materialise`` defaults to FALSE, and the default is the safe one because
+    this function runs on the GUARD path (see ``health_corpus``): the guards need
+    the sinks pointed somewhere that is not live state, not a corpus a tool can
+    measure. ``health_env`` — which only the ``oc-health`` legs call — passes
+    True and gets the full build.
+
+    Pinning ``OC_HEALTH_STATE`` is what closes the WRITE half of the leak: the
+    tool derives ``SIDE_WIDE``, ``LOGF`` and ``ROTATION_FILE`` from it
+    (oc-health:42, :80, :85), so leaving it live let the battery advance the
+    REAL rotation pointer — measured 2026-12-01, the live
+    ``health-rotation.json`` mtime moved to the second the leg ran, and it
+    landed on a different class every time, which is the other half of why the
+    leg's duration was not reproducible.
+    """
+    base = health_corpus(root, name=name, dirty=dirty, materialise=materialise)
+    return {
+        "OC_HEALTH_STATE": str(base / "state"),
+        "OC_HEALTH_FORK": str(base / "fork"),
+        "OC_HEALTH_SKILL_DIR": str(base / "skill"),
+        "OC_HEALTH_WT_PATTERNS": str(base / "wt" / "*"),
+        # NO OC_HEALTH_SIDE_WIDE. It is DERIVED (oc-health:50,
+        # ``${OC_HEALTH_SIDE_WIDE:-$(dirname "$STATE")}``), so pinning STATE
+        # already pins it to the corpus root — and pinning it as well OVERRIDES
+        # the derivation for every child, including the tool's own selftest,
+        # whose ``wide-root-is-fixture-scoped`` case asserts that the walk root
+        # is ITS fixture (oc-health:509). Measured: that case went red with this
+        # key present and green without it. A redirect that reaches a tool's
+        # selftest is not a redirect, it is a collision.
+        "OC_HEALTH_DB": str(base / "db.sqlite"),
+        "OC_HEALTH_LOG": str(base / "state" / "tools.log"),
+        "OC_HEALTH_DAEMON_LOG_DIR": str(base / "logs"),
+        "OC_HEALTH_DETACHED_DIR": str(base / "detached"),
+        "OC_HEALTH_TMP_GLOB": str(base / "tmp" / "oc-*"),
+        "OC_HEALTH_TMP2_GLOB": str(base / "tmp2" / "tmp.*"),
+        "OC_HEALTH_TMP3_GLOB": str(base / "tmp3" / "tmp.*"),
+        "OC_HEALTH_ROTATION_FILE": str(base / "state" / "health-rotation.json"),
+        # The disk check reads the LIVE HOST (``df -P /``), so without this the
+        # clean arm's rc is a function of how full the box happens to be: at
+        # >= 85 % the tool emits ``disk-high``, which is a FINDING, which is
+        # rc 1. Measured 2026-12-01, the root fs sat at 83 % — two points of
+        # headroom between a green gate and a red one with no code change. This
+        # is not hypothetical: on 2026-09-12 the same read reddened four
+        # assertions in the tool's own selftest (oc-health:987 records it), and
+        # the hook exists there for exactly this reason. 10 % is the tool's own
+        # selftest default (oc-health:343), and the branch logic is unchanged —
+        # the selftest still exercises the 85 and 89 thresholds in both
+        # directions, so pinning the hook here removes no coverage.
+        "OC_HEALTH_DISK_PCT": "10",
+    }
+
+
+def health_env(root, name="default", dirty=False):
+    """``health_redirects`` plus the two oc-ledger seams check 7 needs.
+
+    Deliberately NOT part of ``health_redirects``: ``OC_LEDGER`` and
+    ``OC_SKILL_DIR`` are read by oc-ledger, oc-drift-check and a dozen legs that
+    pin them per test, so forcing them on every test in the suite would move
+    state under legs that never asked for it. They are already covered by
+    ``LIVE_ENV_VARS`` as things that must never resolve into the live profile;
+    redirecting them for oc-health is the HEALTH leg's business.
+
+    Why they are needed at all: check 7 shells out to ``oc-ledger
+    check-version``, whose LEDGER precedence is OC_LEDGER > OC_DEPLOY_STATE_DIR >
+    the live profile and whose SKILL_DIR is OC_SKILL_DIR (oc-ledger:210, :276).
+    With only ``OC_DEV_STATE`` redirected (an EMPTY events.jsonl), ledger_ok
+    fails and check 7 reports ``version-unreadable`` — a FINDING, so rc 1, for a
+    reason unrelated to the code under test. The corpus's SKILL.md, ledger and
+    ``v0.0.1`` tag agree by construction (HEALTH_FIXTURE_VERSION), so with both
+    seams pointed at it check 7 reports ``ok: all fields agree at 0.0.1`` and the
+    clean arm is genuinely clean.
+    """
+    env = health_redirects(root, name=name, dirty=dirty, materialise=True)
+    base = Path(env["OC_HEALTH_STATE"]).parent
+    env["OC_LEDGER"] = str(base / "state" / "events.jsonl")
+    env["OC_SKILL_DIR"] = str(base / "skill")
+    return env
+
+
 def live_state_redirects(root: Path) -> dict:
     """The ONE list of live-state sinks and their scratch replacements.
 
@@ -385,6 +618,19 @@ def live_state_redirects(root: Path) -> dict:
         # cannot red a slow-but-legitimate selftest (longest measured section:
         # 296.5 s).
         "OC_SELFTEST_TIMEOUT": os.environ.get("OC_SELFTEST_TIMEOUT", "1800"),
+        # oc-health (#288): the sinks it resolves on its own. They belong in
+        # THIS dict and nowhere else — the two guards below apply it, so NO leg
+        # in the suite can reach live state through them by forgetting to opt
+        # out, which is the property that makes the next ported section hermetic
+        # by default rather than by remembering.
+        #
+        # ``materialise`` is LEFT AT ITS DEFAULT (False) here, and that is the
+        # load-bearing part: this dict runs on every test, so the corpus it names
+        # is an empty SKELETON. The legs that actually drive ``oc-health`` get
+        # the materialised one from ``health_env``, which passes True. Building
+        # the real corpus on this path was measured and reverted — it shells out
+        # to ``git`` and ``oc_sqlite``, and the receipt sandbox has neither.
+        **health_redirects(root),
     }
 
 @pytest.fixture(scope="module", autouse=True)
