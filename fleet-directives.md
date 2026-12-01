@@ -245,6 +245,38 @@ Applies to upstream (opencrabs/opencrabs) AND fork PRs. New branches mirror the 
 - If a bug is uncovered while working on a feature: do NOT fix it inline on the feature branch. File a separate issue on the tracker that OWNS it, per the routing table in `SKILL.md` §Hard rules (binary behaviour → the FORK `leshchenko1979/opencrabs`; factory tooling/CI/process → `leshchenko1979/opencrabs-dev-factory`; upstream `opencrabs/opencrabs` is PRs-only), claim it in a clean worktree/branch (or hand it to Triage), fix and smoke it independently, and land it atomically.
 - Bundling a "convenient small fix" into an active feature PR forces binary review on a mixed diff, poisons git bisect, muddles changelogs, and breaches upstream PR atomicity rules. Gate: `./tools/harvest/oc-pr-atomicity <pr>` enforces issue and trailer boundaries. Canonical procedure: `harvest.md §Phase 7`.
 
+## Landing & the trunk verdict — how a gated commit becomes a deploy (owner rulings 2026-11-30) [LANE]
+
+**ONE landing path.** `oc-ship`'s **ff-push** is the only way a gated commit reaches `main`. It is a
+plain push of new commits: it passes the `Ff only` ruleset (`deletion` + `non_fast_forward` +
+`required_linear_history`, zero bypass actors) and needs no bypass. GitHub refuses a repo with all
+three merge methods disabled (`422 no_merge_method`), so the platform end-state is **"one button
+left", not "no buttons"**: merge-commit is off, squash is off, **rebase-merge is the sole survivor**
+because unlike squash it preserves the `Session-Id` trailers `oc-attrib` reads. **A PR landed by the
+rebase button re-mints SHAs, so landed ≠ gated tip — the pinned-tip contract is broken by that
+button, and it cannot be turned off.** The guard is the process, not the platform: the normal path
+never touches it.
+
+**A landing needs no re-gate; the TRUNK verdict is what proves the merged tree.** An editor pushes a
+gated commit and **STOPS — no editor lane polls GitHub.** A queued manifest rebases onto the moved
+trunk and lands on the carried verdict, because `fork-trunk-gate.yml` then proves the merged tree.
+`ACCUMULATING → CLEARED` is earned ONCE, by the branch gate; a moved trunk never sends it back. The
+only thing a red trunk holds is the **SWAP** — production keeps running the last good `deployed.sha`.
+
+**Who owns what after hand-over:** the SHIPPING agent owns the manifest to terminal — it observes
+the trunk verdict and drives `DEPLOYED`. The AUTHOR closes nothing once it has handed over; its
+obligation ends when it supplies a fix commit. A red leg notifies the culprit lane by
+`red_leg`/fan-out, never by asking a lane to watch a board. The reconciler still closes `COVERED`
+mechanically, because that needs no judgement.
+
+**Repair is a NEW MANIFEST, never in place.** A failed manifest terminates carrying `replaced_by` /
+`repaired_by` and stays citable. Marking a real failure `COVERED` erases the incident — the mirror
+of the 15 false gaps, where a success was derived that never happened.
+
+**Vocabulary is MECHANICALLY guarded, not remembered:** `tools/instruments/oc-ontology-coverage`
+fails when a term the ontology defines has no producer in shipped code. Objects, cardinality, the
+state machine and the five rulings: `reference-glossary.md § Ship ontology`.
+
 ## LLM Ergonomics & Efficiency Law (owner order 2026-09-13) [LANE]
 
 Every tool, schema, hint, error message, and prompt designed for agents must prioritize **LLM ergonomics and operational efficiency**. LLMs have limited context horizons, suffer amnesia across compactions, struggle with mental list arithmetic, and hallucinate when forced to reconstruct hidden state. Designing for agents means eliminating these failure modes at the interface:

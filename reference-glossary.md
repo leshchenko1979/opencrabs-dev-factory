@@ -125,3 +125,52 @@
 
 - **upstream-rooted** — a fix whose surface upstream shipped and we inherited; its ROOT is an upstream object
   (`--root upstream:<sha|PR|path>`, which must resolve), not a fork feature issue. Declared, never "an orphan".
+
+## Ship ontology — the manifest vocabulary (2026-11-30)
+
+> The objects and states the SHIPPING pipeline moves through. Design + the owner's five rulings:
+> `reports/ship-ontology-20261130.md` (the skill repo's `reports/`, NOT a git repo — read it there).
+> Coverage is MECHANICAL: `tools/instruments/oc-ontology-coverage` fails when a term here has no
+> producer in code, so this vocabulary cannot rot into prose.
+
+- **Manifest** — the transactional unit of landing. Orders accumulate into it, it FREEZES at a
+  pinned tip, lands, and reaches exactly ONE terminal. The verdict is per MANIFEST at its pinned
+  tip and distributes over its Orders by ancestry (Q1): one verdict, not N per-commit CI runs.
+- **Order** — one commit accepted into a manifest, identified by its **sha on a `kind=manifest`
+  ledger row**. There is no `orders.json` and no `accept <sha>` verb: `orders.json` was **deleted
+  from the design, never populated** (§I6), because the fleet ledger already carries the identity.
+  An Order has a STATUS, not a lifecycle.
+- **Commit** · **GateVerdict** · **TrunkVerdict** · **Deployment** — a commit's identity; the
+  BRANCH verdict from the PR-lane gate; the TRUNK verdict proved after landing; the host-global
+  deployed sha. `Deployment` has no back-pointer from Manifest — `COVERED_BY` is that missing edge.
+- **The two gate kinds are NOT symmetric, and confusing them is what produced 15 false gaps:** the
+  BRANCH verdict exists BEFORE landing (it gates the way in), the TRUNK verdict exists AFTER it.
+  A manifest does not land, its orders do, in ONE ff-merge — so `LANDED` is an ORDER state.
+- **`CLEARED` (renamed from `GATED` 2026-11-30, owner ruling)** — the BRANCH verdict passed and the
+  manifest is frozen at its pinned tip. `GATED` was the wrong word because it read as "the gate is
+  done", when in practice *"when we land, then the CI gate starts working"* (owner note): the gate
+  that starts at landing is the TRUNK gate, and it gets NO state — the manifest is already on
+  `main`, and the trunk outcome is the transitions OUT of `LANDED`.
+- **`QUEUED`** — admitted and BUILT, not yet deployed, held behind another manifest's in-flight
+  deploy. **The EXCEPTIONAL edge**, never a stage: `BUILT → DEPLOYED` is the ordinary path
+  (`oc-swap:605`/`:713` stamp `DEPLOYED` directly; no `QUEUED` stamp exists on the normal path).
+  A trunk-red manifest is `FAILED_TRUNK_RED`, terminal — the two words never describe one manifest.
+- **`ACCUMULATING` / `PENDING`** — a second Order accepted into an open manifest; an Order accepted
+  and awaiting its manifest's freeze. **`ABANDONED`** — the AUTHOR closes its own manifest.
+- **Six terminals, four of them failures:** `DEPLOYED` · `COVERED` · `FAILED_GATE_RED` ·
+  `FAILED_TRUNK_RED` · `FAILED_DEPLOY_LOST` · `ABANDONED`. `SUPERSEDED` — an Order replaced by a
+  later manifest's Order (never a repair in place).
+- **Repair is a NEW MANIFEST, never in-place (Q3).** A landed-but-never-deployed manifest terminates
+  carrying `replaced_by`; `FAILED_TRUNK_RED` carries `repaired_by`. Both keep the failure readable
+  instead of overwriting it with a success — marking it `COVERED` would erase the incident.
+- **The queue is strict FIFO with deliberate head-of-line blocking (Q5).** No queue priority is
+  added: a red manifest stops every manifest behind it. `PRIORITY` in `oc-ship` is `nice`/`ionice`
+  (CPU/IO scheduling), never manifest ordering — the earlier draft's claim that it was a queue knob
+  was a measured error.
+- **A red trunk holds the SWAP, never the landing (I5, owner ruling).** A queued manifest rebases
+  onto the moved trunk and lands on the carried verdict — **no re-gate** — because the trunk gate
+  then proves the merged tree. `ACCUMULATING → CLEARED` is earned ONCE, by the branch gate, and a
+  moved trunk does not send it back.
+- **Editor passivity (owner ruling):** NO editor lane polls GitHub. The shipping agent watches; a
+  red leg notifies the culprit lane. An editor's obligation ends when it supplies a fix commit.
+
