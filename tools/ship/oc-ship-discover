@@ -167,6 +167,39 @@ resolve_cmds() {
   : "${OC_DISCOVER_COVER:=$REPO/tools/audit/oc-ship-reconcile --write-coverage}"
   : "${OC_DISCOVER_INFLIGHT:=$REPO/tools/ship/oc-ship --in-flight}"
   : "${OC_DISCOVER_RECONCILE:=$REPO/tools/audit/oc-ship-reconcile}"
+  : "${OC_DISCOVER_LEDGER:=$REPO/tools/state/oc-ledger}"
+  return 0
+}
+
+# ---- the tick row ----------------------------------------------------------
+# ONE kind=note row per tick, and it is the ONLY thing that separates "a tick
+# that found nothing to do" from "a shipper that stopped running". A deliberate
+# pause reads as a GAP IN THE SERIES; a dead shipper reads as nothing at all.
+# Without this row those two states are identical, which is the failure mode the
+# whole lane exists to make visible.
+#
+# WRITTEN ONLY UNDER --apply. The read-only contract has to hold for the ledger
+# too, or a probe would mutate the very record it is inspecting -- and a probe
+# that writes cannot be run against production to ask what a tick would do.
+#
+# A FAILED STAMP IS A WARNING, NEVER A FAILED TICK: the arms and covers this run
+# already made are real and stand. What is lost is the EVIDENCE that it ran, so
+# it is said out loud on stderr rather than swallowed.
+stamp_tick() { # $1=chains $2=stale $3=rearmed
+  [ "$APPLY" = "1" ] || return 0
+  if [ ! -x "$LEDGER_TOOL" ]; then
+    echo "oc-ship-discover: WARNING -- the ledger tool is missing at $LEDGER_TOOL, so this tick leaves NO note row: 'no interventions' and 'the shipper is dead' are indistinguishable for this run" >&2
+    return 0
+  fi
+  local what="shipper tick chains=$1 stale=$2 rearmed=$3" rc=0
+  if command -v timeout >/dev/null 2>&1; then
+    timeout 20 "$LEDGER_TOOL" stamp note \
+      --what "$what" --by "oc-ship-discover (shipper tick)" >/dev/null 2>&1 || rc=$?
+  else
+    "$LEDGER_TOOL" stamp note \
+      --what "$what" --by "oc-ship-discover (shipper tick)" >/dev/null 2>&1 || rc=$?
+  fi
+  [ "$rc" -eq 0 ] || echo "oc-ship-discover: WARNING -- could not stamp the tick note row (rc=$rc); this tick's work stands, but the run left no row" >&2
   return 0
 }
 # =============================================================================
@@ -233,7 +266,14 @@ OC_ARM_STUB
 #!/bin/sh
 printf '%s\n' "$*" >> "${OC_DISCOVER_COVER_LOG:?}"
 OC_COVER_STUB
-  chmod +x "$d/bin/arm" "$d/bin/cover"
+  # The tick-note stub records the ARGV, because the row's whole job is to be
+  # present with its counts -- a stub that recorded nothing would let a missing
+  # note row pass as a quiet tick.
+  cat > "$d/bin/ledger" <<'OC_LEDGER_STUB'
+#!/bin/sh
+printf '%s\n' "$*" >> "${OC_DISCOVER_LEDGER_LOG:?}"
+OC_LEDGER_STUB
+  chmod +x "$d/bin/arm" "$d/bin/cover" "$d/bin/ledger"
 
   # ---- env: every seam pinned, so no leg can reach the fleet ---------------
   _env() { # <state-dir> <inflight-file> <reconcile-file> [<reconcile-verbose-file>]
@@ -243,6 +283,8 @@ OC_COVER_STUB
     export OC_DISCOVER_COVER="$d/bin/cover"
     export OC_DISCOVER_ARM_LOG="$d/arm.count"
     export OC_DISCOVER_COVER_LOG="$d/cover.count"
+    export OC_DISCOVER_LEDGER="$d/bin/ledger"
+    export OC_DISCOVER_LEDGER_LOG="$d/tick.count"
     export OC_DISCOVER_INFLIGHT_FILE="$2"
     export OC_DISCOVER_RECONCILE_FILE="$3"
     if [ -n "${4:-}" ]; then
@@ -251,10 +293,11 @@ OC_COVER_STUB
       unset OC_DISCOVER_RECONCILE_VERBOSE_FILE
     fi
   }
-  _reset() { : > "$d/arm.count"; : > "$d/cover.count"; }
+  _reset() { : > "$d/arm.count"; : > "$d/cover.count"; : > "$d/tick.count"; }
   _count() { wc -l < "$1" 2>/dev/null | tr -d ' '; }
   _arms()  { _c="$(_count "$d/arm.count")"; printf '%s' "${_c:-0}"; }
   _covers() { _c="$(_count "$d/cover.count")"; printf '%s' "${_c:-0}"; }
+  _ticks() { _c="$(_count "$d/tick.count")"; printf '%s' "${_c:-0}"; }
 
   mkdir -p "$d/state"
   printf '%s\n' "$C1" > "$d/state/deployed.sha"
@@ -285,6 +328,11 @@ OC_COVER_STUB
   "$SELF" --apply --repo "$d/repo" > "$d/o1" 2> "$d/e1"; rc=$?
   chk "leg1 empty delta rc" "0" "$rc"
   if grep -q '^delta=0 nothing to ship' "$d/o1"; then ok; else bad "leg1 did not print 'delta=0 nothing to ship' (rc=$rc, out=$(head -3 "$d/o1" | tr '\n' ' '))"; fi
+  # ONE note row per tick, and it carries the three counts. A tick that finds
+  # nothing is exactly the tick the row exists for: without it a healthy shipper
+  # and a dead one are indistinguishable.
+  chk "leg1 exactly one tick row" "1" "$(_ticks)"
+  chk "leg1 tick row names the counts" "1" "$(grep -c 'stamp note .*shipper tick chains=0 stale=0 rearmed=0' "$d/tick.count" 2>/dev/null || echo 0)"
   chk "leg1 empty delta arms nothing" "0" "$(_arms)"
   chk "leg1 empty delta covers nothing" "0" "$(_covers)"
   grep -q '^shipper tick chains=0 stale=0 rearmed=0$' "$d/o1" \
@@ -391,6 +439,7 @@ resolve_cmds || {
   echo "oc-ship-discover: --repo is not a readable directory: ${REPO:-<empty>}" >&2
   exit 1
 }
+LEDGER_TOOL="${OC_DISCOVER_LEDGER:-$REPO/tools/state/oc-ledger}"
 
 # /usr/bin/python3 explicitly: a PATH-resolved `python3` under a cron pacemaker
 # is whatever that PATH says, and the JSON parser is stdlib-only, so the system
@@ -457,6 +506,10 @@ if [ "$DELTA_N" -eq 0 ]; then
   # "the tick never ran".
   echo 'delta=0 nothing to ship'
   printf 'shipper tick chains=0 stale=0 rearmed=0\n'
+  # The empty-delta tick is EXACTLY the one the row exists for: it is the
+  # common case, it does nothing, and without a row a healthy shipper and a
+  # dead one look identical.
+  stamp_tick 0 0 0
   oc_log_extra "mode" "$([ "$APPLY" = "1" ] && echo apply || echo dry-run)"
   oc_log_extra "delta" "0"
   exit 0
@@ -675,6 +728,7 @@ done < "$_tmp/chains.tsv"
 # Exactly once per tick: a tick with no interventions is only distinguishable
 # from a dead shipper because this line is still there.
 printf 'shipper tick chains=%s stale=%s rearmed=%s\n' "$chains" "$stale" "$rearmed"
+stamp_tick "$chains" "$stale" "$rearmed"
 
 oc_log_extra "mode" "$([ "$APPLY" = "1" ] && echo apply || echo dry-run)"
 oc_log_extra "delta" "$DELTA_N"
