@@ -140,6 +140,40 @@ oc_log_init() {
 #     jq -R -r "$OC_LOG_JQ_TS"'… | select((ts_epoch) >= $cutoff)'
 OC_LOG_JQ_TS='def ts_epoch: (.ts // "" | sub("\\+00:00$";"Z") | fromdateiso8601? // 0);'
 
+# OC_LOG_GUARD_SEL — the flood guard's MATCH PREDICATE, as ONE jq definition
+# shared by both read paths (#298). The windowed read and the whole-file
+# fall-through must agree row-for-row, or the fast path would answer a subtly
+# different question than the backstop it replaces. Every clause below is a
+# property with an incident behind it:
+#   .tool == $tool and .args == $args  — IDENTICAL tool+args only (F-L4 limit,
+#                                        documented; deliberately NOT widened)
+#   (.exit // 0) != 0                  — a success is not a failure
+#   $vrc == null or .exit != $vrc      — a declared VERDICT rc is not a failure
+#                                        (#68-follow-up)
+#   (ts_epoch) >= $cutoff              — the 120 s window
+OC_LOG_GUARD_SEL='def guard_hit: (.tool == $tool and .args == $args and ((.exit // 0) != 0))
+  and ($vrc == null or (.exit // 0) != $vrc)
+  and ((ts_epoch) >= $cutoff);'
+
+# OC_LOG_GUARD_WINDOW_BYTES — how much of the journal's TAIL the fast path reads
+# (#298). On 2026-12-01 the live journal measured 24.9 MB / 105k rows and 262144
+# B of its tail held 982 rows spanning 34,049 s (9.5 h) — ~285x the 120 s
+# interval — and read in ~0.04-0.06 s against ~1.0-1.9 s for the whole-file
+# scan. That span is a property of THIS fleet's traffic rate, not a guarantee:
+# on a much busier journal 256 KB could be less than 120 s, in which case the
+# sufficiency test falls through and the guard stays correct — only slower.
+OC_LOG_GUARD_WINDOW_BYTES_DEFAULT=262144
+OC_LOG_GUARD_WINDOW_BYTES="${OC_LOG_GUARD_WINDOW_BYTES:-$OC_LOG_GUARD_WINDOW_BYTES_DEFAULT}"
+
+# OC_LOG_GUARD_SKEW_SECS — margin on the sufficiency test (#298), bounding the
+# delay between a row's `date -u` sample and its append. ts is NOT strictly
+# non-decreasing on a live journal (measured 2026-12-01: 8 inversions, worst
+# 16 s), because oc_log_finish samples `date -u` BEFORE taking the append
+# flock. 30 s is ~2x the worst ever observed; see the long note in
+# oc_log_flood_guard for why the anchor is the FIRST row and not the minimum.
+OC_LOG_GUARD_SKEW_SECS_DEFAULT=30
+OC_LOG_GUARD_SKEW_SECS="${OC_LOG_GUARD_SKEW_SECS:-$OC_LOG_GUARD_SKEW_SECS_DEFAULT}"
+
 # oc_tools_log_path — THE canonical tools.log path, and the ONLY place the
 # fallback chain is written down (factory #274). Precedence: OC_TOOLS_LOG >
 # OC_DEV_STATE > the profile default.
@@ -245,6 +279,79 @@ oc_log_flood_guard() {
   case " $OC_LOG_VERDICT_RCS " in
     *" ${OC_LOG_TOOL:-}:1 "*) vrc="1" ;;
   esac
+  # --- bounded lookback (factory #298) ---------------------------------------
+  # This guard runs at INIT of all 53 tools that source this lib, and it used to
+  # re-scan the WHOLE journal every time — 24.9 MB / 105k rows / ~4-5 s here on
+  # 2026-12-01. The 120 s window is the only part the answer depends on, so read
+  # the TAIL first and fall back to the whole file when the tail cannot be shown
+  # to cover the window.
+  #
+  # THE SUFFICIENCY TEST IS THE WHOLE FIX, and it is NOT a heuristic. Rows are
+  # appended in time order, so if the OLDEST complete row in the window is older
+  # than the cutoff, every row before the window is older still and the windowed
+  # count is authoritative. Otherwise — oldest row inside the window, empty
+  # window, no complete rows, jq or tail failed — fall through to oc_log_scan.
+  #
+  # WHY THE ANCHOR IS THE FIRST ROW, AND WHY A MARGIN. The naive premise ("ts
+  # is non-decreasing across writers") is FALSE on this journal, and #298
+  # asserted it. oc_log_finish samples `date -u` BEFORE it takes the append
+  # flock, so a writer descheduled between the two appends a row whose ts is
+  # EARLIER than rows already on disk. MEASURED 2026-12-01 on the live
+  # 105,321-row journal: 8 epoch inversions, the largest 16 s.
+  #
+  # The bound that matters: a row OUTSIDE the window was appended before the
+  # window's first row W, so its ts was sampled before W's append, i.e.
+  #   ts(outside) < t_append(W) <= ts(W) + delay(W)
+  # where delay(W) is W's own sample-to-append gap. So the test is anchored on
+  # the FIRST COMPLETE ROW's ts — not on the window's MINIMUM ts. That
+  # distinction is load-bearing, not pedantic: an inverted row is BY DEFINITION
+  # a row with a large delay(W), so anchoring on the minimum would pick exactly
+  # the row whose delay breaks the bound and would accept a window that cannot
+  # cover the interval. The battery's anchor leg drives that case (a 200 s
+  # inversion inside the window) and reddens a min()-anchored guard.
+  #
+  # OC_LOG_GUARD_SKEW_SECS covers delay(W) and defaults to 30 — ~2x the largest
+  # inversion ever measured here (16 s). It is an EMPIRICAL bound, stated as
+  # such: a >30 s deschedule between `date -u` and the flock would defeat it,
+  # and the failure mode is a window accepted one interval too early, which is
+  # exactly the silent weakening #298 warns about. A margin too large only costs
+  # a whole-file scan, so the error is biased toward correctness.
+  local _win="${OC_LOG_GUARD_WINDOW_BYTES:-$OC_LOG_GUARD_WINDOW_BYTES_DEFAULT}"
+  case "$_win" in ''|*[!0-9]*) _win="$OC_LOG_GUARD_WINDOW_BYTES_DEFAULT" ;; esac
+  [ "$_win" -gt 0 ] 2>/dev/null || _win="$OC_LOG_GUARD_WINDOW_BYTES_DEFAULT"
+  local _skew="${OC_LOG_GUARD_SKEW_SECS:-$OC_LOG_GUARD_SKEW_SECS_DEFAULT}"
+  case "$_skew" in ''|*[!0-9]*) _skew="$OC_LOG_GUARD_SKEW_SECS_DEFAULT" ;; esac
+  local _wres="" _wn="" _wanchor="" _wbad=""
+  # `reduce inputs` emits ONE line: "<windowed count> <first complete row's
+  # ts_epoch, or -1>". The window's first line is routinely a PARTIAL row cut
+  # mid-object by `tail -c`; fromjson? drops it, so it can neither be counted
+  # nor become the anchor (falling to the next row can only move the anchor
+  # LATER in file order, i.e. toward falling through — never toward trusting).
+  _wres="$(tail -c "$_win" "$logf" 2>/dev/null | jq -n -R -r \
+    --arg tool "$OC_LOG_TOOL" --arg args "${OC_LOG_ARGS:0:500}" \
+    --argjson cutoff "$cutoff" --argjson vrc "${vrc:-null}" \
+    "$OC_LOG_JQ_TS$OC_LOG_GUARD_SEL"'reduce inputs as $ln ({n: 0, anchor: null};
+      ($ln | fromjson? // null) as $r
+      | if $r == null then .
+        else (if .anchor == null then .anchor = ($r | ts_epoch) else . end)
+        | (if ($r | guard_hit) then .n += 1 else . end)
+        end)
+    | "\(.n) \(.anchor // -1)"' 2>/dev/null)" || _wres=""
+  _wn="${_wres%% *}"
+  _wanchor="${_wres##* }"
+  # NUMERIC VALIDATION IS PART OF THE SOUNDNESS, not politeness: a non-numeric
+  # field would make `-lt` error, and an errored test must FALL THROUGH, never
+  # be read as "sufficient". Both fields must be all-digits, and the anchor must
+  # be >= 1: `-1` is jq's "no complete row" and `0` is ts_epoch's "the anchor
+  # row's ts did not parse", neither of which proves anything.
+  case "$_wn" in ''|*[!0-9]*) _wbad=1 ;; esac
+  case "$_wanchor" in ''|*[!0-9]*) _wbad=1 ;; esac
+  [ "${_wanchor:-0}" -ge 1 ] 2>/dev/null || _wbad=1
+  local _path="whole-file"
+  if [ -z "$_wbad" ] && [ "$_wanchor" -lt "$((cutoff - _skew))" ]; then
+    n="$_wn"
+    _path="window"
+  fi
   # `-c` is LOAD-BEARING, not cosmetic (#770): the selector emits the matched ROW
   # OBJECT, and jq PRETTY-PRINTS objects by default -- `-r` only affects STRINGS.
   # So one matched row printed NINE lines (`{`, seven field lines, `}`) and the
@@ -258,12 +365,20 @@ oc_log_flood_guard() {
   # this guard implements. A rate limit may fail OPEN; it must not fail LOUD in
   # the wrong direction. `|| n=0` is that fail-open, and it is only reachable
   # when the scan could not run (oc_log_scan returns 4), never on a clean read.
-  n="$(oc_log_scan "$logf" -c \
-    --arg tool "$OC_LOG_TOOL" --arg args "${OC_LOG_ARGS:0:500}" --argjson cutoff "$cutoff" \
-    --argjson vrc "${vrc:-null}" \
-    "$OC_LOG_JQ_TS"'fromjson? | select(.tool == $tool and .args == $args and ((.exit // 0) != 0))
-    | select($vrc == null or (.exit // 0) != $vrc)
-    | select((ts_epoch) >= $cutoff)' 2>/dev/null | wc -l)" || n=0
+  # This arm is now the FALL-THROUGH: it runs whenever the window could not be
+  # proven to cover the interval, and it remains the correctness backstop.
+  if [ -z "${n:-}" ]; then
+    n="$(oc_log_scan "$logf" -c \
+      --arg tool "$OC_LOG_TOOL" --arg args "${OC_LOG_ARGS:0:500}" --argjson cutoff "$cutoff" \
+      --argjson vrc "${vrc:-null}" \
+      "$OC_LOG_JQ_TS$OC_LOG_GUARD_SEL"'fromjson? | select(guard_hit)' 2>/dev/null | wc -l)" || n=0
+  fi
+  # OC_LOG_GUARD_DEBUG=1 names the arm that decided, on stderr. Inert by default;
+  # the battery's #298 legs read it so "the fast path won" is OBSERVED rather
+  # than inferred from a stopwatch (a slow box cannot prove which arm ran).
+  if [ "${OC_LOG_GUARD_DEBUG:-0}" = "1" ]; then
+    echo "FLOOD-GUARD-DEBUG path=$_path win=${_win}B rows=$_wn anchor=${_wanchor:--} cutoff=$cutoff skew=$_skew n=${n:-?}" >&2
+  fi
   if [ "${n:-0}" -ge 4 ]; then
     echo "FLOOD-GUARD (rc 8): $OC_LOG_TOOL with identical args already failed ${n}x in the last 120s — refusing to run again." >&2
     echo "  Fix the underlying failure, change the args, or set OC_NO_FLOODGUARD=1 to bypass (and say why in the lane journal)." >&2
