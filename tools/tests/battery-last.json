@@ -1,6 +1,6 @@
 {
   "path": "/root/oc-wt/301-close-guard/tools/tests/battery-last.json",
-  "ts": "2026-12-01T20:52:20Z",
+  "ts": "2026-12-01T20:58:48Z",
   "pass": 855,
   "fail": 0,
   "verdict": "PASS",
@@ -11,88 +11,88 @@
   "fail_rows": [],
   "fail_rows_truncated": false,
   "tree_changed": false,
-  "cgroup": "/user.slice/user-0.slice/user@0.service/app.slice/run-rd49efb7f36ce436ca3e61d1387957503.scope",
+  "cgroup": "/user.slice/user-0.slice/user@0.service/app.slice/run-r4f9486ecc1f34e328475c3a510da865b.scope",
   "cgroup_isolated": true,
   "nice": "0",
   "ioprio": "none: prio 0",
-  "wall_ms": 183526,
-  "head_sha": "48255d40552ab2ddc2c0e2ebcee863e1f3a92504",
-  "run_id": "local-20261201T204917Z-2790629",
+  "wall_ms": 249645,
+  "head_sha": "b8c966e746f3d8678e3a315393708eb0a004e2cf",
+  "run_id": "local-20261201T205438Z-2885005",
   "tree_dirty": false,
   "timing": {
     "max_concurrency": 4,
     "section_count": 855,
-    "sum_ms": 637764,
+    "sum_ms": 872521,
     "slowest": [
       {
-        "n": 722,
+        "n": 718,
         "title": "tools/test_health.py::test_selftest_passes",
-        "ms": 34684,
-        "start_ms": 1796158280687,
-        "end_ms": 1796158315371
+        "ms": 65059,
+        "start_ms": 1796158624496,
+        "end_ms": 1796158689555
       },
       {
         "n": 39,
         "title": "tools/test_tool_wrappers.py::test_tool_selftest[oc-drift-check]@tool-selftests",
-        "ms": 24716,
-        "start_ms": 1796158188279,
-        "end_ms": 1796158212995
+        "ms": 31746,
+        "start_ms": 1796158511984,
+        "end_ms": 1796158543730
       },
       {
-        "n": 56,
+        "n": 116,
         "title": "tools/test_tool_wrappers.py::test_tool_selftest[oc-smoke]@tool-selftests-s3",
-        "ms": 19799,
-        "start_ms": 1796158207282,
-        "end_ms": 1796158227081
+        "ms": 27048,
+        "start_ms": 1796158539024,
+        "end_ms": 1796158566072
       },
       {
         "n": 31,
         "title": "tools/test_tool_wrappers.py::test_tool_selftest[oc-wt]@tool-selftests-s3",
-        "ms": 19368,
-        "start_ms": 1796158176229,
-        "end_ms": 1796158195597
+        "ms": 22861,
+        "start_ms": 1796158500515,
+        "end_ms": 1796158523376
       },
       {
-        "n": 38,
-        "title": "tools/test_tool_wrappers.py::test_tool_selftest[oc-lint-laws]@tool-selftests-s2",
-        "ms": 15077,
-        "start_ms": 1796158193176,
-        "end_ms": 1796158208253
-      },
-      {
-        "n": 520,
+        "n": 573,
         "title": "tools/test_branch_sweep.py::test_sigterm_still_records_the_signal",
-        "ms": 14622,
-        "start_ms": 1796158265294,
-        "end_ms": 1796158279916
+        "ms": 22754,
+        "start_ms": 1796158625399,
+        "end_ms": 1796158648153
       },
       {
-        "n": 536,
+        "n": 37,
+        "title": "tools/test_tool_wrappers.py::test_tool_selftest[oc-lint-laws]@tool-selftests-s2",
+        "ms": 20675,
+        "start_ms": 1796158518265,
+        "end_ms": 1796158538940
+      },
+      {
+        "n": 532,
         "title": "tools/test_branch_sweep.py::test_sigterm_mid_loop_keeps_the_deletions_already_made",
-        "ms": 14563,
-        "start_ms": 1796158266826,
-        "end_ms": 1796158281389
+        "ms": 16190,
+        "start_ms": 1796158609202,
+        "end_ms": 1796158625392
       },
       {
         "n": 54,
         "title": "tools/test_tool_wrappers.py::test_tool_selftest[oc-db-vacuum]@tool-selftests-s2",
-        "ms": 14152,
-        "start_ms": 1796158208274,
-        "end_ms": 1796158222426
-      },
-      {
-        "n": 15,
-        "title": "tools/test_tool_wrappers.py::test_tool_selftest[oc-upstream-delta]@tool-selftests-s2",
-        "ms": 13673,
-        "start_ms": 1796158166976,
-        "end_ms": 1796158180649
+        "ms": 15549,
+        "start_ms": 1796158538962,
+        "end_ms": 1796158554511
       },
       {
         "n": 30,
         "title": "tools/test_tool_wrappers.py::test_tool_selftest[oc-review-persist]@tool-selftests-s1",
-        "ms": 13372,
-        "start_ms": 1796158179916,
-        "end_ms": 1796158193288
+        "ms": 15507,
+        "start_ms": 1796158505274,
+        "end_ms": 1796158520781
+      },
+      {
+        "n": 200,
+        "title": "harness/test_gate_defaults.py::test_the_gate_writes_its_receipt_under_xdist",
+        "ms": 15340,
+        "start_ms": 1796158569240,
+        "end_ms": 1796158584580
       }
     ]
   },
