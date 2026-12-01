@@ -194,6 +194,49 @@ swap_pending_write() { # $1=built sha (empty = not resolved yet) $2=run id $3=re
   return 0
 }
 
+# ---- ship ontology Phase 2: the BUILT terminal gets a REAL producer --------
+# The ontology (reports/ship-ontology-20261130.md) defines `BUILT` as the
+# manifest state "the carrier built this sha". Nothing stamped it: the carrier's
+# verdict reached the swap-pending receipt, the shadow log and the journal
+# prose, but the TYPED row a reader selects on did not exist — a state with a
+# definition and no producer.
+#
+# The honest producer site is the SHIP-WAIT GREEN terminal below, and it is the
+# ONLY one in this tool: that is the single point where "the carrier BUILT $SHA"
+# is a MEASURED fact (a completed run whose conclusion is `success` and whose
+# job names decode to our sha or a descendant of it, per the exact-or-ancestor
+# match in the poll loop). A dispatched-but-unfinished run is NOT built, so the
+# fire-and-forget arm stamps nothing.
+#
+# NEVER FATAL — same contract as oc-swap's trunk_red_terminal and the chain
+# journal: the build outcome is already decided by the time this runs, so a
+# locked, missing or slow ledger must not turn a GREEN build into a different
+# rc, a hang, or a silent pass. Bounded by `timeout` when available; every
+# failure is a stderr warning and the return code stays 0 regardless.
+manifest_stamp() { # $1=STATE $2=tip(sha) $3=prose — never fatal
+  local _st="$1" _tip="${2:-}" _what="${3:-}" rc=0
+  [ -x "$LEDGER_TOOL" ] || return 0
+  # --tip is a sha or it is nothing (oc-ledger:1630). Uppercase, a too-short
+  # value or a stray character would key a manifest to a commit that does not
+  # exist, and every later reader would compare against it — so refuse to stamp
+  # rather than stamp a key nobody can resolve. Silent: this is a guard on the
+  # CALLER's value, not a ledger fault, and the build outcome is unaffected.
+  case "$_tip" in
+    *[!0-9a-f]*) return 0 ;;
+  esac
+  [ "${#_tip}" -ge 7 ] && [ "${#_tip}" -le 40 ] || return 0
+  [ -n "$_what" ] || return 0
+  if command -v timeout >/dev/null 2>&1; then
+    OC_LEDGER="$LEDGER" timeout 20 "$LEDGER_TOOL" stamp manifest \
+      --what "$_what" --state "$_st" --tip "$_tip" --by "oc-build (carrier build)" >/dev/null 2>&1 || rc=$?
+  else
+    OC_LEDGER="$LEDGER" "$LEDGER_TOOL" stamp manifest \
+      --what "$_what" --state "$_st" --tip "$_tip" --by "oc-build (carrier build)" >/dev/null 2>&1 || rc=$?
+  fi
+  [ "$rc" -eq 0 ] || echo "$OC_DEPLOY_PROG: WARNING — could not stamp $_st for $_tip (rc=$rc); the build outcome stands, the manifest state is NOT recorded" >&2
+  return 0
+}
+
 swap_pending_report() { # #219: name an unswapped last ship on the NEXT run
   [ -f "$SWAP_PENDING" ] || return 0
   local _b _r _t _w _d
@@ -571,6 +614,16 @@ case "$MODE" in
                   # so. The old wording ("swap chain ready") read as a completed
                   # deploy to every caller that only checked the exit code.
                   swap_pending_write "${B_SHA:-}" "$RID" "ship-wait-green"
+                  # Ship ontology Phase 2: this IS the BUILT instant — the
+                  # carrier's run is `completed` with conclusion `success` and
+                  # its job names decode to our sha (or a descendant containing
+                  # it), which is exactly what the ontology's BUILT means. The
+                  # tip recorded is the sha the CARRIER built when it is
+                  # readable, else the sha we asked it to build: both are
+                  # measured facts, and `B_SHA` is preferred because a coalesced
+                  # run's tip is the one the artifact was cut from.
+                  manifest_stamp BUILT "${B_SHA:-$SHA}" \
+                    "carrier build GREEN: run=$RID built sha=${B_SHA:-$SHA} (requested $SHA) features=${FEATURES:-unresolved} — the sha is BUILT, not deployed: the swap leg is a separate stage and this exit does not fire it"
                   echo "SHIP-WAIT: run $RID GREEN (sha=${B_SHA:-unknown}) within --wait ${WAIT_SECS}s — BUILT, NOT DEPLOYED: this box still runs $(cat "$DEPLOYED" 2>/dev/null || echo unknown)"
                   printf '%s: NOT DEPLOYED — the carrier BUILT %s (run %s) but the swap leg has NOT fired, so this box still runs %s.\n' \
                     "$OC_DEPLOY_PROG" "${B_SHA:-$SHA}" "$RID" "$(cat "$DEPLOYED" 2>/dev/null || echo unknown)" >&2

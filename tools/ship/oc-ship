@@ -1827,6 +1827,67 @@ journal_summary() { # call before exit: one line if any journal write was lost
   printf '%s\n' "oc-ship: $JOURNAL_FAILS journal line(s) lost for $CHAIN (see the first warning above)" >&2
 }
 
+# ---- ship ontology Phase 2: the FAILED_GATE_RED terminal gets a producer ---
+# `FAILED_GATE_RED` is defined by the ontology (reports/ship-ontology-20261130.md)
+# as the manifest state "the chain stopped because the gate said RED". The chain
+# has TWO arms that refuse on exactly that verdict — the resumed-run arm and the
+# in-loop arm — and both journalled it as PROSE (`journal "LEG1 gate RED"`) while
+# dying rc 4. Prose is not a state: a reader that selects on `.state` could not
+# see the refusal at all, and had to regex a sentence that is free to be
+# reworded. The typed row was simply missing.
+#
+# Stamped BEFORE the die, not after: `die` exits immediately, so a stamp placed
+# after it would never run, and the whole point is that the refusal is RECORDED.
+#
+# NEVER FATAL — a chain that has already decided to refuse must refuse with the
+# SAME rc and message whether or not the ledger was writable. `set -e` is live
+# in this tool, so every probe here is `|| true`/`|| rc=$?`; a locked or missing
+# ledger yields a stderr warning and nothing else.
+#
+# The ledger path is NOT passed: oc-ledger resolves itself from the ambient
+# environment, which is what journal() and the state-gc stamp already do, so
+# this row cannot land in a different file from the chain's own journal.
+manifest_stamp() { # $1=STATE $2=tip(sha) $3=prose $4=chains(optional) — never fatal
+  local _st="$1" _tip="${2:-}" _what="${3:-}" _chains="${4:-}" rc=0
+  local _tool="$TOOLS_DIR/state/oc-ledger"
+  [ -x "$_tool" ] || return 0
+  # Same silences journal() honours: the selftest journal-file mode and an
+  # explicitly ledger-less run must not grow a ledger write here either.
+  if [ -n "${OC_SHIPCHAIN_LEDGER:-}" ]; then return 0; fi
+  if [ "${OC_TOOLS_NOLOG:-0}" = "1" ] || [ "${NOLEDGER:-0}" = "1" ]; then return 0; fi
+  # --tip is a sha or it is nothing (oc-ledger:1630-1638 rejects uppercase,
+  # <7 chars, or a stray character). Guard the value HERE rather than letting
+  # the tool die: a rejected --tip would make the stamp fail, and this function
+  # must never turn a refusal into a different refusal.
+  case "$_tip" in
+    *[!0-9a-f]*) return 0 ;;
+  esac
+  [ "${#_tip}" -ge 7 ] && [ "${#_tip}" -le 40 ] || return 0
+  [ -n "$_what" ] || return 0
+  # --chains members must be CHAIN- ids (oc-ledger:1640-1648). Only passed when
+  # the caller hands over a value that already satisfies that guard.
+  local -a _cargs=()
+  if [ -n "$_chains" ]; then
+    case "$_chains" in
+      *[!A-Za-z0-9_,-]*) : ;;
+      CHAIN-*) _cargs=(--chains "$_chains") ;;
+    esac
+  fi
+  local _out=""
+  if command -v timeout >/dev/null 2>&1; then
+    _out="$(timeout 20 "$_tool" stamp manifest --what "$_what" --state "$_st" \
+              --tip "$_tip" ${_cargs[@]+"${_cargs[@]}"} --by "oc-ship (gate refusal)" 2>&1)" || rc=$?
+  else
+    _out="$("$_tool" stamp manifest --what "$_what" --state "$_st" \
+             --tip "$_tip" ${_cargs[@]+"${_cargs[@]}"} --by "oc-ship (gate refusal)" 2>&1)" || rc=$?
+  fi
+  if [ "$rc" -ne 0 ]; then
+    printf '%s\n' "oc-ship: WARNING — could not stamp $_st for $_tip (rc=$rc); the refusal stands, the manifest terminal is NOT recorded." >&2
+    printf '%s\n' "  oc-ledger said: ${_out:0:300}" >&2
+  fi
+  return 0
+}
+
 # ---- detached log path (HQ order 2026-11-21) ------------------------------
 # The detach happened BEFORE journal() existed (it is an `exec` inside
 # shipchain_ensure_detached), so the parent could not record it and the CHILD is
@@ -2388,7 +2449,17 @@ elif [ -n "$GATED_RUN" ]; then
       set -e
       case "$GATE_RC" in
         0) journal "LEG1 gate GREEN (resumed run $GATED_RUN)" CLEARED; GATE_CARRIED_FORWARD="1" ;;
-        3) journal "LEG1 gate RED (resumed run $GATED_RUN)"; printf '%s\n' "$GATE_OUT"; die "GATE-RED" 4 ;;
+        3) journal "LEG1 gate RED (resumed run $GATED_RUN)"; printf '%s\n' "$GATE_OUT"
+           # Ship ontology Phase 2: FAILED_GATE_RED has a real producer HERE.
+           # The gate returned its RED verdict (rc 3 from oc-gate resume) and
+           # this arm is about to refuse the chain, so "the manifest failed
+           # because the gate said RED" is a MEASURED fact at this instant —
+           # stamped BEFORE the die, because die exits and a stamp after it
+           # would never run. Never fatal: a refusal must refuse identically
+           # whether or not the ledger was writable.
+           manifest_stamp FAILED_GATE_RED "$SHA" \
+             "gate RED refused the chain: resumed run $GATED_RUN answered RED for sha=$SHA (chain $CHAIN, branch $BRANCH) — nothing landed and nothing was swapped" "$CHAIN"
+           die "GATE-RED" 4 ;;
         5) journal "LEG1 gate run $GATED_RUN still in flight after budget"; printf '%s\n' "$GATE_OUT"; die "gate still in flight (run=$GATED_RUN) — wait for it, then re-run: oc-ship --sha $SHA --branch $BRANCH --gated-run $GATED_RUN" 7 ;;
         *) journal "LEG1 gate resume failed rc=$GATE_RC"; printf '%s\n' "$GATE_OUT"; die "gate resume failed" 6 ;;
       esac
@@ -2634,7 +2705,14 @@ else
        _GREEN_RUN="$(printf '%s' "$GATE_OUT" | grep -oE 'run=[0-9]+' | head -1 | cut -d= -f2 || true)"
        [ -n "$_GREEN_RUN" ] && GATE_RUN_ID="$_GREEN_RUN"
        if [ -n "$GATE_RUN_ID" ]; then journal "LEG1 gate GREEN run=$GATE_RUN_ID" CLEARED; else journal "LEG1 gate GREEN (run id not on stdout)" CLEARED; fi ;;
-    3) journal "LEG1 gate RED";  printf '%s\n' "$GATE_OUT"; die "GATE-RED" 4 ;;
+    3) journal "LEG1 gate RED";  printf '%s\n' "$GATE_OUT"
+       # Ship ontology Phase 2: the in-loop twin of the resumed-run arm above.
+       # Same instant, same measured fact — oc-gate answered RED for this sha —
+       # and the same rule: stamp BEFORE the die so the refusal is recorded,
+       # and never let a ledger fault change the refusal.
+       manifest_stamp FAILED_GATE_RED "$SHA" \
+         "gate RED refused the chain: oc-gate answered RED for sha=$SHA after ${GATE_ATTEMPTS:-0} resume-poll(s) (chain $CHAIN, branch $BRANCH) — nothing landed and nothing was swapped" "$CHAIN"
+       die "GATE-RED" 4 ;;
     # rc 2 is prchecks' USAGE/PRECONDITION class ("usage / sha-shape / unknown
     # ref / repo-path-no-origin"), NOT infra — and the rc-6 contract above lists
     # only prchecks 4/7/8 as infra. Funnelling 2 into the `*)` infra arm (defect
