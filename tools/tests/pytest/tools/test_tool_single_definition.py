@@ -118,8 +118,13 @@ def test_harvest_engines_define_none_of_the_shared_helpers():
     the top legitimately names each symbol, so a whole-file substring search
     would pass for the wrong reason.
     """
+    # #294: oc-harvest-census's engine moved OUT of its heredoc into
+    # tools/lib/oc_harvest_census_engine.py, so the engine to scan is that
+    # module. Scanning the tool now would find the small record-writer heredoc
+    # and pass for the wrong reason — the same defect this test exists to catch,
+    # one layer up.
     engines = [
-        TOOLS_DIR / "harvest" / "oc-harvest-census",
+        TOOLS_DIR / "lib" / "oc_harvest_census_engine.py",
         TOOLS_DIR / "harvest" / "oc-harvest-dispatch",
     ]
     forbidden = [
@@ -134,15 +139,19 @@ def test_harvest_engines_define_none_of_the_shared_helpers():
         lines = text.split("\n")
         # Isolate the <<'OCPY' heredoc: the shell wrapper is not Python and must
         # not be scanned as if it were.
-        try:
-            start = next(
-                i for i, l in enumerate(lines)
-                if l.strip().endswith("<<'OCPY'") and "python3" in l
-            ) + 1
-            end = next(j for j in range(start, len(lines)) if lines[j].rstrip() == "OCPY")
-        except StopIteration:  # pragma: no cover - the heredoc is the tool's spine
-            pytest.fail("%s: could not locate the <<'OCPY' heredoc" % path.name)
-        engine = "\n".join(lines[start:end])
+        if path.suffix == ".py":
+            # Already a module (#294) — the whole file IS the engine.
+            engine = text
+        else:
+            try:
+                start = next(
+                    i for i, l in enumerate(lines)
+                    if l.strip().endswith("<<'OCPY'") and "python3" in l
+                ) + 1
+                end = next(j for j in range(start, len(lines)) if lines[j].rstrip() == "OCPY")
+            except StopIteration:  # pragma: no cover - the heredoc is the tool's spine
+                pytest.fail("%s: could not locate the <<'OCPY' heredoc" % path.name)
+            engine = "\n".join(lines[start:end])
         for needle in forbidden:
             assert needle not in engine, (
                 "%s re-inlined %r into its engine; the shared module "
