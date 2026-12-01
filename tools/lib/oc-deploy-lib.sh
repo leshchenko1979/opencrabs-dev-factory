@@ -866,35 +866,20 @@ done
 # outage. What the class actually APPLIED is re-read from the kernel and carried
 # in the journal row, so a run can be classified afterwards rather than inferred
 # from the flag someone typed.
-oc_priority_apply() {  # $1 = low|normal ; sets PRIORITY_NICE/PRIORITY_IOPRIO/PRIORITY_APPLIED
-  local want="$1" a=""
-  PRIORITY_APPLIED="none"
-  PRIORITY_NICE="$(ps -o nice= -p $$ 2>/dev/null | tr -d ' ')"
-  PRIORITY_IOPRIO="$(ionice -p $$ 2>/dev/null || true)"
-  if [ "$want" = "low" ]; then
-    if command -v renice >/dev/null 2>&1; then
-      if renice -n 19 -p $$ >/dev/null 2>&1; then
-        a="renice"
-      else
-        printf '%s\n' "$OC_DEPLOY_PROG: WARNING: renice -n 19 failed -- running at nice ${PRIORITY_NICE:-?} (#77)" >&2
-      fi
-    else
-      printf '%s\n' "$OC_DEPLOY_PROG: WARNING: no renice -- running at nice ${PRIORITY_NICE:-?} (#77)" >&2
-    fi
-    if command -v ionice >/dev/null 2>&1; then
-      if ionice -c3 -p $$ >/dev/null 2>&1; then
-        a="${a:+$a+}ionice"
-      else
-        printf '%s\n' "$OC_DEPLOY_PROG: WARNING: ionice -c3 failed -- I/O priority unchanged (#77)" >&2
-      fi
-    else
-      printf '%s\n' "$OC_DEPLOY_PROG: WARNING: no ionice -- I/O priority unchanged (#77)" >&2
-    fi
-    PRIORITY_APPLIED="${a:-none}"
-    PRIORITY_NICE="$(ps -o nice= -p $$ 2>/dev/null | tr -d ' ')"
-    PRIORITY_IOPRIO="$(ionice -p $$ 2>/dev/null || true)"
-  fi
-}
+# #284: the BODY moved to lib/oc-priority.sh — this lib and tools/ship/oc-ship
+# carried byte-identical copies of it, differing only in the warning prefix.
+# Sourcing that file (below) defines the same function; OC_DEPLOY_PROG, already
+# exported at line 134, keeps this lib's four stage tools printing their own
+# names, so every message a caller can observe is unchanged.
+# The `-f` guard mirrors the conditional probes at the bottom of this file: a
+# PARTIAL tools tree must still reach its own verdict instead of aborting on a
+# shell "No such file" (rc 1), which reads as a broken lib and hides whatever
+# diagnosis the caller was about to make. With the helper absent the function is
+# undefined and the stage's own `command -v` guards report the class unapplied.
+# shellcheck source=tools/lib/oc-priority.sh
+if [ -f "$TOOLS_DIR/lib/oc-priority.sh" ]; then
+  . "$TOOLS_DIR/lib/oc-priority.sh"
+fi
 
 # ----------------------------------------------------------------------------
 # priority REPORT — NEW WRAPPER around a verbatim block (2198-2210).

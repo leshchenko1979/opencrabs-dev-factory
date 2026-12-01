@@ -1014,6 +1014,12 @@ NSTUB2
   cp "$OC_TOOLS_DIR"/ship/oc-build "$OC_TOOLS_DIR"/ship/oc-swap \
      "$OC_TOOLS_DIR"/ship/oc-fanout "$OC_TOOLS_DIR"/ship/oc-status "$ND/tools/ship/"
   cp "$OC_TOOLS_DIR/lib/oc-deploy-lib.sh" "$ND/tools/lib/" 2>/dev/null || true
+  # #284: oc-deploy-lib.sh now sources this for oc_priority_apply, so the
+  # sandbox must carry it or the stage tools would die at source time. Copied
+  # explicitly rather than by glob: this fixture is a deliberate SUBSET of the
+  # real tree (oc-embed.sh is left out on purpose), and a glob would silently
+  # widen it and weaken the #932 legs that depend on the subset.
+  cp "$OC_TOOLS_DIR/lib/oc-priority.sh" "$ND/tools/lib/" 2>/dev/null || true
   cp "$OC_TOOLS_DIR/lib/oc-log.sh" "$ND/tools/lib/" 2>/dev/null || true
   cp "$OC_TOOLS_DIR/lib/oc-notify.sh" "$ND/tools/lib/" 2>/dev/null || true
   # The GH_LOG assertion below is what pins the ORDERING: the guard must answer
