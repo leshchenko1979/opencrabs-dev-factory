@@ -94,6 +94,16 @@ REMOTE="${OC_DEPLOY_REMOTE:-https://github.com/leshchenko1979/opencrabs.git}"
 FORK="${OC_DEPLOY_FORK:-leshchenko1979/opencrabs}"
 CARRIER_REF="ci/quick-build-linux"
 WF="quick-build-linux.yml"
+# TRUNK_WF: the fork's TRUNK GATE workflow (fork main push -> clippy + nextest).
+# It is deliberately NOT a second entry in $WF and MUST NOT become one: the
+# carrier list feeds oc-status's SUCCESS query, and a trunk run reaching
+# `fanout_run`'s success arm would die 3 "no job name decodes a built sha" —
+# the trunk jobs embed no sha (there is nothing to embed: they build nothing).
+# So it is scanned by its OWN red-only block in oc-status poll, where failures
+# route to `red_leg` (branch-agnostic: head_sha + blame, no PR, no base/head
+# pair) and the bsha path is never touched. Env-overridable for the same reason
+# as every other seam here: a battery leg points it at a fixture workflow.
+TRUNK_WF="${OC_DEPLOY_TRUNK_WF:-fork-trunk-gate.yml}"
 GH="${OC_DEPLOY_GH:-gh}"
 SELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
 
