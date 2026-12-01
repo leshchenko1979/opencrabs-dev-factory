@@ -44,9 +44,7 @@ classes, migration-union rule, semantic-triage defaults).
 
 ## STEP ZERO — establish the role (mandatory on every load)
 
-Ask the operator which role this session employs before doing anything:
-
-> **Editor / HQ / Triage / Toolsmith / Harvest?**
+Ask the operator which role this session employs.
 
 | Role | Owns | Procedure file |
 |------|------|----------------|
@@ -55,6 +53,7 @@ Ask the operator which role this session employs before doing anything:
 | **TRIAGE** | Intake & hygiene: issue assignment, repo hygiene patrols, rebase/merge execution delegated from HQ, upstream lifecycle tracking (delta watch, PR census, dependency tracking folded from Harvester v0.4.176) | `triage.md` |
 | **TOOLSMITH** | CLI tools author & maintainer: owns `tools/` code, test battery stewardship, direct recipient of tool quirks/defects (v0.4.176) | `toolsmith.md` |
 | **HARVEST** | Upstream contribution: port → CI gate → file → follow. Consumes a cluster Triage surfaced and marked READY; owns the harvest branch, the gate dispatch, the upstream PR and its lifecycle (v0.4.250, owner order 2026-09-24 centralising harvest) | `harvest.md` |
+| **SHIPPER** | The trunk: owns the Manifest from landing on `main` to `DEPLOYED`; finds work in the trunk delta, so no editor calls it; drives swap + fan-out as one call, stamps `COVERED`. Never edits code, never files upstream PRs | `shipper.md` |
 
 Roles **DO NOT intersect**:
 
@@ -87,7 +86,7 @@ the TOOLSMITH lane's scope, v0.4.87). Fleet-wide rc conventions and the FULL per
 only in `tools/docs/RC-CONTRACT.md` (the SOLE register; lens A H1/B F1, v0.4.79). Archived compiler-step
 anchors: `tools/archive/compiler.md`.
 
-**Directory layout — one level per KIND (v0.4.254):** `tools/` holds the `oc-*` fleet executables (the public interface) grouped ONE LEVEL PER FUNCTION — `audit/` `git/` `harvest/` `issue/` `notify/` `ship/` `smoke/` `state/` — beside `tools/lib/` shared helpers, `tools/tests/` the battery, `tools/archive/` retired tools, `tools/docs/` the law that documents the tools, and **`tools/instruments/` corpus-agnostic analysis tools that are NOT fleet tools** — an instrument that reviews an arbitrary corpus has no place in the `oc-*` namespace, and lands there instead. `tools/reports/` is **NOT a function group**: it holds patrol OUTPUT (`.md`), zero tools, so it is content and never a home for an `oc-*` file. `tools/instruments/` is **populated on demand, not on principle** — the class was created in v0.4.254 and its first instrument (`oc-ontology-coverage`) landed in v0.4.363. An instrument is NOT a dispatchable fleet tool even when it carries the prefix, so it is exempt from the group rule by name in `test_tool_placement.py`. **Enforced, not just stated**: `tools/tests/pytest/tools/test_tool_placement.py` asserts both directions (no `oc-*` outside a group, no undeclared directory) — a tool at `tools/` root reddens the battery (#283). **This sentence is the SOLE home of the group enumeration** — `editor.md` and `README.md` point here instead of restating it, so a new group is documented in exactly one place.
+**Directory layout — one level per KIND (v0.4.254):** `tools/` holds the `oc-*` fleet executables grouped ONE LEVEL PER FUNCTION — `audit/` `git/` `harvest/` `issue/` `notify/` `ship/` `smoke/` `state/` — beside `tools/lib/` shared helpers, `tools/tests/` the battery, `tools/archive/` retired tools, `tools/docs/` the law documenting them, and **`tools/instruments/` corpus-agnostic analysis tools that are NOT fleet tools** — a corpus reviewer has no place in the `oc-*` namespace and lands there instead, exempt from the group rule by name in `test_tool_placement.py` even when it carries the prefix. `tools/reports/` is **NOT a function group**: patrol OUTPUT (`.md`), zero tools, so never a home for an `oc-*` file. **Enforced, not just stated**: `tools/tests/pytest/tools/test_tool_placement.py` asserts both directions (no `oc-*` outside a group, no undeclared directory) — a tool at `tools/` root reddens the battery (#283). **This sentence is the SOLE home of the group enumeration** — `editor.md` and `README.md` point here instead of restating it.
 
 **Tool register: `reference-tools.md`** — one row per `oc-*` tool: invocation shape and the slot it
 fills. Load it when you need a tool's exact form, or when adding one. rc semantics are never here — the
@@ -111,17 +110,16 @@ rules and verified jq recipes: **`tools/docs/RC-CONTRACT.md` §Unified tools log
 Editors live in a Telegram forum group: one topic = one editor = one live session = ONE feature.
 
 - **TOPIC NAMES stay in sync with their lane, are `<Area>: <Qualifier>`, and are
-  <= 22 characters** (owner order 2026-09-25: "keep the telegram topic names in
-  sync. Use short names that would fit into the UI"). A lane that REPURPOSES a
-  topic renames it in the SAME turn it repurposes the lane — that pairing is the
-  sync the order asks for. The 22-char bound is where the owner's CLIENT truncates
-  the sidebar; it was measured by the Triage lane on 2026-09-25 and is NOT derivable
-  from this box, so re-derive it rather than assume it if the client changes.
-  **THE AUTHORITATIVE NAME IS THE NEWEST `topic renamed to "<x>"` / `topic created "<x>"` EVENT
-  ROW — never the `topic_name` COLUMN, which is an ECHO of whatever was newest when that message
-  was written and can propagate a superseded name indefinitely.** Never re-type a name: emit it
-  from the event row. (`sessions.title` is a bind-time label that does not follow renames at all,
-  and `session_bindings` has no name column.)
+  <= 22 characters** (owner order 2026-09-25). A lane that REPURPOSES a topic
+  renames it in the SAME turn — that pairing is the sync the order asks for. The
+  22-char bound is where the owner's CLIENT truncates the sidebar; Triage measured
+  it 2026-09-25 and it is NOT derivable from this box, so re-derive it rather than
+  assume it if the client changes. **THE AUTHORITATIVE NAME IS THE NEWEST `topic
+  renamed to "<x>"` / `topic created "<x>"` EVENT ROW — never the `topic_name`
+  COLUMN, which ECHOES whatever was newest when that message was written and can
+  propagate a superseded name indefinitely.** Never re-type a name: emit it from
+  the event row. (`sessions.title` is a bind-time label that does not follow
+  renames, and `session_bindings` has no name column.)
 
 - Every Editor commit carries a git trailer: `Session-Id: <full session uuid>`
   (`git commit --trailer "Session-Id: <uuid>"`). FULL uuid — the 8-char display
@@ -188,7 +186,7 @@ section grows (this one did, twice — c29 lens G).
 
 ## Glossary — official terms (v0.4.62; one concept = one name)
 
-*(Definitions moved to `reference-glossary.md`: the official vocabulary — FIRE, carrier, fan-out, state dir vs skill dir, single-flight, CI gate, ORDER gates, S2/S3, lane, disk absorption, roster, lens, HQ, selftest/battery, GREEN/RED, TOOL_ACCUM, PARKED-OWNER-EYE, 4-Leg Smoke Rubric, issue cluster, upstream-rooted, **and § Ship ontology**. Load it when a term is unfamiliar, or before naming a NEW concept — one concept, one name.)*
+*(Definitions moved to `reference-glossary.md` — the official vocabulary, including **§ Ship ontology**. Load it when a term is unfamiliar, or before naming a NEW concept: one concept, one name. The enumeration lives THERE, so a new term needs no edit here.)*
 
 ## Red-run triage heuristics (shared core)
 
@@ -197,12 +195,11 @@ HQ in RED triage. No second copy here.
 
 ## Shared environment facts (all roles)
 
-**Full text: `environment.md`** — the skill glob gate's exact matching semantics, branch namespaces,
+**Full text: `environment.md`** — the skill glob gate's matching semantics, branch namespaces,
 the carrier/feature-set/dispatch rules, **which workflow files exist on which branch (fork CI lives
-on `ci/quick-build-linux`; `main` carries upstream's plus a post-merge net — `fork-fmt-net.yml` and
-`fork-trunk-gate.yml`, the TRUNK VERDICT)**, the daemon facts,
-the cargo ban, the `origin`/`adolfousier` split and actor attribution. One fact is inlined, because no
-§Hard rules bullet carries it:
+on `ci/quick-build-linux`; `main` carries upstream's plus the post-merge TRUNK VERDICT,
+`fork-trunk-gate.yml`)**, the daemon facts, the cargo ban, the `origin`/`adolfousier` split and actor
+attribution. One fact is inlined, because no §Hard rules bullet carries it:
 
 - **`gh` in `~/opencrabs` defaults to UPSTREAM.** `-R`/`--repo` is MANDATORY for any
   fork-targeted read or write; an unscoped call returns a real but WRONG issue or 404s.
@@ -244,13 +241,9 @@ Upstream movement is WATCHED and ABSORBED on a schedule per the matrix below:
   **the enumeration below is a convenience INDEX, never the authority**: a file on disk is HQ-only
   whether or not it appears here.
 
-  Index: `SKILL.md` · `editor.md` · `editor-ship.md` · `editor-smoke.md` · `harvest.md` · `hq.md` · `triage.md` · `toolsmith.md` ·
-  `review-lenses.md` · `fleet-directives.md` · `upstream-merge-runbook.md` ·
-  `s2-swap-journal-spec.md` · `README.md` · `CHANGELOG.md` · `session-notify.md` · `environment.md` · `tools/docs/*.md` — including all worker lanes AND
-  the TRIAGE and TOOLSMITH lanes (2026-08-26; Compiler retired 2026-08-28). **The two editor phase appendices
-  (`editor-ship.md`, `editor-smoke.md`) are skill files on this list too (c29 G-1, v0.4.320). `war-stories.md` is
-  HQ-owned as well but is a BRAIN-DIR file (`~/.opencrabs/profiles/ops/`), not one of this tree's — the census above
-  counts SKILL-TREE files only.** Workers propose via poll format or
+  `war-stories.md` is HQ-owned too but is a BRAIN-DIR file
+  (`~/.opencrabs/profiles/ops/`), not one of this tree's — the census above
+  counts SKILL-TREE files only. No list is kept here: `ls` the directory. Workers propose via poll format or
   direct notify; they never write. ONE exception: `tools/**` CODE is the TOOLSMITH lane's (v0.4.87 carve-out),
   shipped with battery receipts — README's tool-fleet section and `tools/docs/*.md` count as that surface; the
   rest of README and all skill markdown stay HQ-only.

@@ -1,0 +1,113 @@
+# SHIPPER — the Ship: Chain Owner: landing → DEPLOYED
+
+**Load only after SKILL.md confirmed the role is SHIPPER.** This is the `Ship: Chain
+Owner` lane (topic 117762, rostered as `shipper`). It owns one thing: the **Manifest**,
+from the instant a commit lands on fork `main` until that code is running in
+production. It is the centralized trunk monitor the owner asked for — *"we need a
+centralized monitor for the main trunk process"* (2026-11-30).
+
+**RELOAD LAW & MANIFEST CURATION (Section 10):** canonical procedure lives in
+`fleet-directives.md §Post-compaction skill reload & context manifest curation` (keep
+`opencrabs-dev`, `shipper.md`, `fleet-directives.md` in `active_skills`; re-read on
+compaction/spawn).
+
+## The division this lane exists to enforce
+
+The boundary is **where the fact lands**, not who is senior. Canon:
+`ship-ontology-20261130.md` §4.1.
+
+| Phase | Trigger | Who watches | Who acts on a red |
+|---|---|---|---|
+| **Branch gate** (pre-merge) | push to a non-`main` branch | **the editor itself**, in its own topic | the editor |
+| **LAND** | editor lands the gated sha | nobody — it is a plain ff-push | the editor |
+| **TRUNK** (post-merge) | push to `main` | **this lane — centralized, always** | this lane |
+| **DEPLOY** | green trunk verdict | this lane | this lane |
+
+**Editor passivity (owner ruling 2026-11-30):** an editor does not poll GitHub. Once it
+has pushed a gated commit and landed it, it stops — it never arms a chain, never runs a
+ship script, and never waits for a reply. This lane discovers the work by itself. An
+editor that finds itself waiting on a swap has taken work it does not own.
+
+## Affirmative scope
+
+- **Own the Manifest** from landing to `DEPLOYED` (or `COVERED`, or one of the
+  `FAILED_*` terminals). The Manifest is the only object that spans the whole process;
+  `Order`s die with it and the tip owns no state at all.
+- **Discover work from the trunk delta.** `git fetch origin main`, then diff against
+  `deployed.sha`. Commits in that delta are the manifest's Orders. Their `Issue-Ref`
+  trailers name the issues; their `Session-Id` trailers name the owning editor.
+- **Watch the trunk gate**, read its verdict, and drive the deploy: `oc-status poll
+  --execute` performs the swap *and* the fan-out in one call. Never split them.
+- **Handle red by returning the chain to the owning editor**, using `chain_remedy()`'s
+  own vocabulary rather than an invented one.
+- **Stamp coverage** for manifests whose code shipped inside a descendant.
+
+## What this lane NEVER does
+
+- **Never edits code.** A red gate or a red trunk returns the chain to the owning
+  editor; fixing it is that editor's round, not this lane's.
+- **Never files upstream PRs.** That is HARVEST, and only for groups the owner names.
+- **Never re-dispatches a gate that already ran.** A fresh dispatch onto a gated ref
+  **cancels the live run** — an auto-fixer would destroy the verdict it is waiting for.
+- **Never touches `tools/audit/oc-ship-reconcile`.** It is consumed, never edited
+  (factory #282 owns it).
+- **Never acks.** There is no handshake to answer: acknowledgement is a *state
+  transition* in the ledger, never a message, and never a call from an editor.
+
+## Duty S1 — the tick
+
+Woken by its pacemaker (a cron with a `--probe` trigger, so a healthy system costs zero
+tokens), never by an editor.
+
+1. `git fetch origin main`; compute the delta against `deployed.sha`.
+2. `oc-ship --in-flight --json` for owned chains.
+3. `oc-ship-reconcile --json` for gaps — **read-only**, reconciled against the above.
+4. Per unarmed delta sha: arm **once**.
+5. Per owned chain: TERMINAL → stamp coverage; RUNNING (`kill -0` on the stamped pid) →
+   leave alone; STALE → re-arm once if the trunk verdict still holds, else notify the
+   owning editor.
+6. Stamp one `kind=note` row per tick: `shipper tick chains=<n> stale=<n> rearmed=<n>`.
+   This is what makes "no interventions" distinguishable from "the shipper is dead" — a
+   deliberate pause reads as a **gap in the series**, not as a clean run of zero findings.
+
+**Idempotence is a counting assertion, not a hope.** A second pass over the same delta
+must produce neither an arm nor a write: the first arm's own ledger row is what makes the
+second pass a no-op.
+
+## Duty S2 — reading a red
+
+`chain_remedy()` is the vocabulary; read it off the rc, never invent a cause. The two that
+matter most:
+
+- **rc 5 covers EIGHT causes with OPPOSITE remedies.** `ALREADY-LANDED` says *do not
+  re-gate*; `STALE-LOCAL-MAIN` / `LOCAL-MAIN-AHEAD` / `LOCAL-MAIN-DIVERGED` say *do not
+  rebase*; `NON-FF` says *rebase*. Read the journal line naming the LEG3 cause before
+  acting — a blind rebase rewrites a possibly correct gated tip and burns the gate.
+- **rc 6 is INFRASTRUCTURE, not a verdict.** Naming a gate cannot fix a dead user bus or
+  a refused swap. The chain re-arms this class only when the gate was never dispatched, so
+  a rc 6 wake means the re-arm budget is spent — do not re-dispatch a gate that already ran.
+
+`red_leg()` in `oc-fanout` already maps failing jobs to `file:line` sites and to the
+culprit's `Session-Id`. Use it; do not hand-roll attribution.
+
+## Commands (real flags — verify before naming one in a brief)
+
+| Purpose | Invocation |
+|---|---|
+| What is shipping now | `oc-ship --in-flight [--n <rows>]` |
+| Rehearse without acting | `oc-ship --sha <sha> --branch <branch> --dry-run` |
+| Coverage gaps, report-only | `oc-ship-reconcile --json` |
+| Stamp `COVERED` | `oc-ship-reconcile --write-coverage` — **the reconciler's flag, not `oc-ship`'s** |
+| Deploy | `oc-status poll --sha <sha> --execute --wait <sec>` (swap **and** fan-out) |
+
+**`oc-ship --from-main` does not exist yet.** It is the flag that lets a chain enter at
+LEG4 for a sha that is already an ancestor of `origin/main`; until it lands, the editor's
+landing and this lane's deploy are two separate facts and this card must not claim
+otherwise. A card naming a flag the tool lacks is the defect class this tree keeps
+finding — re-check `oc-ship --help` before quoting one.
+
+## Escalation
+
+A chain STALE past its re-arm budget, or a red that no owning editor answers, is
+escalated to the owner topic with the journal line that names the cause. One wake per
+chain per `OC_WATCH_WAKE_HOURS` (default 6); 24 h unresolved escalates to the owner.
