@@ -68,6 +68,7 @@ from __future__ import annotations
 
 import fcntl
 import hashlib
+import os
 import json
 import pathlib
 import tempfile
@@ -263,14 +264,120 @@ LOAD_SENSITIVE = frozenset({"oc-ledger", "oc-attrib", "oc-features"})
 # Under `-n 0` the lock is uncontended and the group inert, so the serial
 # fallback needs no changes: the acceptance bar pytest.ini sets.
 #
-# Sharing ONE group name across all 33 is deliberate: these legs contend for a
-# single box-wide process budget, so the budget is the unit of mutual exclusion,
-# not the tool. Two groups would still collide with each other.
+# ...BUT THE CAP THAT JUSTIFIED ONE SLOT IS NO LONGER 64 (measured 2026-12-01)
+# ---------------------------------------------------------------------------
+# The paragraph above is the ORIGINAL reasoning and it was correct against a
+# box-wide `pids.max = 64`. It no longer describes this box, and the difference
+# is measured rather than assumed:
 #
-# The cost is that `-n N` buys nothing for this module -- correct, and the point:
-# the resource these legs contend for is shared, so parallelism here converts
-# into fork failures rather than wall-clock savings.
+#   * `pytest-cgroup` (#720) re-execs every run into its OWN transient scope
+#     with a TasksMax scaled per worker (`lib/cgroup.py:PER_WORKER["TasksMax"]`
+#     = 128 x n). This run's own stderr says so:
+#         TasksMax=256 (tree-wide, scaled for -n 2)
+#         TasksMax=512 (tree-wide, scaled for -n 4)
+#     so the budget the legs contend for is no longer a shared box-wide 64.
+#   * `pids.current` sampled DURING a real selftest, on this box, 2026-12-01:
+#         one selftest alone ......... peak  78-85
+#         four concurrent selftests .. peak 103   (all four exited 0)
+#     103 is 20% of the 512 cap at `-n 4`. The old "two legs already sit at 64%
+#     of the cap" figure was against 64; against the scope's real budget there
+#     is headroom for several trees at once.
+#
+# So the mutex becomes a SEMAPHORE of ``WRAPPER_SLOTS`` slots. The default is 1,
+# which is byte-for-byte today's behaviour -- one group name, one lock file, the
+# same wall time -- and that is the CONTROL the change is judged against. At N>1
+# the legs are dealt across N xdist groups and N lock files, so at most N trees
+# run at once. The bound is still enforced, it is just no longer 1.
+#
+# WHY THE GROUP NAMES CHANGE WITH N AND WHY THAT IS SAFE: `--dist loadgroup`
+# pins every leg of ONE group to ONE worker, so splitting the work requires
+# splitting the group. The names are declared in
+# `harness/test_harness_serialisation.py:CANONICAL_GROUPS`, which is the typo
+# detector -- a mistyped slot name there is a hard red, not a silent extra group.
+#
+# WHY THE FLOCK SURVIVES AT ALL: the marker is a claim about the SCHEDULER and
+# is inert under `--dist load`. The per-slot flock is what actually bounds the
+# trees under any dist mode, exactly as before -- it now bounds to N instead of 1.
 WRAPPER_GROUP = "tool-selftests"
+
+# Slots. 1 == the historical mutex. Read from the environment so the gate's
+# value is visible and a lane can pin it for a control run.
+def _wrapper_slots() -> int:
+    try:
+        return max(1, int(os.environ.get("OC_WRAPPER_SLOTS", "1")))
+    except ValueError:
+        return 1
+
+WRAPPER_SLOTS = _wrapper_slots()
+
+def wrapper_group(slot: int) -> str:
+    """The xdist_group for slot ``slot``.
+
+    Slot 0 keeps the HISTORICAL name so a slots=1 run is identical to today and
+    so the census in ``test_harness_serialisation`` still sees the group it has
+    always seen. Slots 1.. keep their own names, which is what lets loadgroup
+    schedule them onto different workers.
+    """
+    return WRAPPER_GROUP if slot == 0 else "%s-s%d" % (WRAPPER_GROUP, slot)
+
+# Which slot each tool lands in: LPT (longest-processing-time first) over the
+# per-tool BOUND, which is the only cost figure this module already declares and
+# is monotone in the measured duration (a tool is bounded above in proportion to
+# what it costs). Round-robin was the obvious first cut and it is measurably
+# WORSE: the expensive legs cluster late in TOOLS, so round-robin produced
+# lanes of 86s/141s/93s/124s while LPT produces 130s/103s/101s/111s on the same
+# measured costs. Deterministic, so a leg's group never depends on scheduling.
+# MEASURED cost per leg, in seconds, from the battery's own `--durations=0`
+# corpus (770-pass run, 2026-12-01). Used ONLY to balance the slots.
+#
+# Why not the BOUND: the bound is a safety ceiling with ~3x headroom, and its
+# headroom is not uniform (oc-upstream-delta 300 for a 34 s leg vs oc-wt 400 for
+# a 29 s leg), so LPT over bounds produced lanes of 74/192/69/110 where LPT over
+# measured cost gives 130/103/101/111. A stale entry here costs a little
+# imbalance and nothing else -- it can never make a leg fail, because the bound
+# is what actually guards it. A tool absent from this table falls back to its
+# bound, so adding a tool needs no edit here.
+SLOT_WEIGHT = {
+    "oc-drift-check": 73.3, "oc-issue-close": 35.1, "oc-upstream-delta": 34.4,
+    "oc-wt": 29.4, "oc-smoke": 29.3, "oc-lint-laws": 28.7,
+    "oc-review-persist": 25.1, "oc-attrib": 21.9, "oc-rebase-safety": 15.9,
+    "oc-db-vacuum": 13.6, "oc-roster": 13.1, "oc-branch-sweep": 12.5,
+    "oc-poll": 10.7, "oc-pr-fault-scope": 10.0, "oc-issue-log": 8.6,
+    "oc-watcher-audit": 8.3, "oc-verify-order": 8.0, "oc-features": 7.2,
+    "oc-pr-atomicity": 7.2, "oc-fmt": 5.5, "oc-start": 5.3, "oc-seal": 5.3,
+    "oc-smoke-evidence": 4.9, "oc-verify-job": 4.5, "oc-census": 4.4,
+    "oc-db-verify": 4.4, "oc-issue-sweep": 4.4, "oc-verify-artifact": 3.9,
+    "oc-claims-single-source": 3.1, "oc-audit-ship": 3.1,
+    "oc-log-search": 2.2, "oc-tg-audit": 1.1,
+}
+
+def _weight(tool, bound):
+    return SLOT_WEIGHT.get(tool, float(bound))
+
+def _assign_slots(tools, slots, slow=frozenset()):
+    """LPT over the bound, but the SLOW legs are dealt LAST.
+
+    ``slow`` legs are deselected by the gate's ``-m "not slow"``, so they cost
+    the gate nothing and must not influence the balance -- and their bounds are
+    minutes (``oc-harvest-dispatch`` is 1800), so dealing them with the rest
+    would pull every fast leg into the lanes they land in. They still get a
+    slot (they must, so a ``-m slow`` run is bounded too), just the lightest one.
+    """
+    lanes = [0.0] * slots
+    out = {}
+    fast = [(t, _weight(t, b)) for t, b in tools if t not in slow]
+    late = [(t, _weight(t, b)) for t, b in tools if t in slow]
+    for tool, w in sorted(fast, key=lambda tw: (-tw[1], tw[0])):
+        i = min(range(slots), key=lambda j: (lanes[j], j))
+        lanes[i] += w
+        out[tool] = i
+    for tool, w in sorted(late, key=lambda tw: (-tw[1], tw[0])):
+        i = min(range(slots), key=lambda j: (lanes[j], j))
+        lanes[i] += w
+        out[tool] = i
+    return out
+
+_SLOT_OF = _assign_slots(TOOLS, WRAPPER_SLOTS, SLOW)
 
 PARAMS = [
     pytest.param(
@@ -278,7 +385,7 @@ PARAMS = [
         id=tool,
         marks=(
             pytest.mark.serial,
-            pytest.mark.xdist_group(WRAPPER_GROUP),
+            pytest.mark.xdist_group(wrapper_group(_SLOT_OF[tool])),
             *((pytest.mark.slow,) if tool in SLOW else ()),
         ),
     )
@@ -330,7 +437,7 @@ def _env_for(tool, fanout_ledger):
     return env or None
 
 @pytest.fixture
-def serial_box():
+def serial_box(request):
     """Serialize every leg of THIS module across xdist workers, via a file lock.
 
     Why a lock and not just ``@pytest.mark.xdist_group``: xdist honours groups
@@ -360,12 +467,25 @@ def serial_box():
     block this one for twenty minutes. ``hashlib`` rather than ``hash()``
     because ``hash()`` is randomized per process (PYTHONHASHSEED) and every
     worker would then open a DIFFERENT file -- no serialization at all.
+
+    SLOTS (2026-12-01). This is a semaphore, not a mutex: it takes the slot the
+    leg's xdist_group was dealt (see ``wrapper_group``). At
+    ``OC_WRAPPER_SLOTS=1`` every leg deals to slot 0, there is one lock file,
+    and the behaviour is byte-for-byte the historical mutex -- which is why
+    slots=1 is the CONTROL for this change rather than a second design. At N>1
+    at most N trees overlap. The bound is the scope's scaled TasksMax (128 x
+    workers, `lib/cgroup.py`), measured at 103 pids for four concurrent trees
+    against a 512 cap, so the old 64-pid premise no longer holds.
     """
     # One level deeper than the flat layout: this file is filed under
     # ``pytest/tools/``, so the repo root is parents[4], not parents[3].
     root = pathlib.Path(__file__).resolve().parents[4]
     digest = hashlib.sha1(str(root).encode()).hexdigest()[:12]
-    lock_path = pathlib.Path(tempfile.gettempdir()) / ("oc-pytest-wrappers-%s.lock" % digest)
+    slot = _SLOT_OF.get(request.node.callspec.params.get("tool"), 0) \
+        if hasattr(request.node, "callspec") else 0
+    name = ("oc-pytest-wrappers-%s.lock" % digest if slot == 0
+            else "oc-pytest-wrappers-%s-s%d.lock" % (digest, slot))
+    lock_path = pathlib.Path(tempfile.gettempdir()) / name
     fh = lock_path.open("a+")
     try:
         fcntl.flock(fh.fileno(), fcntl.LOCK_EX)

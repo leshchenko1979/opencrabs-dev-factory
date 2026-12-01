@@ -48,3 +48,6 @@ reviews/
 # from the skill root leaves `.pytest_cache/` beside this file. Anchoring the
 # path ignored one directory and let the next accidental cwd re-arm it.
 .pytest_cache/
+
+# Local benchmark scratch (worktree-only, never committed content)
+.bench/

@@ -67,6 +67,13 @@ CANONICAL_GROUPS = (
     "cache",
     "path-restore",
     "tool-selftests",
+    # The wrapper module's SEMAPHORE slots (``OC_WRAPPER_SLOTS``, default 1).
+    # At the default only ``tool-selftests`` exists; the per-slot names are
+    # declared here so raising the slot count is a deliberate edit and a typo
+    # in a slot name is a hard red rather than a silent second group.
+    "tool-selftests-s1",
+    "tool-selftests-s2",
+    "tool-selftests-s3",
 )
 
 # =============================================================================
