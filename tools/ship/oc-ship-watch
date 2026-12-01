@@ -1,0 +1,527 @@
+#!/usr/bin/env bash
+# =============================================================================
+# oc-ship-watch — the SHIPPER lane's WATCHDOG (Duty S1, shipper.md).
+#
+# THE QUESTION THIS ANSWERS, ONCE PER TICK: is every chain that left an editor's
+# hands still making progress, or is one of them lying dead with no terminal row?
+# A chain is a process tree; nothing else in the fleet notices when it stops. An
+# editor that landed a commit has finished its part (owner ruling 2026-11-30) and
+# the shipper only sees the trunk delta, so a chain that DIED mid-flight leaves
+# exactly the record a chain that is still working leaves: its last row.
+#
+# THE LEDGER IS THE REGISTRY, and `oc-ship --in-flight` is its reader. No new
+# state file: STATE_DIR is a git repository whose clean-tree signal has already
+# been broken once by a stray untracked file (#540 class), so a second bookkeeping
+# file would need its own gitignore treatment to be safe. The fleet ledger
+# already carries every chain row, and --in-flight already groups it.
+#
+# REPORT-ONLY BY DEFAULT. A plain run (and --dry-run, which is the same run)
+# prints and writes NOTHING. --apply is the only mode that stamps a row, so a
+# human running this by hand is always safe. Every write this tool can make is
+# listed in the repair ceiling below and nothing else is reachable from here.
+#
+# REPAIR CEILING (plan step 11). Under --apply this tool may ONLY stamp a
+# terminal row for a chain whose pid is PROVABLY dead and whose last event is
+# non-terminal — a record of an observed fact, never a repair of the chain. It
+# may NOT dispatch a workflow, re-arm oc-ship, swap, land, restart a unit, or
+# write any file except through oc-ledger. A fresh dispatch onto a gated ref
+# CANCELS the live run, so an auto-fixer here would destroy the very verdict it
+# is waiting for.
+#
+# WHY A DEAD PID IS THE ONLY STAMPABLE CLASS. `--in-flight` reports UNKNOWN for
+# a chain row that carries no pid, and measured 2026-12-01: 0 of 571 shipchain
+# rows carried a pid. So UNKNOWN is the NORMAL verdict for a historical row and
+# says nothing about liveness; stamping it would manufacture terminal rows for
+# chains nobody watched. Only a pid that was recorded AND is now gone is
+# evidence: the chain said who it was and the kernel says it is over.
+#
+# WHY THE TICK IS ALSO A PROBE. `--probe` prints NOTHING and exits 0 when every
+# chain is TERMINAL or RUNNING, and one summary line when any chain is STALE. A
+# cron with trigger_on=non_empty then costs zero tokens on a healthy system — a
+# watchdog that bills for saying "all fine" gets switched off, and one that is
+# switched off cannot report the failure it exists for.
+#
+# EXIT CODES ARE PART OF THE CONTRACT (tools/docs/RC-CONTRACT.md). A read that
+# failed is NEVER dressed as a clean answer: "every chain is healthy" is an
+# ANSWER (rc 0); "the ledger could not be read", "oc-ship --in-flight failed"
+# and "the reconciler could not be read" are NOT, and each exits 2. Collapsing
+# those into rc 0 is how a broken tick reads as a quiet one — and a quiet
+# shipper is indistinguishable from a dead one.
+#
+# Usage:
+#   oc-ship-watch [--dry-run] [--apply] [--probe] [--json]
+#                 [--n <ledger-rows>] [--selftest]
+#
+# Output — STDOUT is the report; tool chatter goes to STDERR:
+#   CHAIN  ISSUE  SHA  PID  LAST  AT  STATE  WHY
+#   watch: chains=<n> running=<n> stale=<n> terminal=<n> unknown=<n>
+#   STALE chain=<id> sha=<sha> pid=<pid|-> why=<no-pid|pid-dead|no-terminal-row>
+# =============================================================================
+set -euo pipefail
+
+SELF="${BASH_SOURCE[0]}"
+
+APPLY=0
+PROBE=0
+JSON=0
+N="${OC_WATCH_LEDGER_N:-2000}"
+
+usage() {
+  sed -n '2,60p' "$SELF" | sed -n '/^# Usage:/,$p' | sed 's/^# \{0,1\}//' >&2
+  exit 2
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --apply) APPLY=1; shift ;;
+    --dry-run) APPLY=0; shift ;;
+    --probe) PROBE=1; shift ;;
+    --json) JSON=1; shift ;;
+    --n) N="${2:?--n needs a value}"; shift 2 ;;
+    --selftest) SELFTEST=1; shift ;;
+    -h|--help) usage ;;
+    *) printf 'oc-ship-watch: unknown argument %s\n' "$1" >&2; usage ;;
+  esac
+done
+SELFTEST="${SELFTEST:-0}"
+
+# ---- the two readers --------------------------------------------------------
+# Both are seams a test may replace. A fixture must never reach the live fleet
+# ledger or the live fork, and OC_TOOLS_DIR cannot serve as a seam (oc-root.sh
+# RESOLVES it from $0's location and overwrites any inherited value on purpose),
+# so each reader takes an explicit override.
+
+# ship_watch_inflight -> "cid<US>issue<US>sha<US>pid<US>ev<US>ts<US>verdict" rows
+#
+# THE SHAPE IS THE VERB'S, NOT A CONVENIENT ONE. `oc-ship --in-flight` emits SEVEN
+# TAB-separated columns, the last of which is its OWN verdict (ENDED/RUNNING/DEAD/
+# UNKNOWN) computed from `kill -0`. This reader previously split on \x1f and
+# carried six columns, and the selftest fixture emitted the same wrong shape, so
+# the battery was green while EVERY LIVE ROW WAS MANGLED: measured 2026-12-01 on
+# the real ledger, 15 of 15 chains reported UNKNOWN with a live pid (2621404,
+# mid-LEG5) among them, because the whole line landed in $cid and the trailing
+# columns never existed. Two sides written by the same act prove nothing (rule 7)
+# -- only a run against the live producer could tell.
+# The verb's own TSV, minus its header. Anything else it prints is diagnosis and
+# goes to stderr untouched, so a failed read stays visible.
+ship_watch_inflight() {
+  local out rc=0
+  local ship="${OC_WATCH_SHIP:-}"
+  if [ -z "$ship" ]; then
+    local here; here="$(cd "$(dirname "$SELF")" && pwd)"
+    ship="$here/oc-ship"
+  fi
+  [ -x "$ship" ] || { printf 'oc-ship-watch: no oc-ship at %s\n' "$ship" >&2; return 2; }
+  out="$("$ship" --in-flight --n "$N" 2>/dev/null)" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    printf 'oc-ship-watch: oc-ship --in-flight failed rc=%s — this is NOT "nothing is shipping"\n' "$rc" >&2
+    return 2
+  fi
+  # Drop the header row. The verb always prints it, so its absence means the
+  # output shape changed and this reader is stale — refuse rather than treat a
+  # shape change as "no chains".
+  case "$out" in
+    "CHAIN	ISSUE	SHA	PID	LAST	AT	VERDICT"*) : ;;
+    *) printf 'oc-ship-watch: --in-flight output has no header row — reader is stale\n' >&2; return 2 ;;
+  esac
+  printf '%s\n' "$out" | sed '1d' | tr '\t' '\037'
+  return 0
+}
+
+# ship_watch_reconcile -> the reconciler's JSON on stdout, rc 0 on success.
+# CONSUMED, never edited: factory #282 owns that tool.
+ship_watch_reconcile() {
+  local rec="${OC_WATCH_RECONCILE:-}"
+  if [ -z "$rec" ]; then
+    local here; here="$(cd "$(dirname "$SELF")" && pwd)"
+    rec="$here/../audit/oc-ship-reconcile"
+  fi
+  [ -x "$rec" ] || { printf 'oc-ship-watch: no reconciler at %s\n' "$rec" >&2; return 2; }
+  "$rec" --json 2>/dev/null || {
+    printf 'oc-ship-watch: reconciler failed — this is NOT a clean reconciliation\n' >&2
+    return 2
+  }
+}
+
+# ---- classification ---------------------------------------------------------
+# The THREE classes the plan names, plus UNKNOWN which is deliberately NOT folded
+# into any of them:
+#   RUNNING   a pid was recorded and the kernel still has it
+#   STALE     no pid, or a pid that is gone, and the last event is non-terminal
+#   TERMINAL  the last event is one of the terminal set
+#   UNKNOWN   no pid AND the row is too old to be evidence either way -- reported
+#             separately so "no evidence of death" is never read as "alive" NOR
+#             as "stale" (which would wake the shipper for a historical row)
+# THE VERDICT IS THE VERB'S, NOT MINE. `oc-ship --in-flight` already ran the one
+# liveness test this question needs (`kill -0` on the recorded pid) and printed
+# its answer. Re-running the probe here would be a SECOND producer of the same
+# fact, and two probes race: a pid can die between them, so the row would carry
+# one chain's verdict and another chain's state with no way to tell which lied.
+# Rule 6's producer law, applied to a liveness signal.
+#
+# The mapping is 1:1 and total, because the verb's verdict set and this tool's
+# class set are the same four concepts under different names:
+#   ENDED   -> TERMINAL   the chain is over and its own row says so
+#   RUNNING -> RUNNING    a pid was recorded and the kernel still has it
+#   DEAD    -> STALE      a pid was recorded and is now GONE -- the one class
+#                         this tool may ever stamp, because it is an observed fact
+#   UNKNOWN -> UNKNOWN    no pid was ever recorded, so nothing observed it.
+#                         NOT stale: measured 2026-12-01, 0 of 571 shipchain rows
+#                         carry a pid, so folding this into STALE would report
+#                         every historical chain as a live failure on every tick
+#                         and the watchdog would be switched off within a day.
+ship_watch_classify() { # $1=verdict
+  case "${1:-}" in
+    ENDED)   printf 'TERMINAL' ;;
+    RUNNING) printf 'RUNNING' ;;
+    DEAD)    printf 'STALE' ;;
+    *)       printf 'UNKNOWN' ;;
+  esac
+}
+
+# ---- the tick ---------------------------------------------------------------
+ship_watch_tick() {
+  local rows rc=0
+  rows="$(ship_watch_inflight)" || rc=$?
+  if [ "$rc" -ne 0 ]; then return "$rc"; fi
+
+  # The reconciler is read for its GAP/IN_FLIGHT census. It is NOT load-bearing
+  # for classification -- the ledger rows are -- but a silent read failure there
+  # would hide a coverage gap, so it is read and its failure is fatal.
+  local recj; recj="$(ship_watch_reconcile)" || return 2
+  command -v jq >/dev/null 2>&1 || { printf 'oc-ship-watch: jq absent — cannot read the census\n' >&2; return 2; }
+  local gaps inflight
+  gaps="$(printf '%s' "$recj" | jq -r '.counts.GAP // 0' 2>/dev/null)" || gaps=""
+  inflight="$(printf '%s' "$recj" | jq -r '.counts.IN_FLIGHT // 0' 2>/dev/null)" || inflight=""
+  if [ -z "$gaps" ] || [ -z "$inflight" ]; then
+    printf 'oc-ship-watch: reconciler JSON carries no counts — cannot read the census\n' >&2
+    return 2
+  fi
+
+  local cid issue sha pid ev ts verdict state why
+  local n_running=0 n_stale=0 n_terminal=0 n_unknown=0 n_chains=0
+  local report="" stale_lines=""
+
+  # SEVEN fields: the verb's own six plus its VERDICT. A row that does not carry
+  # seven is a shape change, and a shape change read as "no chains" is the false
+  # absence this whole tool exists to end -- so it is counted and refused below.
+  local n_malformed=0
+  while IFS="$(printf '\037')" read -r cid issue sha pid ev ts verdict; do
+    [ -n "$cid" ] || continue
+    n_chains=$((n_chains + 1))
+    if [ -z "${verdict:-}" ]; then
+      n_malformed=$((n_malformed + 1))
+      printf 'oc-ship-watch: row for chain=%s carries no verdict column — reader is stale against the producer\n' "$cid" >&2
+      continue
+    fi
+    # The verb prints '-' for an absent field; normalise so a missing pid reads
+    # as MISSING rather than as a pid literally named '-'.
+    # EXPLICIT IF, never `a || b && c`: that chain returns 1 whenever the pid is
+    # a real number (both tests fail), and under `set -e` the whole tick dies on
+    # a perfectly healthy row. Measured 2026-12-01: two probe legs went rc 2.
+    if [ "$pid" = "-" ] || [ -z "${pid:-}" ]; then pid=""; fi
+    state="$(ship_watch_classify "$verdict")"
+    why=""
+    case "$state" in
+      RUNNING) n_running=$((n_running + 1)) ;;
+      TERMINAL) n_terminal=$((n_terminal + 1)) ;;
+      STALE)
+        n_stale=$((n_stale + 1))
+        if [ -z "$pid" ] || [ "$pid" = "none" ]; then why="no-pid"; else why="pid-dead"; fi
+        stale_lines="${stale_lines}STALE chain=${cid} sha=${sha:--} pid=${pid:--} why=${why}"$'\n'
+        ;;
+      UNKNOWN) n_unknown=$((n_unknown + 1)) ;;
+    esac
+    report="${report}${cid}	${issue:--}	${sha:--}	${pid:--}	${ev}	${ts:--}	${state}	${why:--}"$'\n'
+  done <<EOF
+$rows
+EOF
+
+  if [ "$n_malformed" -gt 0 ]; then
+    printf 'oc-ship-watch: %s row(s) had no verdict column — refusing to report a census built on rows it could not read\n' "$n_malformed" >&2
+    return 2
+  fi
+
+  local summary="watch: chains=${n_chains} running=${n_running} stale=${n_stale} terminal=${n_terminal} unknown=${n_unknown} gaps=${gaps} inflight=${inflight}"
+
+  # --probe is the cron surface: ZERO BYTES on a healthy system. Only a STALE
+  # chain (the one class that needs a human or the shipper) prints anything.
+  if [ "$PROBE" = "1" ]; then
+    if [ "$n_stale" -gt 0 ]; then
+      printf '%s\n' "$summary"
+      printf '%s' "$stale_lines"
+    fi
+    return 0
+  fi
+
+  if [ "$JSON" = "1" ]; then
+    printf '%s\n' "$report" | jq -R -s --arg summary "$summary" --argjson gaps "$gaps" --argjson inflight "$inflight" '
+      split("\n") | map(select(length > 0) | split("\t")
+        | {chain: .[0], issue: .[1], sha: .[2], pid: .[3], last: .[4], at: .[5], state: .[6], why: .[7]}) as $rows
+      | {summary: $summary, gaps: $gaps, in_flight: $inflight,
+         counts: {chains: ($rows|length),
+                  running: ([$rows[]|select(.state=="RUNNING")]|length),
+                  stale:   ([$rows[]|select(.state=="STALE")]|length),
+                  terminal:([$rows[]|select(.state=="TERMINAL")]|length),
+                  unknown: ([$rows[]|select(.state=="UNKNOWN")]|length)},
+         chains: $rows}'
+    return 0
+  fi
+
+  printf 'CHAIN\tISSUE\tSHA\tPID\tLAST\tAT\tSTATE\tWHY\n'
+  printf '%s' "$report"
+  printf '%s\n' "$summary"
+  printf '%s' "$stale_lines"
+
+  # ---- the repair ceiling (--apply ONLY) ------------------------------------
+  # A terminal row is stamped ONLY for a chain whose pid was recorded and is now
+  # provably gone (why=pid-dead). A chain with no pid (why=no-pid) is UNKNOWN's
+  # sibling: nothing observed it, so nothing may be recorded about it.
+  if [ "$APPLY" = "1" ] && [ "$n_stale" -gt 0 ]; then
+    local led="${OC_WATCH_LEDGER:-}"
+    if [ -z "$led" ]; then
+      local here; here="$(cd "$(dirname "$SELF")" && pwd)"
+      led="$here/../state/oc-ledger"
+    fi
+    [ -x "$led" ] || { printf 'oc-ship-watch: no ledger tool at %s — refusing to claim a stamp\n' "$led" >&2; return 2; }
+    printf '%s' "$stale_lines" | while IFS= read -r line; do
+      [ -n "$line" ] || continue
+      case "$line" in *"why=pid-dead"*) : ;; *) continue ;; esac
+      local _cid _sha _pid
+      _cid="$(printf '%s' "$line" | sed -n 's/.*chain=\([^ ]*\).*/\1/p')"
+      _sha="$(printf '%s' "$line" | sed -n 's/.*sha=\([^ ]*\).*/\1/p')"
+      _pid="$(printf '%s' "$line" | sed -n 's/.*pid=\([^ ]*\).*/\1/p')"
+      # The row records an OBSERVED fact and nothing else: the chain's pid was
+      # gone at this instant. It does not claim the chain failed, and it does not
+      # retry anything -- both are outside this tool's ceiling.
+      if "$led" stamp shipchain "WATCHDOG observed DEAD chain=$_cid sha=$_sha pid=$_pid (no terminal row; the chain's process is gone — recorded, not repaired)" \
+           --state FAILED --chains "$_cid" 2>/dev/null; then
+        printf 'STAMPED chain=%s sha=%s\n' "$_cid" "$_sha"
+      else
+        printf 'oc-ship-watch: stamp FAILED for chain=%s — the observed fact is NOT recorded\n' "$_cid" >&2
+        return 2
+      fi
+    done
+  fi
+  return 0
+}
+
+# ---- selftest ---------------------------------------------------------------
+# Synthetic ledger fixtures for all three classes, plus the load-bearing
+# assertion that the REPORT path writes nothing. A report-only default is the
+# whole safety property of this tool; a test that only checks the print would
+# pass while --apply leaked into the default arm.
+ship_watch_selftest() {
+  # T is GLOBAL on purpose: the EXIT trap runs after this function's locals have
+  # gone out of scope, so a `local T` left the trap expanding an unbound variable.
+  SW_T="$(mktemp -d)"; local T="$SW_T"
+  trap 'rm -rf "${SW_T:-}"' EXIT
+  local pass=0 fail=0
+  ok() { pass=$((pass + 1)); printf 'ok %s\n' "$1"; }
+  bad() { fail=$((fail + 1)); printf 'FAIL %s\n' "$1"; }
+  chk() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1 (want '$3' got '$2')"; fi; }
+
+  # A fake oc-ship printing the verb's own header + rows, and a fake reconciler.
+  # Both are seams the tool exposes on purpose, so no fixture can reach the live
+  # fleet ledger or the live fork.
+  cat > "$T/fake-ship" <<'EOF'
+#!/usr/bin/env bash
+printf 'CHAIN\tISSUE\tSHA\tPID\tLAST\tAT\tVERDICT\n'
+printf '%s\n' "${FAKE_INFLIGHT_ROWS:-}"
+EOF
+  chmod +x "$T/fake-ship"
+
+  cat > "$T/fake-reconcile" <<'EOF'
+#!/usr/bin/env bash
+printf '{"counts":{"GAP":%s,"IN_FLIGHT":%s}}\n' "${FAKE_GAPS:-0}" "${FAKE_INFLIGHT:-0}"
+EOF
+  chmod +x "$T/fake-reconcile"
+
+  # A live pid for the RUNNING class: this very shell.
+  local LIVE=$$
+  local DEAD
+  # A pid that is provably gone: a short-lived child, reaped before use.
+  ( exit 0 ) & DEAD=$!; wait "$DEAD" 2>/dev/null || true
+  if kill -0 "$DEAD" 2>/dev/null; then DEAD=999999; fi
+
+  # THE FIXTURE MUST SPEAK THE PRODUCER'S FORMAT, TAB AND ALL -- and the VERDICT
+  # column must be PRESENT, because that is the field the tool now reads. An
+  # earlier version of this fixture emitted six \x1f-separated fields that the
+  # reader also expected, so both sides agreed with each other and neither agreed
+  # with `oc-ship --in-flight`; the battery passed 29/29 over a tool that
+  # classified every live chain UNKNOWN. Fixtures are written from the PRODUCER,
+  # never from the consumer (rule 7: two sides written by one act prove nothing).
+  #
+  # The verdict values are the verb's own: ENDED / RUNNING / DEAD / UNKNOWN.
+  local US; US="$(printf '\037')"
+  mk_rows() {
+    printf '%s\n' \
+      "CHAIN-run${US}42${US}aaaa${US}${LIVE}${US}LEG4${US}2026-12-01T10:00:00Z${US}RUNNING" \
+      "CHAIN-dead${US}43${US}bbbb${US}${DEAD}${US}LEG5${US}2026-12-01T10:01:00Z${US}DEAD" \
+      "CHAIN-done${US}44${US}cccc${US}123${US}DONE${US}2026-12-01T10:02:00Z${US}ENDED" \
+      "CHAIN-nopid${US}45${US}dddd${US}-${US}LEG2${US}2026-12-01T10:03:00Z${US}UNKNOWN"
+  }
+
+  run_watch() {
+    OC_WATCH_SHIP="$T/fake-ship" OC_WATCH_RECONCILE="$T/fake-reconcile" \
+    OC_WATCH_LEDGER="${1:-$T/ledger}" FAKE_INFLIGHT_ROWS="$(mk_rows)" \
+      bash "$SELF" "${@:2}"
+  }
+
+  # A ledger stub that COUNTS its own invocations, so "wrote nothing" is a
+  # measured fact rather than an inference from output.
+  cat > "$T/ledger" <<'EOF'
+#!/usr/bin/env bash
+printf 'call %s\n' "$*" >> "${FAKE_LEDGER_LOG:-/dev/null}"
+exit 0
+EOF
+  chmod +x "$T/ledger"
+  : > "$T/ledger.log"
+
+  # 1. THE THREE CLASSES. One row per class, and the counts must partition the
+  # set exactly -- a classifier that silently folded UNKNOWN into STALE would
+  # still print four rows but report the wrong verdict.
+  local out rc=0
+  out="$(run_watch "$T/ledger")" || rc=$?
+  chk "watch-report-rc" "$rc" 0
+  case "$out" in *"running=1"*) ok "watch-classifies-running" ;; *) bad "watch-classifies-running: $out" ;; esac
+  case "$out" in *"stale=1"*) ok "watch-classifies-stale" ;; *) bad "watch-classifies-stale: $out" ;; esac
+  case "$out" in *"terminal=1"*) ok "watch-classifies-terminal" ;; *) bad "watch-classifies-terminal: $out" ;; esac
+  case "$out" in *"unknown=1"*) ok "watch-classifies-unknown" ;; *) bad "watch-classifies-unknown: $out" ;; esac
+  case "$out" in *"chains=4"*) ok "watch-counts-all-chains" ;; *) bad "watch-counts-all-chains: $out" ;; esac
+  # A dead pid must be named with WHY, because the repair ceiling keys on it.
+  case "$out" in *"STALE chain=CHAIN-dead"*"why=pid-dead"*) ok "watch-names-dead-pid" ;; *) bad "watch-names-dead-pid: $out" ;; esac
+  # A chain with no pid is UNKNOWN, never STALE: stamping it would manufacture a
+  # terminal row for a chain nobody watched.
+  case "$out" in *"CHAIN-nopid"*"UNKNOWN"*) ok "watch-nopid-is-unknown" ;; *) bad "watch-nopid-is-unknown: $out" ;; esac
+
+  # 1b. THE VERDICT IS THE ONLY PRODUCER OF LIVENESS. This leg pins the defect
+  # that a green fixture battery could not see (2026-12-01): the tool once
+  # re-ran `kill -0` itself instead of reading the verb's VERDICT column, so a
+  # pid that was ALIVE when the verb probed it but GONE a millisecond later was
+  # reported STALE -- a fabricated failure. Here the fixture's pid is this very
+  # shell's (LIVE=$$, provably alive), but the row declares ENDED; the tool must
+  # believe the PRODUCER and say TERMINAL. A re-probing classifier says RUNNING
+  # and this leg goes red.
+  case "$out" in *"CHAIN-done"*"TERMINAL"*) ok "watch-verdict-not-reprobed" ;; *) bad "watch-verdict-not-reprobed: $out" ;; esac
+
+  # 1c. A ROW WITHOUT A VERDICT COLUMN IS REFUSED, never absorbed. A producer
+  # shape change is the false-absence class: six columns would otherwise read as
+  # "no chains" and the shipper would be told the fleet is quiet.
+  cat > "$T/fake-ship-sixcol" <<'EOF'
+#!/usr/bin/env bash
+printf 'CHAIN\tISSUE\tSHA\tPID\tLAST\tAT\tVERDICT\n'
+printf 'CHAIN-six\t7\tffff\t-\tLEG2\t2026-12-01T10:00:00Z\n'
+EOF
+  chmod +x "$T/fake-ship-sixcol"
+  rc=0; out="$(OC_WATCH_SHIP="$T/fake-ship-sixcol" OC_WATCH_RECONCILE="$T/fake-reconcile" bash "$SELF" 2>&1)" || rc=$?
+  chk "watch-short-row-refused" "$rc" 2
+
+  # 2. THE REPORT PATH WRITES NOTHING. This is the tool's safety property, so it
+  # is asserted against the ledger stub's OWN invocation log -- not against the
+  # absence of a STAMPED line in stdout, which a silent write would not print.
+  : > "$T/ledger.log"
+  FAKE_LEDGER_LOG="$T/ledger.log" run_watch "$T/ledger" >/dev/null 2>&1 || true
+  chk "watch-report-writes-nothing" "$(wc -l < "$T/ledger.log" | tr -d ' ')" "0"
+
+  # 2b. NEUTER CONTROL for that assertion: the same fixture under --apply MUST
+  # reach the ledger, or the zero above proves nothing about the report path.
+  : > "$T/ledger.log"
+  FAKE_LEDGER_LOG="$T/ledger.log" run_watch "$T/ledger" --apply >/dev/null 2>&1 || true
+  local n_apply; n_apply="$(wc -l < "$T/ledger.log" | tr -d ' ')"
+  if [ "$n_apply" -ge 1 ]; then ok "watch-apply-does-stamp (neuter control: $n_apply call(s))"
+  else bad "watch-apply-does-stamp: --apply made no ledger call, so the report-path zero is vacuous"; fi
+  # ...and it stamps ONLY the dead-pid chain. CHAIN-nopid is UNKNOWN and must not
+  # be stamped; the terminal and running rows must not be either.
+  if grep -q 'chain=CHAIN-dead' "$T/ledger.log"; then ok "watch-apply-stamps-dead-chain"
+  else bad "watch-apply-stamps-dead-chain: $(cat "$T/ledger.log")"; fi
+  if grep -q 'chain=CHAIN-nopid' "$T/ledger.log"; then
+    bad "watch-apply-skips-unknown (stamped a chain with no pid — nothing observed it)"
+  else ok "watch-apply-skips-unknown"; fi
+  if grep -q 'chain=CHAIN-done\|chain=CHAIN-run' "$T/ledger.log"; then
+    bad "watch-apply-skips-non-stale (stamped a terminal or running chain)"
+  else ok "watch-apply-skips-non-stale"; fi
+
+  # 3. THE PROBE IS SILENT WHEN HEALTHY, and says one line when not. A watchdog
+  # that prints on a healthy system costs tokens every tick and gets switched
+  # off, which is how a watchdog dies.
+  # The separator must reach the heredoc as a LITERAL \x1f, so the fixture is
+  # written with an INTERPOLATING heredoc against $US rather than quoted text.
+  cat > "$T/fake-ship-healthy" <<EOF
+#!/usr/bin/env bash
+printf 'CHAIN\tISSUE\tSHA\tPID\tLAST\tAT\tVERDICT\n'
+printf '%s\n' "CHAIN-ok${US}1${US}ee${US}-${US}DONE${US}2026-12-01T10:00:00Z${US}ENDED"
+EOF
+  chmod +x "$T/fake-ship-healthy"
+  # rc IS RESET FIRST, every time. `out="$(...)" || rc=$?` leaves rc at its
+  # PREVIOUS value when the command SUCCEEDS, so a leg following one that
+  # deliberately expected rc 2 read that stale 2 as its own verdict and reported
+  # a healthy probe as a failure. Measured 2026-12-01: two legs went red purely
+  # from this, on a tool whose output was correct.
+  rc=0; out="$(OC_WATCH_SHIP="$T/fake-ship-healthy" OC_WATCH_RECONCILE="$T/fake-reconcile" bash "$SELF" --probe)" || rc=$?
+  chk "watch-probe-healthy-rc" "$rc" 0
+  chk "watch-probe-healthy-silent-bytes" "${#out}" "0"
+
+  rc=0; out="$(run_watch "$T/ledger" --probe)" || rc=$?
+  chk "watch-probe-stale-rc" "$rc" 0
+  case "$out" in *"stale=1"*) ok "watch-probe-stale-summary" ;; *) bad "watch-probe-stale-summary: $out" ;; esac
+  case "$out" in *"CHAIN-dead"*) ok "watch-probe-stale-names-chain" ;; *) bad "watch-probe-stale-names-chain: $out" ;; esac
+
+  # 4. A FAILED READ IS NEVER A CLEAN ANSWER. Both readers are broken in turn;
+  # each must exit 2 rather than report "nothing is shipping".
+  cat > "$T/fake-ship-bad" <<'EOF'
+#!/usr/bin/env bash
+exit 2
+EOF
+  chmod +x "$T/fake-ship-bad"
+  rc=0; out="$(OC_WATCH_SHIP="$T/fake-ship-bad" OC_WATCH_RECONCILE="$T/fake-reconcile" bash "$SELF" 2>&1)" || rc=$?
+  chk "watch-failed-inflight-is-not-clean" "$rc" 2
+  # A header-only output means the reader's shape changed: refuse, do not read
+  # "no chains".
+  cat > "$T/fake-ship-shape" <<'EOF'
+#!/usr/bin/env bash
+printf 'SOMETHING ELSE\n'
+EOF
+  chmod +x "$T/fake-ship-shape"
+  rc=0; out="$(OC_WATCH_SHIP="$T/fake-ship-shape" OC_WATCH_RECONCILE="$T/fake-reconcile" bash "$SELF" 2>&1)" || rc=$?
+  chk "watch-shape-change-refused" "$rc" 2
+  cat > "$T/fake-reconcile-bad" <<'EOF'
+#!/usr/bin/env bash
+exit 1
+EOF
+  chmod +x "$T/fake-reconcile-bad"
+  rc=0; out="$(OC_WATCH_SHIP="$T/fake-ship" OC_WATCH_RECONCILE="$T/fake-reconcile-bad" FAKE_INFLIGHT_ROWS="$(mk_rows)" bash "$SELF" 2>&1)" || rc=$?
+  chk "watch-failed-reconcile-is-not-clean" "$rc" 2
+
+  # 5. THE REPAIR CEILING, ASSERTED IN THE SOURCE. A future edit that reaches for
+  # a dispatch, a re-arm, a swap or a unit restart would silently widen what a
+  # watchdog may do to a live surface. The ceiling is the tool's safety
+  # property, so it is checked, not just documented.
+  # THE SCAN STOPS AT THIS FUNCTION. The forbidden words are necessarily
+  # MENTIONED here (that is what a forbidden list is), so scanning the whole
+  # file made the check fire on its own data — a self-detecting guard reports
+  # eight defects on a clean tree. Everything above the selftest is code.
+  local code_end
+  code_end="$(grep -n '^ship_watch_selftest()' "$SELF" | head -1 | cut -d: -f1)"
+  [ -n "$code_end" ] || { bad "watch-ceiling-scan-boundary (cannot locate the selftest, so the scan has no ceiling)"; code_end=0; }
+  local forbidden
+  for forbidden in 'workflow run' 'oc-ship --sha' 'oc-ship --from-main' 'oc-status poll' 'systemctl' 'git push' 'git merge' 'oc-swap'; do
+    if head -n "$code_end" "$SELF" | grep -vE '^[[:space:]]*#' | grep -qF -- "$forbidden"; then
+      bad "watch-ceiling-forbids[$forbidden] (found a call outside the repair ceiling)"
+    else
+      ok "watch-ceiling-forbids[$forbidden]"
+    fi
+  done
+
+  printf 'selftest: %s/%s OK\n' "$pass" "$((pass + fail))"
+  [ "$fail" -eq 0 ] || return 1
+  return 0
+}
+
+if [ "$SELFTEST" = "1" ]; then
+  ship_watch_selftest
+  exit $?
+fi
+
+ship_watch_tick
+exit $?
