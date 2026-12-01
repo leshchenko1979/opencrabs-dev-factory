@@ -505,7 +505,16 @@ EOF
   code_end="$(grep -n '^ship_watch_selftest()' "$SELF" | head -1 | cut -d: -f1)"
   [ -n "$code_end" ] || { bad "watch-ceiling-scan-boundary (cannot locate the selftest, so the scan has no ceiling)"; code_end=0; }
   local forbidden
-  for forbidden in 'workflow run' 'oc-ship --sha' 'oc-ship --from-main' 'oc-status poll' 'systemctl' 'git push' 'git merge' 'oc-swap'; do
+  # SCOPE, STATED HONESTLY. Plan step 11's ceiling ALLOWS three writes and this
+  # tool implements one of them (the terminal stamp). The other two -- a
+  # read-only `oc-status poll` re-poll of a carrier build already in flight, and
+  # `--write-coverage` -- are permitted by the plan but NOT YET IMPLEMENTED, so
+  # they are refused here rather than silently absent. A guard that names a
+  # capability the tool does not have would be as misleading as one that omits a
+  # call the tool does make; the leg set below therefore pins the code to a
+  # STRICT SUBSET of the ceiling, and widening it is a deliberate edit with its
+  # own neuter control, never a quiet addition.
+  for forbidden in 'workflow run' 'oc-ship --sha' 'oc-ship --from-main' 'oc-status poll' 'systemctl' 'git push' 'git merge' 'oc-swap' '--write-coverage'; do
     if head -n "$code_end" "$SELF" | grep -vE '^[[:space:]]*#' | grep -qF -- "$forbidden"; then
       bad "watch-ceiling-forbids[$forbidden] (found a call outside the repair ceiling)"
     else
