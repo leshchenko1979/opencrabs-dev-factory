@@ -64,8 +64,16 @@ def test_plain_dry_run_is_rc0(run_tool):
 
 
 def test_receipt_artifact_dry_run_is_rc0(run_tool):
+    # 300s, not the file's usual 120s: this is the ONE case that takes the
+    # ``--receipt-artifact`` path, which sha256sums /usr/local/bin/opencrabs
+    # (108 MB) on every call. Warm that is 0.52-0.56s, but the same invocation
+    # measured 0.81s / 2.89s / 7.67s / 14.13s / 50.26s across five runs under
+    # varying box load -- a 62x spread from page-cache contention on the 108 MB
+    # read. At 120s the bound sat inside that tail and reddened the gate on a
+    # busy box (#299). The assertion is ``rc == 0``, which is load-independent;
+    # only the deadline was wrong.
     res = run_tool([str(POST_RECEIPTS), "--receipt-artifact",
-                    "--unit", "oc-restart-suite", "--dry-run"], timeout=120)
+                    "--unit", "oc-restart-suite", "--dry-run"], timeout=300)
     assert res.rc == 0, "receipt-artifact dry-run rc=%s\n%s" % (
         res.rc, res.combined[-600:])
 
