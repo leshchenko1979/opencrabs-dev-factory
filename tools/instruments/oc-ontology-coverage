@@ -59,7 +59,12 @@ CONTRACT = {
     "Order": {
         "kind": "object",
         "defined_by": ("tools/state/oc-ledger", r"PENDING|SUPERSEDED"),
-        "emitted_by": None,
+        # An Order IS the per-commit record, identified by its sha on a manifest
+        # row (I1/I6: orders.json is DELETED from the design, not populated).
+        # oc-ship stamps the accept (PENDING) and oc-swap stamps the replacement
+        # (SUPERSEDED), so the object has two real producers and no separate
+        # `accept <sha>` verb — see the q78 resolution in the doc.
+        "emitted_by": ("tools/ship/oc-ship", r'manifest_stamp PENDING '),
     },
     "Commit": {
         "kind": "object",
@@ -88,10 +93,19 @@ CONTRACT = {
     # ---- manifest states -------------------------------------------------------
     "OPENED":            {"kind": "state", "defined_by": ("tools/state/oc-ledger", r"STATE_RE=.*OPENED"),
                           "emitted_by": ("tools/ship/oc-ship", r'journal "[^"]*" OPEN\b')},
-    "ACCUMULATING":      {"kind": "state", "defined_by": ("tools/state/oc-ledger", r"STATE_RE=.*ACCUMULATING"), "emitted_by": None},
+    "ACCUMULATING":      {"kind": "state", "defined_by": ("tools/state/oc-ledger", r"STATE_RE=.*ACCUMULATING"),
+                          # A SECOND order accepted into an open manifest. One order is
+                          # OPENED; two or more is ACCUMULATING. Stamped by oc-ship's accept
+                          # block when the ledger already holds an open manifest for a
+                          # different sha on the same branch.
+                          "emitted_by": ("tools/ship/oc-ship", r'manifest_stamp ACCUMULATING ')},
     "CLEARED":           {"kind": "state", "defined_by": ("tools/state/oc-ledger", r"STATE_RE=.*CLEARED"),
                           "emitted_by": ("tools/ship/oc-ship", r'journal "[^"]*" CLEARED\b|\)\s*CLEARED\s*;')},
-    "QUEUED":            {"kind": "state", "defined_by": ("tools/state/oc-ledger", r"STATE_RE=.*QUEUED"), "emitted_by": None},
+    "QUEUED":            {"kind": "state", "defined_by": ("tools/state/oc-ledger", r"STATE_RE=.*QUEUED"),
+                          # BUILT, not deployed, held behind another manifest's in-flight
+                          # deploy — the exceptional edge, not a stage. oc-swap probes
+                          # host-swap.lock with -n and stamps this only when it is CONTENDED.
+                          "emitted_by": ("tools/ship/oc-swap", r'queued_terminal ')},
     "BUILT":             {"kind": "state", "defined_by": ("tools/state/oc-ledger", r"STATE_RE=.*BUILT"),
                           # Phase 2 landed: oc-build's SHIP-WAIT GREEN terminal is the ONE
                           # point in the ship path where "the carrier BUILT this sha" is a
@@ -122,11 +136,24 @@ CONTRACT = {
                           # (trunk_gate_read returned `red`). `absent` stamps nothing, because
                           # "never measured" is not "measured red".
                           "emitted_by": ("tools/ship/oc-swap", r"--state FAILED_TRUNK_RED")},
-    "FAILED_DEPLOY_LOST":{"kind": "state", "defined_by": ("tools/state/oc-ledger", r"FAILED_\[A-Z_\]\+"), "emitted_by": None},
-    "ABANDONED":         {"kind": "state", "defined_by": ("tools/state/oc-ledger", r"STATE_RE=.*ABANDONED"), "emitted_by": None},
+    "FAILED_DEPLOY_LOST":{"kind": "state", "defined_by": ("tools/state/oc-ledger", r"FAILED_\[A-Z_\]\+"),
+                          # A BUILT sha no longer contained in origin/main. Requires a
+                          # POSITIVE "not an ancestor" (git rc 1); an unreadable repo or a
+                          # 128 is a failed measurement and stamps nothing.
+                          "emitted_by": ("tools/ship/oc-swap", r'deploy_lost_terminal ')},
+    "ABANDONED":         {"kind": "state", "defined_by": ("tools/state/oc-ledger", r"STATE_RE=.*ABANDONED"),
+                          # The AUTHOR closing an open manifest (a signalled chain), not a
+                          # gate/deploy verdict — that is what separates it from FAILED_*.
+                          "emitted_by": ("tools/ship/oc-ship", r'manifest_stamp ABANDONED ')},
     # ---- order states ----------------------------------------------------------
-    "PENDING":           {"kind": "state", "defined_by": ("tools/state/oc-ledger", r"STATE_RE=.*PENDING"), "emitted_by": None},
-    "SUPERSEDED":        {"kind": "state", "defined_by": ("tools/state/oc-ledger", r"STATE_RE=.*SUPERSEDED"), "emitted_by": None},
+    "PENDING":           {"kind": "state", "defined_by": ("tools/state/oc-ledger", r"STATE_RE=.*PENDING"),
+                          # The Order's FIRST state: every chain accepts exactly one order
+                          # (its own sha) before it gates.
+                          "emitted_by": ("tools/ship/oc-ship", r'manifest_stamp PENDING ')},
+    "SUPERSEDED":        {"kind": "state", "defined_by": ("tools/state/oc-ledger", r"STATE_RE=.*SUPERSEDED"),
+                          # The Order's third state: "a later manifest deployed a descendant".
+                          # A successful swap IS that later manifest, naming the sha it replaces.
+                          "emitted_by": ("tools/ship/oc-swap", r'superseded_terminal ')},
 }
 
 # Terms the ontology DEFINES whose producer is a later phase. A gap here is SCHEDULED.

@@ -340,6 +340,138 @@ trunk_red_terminal() { # $1=sha  $2=run id  $3=why
   return 0
 }
 
+# ------------------------------------------- QUEUED (swap-lane contention) --
+# Stamp the manifest state QUEUED on the ONE path that earns it: this sha is
+# BUILT and the swap lane cannot start it because ANOTHER manifest's deploy
+# already holds the host-wide swap lock. That is exactly what the ontology
+# means by QUEUED (reports/ship-ontology-20261130.md, the 2026-12-01 decision):
+# "admitted and built, not yet deployed, held behind another manifest's
+# in-flight deploy".
+#
+# WHY HERE AND NOT IN oc-ship. The wait is a fact about the SWAP LANE, and the
+# swap lane is oc-swap: `host-swap.lock` is taken in this file and nowhere else.
+# oc-ship's landing lock (`SHIP-LOCK ... waiting in queue`) serializes
+# LANDINGS, which is a different resource and a different subject — stamping
+# QUEUED there would put a swap-lane fact on a landing-lock wait, which is the
+# conflate-the-two-subjects defect class I6 exists to prevent.
+#
+# DELIBERATELY NOT EMITTED when the lock is FREE. QUEUED is an exceptional
+# edge, not a stage every manifest passes through: the ordinary path is
+# BUILT -> DEPLOYED, and a stamp on the uncontended path would make every
+# deploy read as having queued when it never waited.
+#
+# Never fatal, same contract as trunk_red_terminal above: the wait has already
+# been decided by the time this runs, so a locked or slow ledger must not turn
+# a clean wait into a different rc.
+queued_terminal() { # $1=sha  $2=holder-pid-or-?
+  local sha="$1" holder="${2:-?}"
+  [ -x "$LEDGER_TOOL" ] || return 0
+  case "$sha" in *[!0-9a-f]*) return 0 ;; esac
+  [ "${#sha}" -ge 7 ] && [ "${#sha}" -le 40 ] || return 0
+  local what rc=0
+  what="manifest QUEUED for sha=$sha: BUILT but not deployed — the host-wide swap lock (host-swap.lock) is held by another manifest's in-flight deploy (holder pid=$holder). The ordinary path is BUILT->DEPLOYED; this is the exceptional edge, and the swap starts as soon as the lock frees."
+  if command -v timeout >/dev/null 2>&1; then
+    OC_LEDGER="$LEDGER" timeout 20 "$LEDGER_TOOL" stamp manifest \
+      --what "$what" --state QUEUED --tip "$sha" --by "oc-swap (swap lane)" >/dev/null 2>&1 || rc=$?
+  else
+    OC_LEDGER="$LEDGER" "$LEDGER_TOOL" stamp manifest \
+      --what "$what" --state QUEUED --tip "$sha" --by "oc-swap (swap lane)" >/dev/null 2>&1 || rc=$?
+  fi
+  [ "$rc" -eq 0 ] || echo "$OC_DEPLOY_PROG: WARNING — could not stamp QUEUED (rc=$rc); the wait stands, but the manifest state for sha=$sha was NOT recorded" >&2
+  return 0
+}
+
+# ------------------------------------- FAILED_DEPLOY_LOST (sha left main) --
+# Stamp the manifest terminal FAILED_DEPLOY_LOST on the ONE path that earns it:
+# a sha was BUILT and is now NOT contained in the fork's main. The ontology
+# defines the terminal as "the BUILT sha is no longer on main" (a force-push or
+# a rewrite dropped it), and Q3 rules that such a manifest is never repaired in
+# place — it terminates and is replaced by a manifest with a new tip.
+#
+# WHY THIS IS NOT THE LINEAGE GUARD. `lineage_verdict` answers a DIFFERENT
+# question — "does the incoming sha carry the currently DEPLOYED change?" — and
+# its `absent` arm already refuses the swap. That is a statement about the
+# PREVIOUS deployment; this is a statement about THIS manifest's own tip, and
+# the two can disagree (a built sha can vanish from main while the deployed
+# sha is untouched). Conflating them is why this terminal had no producer.
+#
+# ONLY MEASURED ABSENCE STAMPS. `git merge-base --is-ancestor` returns 1 for
+# "not an ancestor" and 128 for "cannot answer" (shallow clone, missing object,
+# repo unreachable). Treating 128 as lost would file a terminal on a FAILED
+# MEASUREMENT — the exact class this ontology exists to remove — so the guard
+# below requires a POSITIVE 1 and an object that actually resolves.
+#
+# Never fatal: the swap outcome is already decided, and a ledger fault must not
+# change an rc.
+deploy_lost_terminal() { # $1=sha  $2=repo
+  local sha="$1" repo="${2:-}"
+  [ -x "$LEDGER_TOOL" ] || return 0
+  case "$sha" in *[!0-9a-f]*) return 0 ;; esac
+  [ "${#sha}" -ge 7 ] && [ "${#sha}" -le 40 ] || return 0
+  [ -n "$repo" ] || return 0
+  git -C "$repo" cat-file -e "$sha^{commit}" 2>/dev/null || return 0   # unreadable is not lost
+  git -C "$repo" rev-parse --verify --quiet origin/main >/dev/null 2>&1 || return 0
+  local arc=0
+  git -C "$repo" merge-base --is-ancestor "$sha" origin/main 2>/dev/null || arc=$?
+  [ "$arc" -eq 1 ] || return 0          # 0 = still on main; 128 = could not measure
+  local what rc=0
+  what="manifest FAILED_DEPLOY_LOST for sha=$sha: the sha was BUILT and is no longer contained in origin/main of $repo (a force-push or rewrite dropped it). Q3: a manifest that landed but never deployed is never repaired in place — it terminates here and is replaced by a manifest with a NEW tip (replaced_by). The deployed sha on the host is unaffected."
+  if command -v timeout >/dev/null 2>&1; then
+    OC_LEDGER="$LEDGER" timeout 20 "$LEDGER_TOOL" stamp manifest \
+      --what "$what" --state FAILED_DEPLOY_LOST --tip "$sha" --by "oc-swap (deploy lost)" >/dev/null 2>&1 || rc=$?
+  else
+    OC_LEDGER="$LEDGER" "$LEDGER_TOOL" stamp manifest \
+      --what "$what" --state FAILED_DEPLOY_LOST --tip "$sha" --by "oc-swap (deploy lost)" >/dev/null 2>&1 || rc=$?
+  fi
+  [ "$rc" -eq 0 ] || echo "$OC_DEPLOY_PROG: WARNING — could not stamp FAILED_DEPLOY_LOST (rc=$rc); the finding stands, but the manifest terminal for sha=$sha was NOT recorded" >&2
+  return 0
+}
+
+# ------------------------------------------------- SUPERSEDED (order state) --
+# Stamp the ORDER state SUPERSEDED on the manifest this swap replaces. The
+# ontology's definition is "a later manifest deployed a descendant" — and a
+# successful swap IS that later manifest deploying. The Order object is keyed
+# by sha (`orders.json`'s `unique_by(.sha)`, I1), and the sha being superseded
+# is precisely the PREVIOUSLY DEPLOYED one, which this function is handed.
+#
+# DELIBERATELY NOT EMITTED FOR THE FIRST EVER DEPLOY. With no previous sha
+# there is no Order to supersede, and stamping one would mint an order for a
+# commit nobody accepted.
+#
+# DELIBERATELY NOT EMITTED WHEN THE PREVIOUS SHA IS UNCHANGED OR ABSENT from
+# the local object DB: SUPERSEDED asserts a real predecessor, so an unresolvable
+# predecessor is a measurement that did not happen, not a state.
+#
+# Never fatal.
+superseded_terminal() { # $1=prev_sha  $2=by_sha  $3=repo
+  local prev="$1" by="$2" repo="${3:-}"
+  [ -x "$LEDGER_TOOL" ] || return 0
+  [ -n "$prev" ] && [ "$prev" != "none" ] || return 0
+  [ "$prev" != "$by" ] || return 0
+  case "$prev" in *[!0-9a-f]*) return 0 ;; esac
+  [ "${#prev}" -ge 7 ] && [ "${#prev}" -le 40 ] || return 0
+  # A REPO IS REQUIRED, and the predecessor must RESOLVE in it. An empty repo
+  # used to skip this check, which made the function's own contract ("refuses a
+  # predecessor that does not resolve locally") true only when the caller
+  # remembered to pass one — measured 2026-12-01: with repo="" the guard was
+  # bypassed and SUPERSEDED was stamped for a sha the repo has never seen. A
+  # guard that the caller can disable by omission is not a guard; both call
+  # sites pass the fork checkout, so requiring it costs nothing.
+  [ -n "$repo" ] || return 0
+  git -C "$repo" cat-file -e "$prev^{commit}" 2>/dev/null || return 0
+  local what rc=0
+  what="order SUPERSEDED for sha=$prev: a later manifest deployed $by, a descendant. The order's own life is PENDING->LANDED->SUPERSEDED and this is the third; the previous deployment is replaced, not overwritten."
+  if command -v timeout >/dev/null 2>&1; then
+    OC_LEDGER="$LEDGER" timeout 20 "$LEDGER_TOOL" stamp manifest \
+      --what "$what" --state SUPERSEDED --tip "$prev" --by "oc-swap (superseded)" >/dev/null 2>&1 || rc=$?
+  else
+    OC_LEDGER="$LEDGER" "$LEDGER_TOOL" stamp manifest \
+      --what "$what" --state SUPERSEDED --tip "$prev" --by "oc-swap (superseded)" >/dev/null 2>&1 || rc=$?
+  fi
+  [ "$rc" -eq 0 ] || echo "$OC_DEPLOY_PROG: WARNING — could not stamp SUPERSEDED (rc=$rc); the swap stands, but the order state for sha=$prev was NOT recorded" >&2
+  return 0
+}
+
 # ------------------------------------------------------------- swap-execute --
 # Phase B body (spec: s2-swap-journal-spec.md). Runs under a systemd transient
 # in prod; env overrides sandbox every side effect for selftest.
@@ -712,6 +844,27 @@ swap_execute() {
     fi
     ledger_stamp "$BY_LBL" "swap-result DEPLOYED sha=$SHA run=$RUN_ID features=$FEATURES: install(seq5)+post-verify(seq$SEQ match=true)+marker-write+receipt; priority=$PRIORITY nice=${PRIORITY_NICE:-?} ioprio=${PRIORITY_IOPRIO:-?}; journal=$JF backup=$BAK auth=auto-swap fanout=$FO_NOTE publish=$PUB_NOTE" "swap-result"
     shadow_log swap "$SHA" "$FEATURES" "deployed"
+    # --- ORDER LIFECYCLE + DEPLOY-LOST PROBE (ship ontology 2026-12-01) -----
+    # Both run on the ONE path where "this manifest deployed" is a measured
+    # fact: post-verify matched, markers written, receipt sent. Neither can
+    # change the outcome — the swap is complete and `exit 0` below is already
+    # earned, so both are non-fatal by construction (same contract as the
+    # trunk_red_terminal above).
+    #
+    # SUPERSEDED is the ORDER's third state (PENDING->LANDED->SUPERSEDED) and
+    # its trigger is "a later manifest deployed a descendant" — which is this
+    # swap, naming the sha it replaces. PREV_SHA is the value read before
+    # install; the helper itself refuses "none", an empty value, a
+    # self-supersede, and a predecessor that does not resolve locally.
+    superseded_terminal "${PREV_SHA:-}" "$SHA" "${OC_DEPLOY_REPO:-${HOME:-/root}/opencrabs}"
+    # FAILED_DEPLOY_LOST is a statement about THIS manifest's own tip, not
+    # about the previous deployment (that is the lineage guard's job, and it
+    # asks the opposite question). Here we ask: is the sha we just deployed
+    # still contained in origin/main? A force-push or rewrite between BUILT and
+    # now would drop it. The helper requires a POSITIVE "not an ancestor" — an
+    # unreadable repo or a 128 from git is a failed measurement and stamps
+    # nothing.
+    deploy_lost_terminal "$SHA" "${OC_DEPLOY_REPO:-${HOME:-/root}/opencrabs}"
     # #219: close the SWAP-PENDING receipt oc-build leaves when a ship ends
     # BUILT-but-not-deployed. Only this verified-GREEN path clears it — the
     # rollback arm below deliberately leaves it in place, because a failed swap
@@ -869,6 +1022,15 @@ case "$MODE" in
     (
       if command -v flock >/dev/null 2>&1; then
         exec 200>"$SWAP_LOCK"
+        # QUEUED (ship ontology 2026-12-01): a CONTENDED lock is the one
+        # condition that earns the manifest state QUEUED — built, not deployed,
+        # held behind another manifest's in-flight deploy. Probe with -n FIRST
+        # so the blocking acquire below is not the thing that discovers the
+        # wait; the stamp then records a wait that has already happened.
+        if ! flock -n 200 2>/dev/null; then
+          _q_holder="$(cat "$SWAP_LOCK" 2>/dev/null | tr -d ' \n\r\t' || true)"
+          queued_terminal "$SHA" "${_q_holder:-unknown}"
+        fi
         flock -x 200 || die 2 "failed to acquire host-swap.lock ($SWAP_LOCK)"
       fi
       swap_execute "$SHA" "$RUN_ID" "$FEATURES" "$DRILL" "$ARTDIR" "$ALLOW_DROP"
