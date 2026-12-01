@@ -153,3 +153,50 @@ def test_live_doc_audit_is_clean():
     assert data["audit"] == [], (
         "document and contract disagree:\n  " + "\n  ".join(data["audit"])
     )
+
+# --- NEGATIVE CONTROL 4: a REMOVED producer is caught ------------------------
+#
+# The three controls above all add something invented. This one does the
+# opposite and is the shape the goal actually depends on: the contract claims a
+# producer that the producing file does NOT carry. It is the exact mutation that
+# was run by hand on 2026-12-01 to prove `COVERED`'s new anchor was load-bearing
+# — strip the `'--state', 'COVERED'` argument out of oc-ship-reconcile and the
+# term must fall from EMITTED to a gap. If this arm passes with the anchor
+# broken, "EMITTED: N/21" is a number the tool cannot justify.
+
+def test_emitted_anchor_can_fail(tmp_path):
+    """A contract row whose emitted_by names text absent from the producer MUST
+    read as not-emitted, and the run must not exit 0 on it."""
+    tool_src = TOOL.read_text()
+    # Point COVERED's producer anchor at a string no file carries. The tool is
+    # copied and patched rather than the contract being injectable: there is no
+    # --contract flag, and inventing one just to test would be testing the flag.
+    needle = """r\"'--state', 'COVERED'\""""
+    assert needle in tool_src, (
+        "anchor text changed — this control is now aimed at nothing; retarget it"
+    )
+    # NB: the replacement must be a CLOSED python string literal — an earlier
+    # version of this test left a trailing backslash inside a raw string, so the
+    # patched tool died with a SyntaxError and the arm failed for the wrong
+    # reason. Asserting on stderr below is what makes that class visible.
+    patched = tool_src.replace(
+        needle, 'r"THIS_STRING_IS_IN_NO_FILE_ANYWHERE"', 1)
+    fake = tmp_path / "oc-ontology-coverage"
+    fake.write_text(patched)
+    fake.chmod(0o755)
+    r = subprocess.run([sys.executable, str(fake), "--json"],
+                       capture_output=True, text=True,
+                       cwd=str(cf.REPO_ROOT), timeout=180)
+    assert r.stdout.strip(), (
+        "the patched instrument produced no stdout — it did not RUN, so this "
+        f"control proves nothing. stderr={r.stderr[-400:]}"
+    )
+    data = json.loads(r.stdout)
+    row = next(x for x in data["rows"] if x["term"] == "COVERED")
+    assert row["emitted"] is False, (
+        "NEGATIVE CONTROL FAILED: a producer anchor pointing at text that exists "
+        f"nowhere still reported EMITTED — the check is not reading the file. row={row}"
+    )
+    assert r.returncode == 1, (
+        f"a not-emitted term must fail the strict run, got rc={r.returncode}"
+    )

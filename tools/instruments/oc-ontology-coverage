@@ -94,9 +94,11 @@ CONTRACT = {
     "DEPLOYED":          {"kind": "state", "defined_by": ("tools/state/oc-ledger", r"STATE_RE=.*DEPLOYED"),
                           "emitted_by": ("tools/ship/oc-ship", r'journal "[^"]*" DEPLOYED\b')},
     "COVERED":           {"kind": "state", "defined_by": ("tools/state/oc-ledger", r"STATE_RE=.*COVERED"),
-                          "emitted_by": None},
+                          "emitted_by": ("tools/audit/oc-ship-reconcile",
+                                         r"'--state', 'COVERED'")},
     "COVERED_BY":        {"kind": "edge", "defined_by": ("tools/audit/oc-ship-reconcile", r"COVERED"),
-                          "emitted_by": None},
+                          "emitted_by": ("tools/audit/oc-ship-reconcile",
+                                         r"'COVERED_BY %s -- %s'|COVERED_BY %s")},
     "FAILED_GATE_RED":   {"kind": "state", "defined_by": ("tools/state/oc-ledger", r"FAILED_\[A-Z_\]\+"), "emitted_by": None},
     "FAILED_TRUNK_RED":  {"kind": "state", "defined_by": ("tools/state/oc-ledger", r"FAILED_\[A-Z_\]\+"), "emitted_by": None},
     "FAILED_DEPLOY_LOST":{"kind": "state", "defined_by": ("tools/state/oc-ledger", r"FAILED_\[A-Z_\]\+"), "emitted_by": None},
@@ -119,8 +121,6 @@ SCHEDULED = {
     "PENDING": "Phase 2 (order accepted, not landed)",
     "SUPERSEDED": "Phase 2 (order superseded by a later manifest)",
     "Order": "Phase 2 (orders as rows, not json)",
-    "COVERED": "Phase 2 (a later manifest's deploy writes the COVERED_BY terminal)",
-    "COVERED_BY": "Phase 2 (the back-pointer §I4 adds to Manifest)",
 }
 
 # Names the document discusses but RETIRES. They must appear in the doc (proving the
@@ -263,7 +263,12 @@ def main(argv):
     if args.audit_terms:
         doc = read(args.doc)
         if not doc:
-            audit.append(f"document absent: {args.doc}")
+            sys.stderr.write(
+                "oc-ontology-coverage: --audit-terms needs the ontology document; "
+                f"not found at {args.doc}\n"
+                "  The reports/ directory is NOT versioned in this repo, so a fresh "
+                "clone has no document to audit. Pass --doc <path> explicitly.\n")
+            return 2
         else:
             structural, problems = doc_vocabulary(doc)
             audit.extend(problems)
