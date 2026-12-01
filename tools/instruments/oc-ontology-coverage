@@ -1,0 +1,323 @@
+#!/usr/bin/env python3
+"""oc-ontology-coverage — is every term in the ship ontology actually implemented?
+
+The ontology (reports/ship-ontology-20261130.md) names objects and states. A document
+that names a noun is worth nothing unless code carries it. This tool answers ONE
+question, mechanically: for every term the ontology defines, is there an artifact?
+
+THREE LEGS, deliberately separate, because they are different claims:
+
+  DEFINED  the term exists as code — an anchor the code itself declares (a KINDS entry,
+           a STATE_RE alternative, a workflow file, a state file). Cheap, and it is
+           what makes the vocabulary real: a reader can key on it.
+
+  EMITTED  something actually WRITES it. A state in an enum that no call site stamps is
+           vocabulary without a producer: a reader selecting on it gets an empty set,
+           forever, and cannot tell "nothing happened" from "nothing ever will".
+
+  DOC/AUDIT  the document agrees with itself AND with this table. The state machine's
+           nodes must equal the enumerated state sets, and this contract must carry
+           every term those sets name. A table that drifts from its own diagram is how
+           a vocabulary rots silently.
+
+A term may be DEFINED and not EMITTED — that is the honest state of a phase that typed
+the vocabulary before wiring the producers, and this tool reports it as EMITTED-GAP
+rather than hiding it. A gap with a NAMED PHASE is scheduled; a gap without one is
+UNEXPLAINED and always fails.
+
+EXIT CODES
+  0  every term DEFINED and EMITTED, doc and contract agree
+  1  a term is MISSING, a gap has no producer, or the doc/contract disagree
+  2  usage error
+
+`--allow-scheduled` downgrades a gap whose producer is a NAMED PHASE to a warning. It is
+OFF by default and exists only to report progress mid-build; the goal's own criterion
+(zero missing terms) is the default, because a check that tolerates an unimplemented
+term cannot distinguish "implemented" from "documented".
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+
+TOOLS_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+REPO = os.path.dirname(TOOLS_DIR)          # the skill repo
+FORK = "/root/opencrabs"                    # the binary repo (workflows live here)
+
+# A file anchor is "path" (relative to REPO) or "fork:path" (relative to FORK).
+CONTRACT = {
+    # ---- objects (ontology §3) -------------------------------------------------
+    "Manifest": {
+        "kind": "object",
+        "defined_by": ("tools/state/oc-ledger", r"KINDS=.*\bmanifest\b"),
+        "emitted_by": ("tools/state/oc-ledger", r"kind\s+manifest|stamp\s+manifest"),
+    },
+    "Order": {
+        "kind": "object",
+        "defined_by": ("tools/state/oc-ledger", r"PENDING|SUPERSEDED"),
+        "emitted_by": None,
+    },
+    "Commit": {
+        "kind": "object",
+        "defined_by": ("tools/ship/oc-ship", r"FULL_SHA|SHA="),
+        "emitted_by": ("tools/ship/oc-ship", r"sha=\$SHA|sha=%s"),
+    },
+    "GateVerdict": {
+        "kind": "object",
+        "defined_by": ("tools/harvest/oc-gate", r"receipt|tested_sha"),
+        "emitted_by": ("tools/harvest/oc-gate", r"receipt"),
+    },
+    "TrunkVerdict": {
+        "kind": "object",
+        "defined_by": ("fork:.github/workflows/fork-trunk-gate.yml", r"branches:\s*\[?\s*main"),
+        "emitted_by": None,
+    },
+    "Deployment": {
+        "kind": "object",
+        "defined_by": ("tools/ship/oc-swap", r"deployed\.sha|DEPLOYED="),
+        "emitted_by": ("tools/ship/oc-swap", r"deployed\.sha"),
+    },
+    # ---- manifest states -------------------------------------------------------
+    "OPENED":            {"kind": "state", "defined_by": ("tools/state/oc-ledger", r"STATE_RE=.*OPENED"),
+                          "emitted_by": ("tools/ship/oc-ship", r'journal "[^"]*" OPEN\b')},
+    "ACCUMULATING":      {"kind": "state", "defined_by": ("tools/state/oc-ledger", r"STATE_RE=.*ACCUMULATING"), "emitted_by": None},
+    "CLEARED":           {"kind": "state", "defined_by": ("tools/state/oc-ledger", r"STATE_RE=.*CLEARED"),
+                          "emitted_by": ("tools/ship/oc-ship", r'journal "[^"]*" CLEARED\b|\)\s*CLEARED\s*;')},
+    "QUEUED":            {"kind": "state", "defined_by": ("tools/state/oc-ledger", r"STATE_RE=.*QUEUED"), "emitted_by": None},
+    "BUILT":             {"kind": "state", "defined_by": ("tools/state/oc-ledger", r"STATE_RE=.*BUILT"), "emitted_by": None},
+    "LANDED":            {"kind": "state", "defined_by": ("tools/state/oc-ledger", r"STATE_RE=.*LANDED"),
+                          "emitted_by": ("tools/ship/oc-ship", r'journal "[^"]*" LANDED\b')},
+    "DEPLOYED":          {"kind": "state", "defined_by": ("tools/state/oc-ledger", r"STATE_RE=.*DEPLOYED"),
+                          "emitted_by": ("tools/ship/oc-ship", r'journal "[^"]*" DEPLOYED\b')},
+    "COVERED":           {"kind": "state", "defined_by": ("tools/state/oc-ledger", r"STATE_RE=.*COVERED"),
+                          "emitted_by": None},
+    "COVERED_BY":        {"kind": "edge", "defined_by": ("tools/audit/oc-ship-reconcile", r"COVERED"),
+                          "emitted_by": None},
+    "FAILED_GATE_RED":   {"kind": "state", "defined_by": ("tools/state/oc-ledger", r"FAILED_\[A-Z_\]\+"), "emitted_by": None},
+    "FAILED_TRUNK_RED":  {"kind": "state", "defined_by": ("tools/state/oc-ledger", r"FAILED_\[A-Z_\]\+"), "emitted_by": None},
+    "FAILED_DEPLOY_LOST":{"kind": "state", "defined_by": ("tools/state/oc-ledger", r"FAILED_\[A-Z_\]\+"), "emitted_by": None},
+    "ABANDONED":         {"kind": "state", "defined_by": ("tools/state/oc-ledger", r"STATE_RE=.*ABANDONED"), "emitted_by": None},
+    # ---- order states ----------------------------------------------------------
+    "PENDING":           {"kind": "state", "defined_by": ("tools/state/oc-ledger", r"STATE_RE=.*PENDING"), "emitted_by": None},
+    "SUPERSEDED":        {"kind": "state", "defined_by": ("tools/state/oc-ledger", r"STATE_RE=.*SUPERSEDED"), "emitted_by": None},
+}
+
+# Terms the ontology DEFINES whose producer is a later phase. A gap here is SCHEDULED.
+SCHEDULED = {
+    "TrunkVerdict": "Phase 2 (oc-status reads the trunk run)",
+    "ACCUMULATING": "Phase 2 (agent observes while orders accumulate)",
+    "QUEUED": "Phase 4 (red trunk holds the swap)",
+    "BUILT": "Phase 2 (carrier build result typed)",
+    "FAILED_GATE_RED": "Phase 2 (branch verdict RED typed)",
+    "FAILED_TRUNK_RED": "Phase 4 (trunk RED terminal)",
+    "FAILED_DEPLOY_LOST": "Phase 4 (sha no longer on main)",
+    "ABANDONED": "Phase 2 (author closes)",
+    "PENDING": "Phase 2 (order accepted, not landed)",
+    "SUPERSEDED": "Phase 2 (order superseded by a later manifest)",
+    "Order": "Phase 2 (orders as rows, not json)",
+    "COVERED": "Phase 2 (a later manifest's deploy writes the COVERED_BY terminal)",
+    "COVERED_BY": "Phase 2 (the back-pointer §I4 adds to Manifest)",
+}
+
+# Names the document discusses but RETIRES. They must appear in the doc (proving the
+# retirement is recorded) and must NOT be live states in this contract.
+# Words the document RETIRES. Each must appear in the doc (so the retirement is on
+# record) and must NOT be a live state in STATE_RE. COMPLETED/OPEN/SHIPCHAIN are NOT
+# here: they are live legacy emitters in oc-ship, not retired vocabulary.
+RETIRED = {"GATED", "DEFERRED", "ShipOrder"}
+
+
+def read(path: str) -> str:
+    """Read a file. A `fork:` anchor is read from the fork's origin/main BLOB, not from
+    the working tree: /root/opencrabs is normally checked out on an unrelated branch, so
+    a path read there reports a FALSE absence for anything that lives on main (measured:
+    fork-trunk-gate.yml exists on origin/main and nowhere in that checkout)."""
+    if path.startswith("fork:"):
+        rel = path[5:]
+        try:
+            out = subprocess.run(["git", "-C", FORK, "show", f"origin/main:{rel}"],
+                                 capture_output=True, text=True, timeout=60)
+        except (OSError, subprocess.SubprocessError):
+            return ""
+        return out.stdout if out.returncode == 0 else ""
+    p = os.path.join(REPO, path)
+    try:
+        with open(p, encoding="utf-8", errors="replace") as fh:
+            return fh.read()
+    except OSError:
+        return ""
+
+
+def check(anchor):
+    """anchor is (file, regex) or None. Returns (True|False|None, note)."""
+    if anchor is None:
+        return None, "no producer by design"
+    path, rx = anchor
+    text = read(path)
+    if not text:
+        return False, f"file absent: {path}"
+    if re.search(rx, text, re.MULTILINE):
+        return True, path
+    return False, f"no match for /{rx}/ in {path}"
+
+
+def doc_vocabulary(doc: str):
+    """What the document actually defines.
+
+    THREE sources, because the doc expresses the model three ways:
+      - the `stateDiagram-v2` block: the MANIFEST state machine
+      - the `classDiagram` block: the OBJECTS
+      - the **Manifest** / **Order** table rows: the enumerated state sets
+
+    A term is "defined by the document" if it appears in ANY of them. The state machine
+    is the MANIFEST machine only, so Order states are checked against the doc's prose and
+    tables, never demanded as diagram nodes — demanding them was this checker's own first
+    defect (it reported PENDING/LANDED as missing from a diagram that has no business
+    carrying them).
+    """
+    problems = []
+    diagram, objects, enumerated = set(), set(), {}
+
+    m = re.search(r"```mermaid\nstateDiagram-v2\n(.*?)```", doc, re.S)
+    if not m:
+        problems.append("no mermaid stateDiagram-v2 block — cannot audit the state machine")
+    else:
+        for line in m.group(1).splitlines():
+            line = line.strip()
+            if not line or line.startswith("[*]"):
+                continue
+            mm = re.match(r"([A-Z][A-Z_]*)\s*-->\s*([A-Z][A-Z_]*)", line)
+            if mm:
+                diagram.update(mm.groups())
+
+    m = re.search(r"```mermaid\nclassDiagram\n(.*?)```", doc, re.S)
+    if not m:
+        problems.append("no mermaid classDiagram block — cannot audit the objects")
+    else:
+        for line in m.group(1).splitlines():
+            mm = re.match(r"\s*class\s+([A-Z][A-Za-z]*)", line)
+            if mm:
+                objects.add(mm.group(1))
+
+    for row in doc.splitlines():
+        mm = re.match(r"\|\s*\*\*(Manifest|Order)\*\*\s*\|(.*)\|", row)
+        if not mm:
+            continue
+        cells = [c.strip() for c in mm.group(2).split("|")]
+        names = {t.strip().strip("*") for t in re.split(r"[·,]", cells[-1]) if t.strip()}
+        enumerated[mm.group(1)] = {n for n in names if re.fullmatch(r"[A-Z][A-Z_]+", n)}
+
+    if "Manifest" not in enumerated:
+        problems.append("no **Manifest** table row — cannot audit the terminal set")
+
+    # The MANIFEST machine must express every Manifest state the table enumerates.
+    for obj in ("Manifest",):
+        absent = enumerated.get(obj, set()) - diagram
+        if absent:
+            problems.append(f"state machine omits {obj} state(s) the table enumerates: "
+                            f"{', '.join(sorted(absent))}")
+
+    # Order states belong to a second machine; the doc must at least name them.
+    for st in sorted(enumerated.get("Order", set())):
+        if not re.search(rf"\b{st}\b", doc):
+            problems.append(f"Order state not named in the document: {st}")
+
+    # Terms the document's STRUCTURES name (diagram nodes, class boxes, enumerated sets).
+    # These are the hard direction: a structured term with no contract row is a gap.
+    structural = set(diagram) | objects
+    for names in enumerated.values():
+        structural |= names
+    return structural, problems
+
+
+def main(argv):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--json", action="store_true")
+    ap.add_argument("--allow-scheduled", action="store_true",
+                    help="tolerate a gap whose producer is a named, unlanded phase. OFF by "
+                         "default: a term the document defines but nothing emits is NOT "
+                         "implemented, and a check that passes on it is a marker that "
+                         "re-reads itself.")
+    ap.add_argument("--audit-terms", action="store_true",
+                    help="cross-check the ontology document's own vocabulary against this table")
+    ap.add_argument("--doc", default="../../reports/ship-ontology-20261130.md")
+    args = ap.parse_args(argv)
+
+    rows, missing, unexplained, scheduled_gaps = [], [], [], []
+    for term, spec in CONTRACT.items():
+        d_ok, d_note = check(spec["defined_by"])
+        e_ok, e_note = check(spec["emitted_by"])
+        rows.append({"term": term, "kind": spec["kind"], "defined": d_ok,
+                     "defined_note": d_note, "emitted": e_ok, "emitted_note": e_note,
+                     "scheduled": SCHEDULED.get(term)})
+        if d_ok is False:
+            missing.append(term)
+        elif e_ok is False or e_ok is None:
+            (scheduled_gaps if term in SCHEDULED else unexplained).append(term)
+
+    audit = []
+    if args.audit_terms:
+        doc = read(args.doc)
+        if not doc:
+            audit.append(f"document absent: {args.doc}")
+        else:
+            structural, problems = doc_vocabulary(doc)
+            audit.extend(problems)
+            # Direction 1 (structural): a term the doc's diagrams/tables name MUST have a
+            # contract row — otherwise the checker is blind to a term the doc added.
+            for t in sorted(structural - set(CONTRACT)):
+                audit.append(f"term the document's diagrams/tables name, absent from the "
+                             f"contract: {t}")
+            # Direction 2 (textual): a contract row's term must be DEFINED somewhere in the
+            # document. Prose counts — §I4 defines COVERED_BY in a sentence, §3 defines the
+            # trunk verdict in a table cell spelled "Trunk verdict". Demanding a diagram
+            # node for each was the checker's own second defect.
+            for t in sorted(set(CONTRACT)):
+                pat = t if t != "TrunkVerdict" else r"TrunkVerdict|Trunk verdict"
+                if not re.search(rf"\b(?:{pat})\b", doc):
+                    audit.append(f"contract term never defined in the document: {t}")
+            for t in sorted(RETIRED):
+                if not re.search(rf"\b{t}\b", doc):
+                    audit.append(f"retired term not mentioned anywhere in the document: {t}")
+                elif t in CONTRACT:
+                    audit.append(f"retired term is a live state in the contract: {t}")
+
+    if args.json:
+        print(json.dumps({"rows": rows, "missing": missing, "unexplained": unexplained,
+                          "scheduled_gaps": scheduled_gaps, "audit": audit}, indent=2))
+    else:
+        print(f"ontology coverage — {len(CONTRACT)} terms\n")
+        print(f"{'TERM':<20} {'KIND':<8} {'DEFINED':<8} {'EMITTED':<9} NOTE")
+        for r in rows:
+            d = "yes" if r["defined"] else "MISSING"
+            e = {True: "yes", False: "GAP", None: "none"}[r["emitted"]]
+            note = r["defined_note"] if not r["defined"] else (
+                r["scheduled"] if r["emitted"] is not True else "")
+            print(f"{r['term']:<20} {r['kind']:<8} {d:<8} {e:<9} {note}")
+        print()
+        print(f"DEFINED:  {len(CONTRACT) - len(missing)}/{len(CONTRACT)}")
+        print(f"EMITTED:  {len(CONTRACT) - len(missing) - len(unexplained) - len(scheduled_gaps)}/{len(CONTRACT)}")
+        if missing:
+            print(f"MISSING (no code anchor): {', '.join(missing)}")
+        if unexplained:
+            print(f"UNEXPLAINED GAPS (no producer, no phase named): {', '.join(unexplained)}")
+        if scheduled_gaps:
+            print(f"SCHEDULED GAPS ({len(scheduled_gaps)}): {', '.join(scheduled_gaps)}")
+        if args.audit_terms:
+            print("\nDOC/AUDIT:")
+            for a in (audit or ["document, state machine and contract agree"]):
+                print(f"  {a}")
+
+    if missing or unexplained or audit:
+        return 1
+    if scheduled_gaps and not args.allow_scheduled:
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
