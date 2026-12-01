@@ -284,7 +284,7 @@ parse_global() { # fills LEDGER, strips global flags, leaves subcommand args
   # the retired view path. If a sibling events.jsonl exists, use it. A fixture
   # that only has the compact file (no events.jsonl) stays in legacy mode.
   # Resolved at call time (_oc_dirname is defined below).
-  case "$(basename -- "$LEDGER")" in
+  case "$(_oc_basename "$LEDGER")" in
     workers.json)
       LEDGER="$(_oc_dirname "$LEDGER")/events.jsonl" ;;
     workers-ledger.json)
@@ -299,11 +299,26 @@ parse_global() { # fills LEDGER, strips global flags, leaves subcommand args
   esac
   ARGS=("$@")
 }
-# #149 spawn reduction: `dirname` costs one execve per call and STATE_DIR() is
-# reached ~8x per stamp. Pure-bash and byte-identical to `dirname` on every path
-# shape — trailing slashes collapsed, no-slash -> ".", "/x" -> "/" (verified
-# against coreutils on each case).
-_oc_dirname() { local p=$1; while [ "${p%/}" != "$p" ] && [ "$p" != "/" ]; do p=${p%/}; done; case $p in */*) p=${p%/*}; [ -n "$p" ] || p=/ ;; *) p=. ;; esac; printf '%s\n' "$p"; }
+# #149/#293 spawn reduction: `dirname`/`basename` cost one execve each and
+# STATE_DIR() is reached ~8x per stamp, so both are pure bash. The helpers are
+# DEFINED HERE, above `parse_global`, because parse_global's LEDGER remap
+# (workers.json -> events.jsonl, :287) calls _oc_basename and _oc_dirname; they
+# used to sit BELOW their first caller, which only worked because bash resolves
+# a function name at CALL time. Ordering is now explicit, not incidental.
+#
+# `basename` -> ${x##*/} is a DIRECT substitution. `dirname` -> ${x%/*} is NOT:
+# on a path with no slash coreutils returns ".", while ${x%/*} returns the
+# string UNCHANGED, so the walk-up at :190 (which terminates on
+# `[ "$_oc_r" != "." ]`) would spin forever. The `*) p=.` arm is what makes the
+# substitution safe; `/a` -> "" needs the `[ -n "$p" ] || p=/` arm. Both traps
+# are pinned by tools/tests/pytest/infra/test_oc_path_builtins.py.
+_oc_dirname() { local p=$1; while [ "${p%/}" != "$p" ] && [ "$p" != "/" ]; do p=${p%/}; done; case $p in */*) p=${p%/*}; while [ "${p%/}" != "$p" ] && [ "$p" != "/" ]; do p=${p%/}; done; [ -n "$p" ] || p=/ ;; *) p=. ;; esac; printf '%s\n' "$p"; }
+# `basename -- x` (no suffix): trailing slashes dropped, "/" stays "/", a name
+# of all slashes is "/", and the empty string is "".
+_oc_basename() { local p=$1; while [ "${p%/}" != "$p" ]; do p=${p%/}; done; case "$p" in "") if [ -n "$1" ]; then printf '/\n'; else printf '\n'; fi ;; *) printf '%s\n' "${p##*/}" ;; esac; }
+# `basename -- x SUFFIX`: strip ONE trailing suffix, and only if it is not the
+# whole name (coreutils keeps ".rc" for basename .rc .rc).
+_oc_strip_suffix() { local p s=$2; p=$(_oc_basename "$1"); case "$p" in *"$s") p=${p%"$s"}; [ -n "$p" ] || p=$(_oc_basename "$1") ;; esac; printf '%s\n' "$p"; }
 STATE_DIR() { _oc_dirname "$LEDGER"; }
 
 # --- THE LIVE STATE DIR, BY AN IDENTITY THAT CANNOT FLOAT (#149, 2026-11-22) --
@@ -1075,7 +1090,7 @@ sweep_stale_temps() { # $1 = state dir; best-effort — never fails the caller
 # the migration is opt-in per state dir and reversible by deleting one file.
 _JSONL_EVENTS() { printf '%s/events.jsonl' "$(STATE_DIR)"; }
 _JSONL_WORKERS() { printf '%s/workers.json' "$(STATE_DIR)"; }
-_jsonl_mode() { [ -f "$(_JSONL_EVENTS)" ] || [ "$(basename -- "$LEDGER")" = "events.jsonl" ]; }
+_jsonl_mode() { [ -f "$(_JSONL_EVENTS)" ] || [ "$(_oc_basename "$LEDGER")" = "events.jsonl" ]; }
 # _ledger_tracked_names — the basenames the state commit actually stages.
 # #149 (spec trap 4): the two audit `mech` strings hardcoded workers-ledger.json,
 # so after cutover they would compare a declaration against a file that is no
@@ -2929,7 +2944,7 @@ cmd_enroll() {
     ''|'-'|*[!0-9]*) : ;;   # omitted, or non-numeric (the jq coercion fails that later)
     *)
       local _tdb _tn
-      _tdb="${OC_LEDGER_DB:-$(dirname "$(STATE_DIR)")/opencrabs.db}"
+      _tdb="${OC_LEDGER_DB:-$(_oc_dirname "$(STATE_DIR)")/opencrabs.db}"
       if [ -f "$_tdb" ]; then
         _tn="$("$_OC_DIR/lib/oc_sqlite" "file:${_tdb}?mode=ro" \
           "SELECT count(*) FROM session_bindings WHERE thread_id = ${topic};" 2>/dev/null | tr -d '[:space:]')"
@@ -5376,7 +5391,7 @@ FIXTURE
     if [ "$_r33rc" = 0 ]; then
       _r33landed=$((_r33landed + 1))
     else
-      _r33refused="$_r33refused $(basename "$_r33f" .rc)=rc$_r33rc"
+      _r33refused="$_r33refused $(_oc_strip_suffix "$_r33f" .rc)=rc$_r33rc"
     fi
   done
   chk "race-stamps-all-landed" "10" "$_r33landed"
@@ -5417,7 +5432,7 @@ FIXTURE
     if [ "$_r33rrc" = 0 ]; then
       _r33rlanded=$((_r33rlanded + 1))
     else
-      _r33rrefused="$_r33rrefused $(basename "$_r33rf" .rc)=rc$_r33rrc"
+      _r33rrefused="$_r33rrefused $(_oc_strip_suffix "$_r33rf" .rc)=rc$_r33rrc"
     fi
   done
   # Under a HELD lock with a 1 s budget, landing is a bug: the tool must refuse.
@@ -8189,7 +8204,7 @@ sys.stdout.write("S\t%d\t%d\t%d\t%d\n"
 oc_ship_audit_chain() {
   [ "${OC_SHIP_AUDIT_CHAIN:-1}" = "1" ] || return 0
   local AUDIT RC=0
-  AUDIT="$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/oc-audit-ship"
+  AUDIT="$(_oc_dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/oc-audit-ship"
   [ -x "$AUDIT" ] || return 0
   "$AUDIT" --grace 120 >/dev/null 2>&1 || RC=$?
   if [ "$RC" -eq 1 ]; then
@@ -8243,7 +8258,7 @@ cmd_roster() { # oc-ledger roster [--role <substr>] [--live] [--json]
 
   local livef="" livejson="{}"
   if [ "$live" -eq 1 ]; then
-    local db; db="${OC_LEDGER_DB:-$(dirname "$(STATE_DIR)")/opencrabs.db}"
+    local db; db="${OC_LEDGER_DB:-$(_oc_dirname "$(STATE_DIR)")/opencrabs.db}"
     [ -f "$db" ] || die 3 "roster --live: session DB not found: $db (override with OC_LEDGER_DB)"
     livef="$(mktemp)" || die 3 "roster --live: mktemp failed"
     # archived_at IS NULL AND non-subagent — the oc-notify-fanout law-3 query,
