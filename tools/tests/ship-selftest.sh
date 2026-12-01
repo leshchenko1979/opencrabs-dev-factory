@@ -4339,8 +4339,13 @@ PY149
   mkdir -p "$T/faketools/state"
   cat > "$T/faketools/state/oc-ledger" <<'EOF'
 #!/usr/bin/env bash
-# oc-ledger events --kind shipchain --n N --full --json  ->  canned tail.
+# oc-ledger events --kind shipchain --n N --json  ->  canned tail.
 # The fixture is selected by FAKE_LEDGER_FIXTURE so one stub serves every leg.
+# IT RECORDS ITS OWN ARGV (#305), because a stub that ignores its arguments
+# cannot tell "the caller passed --n 7" from "the caller passed nothing" — which
+# is exactly how the dead --full and the never-parsed --n survived a green
+# battery. Every leg below that cares reads $FAKE_LEDGER_ARGV.
+[ -n "${FAKE_LEDGER_ARGV:-}" ] && printf '%s\n' "$*" >> "$FAKE_LEDGER_ARGV"
 case "${FAKE_LEDGER_FIXTURE:-mixed}" in
   empty) exit 1 ;;                       # the events verb's NO-MATCH verdict
   broken) echo 'ledger unreadable' >&2; exit 3 ;;
@@ -4429,6 +4434,117 @@ EOF
   INFL_OUT="$(OC_SHIPCHAIN_IMPL=0 OC_SHIP_LEDGER="$T/faketools/state/oc-ledger" FAKE_LEDGER_FIXTURE=broken timeout 60 bash "$SELF" --in-flight 2>&1)" || INFL_RC=$?
   check_rc "in-flight-read-failure-is-loud" "$INFL_RC" 2
   case "$INFL_OUT" in *"NOT \"nothing is shipping\""*) ok "in-flight: a read failure refuses to be read as an empty answer" ;; *) bad "in-flight-read-failure-message: $INFL_OUT" ;; esac
+
+  # ---- #305: the CALLER'S WINDOW MUST REACH THE LEDGER ----------------------
+  # THE DEFECT: `--n` was documented twice in `--help` (:24, :42) and had NO case
+  # in the arg loop, and `--in-flight` exited the loop on sight — so
+  # `oc-ship --in-flight --n 2000` (the exact form oc-ship-watch:115 and
+  # oc-ship-discover:544 emit) printed a BYTE-IDENTICAL table to `--in-flight`
+  # alone (measured md5 a1c6d0374b2b2e4a34e267a8292797fb), and `--n BOGUS`
+  # printed the table rc 0. The watchdog asked for a 2000-row tail to avoid a
+  # false "nothing shipping" and silently got 400.
+  #
+  # WHY THESE ASSERT ON THE STUB'S ARGV AND NOT ON THE TABLE: the table is the
+  # SAME for both windows, so any output-only assertion is satisfied by the bug.
+  # The only observable that discriminates is the argument that reached the
+  # ledger tool, which the stub above now records.
+  _argv="$T/ledger-argv.log"
+  _infl_with_argv() { # <expected-rc> <argv...> — runs --in-flight with a fresh argv log
+    : > "$_argv"
+    INFL_RC=0
+    INFL_OUT="$(OC_SHIPCHAIN_IMPL=0 OC_SHIP_LEDGER="$T/faketools/state/oc-ledger" \
+      FAKE_LIVE_PID="${_live:-0}" FAKE_LEDGER_FIXTURE=mixed FAKE_LEDGER_ARGV="$_argv" \
+      timeout 60 bash "$SELF" "$@" 2>&1)" || INFL_RC=$?
+  }
+
+  # (a) `--n 7` must ARRIVE as `--n 7`. Position matters: the documented form
+  # puts --n AFTER the verb, i.e. after the arm that used to `exit`.
+  _infl_with_argv --in-flight --n 7
+  check_rc "in-flight-n7-exit" "$INFL_RC" 0
+  _rec="$(cat "$_argv" 2>/dev/null)"
+  case " $_rec " in
+    *" --n 7 "*) ok "in-flight: --n 7 reaches the ledger invocation as '--n 7'" ;;
+    *) bad "in-flight-n-reaches-ledger: the ledger was invoked as '${_rec:-<never>}' — the caller's --n 7 did not arrive (#305)" ;;
+  esac
+  # (b) ...and `--full` must NOT be passed. It is DEAD on the --json arm:
+  # oc-ledger:8691 returns the JSON before :8708 computes trunc from --full, so
+  # the flag only ever lifted the HUMAN renderer's 160->300-char cap. Measured
+  # byte-identical output with and without it at n=400 (103,501 B, cmp clean).
+  case " $_rec " in
+    *" --full "*) bad "in-flight-drops-dead-full: the ledger was invoked as '$_rec' — --full is unreachable on the --json arm (#305)" ;;
+    *) ok "in-flight: the --json call carries NO dead --full" ;;
+  esac
+  # (c) THE FLAG BEATS THE ENV. Both knobs set to different values; the flag's
+  # value must be the one that arrives. Without this leg a `--n` arm that read
+  # the env first would pass (a) and (b) on any box whose env happened to be 7.
+  _argv="$T/ledger-argv.log"
+  : > "$_argv"
+  INFL_RC=0
+  INFL_OUT="$(OC_SHIPCHAIN_IMPL=0 OC_SHIPCHAIN_INFLIGHT_N=1234 OC_SHIP_LEDGER="$T/faketools/state/oc-ledger" \
+    FAKE_LIVE_PID="${_live:-0}" FAKE_LEDGER_FIXTURE=mixed FAKE_LEDGER_ARGV="$_argv" \
+    timeout 60 bash "$SELF" --in-flight --n 7 2>&1)" || INFL_RC=$?
+  _rec="$(cat "$_argv" 2>/dev/null)"
+  case " $_rec " in
+    *" --n 7 "*) ok "in-flight: --n 7 overrides OC_SHIPCHAIN_INFLIGHT_N=1234" ;;
+    *) bad "in-flight-flag-beats-env: the ledger was invoked as '${_rec:-<never>}' — the env won over the flag (#305)" ;;
+  esac
+  # (d) THE ENV FALLBACK STILL WORKS when no --n is given — the flag must ADD a
+  # source of truth, not replace the one every existing caller may be using.
+  _infl_with_argv_env() { : > "$_argv"; INFL_RC=0
+    INFL_OUT="$(OC_SHIPCHAIN_IMPL=0 OC_SHIPCHAIN_INFLIGHT_N=1234 OC_SHIP_LEDGER="$T/faketools/state/oc-ledger" \
+      FAKE_LIVE_PID="${_live:-0}" FAKE_LEDGER_FIXTURE=mixed FAKE_LEDGER_ARGV="$_argv" \
+      timeout 60 bash "$SELF" --in-flight 2>&1)" || INFL_RC=$?; }
+  _infl_with_argv_env
+  _rec="$(cat "$_argv" 2>/dev/null)"
+  case " $_rec " in
+    *" --n 1234 "*) ok "in-flight: with no --n, OC_SHIPCHAIN_INFLIGHT_N still sets the window" ;;
+    *) bad "in-flight-env-fallback: the ledger was invoked as '${_rec:-<never>}' — the env window was dropped (#305)" ;;
+  esac
+  # ...and the documented 400-row default still applies when NEITHER is set, so
+  # the fix did not quietly widen (or zero) the window every caller inherits.
+  : > "$_argv"
+  INFL_RC=0
+  INFL_OUT="$(OC_SHIPCHAIN_IMPL=0 OC_SHIP_LEDGER="$T/faketools/state/oc-ledger" \
+    FAKE_LIVE_PID="${_live:-0}" FAKE_LEDGER_FIXTURE=mixed FAKE_LEDGER_ARGV="$_argv" \
+    timeout 60 bash "$SELF" --in-flight 2>&1)" || INFL_RC=$?
+  _rec="$(cat "$_argv" 2>/dev/null)"
+  case " $_rec " in
+    *" --n 400 "*) ok "in-flight: with neither --n nor the env, the window is the documented 400" ;;
+    *) bad "in-flight-default-400: the ledger was invoked as '${_rec:-<never>}' — the default window changed (#305)" ;;
+  esac
+  # (e) A BOGUS --n IS REFUSED, not silently ignored. The old arm printed the
+  # table rc 0, so a caller who typo'd the window got an answer about a DIFFERENT
+  # window and no way to tell. rc 2 is the usage contract, and the ledger must
+  # not have been reached at all.
+  _infl_with_argv --in-flight --n BOGUS
+  check_rc "in-flight-n-bogus-rejected" "$INFL_RC" 2
+  case "$INFL_OUT" in
+    *"positive integer"*) ok "in-flight: a bogus --n names itself and the expected shape" ;;
+    *) bad "in-flight-n-bogus-message: got '$INFL_OUT'" ;;
+  esac
+  if [ -s "$_argv" ]; then bad "in-flight-n-bogus-never-reaches-ledger: the ledger was invoked as '$(cat "$_argv")' despite a bogus window"; else ok "in-flight: a bogus --n never reaches the ledger"; fi
+  _infl_with_argv --in-flight --n 0
+  check_rc "in-flight-n-zero-rejected" "$INFL_RC" 2
+  _infl_with_argv --in-flight --n
+  check_rc "in-flight-n-missing-value-rejected" "$INFL_RC" 2
+  # (f) --n WITHOUT its verb is refused rather than accepted-and-ignored: an
+  # inert knob is indistinguishable from an honoured one (the #63 class).
+  # THE MESSAGE IS THE ASSERTION, not the rc: a bare `--n 7` also exits 2 from
+  # `--sha required`, so an rc-only leg stays GREEN when the orphan-`--n` guard
+  # is deleted (measured: mutant D — guard removed — passed 618/618). Assert the
+  # refusal NAMES the flag, which only the guard can do.
+  _infl_with_argv --n 7
+  check_rc "in-flight-n-without-verb-rejected" "$INFL_RC" 2
+  case "$INFL_OUT" in
+    *"--n"*"only applies to --in-flight"*) ok "in-flight: --n without --in-flight is REFUSED BY NAME, not by an unrelated missing-arg die" ;;
+    *) bad "in-flight-n-without-verb-message: got '$INFL_OUT' — the orphan --n was not refused by the guard (an rc 2 from '--sha required' would look identical)" ;;
+  esac
+  if [ -s "$_argv" ]; then bad "in-flight-n-without-verb-never-reaches-ledger: the ledger was invoked as '$(cat "$_argv")'"; else ok "in-flight: an orphan --n never reaches the ledger"; fi
+  # POSITIVE CONTROL for (a)-(f): the same scan must FIRE on a line that carries
+  # --full and a wrong window, or "no --full found" above is vacuous.
+  _rec="events --kind shipchain --n 400 --full --json"
+  case " $_rec " in *" --full "*) ok "in-flight-argv-scan-control: the scan DOES see a --full when one is present" ;; *) bad "in-flight-argv-scan-control: the scan cannot see --full, so (b) proves nothing" ;; esac
+  case " $_rec " in *" --n 7 "*) bad "in-flight-argv-window-control: the window scan matched 7 in a 400-row line" ;; *) ok "in-flight-argv-window-control: the window scan does NOT match 7 in a 400-row line" ;; esac
   # THE START ROW must carry issue= and pid= — the fixture above can only prove
   # the READER works; this proves the WRITER stamps them, and it reads the real
   # chain's own journal rather than the tool's text.

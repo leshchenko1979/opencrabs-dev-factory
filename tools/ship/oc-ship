@@ -50,9 +50,11 @@
 #                    running one's — #1064 was reported chainless 29 minutes into
 #                    a ship). LIVENESS is `kill -0` on the stamped pid; a row with
 #                    NO pid reports UNKNOWN, never "running", because "no
-#                    evidence of death" is not evidence of life. `--n` bounds the
-#                    ledger tail (default 400 rows; env OC_SHIPCHAIN_INFLIGHT_N) —
-#                    a tail is mandatory because a bare `events --kind shipchain`
+#                    evidence of death" is not evidence of life. `--n <rows>`
+#                    bounds the ledger tail (default 400 rows; env
+#                    OC_SHIPCHAIN_INFLIGHT_N, which `--n` overrides) — a
+#                    non-positive or non-integer `--n` is refused rc 2. A tail
+#                    is mandatory because a bare `events --kind shipchain`
 #                    returns an empty result indistinguishable from "no rows".
 #                    Read-only: it dispatches nothing and stamps nothing.
 #                    Exit: 0 an answer was printed (INCLUDING "nothing is
@@ -860,6 +862,12 @@ require_fork_checkout() { # $1 = path; dies rc 3 with the honest cause
 }
 
 SHA=""; BRANCH=""; ISSUE=""; ISSUE_REPO_FLAG=""; REPO=""; DRY=0; NOLEDGER=0; GATED_SHA=""; GATED_RUN=""; FROM_MAIN=0
+# #305: the `--in-flight` ledger window the CALLER asked for (empty = not asked),
+# and the verb's own on/off flag. Both are globals because the arg loop only
+# RECORDS them — the dispatch happens after the loop, so a `--n` on either side
+# of `--in-flight` is parsed before anything reads it. `ship_in_flight` resolves
+# flag > OC_SHIPCHAIN_INFLIGHT_N > 400.
+INFLIGHT_N=""; INFLIGHT=0
 # #14: set ONLY once the invocation has proven it is a chain attempt (both
 # --sha and --branch named). The EXIT-trap wake keys on this, so a NON-chain
 # invocation -- `--help`, or `--eval-docs-skip` (which exits 1/3) -- can never
@@ -1374,7 +1382,13 @@ esac
 # reported `UNKNOWN` — never guessed as running, because "no evidence of death"
 # is not evidence of life and that is the direction that costs a lane hours.
 ship_in_flight() {
-  local n="${OC_SHIPCHAIN_INFLIGHT_N:-400}" ledger_out rc=0
+  # $1 = the --n the CALLER asked for, when it asked for one (#305). Before this
+  # arm existed the verb read ONLY the environment, so `--in-flight --n 2000`
+  # from oc-ship-watch/oc-ship-discover was silently dropped and every caller
+  # got the 400-row default — the watchdog asked for a long tail precisely to
+  # avoid a false "nothing shipping", and got the short one. Precedence is
+  # flag > env > 400, i.e. the same ladder oc-ship-discover documents.
+  local n="${1:-${OC_SHIPCHAIN_INFLIGHT_N:-400}}" ledger_out rc=0
   local state_dir="${OC_DEPLOY_STATE_DIR:-$HOME/.opencrabs/profiles/ops/opencrabs-dev}"
   # OC_SHIP_LEDGER is the ONLY seam a test may use, and it exists because
   # OC_TOOLS_DIR cannot serve as one: the oc-root bootstrap RESOLVES it from
@@ -1394,11 +1408,18 @@ ship_in_flight() {
   # 20 rows, so a bare `events --kind shipchain` returns an empty result that is
   # INDISTINGUISHABLE from "no rows exist". --all would dump the whole record
   # (8k+ rows); a bounded tail is what an in-flight question needs, and the
-  # bound is overridable for an unusually long tail.
+  # bound is overridable for an unusually long tail: `--n <rows>` first (the
+  # caller's own window, #305), then OC_SHIPCHAIN_INFLIGHT_N, then 400.
   # `--json` (an ARRAY), not `--jsonl`: the filter below indexes the whole
   # document (`.[]`), and NDJSON would hand it one object per line — which fails
   # every row and reads as "no parseable prefix" over a perfectly good tail.
-  ledger_out="$("$led" events --kind shipchain --n "$n" --full --json 2>/dev/null)" || rc=$?
+  # NO `--full` HERE (#305): in `oc-ledger events` the JSON arm returns at
+  # oc-ledger:8691, BEFORE the `trunc` computed from `--full` at :8708, so the
+  # flag is unreachable on this arm — measured byte-identical output with and
+  # without it at n=400 (103,501 B, `cmp` clean). `--full` only lifts the
+  # 160->300-char truncation of the HUMAN (TSV) renderer, which this call never
+  # reads. Passing it here advertised a knob that bought nothing.
+  ledger_out="$("$led" events --kind shipchain --n "$n" --json 2>/dev/null)" || rc=$?
   # rc 1 from `events` is its NO-MATCH VERDICT, not an error: the tail held no
   # shipchain row, which IS the answer to "what is shipping" (nothing). Any
   # other rc is a real read failure and must not be dressed as a clean answer —
@@ -1412,7 +1433,7 @@ ship_in_flight() {
     return 2
   fi
   if [ -z "$ledger_out" ]; then
-    printf 'oc-ship: --in-flight: the ledger tail (%s rows) holds no shipchain row — nothing shipping, or the tail is too short; raise OC_SHIPCHAIN_INFLIGHT_N\n' "$n" >&2
+    printf 'oc-ship: --in-flight: the ledger tail (%s rows) holds no shipchain row — nothing shipping, or the tail is too short; raise it with --n <rows> or OC_SHIPCHAIN_INFLIGHT_N\n' "$n" >&2
     return 0
   fi
   # Group by chain id, keep the NEWEST row per chain (rows are appended oldest ->
@@ -1507,6 +1528,22 @@ EOF
   return 0
 }
 
+# ---- #305: `--n` is a FLAG ARM, not a verb-local guess ------------------------
+# `--in-flight` used to dispatch and `exit` from inside the arg loop, so any
+# `--n` that FOLLOWED it — the documented order `oc-ship --in-flight [--n
+# <rows>]`, and the exact form oc-ship-watch (:115) and oc-ship-discover (:544)
+# emit — could never reach a case arm. Measured 2026-12-01: `--in-flight` and
+# `--in-flight --n 2000` printed BYTE-IDENTICAL tables (md5
+# a1c6d0374b2b2e4a34e267a8292797fb), and `--n BOGUS` printed the table rc 0,
+# because the verb read only OC_SHIPCHAIN_INFLIGHT_N. The watchdog's 2000-row
+# tail therefore silently became 400 rows — the direction that turns an old
+# chain into a false "nothing shipping" and arms a SECOND chain for a sha that
+# is already shipping.
+# The dispatch is now DEFERRED to just after the loop, so `--n` is parsed
+# wherever it appears, and its value is validated in the `--n)` arm at the
+# caller's own boundary — a typo dies rc 2 rather than reaching the ledger as a
+# bad `--n` (the same discipline as --test-threads / --priority).
+
 while [ $# -gt 0 ]; do
   case "$1" in
     --eval-docs-skip)
@@ -1578,13 +1615,42 @@ while [ $# -gt 0 ]; do
     # selftest drives; a re-implementation in the test would prove nothing.
     --resolve-priority) PRIORITY_PROBE=1; shift ;;
     # #205 P3: read-only. Answers "what is shipping right now" from the ledger
-    # that already exists; takes no --sha/--branch, so it exits HERE rather than
-    # tripping the required-arg checks below.
-    --in-flight) ship_in_flight; exit $? ;;
+    # that already exists; takes no --sha/--branch, so it DISPATCHES just after
+    # the loop rather than tripping the required-arg checks below.
+    # #305: it is a FLAG, not an immediate exit, so that a `--n` on EITHER side
+    # of it is parsed by the `--n)` arm below before anything reads it.
+    --in-flight) INFLIGHT=1; shift ;;
+    # #305: `--n <rows>` — the ledger tail for --in-flight. Validated at this
+    # boundary (rc 2) so the ledger never receives a malformed window; the value
+    # is the ONLY reader of this knob, and ship_in_flight falls back to
+    # OC_SHIPCHAIN_INFLIGHT_N and then 400 when it is empty.
+    --n)
+      INFLIGHT_N="${2:-}"
+      case "$INFLIGHT_N" in
+        '') die "--n needs a value (usage: oc-ship --in-flight [--n <rows>])" 2 ;;
+        *[!0-9]*) die "--n must be a positive integer (got '$INFLIGHT_N')" 2 ;;
+      esac
+      [ "$INFLIGHT_N" -ge 1 ] || die "--n must be >= 1 (got '$INFLIGHT_N')" 2
+      shift 2 ;;
     --help|-h)   usage ;;
     *) die "unknown arg: $1 (see --help)" 2 ;;
   esac
 done
+
+# ---- #305: the `--in-flight` DISPATCH, and `--n` outside its verb ------------
+# Placed BEFORE the scheduling-priority block and the required-arg checks: the
+# verb is read-only, takes no --sha/--branch, and must not reniced or gated as a
+# chain attempt (that is where it exited from before, inside the loop).
+if [ "$INFLIGHT" = "1" ]; then
+  ship_in_flight "$INFLIGHT_N"; exit $?
+fi
+# `--n` is `--in-flight`'s window and nothing else's. A chain invocation that
+# carries it would otherwise ACCEPT the flag and ignore it — the inert-knob
+# class this repo files issues about — so it is refused rather than silently
+# dropped. Reaching here with a value set means it was passed without its verb.
+if [ -n "$INFLIGHT_N" ]; then
+  die "--n <rows> only applies to --in-flight (usage: oc-ship --in-flight [--n <rows>])" 2
+fi
 
 # ---- scheduling priority (#77) ----------------------------------------------
 # Applied to THIS process, so every child (gh, git, oc-gate) inherits it at
