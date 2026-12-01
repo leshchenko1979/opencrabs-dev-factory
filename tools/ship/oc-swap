@@ -221,6 +221,23 @@ post_verify() { # $1=expected_sha  $2=expected_marker_sha  $3=expect_meta(0/1) ;
 # journaled below with the actor), which exists for exactly one case: the gate
 # itself is broken and an operator has decided to ship anyway, on the record.
 #
+# A CANCELLED RUN IS NOT A VERDICT (factory #292, 2026-12-01). The workflow
+# declares `concurrency: {group: fork-trunk-gate-${{ github.ref }},
+# cancel-in-progress: true}`, so EVERY push to main cancels the in-flight run
+# for the previous tip. That cancelled run is `status=completed,
+# conclusion=cancelled` — a statement about the concurrency group, never about
+# the tree — and the pre-#292 selector (`select(.status == "completed")`) took
+# it as the verdict and returned `red`. Measured consequence: deployed.sha stuck
+# at 86ca1932 while origin/main reached f1373864, 14 commits undeployed and five
+# ship chains dead at LEG5/LEG4 between 10:48Z and 14:10Z, every one of them
+# refusing on a `cancelled` run. So `cancelled` is excluded from the
+# completed-run selector below, and the verdict falls through to `absent` with a
+# message that names the cancelled run ids. NOTHING ELSE is excluded: a
+# `failure`, `timed_out`, `startup_failure` or `action_required` run is a real
+# negative measurement about the tree and still returns `red` with its run id. A
+# blanket "any non-success is absent" would hang the swap in the other direction
+# and is explicitly NOT what this does.
+#
 # DRILL is skipped, exactly as the features-compat gate above is: a drill
 # installs a byte-copy of the running binary and never touches a real verdict.
 #
@@ -284,7 +301,12 @@ trunk_gate_read() { # $1 = sha (40-hex) ; sets TG_VERDICT green|red|absent, TG_R
     return 0
   fi
   # A green RE-RUN re-proves the tree, so any completed success wins; otherwise
-  # the newest completed run's conclusion is the verdict.
+  # the newest NON-CANCELLED completed run's conclusion is the verdict.
+  #
+  # `cancelled` is deliberately absent from this selector and needs no exclusion
+  # clause: green requires `conclusion == "success"` and `cancelled` is not
+  # `success`, so a cancelled run can never satisfy it. Confirmed rather than
+  # assumed — that is why the exclusion below lives on the RED selector only.
   local green_id
   green_id="$(printf '%s' "$runs" | jq -r '[.[] | select(.status == "completed" and .conclusion == "success")][0].databaseId // empty' 2>/dev/null)"
   if [ -n "$green_id" ]; then
@@ -292,16 +314,57 @@ trunk_gate_read() { # $1 = sha (40-hex) ; sets TG_VERDICT green|red|absent, TG_R
     TG_WHY="run $green_id concluded success"
     return 0
   fi
-  local done_id done_concl pending
-  done_id="$(printf '%s' "$runs" | jq -r '[.[] | select(.status == "completed")][0].databaseId // empty' 2>/dev/null)"
+  # THE RED SELECTOR — newest completed run that is NOT `cancelled` (#292).
+  # Only `cancelled` is filtered, and only because the workflow's own
+  # `cancel-in-progress: true` manufactures it on every push to main: it says the
+  # run was superseded, not that the tree failed. Every other conclusion
+  # (`failure`, `timed_out`, `startup_failure`, `action_required`, `neutral`,
+  # `skipped`, `stale`, a null/unknown) is a measurement ABOUT THE TREE and still
+  # lands on `red` with the run id — weakening that arm would hang the swap in
+  # the opposite direction.
+  local done_id done_concl cancelled_ids pending
+  done_id="$(printf '%s' "$runs" | jq -r '[.[] | select(.status == "completed" and ((.conclusion // "") != "cancelled"))][0].databaseId // empty' 2>/dev/null)"
   if [ -n "$done_id" ]; then
     done_concl="$(printf '%s' "$runs" | jq -r --argjson i "$done_id" '[.[] | select(.databaseId == $i)][0].conclusion // "unknown"' 2>/dev/null)"
     TG_VERDICT="red"; TG_RUN_ID="$done_id"
     TG_WHY="run $done_id concluded '${done_concl:-unknown}' (not success)"
     return 0
   fi
-  pending="$(printf '%s' "$runs" | jq -r '[.[] | select(.status != "completed")][0] | "\(.databaseId // "?") \(.status // "unknown")"' 2>/dev/null)"
+  # NO non-cancelled completed run. Either the gate never finished a run for
+  # this sha, or every completed run it DID finish was cancelled by the
+  # concurrency rule. Those are different diagnoses and the message must not
+  # blur them: a cancelled run produced no verdict, so the honest answer is
+  # `absent` (a missing measurement) and NEVER `red` (a negative one) — the
+  # pre-#292 code returned `red` here, which is the defect.
+  cancelled_ids="$(printf '%s' "$runs" | jq -r '[.[] | select(.status == "completed" and ((.conclusion // "") == "cancelled")) | .databaseId] | map(tostring) | join(", ")' 2>/dev/null)"
+  # EMPTY when nothing is in flight. `[][0]` is null, and `"\(null.databaseId // "?")"`
+  # stringifies that null into "? unknown" — a non-empty answer for "is anything
+  # running?", which would send case (3) below down the in-flight branch and
+  # describe a run that does not exist. The explicit null test is the fix.
+  pending="$(printf '%s' "$runs" | jq -r '([.[] | select(.status != "completed")][0]) as $p | if $p == null then "" else "\($p.databaseId // "?") \($p.status // "unknown")" end' 2>/dev/null)"
   TG_VERDICT="absent"
+  if [ -n "$cancelled_ids" ]; then
+    if [ -n "$pending" ]; then
+      # Case (2): the only completed runs were cancelled AND a newer run for the
+      # same sha is in flight — the normal shape while a tip is being re-gated.
+      TG_WHY="the only completed run(s) of '$wf' naming head sha $sha were CANCELLED by the workflow's concurrency rule (group fork-trunk-gate-\${ref}, cancel-in-progress: true), which cancels the previous tip's run on every push to main — cancelled run(s) ${cancelled_ids}; cancelled is NOT a verdict on the tree. Run ${pending} is in flight for the same sha (not green yet)"
+    else
+      # Case (3): the only completed runs were cancelled and NOTHING is in
+      # flight for this sha. DECIDED DELIBERATELY: `absent`, not `red`.
+      # `fork-trunk-gate.yml` triggers on `push: branches: [main]` AND
+      # `workflow_dispatch`, so this state is recoverable by a human — the sha
+      # can be re-gated (`gh run rerun <cancelled id>`, or a fresh push to main
+      # whose gate finishes) and the swap retried. `red` here would be a lie: no
+      # run ever concluded anything about the tree, and stamping
+      # FAILED_TRUNK_RED on it (which the `red` arm does) would record "measured
+      # red" for a sha nobody measured. `absent` refuses exactly as hard (rc 4,
+      # deployed.sha does not advance), so the host is not exposed either way;
+      # the difference is only that the record tells the truth and the message
+      # names the cancelled ids so a human can see the cause.
+      TG_WHY="the only completed run(s) of '$wf' naming head sha $sha were CANCELLED by the workflow's concurrency rule (group fork-trunk-gate-\${ref}, cancel-in-progress: true) — cancelled run(s) ${cancelled_ids} — and NO run for this sha is in flight. A cancelled run measured nothing, so this is absent, not red. Re-gate this sha (gh run rerun ${cancelled_ids%%,*}) or push a newer tip and let its gate finish green, then re-run the swap"
+    fi
+    return 0
+  fi
   TG_WHY="no COMPLETED run of '$wf' names head sha $sha yet — run ${pending:-?} is still in flight (not green)"
   return 0
 }
