@@ -34,7 +34,10 @@ editor that finds itself waiting on a swap has taken work it does not own.
   `FAILED_*` terminals). The Manifest is the only object that spans the whole process;
   `Order`s die with it and the tip owns no state at all.
 - **Discover work from the trunk delta.** `git fetch origin main`, then diff against
-  `deployed.sha`. Commits in that delta are the manifest's Orders. Their `Issue-Ref`
+  `deployed.sha` — which lives at **`$STATE_DIR/deployed.sha`**
+  (`~/.opencrabs/profiles/ops/opencrabs-dev/`, `oc-ship:2060`), **not** at
+  `~/.opencrabs/deployed.sha`, where a literal reader gets "nothing deployed".
+  Commits in that delta are the manifest's Orders. Their `Issue-Ref`
   trailers name the issues; their `Session-Id` trailers name the owning editor.
 - **Watch the trunk gate**, read its verdict, and drive the deploy: `oc-status poll
   --execute` performs the swap *and* the fan-out in one call. Never split them.
@@ -59,13 +62,18 @@ editor that finds itself waiting on a swap has taken work it does not own.
 Woken by its pacemaker (a cron with a `--probe` trigger, so a healthy system costs zero
 tokens), never by an editor.
 
-1. `git fetch origin main`; compute the delta against `deployed.sha`.
-2. `oc-ship --in-flight --json` for owned chains.
+1. `git fetch origin main`; compute the delta against `$STATE_DIR/deployed.sha`.
+2. `oc-ship --in-flight` for owned chains — **TSV**, `CHAIN/ISSUE/SHA/PID/LAST/AT/VERDICT`.
+   There is no `--json` on this verb; asking for one is how a reader concludes the tool is broken.
 3. `oc-ship-reconcile --json` for gaps — **read-only**, reconciled against the above.
 4. Per unarmed delta sha: arm **once**.
-5. Per owned chain: TERMINAL → stamp coverage; RUNNING (`kill -0` on the stamped pid) →
-   leave alone; STALE → re-arm once if the trunk verdict still holds, else notify the
-   owning editor.
+5. Per owned chain, read `--in-flight`'s OWN verdict and never invent a synonym:
+   **ENDED** → stamp coverage; **RUNNING** (`kill -0` on the stamped pid) → leave alone;
+   **DEAD** → re-arm once if the trunk verdict still holds, else notify the owning editor;
+   **UNKNOWN** → a chain row carrying no pid. That is *no evidence of death*, never
+   evidence of life — it is not RUNNING, and it is not DEAD either. Re-arm it only after
+   reading the journal for that chain id; a blind re-arm on UNKNOWN is how a live chain
+   gets a second ship.
 6. Stamp one `kind=note` row per tick: `shipper tick chains=<n> stale=<n> rearmed=<n>`.
    This is what makes "no interventions" distinguishable from "the shipper is dead" — a
    deliberate pause reads as a **gap in the series**, not as a clean run of zero findings.
@@ -94,12 +102,16 @@ culprit's `Session-Id`. Use it; do not hand-roll attribution.
 
 | Purpose | Invocation |
 |---|---|
-| What is shipping now | `oc-ship --in-flight [--n <rows>]` |
-| Ship a landed sha | `oc-ship --from-main <sha>` — enters at LEG4; **no `--branch`** |
-| Rehearse without acting | `oc-ship --sha <sha> --branch <branch> --dry-run` |
-| Coverage gaps, report-only | `oc-ship-reconcile --json` |
-| Stamp `COVERED` | `oc-ship-reconcile --write-coverage` — **the reconciler's flag, not `oc-ship`'s** |
-| Deploy | `oc-status poll --sha <sha> --execute --wait <sec>` (swap **and** fan-out) |
+| What is shipping now | `./tools/ship/oc-ship --in-flight [--n <rows>]` (TSV) |
+| Ship a landed sha | `./tools/ship/oc-ship --from-main <sha>` — enters at LEG4; **no `--branch`** |
+| Rehearse without acting | `./tools/ship/oc-ship --sha <sha> --branch <branch> --dry-run` |
+| Coverage gaps, report-only | `./tools/audit/oc-ship-reconcile --json` |
+| Stamp `COVERED` | `./tools/audit/oc-ship-reconcile --write-coverage` — **the reconciler's flag, not `oc-ship`'s** |
+| Deploy | `./tools/ship/oc-status poll --sha <sha> --execute --wait <sec>` (swap **and** fan-out) |
+
+**None of these resolve on `PATH`** — they are repo files under `tools/`, so every
+invocation carries its directory prefix or it fails as `command not found`. Run them from
+the skill directory (`/root/.opencrabs/profiles/ops/skills/opencrabs-dev`).
 
 **`oc-ship --from-main <sha>` is the tick's ship verb, and it VERIFIES what it is told.** It
 asserts the sha is an ancestor of `origin/main`, skips LEG1–LEG3 as a unit (no second gate, no
