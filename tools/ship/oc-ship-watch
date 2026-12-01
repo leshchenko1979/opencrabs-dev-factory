@@ -66,9 +66,12 @@ PROBE=0
 JSON=0
 N="${OC_WATCH_LEDGER_N:-2000}"
 
-usage() {
-  sed -n '2,60p' "$SELF" | sed -n '/^# Usage:/,$p' | sed 's/^# \{0,1\}//' >&2
-  exit 2
+usage() { # #306 / C-#3: --help/-h answers 0 on STDOUT; a usage error keeps this tool's rc 2 on STDERR
+  # Deliberately does NOT exit: the callers choose the rc, so only the STREAM is
+  # selected here. #748a: help text on STDERR is invisible to `oc-ship-watch --help | grep`.
+  local fd=2
+  [ "${1:-2}" = 0 ] && fd=1
+  sed -n '2,60p' "$SELF" | sed -n '/^# Usage:/,$p' | sed 's/^# \{0,1\}//' >&$fd
 }
 
 while [ $# -gt 0 ]; do
@@ -79,8 +82,8 @@ while [ $# -gt 0 ]; do
     --json) JSON=1; shift ;;
     --n) N="${2:?--n needs a value}"; shift 2 ;;
     --selftest) SELFTEST=1; shift ;;
-    -h|--help) usage ;;
-    *) printf 'oc-ship-watch: unknown argument %s\n' "$1" >&2; usage ;;
+    -h|--help) usage 0; exit 0 ;;   # C-#3: help = 0 on STDOUT (usage takes the stream)
+    *) printf 'oc-ship-watch: unknown argument %s\n' "$1" >&2; usage 2; exit 2 ;;
   esac
 done
 SELFTEST="${SELFTEST:-0}"
