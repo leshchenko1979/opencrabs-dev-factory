@@ -92,7 +92,14 @@ CONTRACT = {
     "CLEARED":           {"kind": "state", "defined_by": ("tools/state/oc-ledger", r"STATE_RE=.*CLEARED"),
                           "emitted_by": ("tools/ship/oc-ship", r'journal "[^"]*" CLEARED\b|\)\s*CLEARED\s*;')},
     "QUEUED":            {"kind": "state", "defined_by": ("tools/state/oc-ledger", r"STATE_RE=.*QUEUED"), "emitted_by": None},
-    "BUILT":             {"kind": "state", "defined_by": ("tools/state/oc-ledger", r"STATE_RE=.*BUILT"), "emitted_by": None},
+    "BUILT":             {"kind": "state", "defined_by": ("tools/state/oc-ledger", r"STATE_RE=.*BUILT"),
+                          # Phase 2 landed: oc-build's SHIP-WAIT GREEN terminal is the ONE
+                          # point in the ship path where "the carrier BUILT this sha" is a
+                          # MEASURED fact (run completed + conclusion success + job names
+                          # decode to our sha or a descendant). It stamps `manifest_stamp
+                          # BUILT` there. The fire-and-forget arm stamps nothing: a
+                          # dispatched run is not a built one.
+                          "emitted_by": ("tools/ship/oc-build", r"manifest_stamp BUILT ")},
     "LANDED":            {"kind": "state", "defined_by": ("tools/state/oc-ledger", r"STATE_RE=.*LANDED"),
                           "emitted_by": ("tools/ship/oc-ship", r'journal "[^"]*" LANDED\b')},
     "DEPLOYED":          {"kind": "state", "defined_by": ("tools/state/oc-ledger", r"STATE_RE=.*DEPLOYED"),
@@ -103,7 +110,13 @@ CONTRACT = {
     "COVERED_BY":        {"kind": "edge", "defined_by": ("tools/audit/oc-ship-reconcile", r"COVERED"),
                           "emitted_by": ("tools/audit/oc-ship-reconcile",
                                          r"'COVERED_BY %s -- %s'|COVERED_BY %s")},
-    "FAILED_GATE_RED":   {"kind": "state", "defined_by": ("tools/state/oc-ledger", r"FAILED_\[A-Z_\]\+"), "emitted_by": None},
+    "FAILED_GATE_RED":   {"kind": "state", "defined_by": ("tools/state/oc-ledger", r"FAILED_\[A-Z_\]\+"),
+                          # Phase 2 landed: oc-ship has exactly TWO arms that refuse on a RED
+                          # branch verdict — the resumed-run arm (oc-gate resume answered 3)
+                          # and the in-loop arm (oc-gate answered 3 after its resume-polls).
+                          # Both stamp `manifest_stamp FAILED_GATE_RED` BEFORE `die ... 4`,
+                          # because die exits and a stamp after it would never run.
+                          "emitted_by": ("tools/ship/oc-ship", r"manifest_stamp FAILED_GATE_RED ")},
     "FAILED_TRUNK_RED":  {"kind": "state", "defined_by": ("tools/state/oc-ledger", r"FAILED_\[A-Z_\]\+"),
                           # Phase 4: oc-swap stamps this terminal on the ONE path that earns it
                           # (trunk_gate_read returned `red`). `absent` stamps nothing, because
@@ -117,18 +130,48 @@ CONTRACT = {
 }
 
 # Terms the ontology DEFINES whose producer is a later phase. A gap here is SCHEDULED.
+# Every entry names WHAT BLOCKS IT, not just a phase number: a bare "Phase 2" reads
+# like a date, and three of these are not waiting on a schedule at all — they are
+# waiting on a DECISION or a MISSING VERB. Measured 2026-12-01 against the shipped
+# tools: oc-ship takes exactly ONE --sha and lands it; there is no `accept <sha>`
+# verb, no order list and no multi-manifest queue anywhere in the ship path.
 SCHEDULED = {
     "TrunkVerdict": "Phase 2 (oc-status reads the trunk run)",
-    "ACCUMULATING": "Phase 2 (agent observes while orders accumulate)",
-    "QUEUED": "Phase 4 (red trunk holds the swap)",
-    "BUILT": "Phase 2 (carrier build result typed)",
-    "FAILED_GATE_RED": "Phase 2 (branch verdict RED typed)",
+    "ACCUMULATING": "Phase 2 — BLOCKED on the `accept <sha>` verb (author side, does not "
+                    "exist). The diagram earns ACCUMULATING on accept(sha); oc-ship takes a "
+                    "single already-gated --sha and lands it, so nothing accumulates. LEG1's "
+                    "gate wait is ONE order's verdict being computed, not orders accruing — "
+                    "stamping it here would invent a producer.",
+    "QUEUED": "Phase 4 DECLINED as designed — the ontology's own ruling (I5 + owner ruling "
+              "2026-11-30) removes the blockade: a queued manifest rebases onto the moved "
+              "trunk and lands on the carried verdict, so a red trunk holds the SWAP, not a "
+              "queue. Nothing is ever queued, so no site can stamp it.",
+    "BUILT": "landed — see emitted_by",
+    "FAILED_GATE_RED": "landed — see emitted_by",
     "FAILED_TRUNK_RED": "Phase 4 (trunk RED terminal)",
-    "FAILED_DEPLOY_LOST": "Phase 4 (sha no longer on main)",
-    "ABANDONED": "Phase 2 (author closes)",
-    "PENDING": "Phase 2 (order accepted, not landed)",
-    "SUPERSEDED": "Phase 2 (order superseded by a later manifest)",
-    "Order": "Phase 2 (orders as rows, not json)",
+    "FAILED_DEPLOY_LOST": "Phase 5 — BLOCKED. It means 'the BUILT sha is no longer on main', "
+                          "and nothing in the tree tests that predicate: no producer can be "
+                          "written until an ancestor/containment probe on the built sha "
+                          "exists (oc-swap verifies the trunk VERDICT, never the sha's "
+                          "continued presence).",
+    "ABANDONED": "no producer site in the ship path — ABANDONED is the AUTHOR closing an open "
+                 "manifest (diagram: ACCUMULATING --> ABANDONED : author closes). The chain "
+                 "never closes a manifest it did not open; it refuses (FAILED_*) or completes.",
+    "PENDING": "no producer site in the ship path — PENDING is an ORDER state (accepted, not "
+               "yet landed), and its only producer is the `accept <sha>` verb, which does not "
+               "exist. NOT stamped at oc-ship's START: that row is OPENED (the manifest "
+               "opening), and PENDING is a different SUBJECT — one instant cannot be two "
+               "objects, and double-stamping would mint an Order nobody accepted. oc-seal's "
+               "`--add-order` is not a legal substitute: it writes a literal lowercase "
+               "`\"status\":\"queued\"` row into orders.json, which is neither this vocabulary "
+               "nor a store the ontology keeps (I6 retires orders.json).",
+    "SUPERSEDED": "no producer site in the ship path — SUPERSEDED is an ORDER state ('a later "
+                  "manifest deployed a descendant'). With no Order object there is nothing to "
+                  "supersede; the manifest-level twin of this fact is COVERED_BY, which IS "
+                  "produced (oc-ship-reconcile).",
+    "Order": "Phase 2 — BLOCKED on the `accept <sha>` verb. I6 rules the ledger carries orders "
+             "as `kind=manifest` rows rather than orders.json, but no row today names an "
+             "individual accepted commit.",
 }
 
 # Names the document discusses but RETIRES. They must appear in the doc (proving the
