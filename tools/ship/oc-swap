@@ -192,6 +192,154 @@ post_verify() { # $1=expected_sha  $2=expected_marker_sha  $3=expect_meta(0/1) ;
   PV_DETAIL="$(jq -cn --arg a "$ACTIVE" --arg d "${DISK_SHA:-}" --arg e "$1" --arg mm "$MARK_MARKER" --arg mt "$MARK_META" --argjson x "$3" --argjson m "$PV_MATCH" '{is_active:$a, disk_sha256:$d, expected_sha256:$e, marker_sha:$mm, marker_meta:$mt, meta_expect:($x==1), match:($m==1)}')"
 }
 
+# ------------------------------------------------ trunk gate (Phase 4) -----
+# "No green trunk, no swap" (ship ontology Phase 4, 2026-11-30).
+#
+# THE DEFECT THIS CLOSES. The post-merge gate `.github/workflows/fork-trunk-gate.yml`
+# ("Fork trunk gate", push: branches: [main], jobs "main is clippy-clean" and
+# "main passes nextest") proves the TREE THAT JUST LANDED. Until this check
+# existed nothing read its verdict: `oc-swap` deployed whatever sha the carrier
+# built, so a commit that lands red on main (or that the trunk gate never even
+# ran on) could reach the host and stay there. Red or absent now means the host
+# KEEPS THE LAST GOOD SHA — deployed.sha does not advance.
+#
+# MATCHED BY HEAD SHA, NEVER BY BRANCH. A push-triggered run sets headSha to the
+# pushed commit, and the fork's main is shared with every other lane, so "the
+# newest run of the workflow" answers a question about SOMEONE ELSE'S commit.
+# `--commit <sha>` filters server-side; the jq select below re-checks headSha
+# client-side, because a gh that ignores the flag (or a proxy that rewrites the
+# query) must not turn a wrong-subject run into a green verdict.
+#
+# NEVER HANGS. The read is bounded by OC_SWAP_TRUNK_TIMEOUT (default 60 s) and a
+# timeout is an ABSENT verdict with its own message — an unbounded gh call in
+# the deployment path is a stalled ship with no diagnosis.
+#
+# NEVER PASSES SILENTLY ON DOUBT. gh missing (rc 127), network failure, a
+# timeout, or output that is not a JSON array all land on `absent` and refuse.
+# The ONLY ways past a non-green verdict are a green run or the audited
+# --allow-red-trunk "<justification>" override (parsed in oc-deploy-lib.sh,
+# journaled below with the actor), which exists for exactly one case: the gate
+# itself is broken and an operator has decided to ship anyway, on the record.
+#
+# DRILL is skipped, exactly as the features-compat gate above is: a drill
+# installs a byte-copy of the running binary and never touches a real verdict.
+#
+# Test seams (all unset in production): OC_SWAP_TRUNK_TIMEOUT (seconds),
+# OC_SWAP_TRUNK_WORKFLOW (workflow file name), OC_DEPLOY_GH / OC_DEPLOY_FORK
+# (the gh binary and repo slug every other read in this tool already uses).
+trunk_gate_read() { # $1 = sha (40-hex) ; sets TG_VERDICT green|red|absent, TG_RUN_ID, TG_WHY
+  local sha="$1" secs="${OC_SWAP_TRUNK_TIMEOUT:-60}" wf="${OC_SWAP_TRUNK_WORKFLOW:-fork-trunk-gate.yml}"
+  local out rc n runs
+  TG_VERDICT="absent"; TG_RUN_ID=""; TG_WHY=""
+  # The argv is built as an ARRAY so a gh path carrying spaces (a fixture
+  # stub under a tmpdir) is not word-split into a different command.
+  local -a argv
+  argv=("$GH" run list --repo "$FORK" --workflow "$wf" --commit "$sha" \
+        --limit 20 --json databaseId,headSha,status,conclusion,url)
+  if command -v timeout >/dev/null 2>&1; then
+    out="$(timeout "$secs" "${argv[@]}" 2>&1)"; rc=$?
+  else
+    # No coreutils timeout: still bounded, by a watchdog on the child's pid.
+    local _tmp _pid _i=0
+    _tmp="$(mktemp 2>/dev/null)" || _tmp=""
+    if [ -n "$_tmp" ]; then
+      "${argv[@]}" >"$_tmp" 2>&1 & _pid=$!
+      while kill -0 "$_pid" 2>/dev/null; do
+        _i=$((_i+1))
+        if [ "$_i" -ge "$secs" ]; then kill -TERM "$_pid" 2>/dev/null; kill -KILL "$_pid" 2>/dev/null; break; fi
+        sleep 1
+      done
+      wait "$_pid" 2>/dev/null; rc=$?
+      out="$(cat "$_tmp" 2>/dev/null)"; rm -f "$_tmp"
+      [ "$_i" -ge "$secs" ] && rc=124
+    else
+      out=""; rc=99
+    fi
+  fi
+  if [ "$rc" -ne 0 ]; then
+    case "$rc" in
+      124|137) TG_WHY="the trunk-gate read TIMED OUT after ${secs}s (treated as absent, not as green)";;
+      127)     TG_WHY="gh is not installed (rc 127), so the trunk verdict cannot be read";;
+      *)       TG_WHY="the trunk-gate read FAILED (rc $rc): $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-200)";;
+    esac
+    TG_VERDICT="absent"
+    return 0
+  fi
+  if ! printf '%s' "$out" | jq -e 'type == "array"' >/dev/null 2>&1; then
+    TG_WHY="the trunk-gate read returned something that is not a JSON array: $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-200)"
+    TG_VERDICT="absent"
+    return 0
+  fi
+  # Only runs whose headSha IS this sha may speak for it.
+  runs="$(printf '%s' "$out" | jq -c --arg s "$sha" '[.[] | select((.headSha // "") == $s)]' 2>/dev/null)"
+  if [ -z "$runs" ] || [ "$runs" = "null" ]; then
+    TG_WHY="the read returned no usable JSON for $sha (parse fail)"
+    TG_VERDICT="absent"
+    return 0
+  fi
+  n="$(printf '%s' "$runs" | jq -r 'length' 2>/dev/null)"; case "$n" in ''|*[!0-9]*) n=0 ;; esac
+  if [ "$n" -eq 0 ]; then
+    TG_WHY="NO completed run of '$wf' names head sha $sha (absent)"
+    TG_VERDICT="absent"
+    return 0
+  fi
+  # A green RE-RUN re-proves the tree, so any completed success wins; otherwise
+  # the newest completed run's conclusion is the verdict.
+  local green_id
+  green_id="$(printf '%s' "$runs" | jq -r '[.[] | select(.status == "completed" and .conclusion == "success")][0].databaseId // empty' 2>/dev/null)"
+  if [ -n "$green_id" ]; then
+    TG_VERDICT="green"; TG_RUN_ID="$green_id"
+    TG_WHY="run $green_id concluded success"
+    return 0
+  fi
+  local done_id done_concl pending
+  done_id="$(printf '%s' "$runs" | jq -r '[.[] | select(.status == "completed")][0].databaseId // empty' 2>/dev/null)"
+  if [ -n "$done_id" ]; then
+    done_concl="$(printf '%s' "$runs" | jq -r --argjson i "$done_id" '[.[] | select(.databaseId == $i)][0].conclusion // "unknown"' 2>/dev/null)"
+    TG_VERDICT="red"; TG_RUN_ID="$done_id"
+    TG_WHY="run $done_id concluded '${done_concl:-unknown}' (not success)"
+    return 0
+  fi
+  pending="$(printf '%s' "$runs" | jq -r '[.[] | select(.status != "completed")][0] | "\(.databaseId // "?") \(.status // "unknown")"' 2>/dev/null)"
+  TG_VERDICT="absent"
+  TG_WHY="no COMPLETED run of '$wf' names head sha $sha yet — run ${pending:-?} is still in flight (not green)"
+  return 0
+}
+
+# ------------------------------------------------- trunk red terminal (P4) --
+# Stamp the ship-ontology terminal FAILED_TRUNK_RED on the ONE path that earns
+# it: `trunk_gate_read` returned `red`, i.e. a completed run of the trunk
+# workflow named THIS sha and concluded not-success. The ontology defines it as
+# a terminal of the Manifest, reached from BUILT/LANDED when "the trunk verdict
+# is RED and it holds the swap" — exactly what the gate below refuses on.
+#
+# DELIBERATELY NOT EMITTED FOR `absent`. "The gate never ran" is not "the gate
+# said red": an absent verdict is a missing measurement, a red one is a
+# negative measurement, and stamping the same terminal for both is the
+# conflate-the-two defect class the ontology exists to remove. `absent` keeps
+# its shadow_log row and its rc 4 and stamps nothing.
+#
+# Never fatal. The row is evidence ABOUT a refusal that has already been
+# decided, so a ledger that is locked, missing or slow must not turn a clean
+# rc-4 refusal into a different rc, a hang, or a silent pass. Bounded by
+# timeout when available, and every failure is reported on stderr only.
+trunk_red_terminal() { # $1=sha  $2=run id  $3=why
+  local sha="$1" rid="${2:-none}" why="${3:-}"
+  [ -x "$LEDGER_TOOL" ] || return 0
+  local what
+  what="trunk verdict RED holds the swap for sha=$sha (run=$rid): ${why}; oc-swap refused — the host keeps the last good sha and deployed.sha did NOT advance"
+  local rc=0
+  if command -v timeout >/dev/null 2>&1; then
+    OC_LEDGER="$LEDGER" timeout 20 "$LEDGER_TOOL" stamp manifest \
+      --what "$what" --state FAILED_TRUNK_RED --by "oc-swap (trunk gate)" >/dev/null 2>&1 || rc=$?
+  else
+    OC_LEDGER="$LEDGER" "$LEDGER_TOOL" stamp manifest \
+      --what "$what" --state FAILED_TRUNK_RED --by "oc-swap (trunk gate)" >/dev/null 2>&1 || rc=$?
+  fi
+  [ "$rc" -eq 0 ] || echo "$OC_DEPLOY_PROG: WARNING — could not stamp FAILED_TRUNK_RED (rc=$rc); the refusal stands and deployed.sha is unchanged, but the manifest terminal for sha=$sha was NOT recorded" >&2
+  return 0
+}
+
 # ------------------------------------------------------------- swap-execute --
 # Phase B body (spec: s2-swap-journal-spec.md). Runs under a systemd transient
 # in prod; env overrides sandbox every side effect for selftest.
@@ -201,6 +349,34 @@ swap_execute() {
   local SHORT="${SHA:0:8}"
   local STAGE; STAGE="$(stage)"
   [ "$STAGE" = "S2" ] || [ "$STAGE" = "S3" ] || { shadow_log swap "$SHA" "$FEATURES" "stage-gate"; die 4 "swap requires stage >= S2 (current: $STAGE)"; }
+
+  # --- 0. TRUNK GATE (ship ontology Phase 4, 2026-11-30): no green trunk, no
+  #     swap. Read the post-merge verdict for THIS sha and refuse when it is red
+  #     or absent, so production keeps the last good sha. Third check of the
+  #     same shape as the stage gate above and the features gate below: rc 4,
+  #     a shadow row, and a message that names the run, the sha and the remedy.
+  #     Skipped under --drill exactly as the features gate is. ---
+  if [ "$DRILL" != "1" ]; then
+    trunk_gate_read "$SHA"
+    if [ "$TG_VERDICT" != "green" ]; then
+      if [ "${ALLOW_RED_TRUNK:-0}" = "1" ]; then
+        # Audited override: the gate itself is broken and an operator decided to
+        # ship anyway. The justification is MANDATORY at the arg boundary
+        # (oc-deploy-lib.sh dies 2 on an empty one), so this row always carries
+        # text and an actor — never a silent bypass.
+        shadow_log swap "$SHA" "$FEATURES" "trunk-gate-${TG_VERDICT}-override"
+        echo "$OC_DEPLOY_PROG: WARNING — trunk gate OVERRIDDEN via --allow-red-trunk (verdict=$TG_VERDICT run=${TG_RUN_ID:-none} actor=${RW_ACTOR:-unknown}): ${RED_TRUNK_JUSTIFY:-}" >&2
+      else
+        shadow_log swap "$SHA" "$FEATURES" "trunk-gate-${TG_VERDICT}"
+        # Ship-ontology terminal, RED ONLY (see trunk_red_terminal above): a
+        # completed trunk run for this sha said not-success. `absent` reaches
+        # the same die below and stamps nothing, because "never measured" is
+        # not "measured red".
+        [ "$TG_VERDICT" = "red" ] && trunk_red_terminal "$SHA" "${TG_RUN_ID:-none}" "${TG_WHY:-}"
+        die 4 "OC_DEPLOY_GATE=red-trunk: trunk gate (ship ontology Phase 4): the post-merge verdict for $SHA is ${TG_VERDICT} — $TG_WHY. Read it with: gh run list --repo $FORK --workflow ${OC_SWAP_TRUNK_WORKFLOW:-fork-trunk-gate.yml} --commit $SHA. The host keeps the last good sha; deployed.sha does NOT advance. Wait for the trunk gate to finish green (or repair main and let the gate re-run), then re-run the swap. If the GATE ITSELF is broken and you mean to ship anyway, say so on the record: --allow-red-trunk \"<justification>\"."
+      fi
+    fi
+  fi
 
   # --- 0. features-compat gate (HQ LAW 2026-09-04, ruling on the 06:36Z rogue
   #     swap: run 33844429519 shipped features="telegram" over a live
