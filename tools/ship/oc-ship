@@ -1555,36 +1555,31 @@ done
 # outage. What the class actually APPLIED is re-read from the kernel and carried
 # in the log line and the ledger row, so a run can be classified afterwards
 # rather than inferred from the flag someone typed.
-oc_priority_apply() {  # $1 = low|normal ; sets PRIORITY_NICE/PRIORITY_IOPRIO/PRIORITY_APPLIED
-  local want="$1" a=""
-  PRIORITY_APPLIED="none"
-  PRIORITY_NICE="$(ps -o nice= -p $$ 2>/dev/null | tr -d ' ')"
-  PRIORITY_IOPRIO="$(ionice -p $$ 2>/dev/null || true)"
-  if [ "$want" = "low" ]; then
-    if command -v renice >/dev/null 2>&1; then
-      if renice -n 19 -p $$ >/dev/null 2>&1; then
-        a="renice"
-      else
-        printf '%s\n' "oc-ship: WARNING: renice -n 19 failed -- running at nice ${PRIORITY_NICE:-?} (#77)" >&2
-      fi
-    else
-      printf '%s\n' "oc-ship: WARNING: no renice -- running at nice ${PRIORITY_NICE:-?} (#77)" >&2
-    fi
-    if command -v ionice >/dev/null 2>&1; then
-      if ionice -c3 -p $$ >/dev/null 2>&1; then
-        a="${a:+$a+}ionice"
-      else
-        printf '%s\n' "oc-ship: WARNING: ionice -c3 failed -- I/O priority unchanged (#77)" >&2
-      fi
-    else
-      printf '%s\n' "oc-ship: WARNING: no ionice -- I/O priority unchanged (#77)" >&2
-    fi
-    PRIORITY_APPLIED="${a:-none}"
-    PRIORITY_NICE="$(ps -o nice= -p $$ 2>/dev/null | tr -d ' ')"
-    PRIORITY_IOPRIO="$(ionice -p $$ 2>/dev/null || true)"
-  fi
-}
-oc_priority_apply "$PRIORITY"
+# #284: the BODY moved to lib/oc-priority.sh — this chain and lib/oc-deploy-lib.sh
+# carried byte-identical copies of it, differing only in the warning prefix. That
+# file sets no state and runs no verb, so a chain can source it for one function.
+# OC_PRIORITY_PROG must be set FIRST: the selftest asserts this tool prints
+# `oc-ship: priority=...`, so the prefix stays this chain's own name.
+# The `-f` guard is not defensive padding: a PARTIAL tools tree (a fixture, a
+# half-published copy) must still reach its own pre-flight verdict. Sourcing an
+# absent file aborts the chain at rc 1 with a shell error, which reads as
+# "broken tool" and hides the STALE-TOOLS diagnosis the caller needs. Same
+# idiom as the oc-log.sh source above. The CALL is guarded with the source, so
+# an absent helper leaves the class unapplied instead of raising "command not
+# found" (rc 127) in the middle of the chain.
+# shellcheck source=tools/lib/oc-priority.sh
+OC_PRIORITY_PROG="oc-ship"
+if [ -f "$TOOLS_DIR/lib/oc-priority.sh" ]; then
+  . "$TOOLS_DIR/lib/oc-priority.sh"
+  oc_priority_apply "$PRIORITY"
+fi
+# No `else` branch, deliberately. A fallback body would be a SECOND
+# implementation of the ladder -- exactly the fork #284 removed, and the thing
+# tools/tests/pytest/tools/test_tool_single_definition.py exists to catch. When
+# the helper is absent the class is simply not applied, and the stderr line
+# below reports it as such (`applied=none`), which is the same direction the
+# real function's own "no renice" arm takes. A partial tree must still reach its
+# own pre-flight verdict rather than abort here with rc 127.
 if [ "$PRIORITY_PROBE" = "1" ]; then
   # #77 req 2: a child spawned AFTER the renice must inherit it. Asserting only
   # the parent's nice cannot distinguish "applied before the children" from
