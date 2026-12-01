@@ -95,16 +95,23 @@ culprit's `Session-Id`. Use it; do not hand-roll attribution.
 | Purpose | Invocation |
 |---|---|
 | What is shipping now | `oc-ship --in-flight [--n <rows>]` |
+| Ship a landed sha | `oc-ship --from-main <sha>` — enters at LEG4; **no `--branch`** |
 | Rehearse without acting | `oc-ship --sha <sha> --branch <branch> --dry-run` |
 | Coverage gaps, report-only | `oc-ship-reconcile --json` |
 | Stamp `COVERED` | `oc-ship-reconcile --write-coverage` — **the reconciler's flag, not `oc-ship`'s** |
 | Deploy | `oc-status poll --sha <sha> --execute --wait <sec>` (swap **and** fan-out) |
 
-**`oc-ship --from-main` does not exist yet.** It is the flag that lets a chain enter at
-LEG4 for a sha that is already an ancestor of `origin/main`; until it lands, the editor's
-landing and this lane's deploy are two separate facts and this card must not claim
-otherwise. A card naming a flag the tool lacks is the defect class this tree keeps
-finding — re-check `oc-ship --help` before quoting one.
+**`oc-ship --from-main <sha>` is the tick's ship verb, and it VERIFIES what it is told.** It
+asserts the sha is an ancestor of `origin/main`, skips LEG1–LEG3 as a unit (no second gate, no
+second issue comment, no ff-merge, no tip pin, no landing lock) and enters at LEG4. It does
+NOT take `--branch`: the commit is already on main and its branch may be gone. **The
+ancestry check is not waived by the flag** — a non-ancestor is rc 5 with
+`LEG3 SKIPPED (--from-main) NOT-ANCESTOR` in the journal, because an unverified "it landed"
+is how a chain ships a commit that never reached the trunk. `oc-build` receives `--from-main`
+too and skips its OWN landing half for the same reason: a landed sha is normally an ANCESTOR
+of the tip, which its FF test reads as non-fast-forward and "fixes" by auto-rebasing a gated
+commit into an UNGATED one. A card naming a flag the tool lacks is the defect class this tree
+keeps finding — re-check `oc-ship --help` before quoting one.
 
 ## Escalation
 

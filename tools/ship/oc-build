@@ -366,7 +366,17 @@ case "$MODE" in
     tip_is_fork_main "$MAIN_TIP" "$REMOTE" \
       || { shadow_log ship "$SHA" "$FEATURES" "tip-not-fork-main"; die 2 "OC_DEPLOY_GATE=tip-not-fork-main: resolved tip $MAIN_TIP != $REMOTE refs/heads/main ($(remote_main_tip "$REMOTE" || echo unreadable)) — refusing to ship onto a foreign tip (concurrent-fetch race, #704)"; }
     watch_precheck "$MAIN_TIP"
-    if git merge-base --is-ancestor "$MAIN_TIP" "$SHA" 2>/dev/null; then
+    if [ "$FROM_MAIN" = 1 ]; then
+      # --from-main: the sha is ALREADY on fork main, so there is nothing to
+      # land — and this arm MUST come first, because a landed sha is usually an
+      # ANCESTOR of the tip, which the FF test below reads as non-fast-forward
+      # and "fixes" by auto-rebasing a gated commit into an UNGATED one. That
+      # rebase is exactly what --from-main exists to prevent.
+      git merge-base --is-ancestor "$SHA" "$MAIN_TIP" 2>/dev/null \
+        || die 5 "OC_DEPLOY_GATE=from-main-not-ancestor: --from-main says $SHA already landed, but it is NOT contained in fork main ($MAIN_TIP) — refusing to ship a commit that never reached the trunk"
+      plan "--from-main: $SHA already contained in fork main ($MAIN_TIP) — landing skipped (no FF test, no rebase, no push, no ORDER re-validate)"
+      echo "$OC_DEPLOY_PROG: --from-main: $SHA already on fork main — landing skipped, dispatching the carrier build" >&2
+    elif git merge-base --is-ancestor "$MAIN_TIP" "$SHA" 2>/dev/null; then
       plan "FF ok: main is ancestor of sha — push would fast-forward"
     else
       if [ "$EXECUTE" != 1 ]; then
@@ -415,6 +425,15 @@ case "$MODE" in
       # The push below LANDS $SHA on fork main. Refuse it unless this
       # invocation carries a GREEN gate for that sha, or an audited override.
       # Fail CLOSED: an absent gate is a refusal, never a silent pass.
+      if [ "$FROM_MAIN" = 1 ]; then
+        # The gate and the push below both act on a commit that is NOT yet on
+        # main. --from-main starts from the other side of that boundary, so the
+        # #355 gate-before-land check, the push and the post-push ORDER
+        # re-validate are all inapplicable — the ORDER gates already ran when
+        # the sha landed, and re-running them here would validate a tree this
+        # invocation does not own.
+        shadow_log ship "$SHA" "$FEATURES" "from-main-landing-skipped"
+      else
       GATE_STATE=""; GATE_SRC=""
       if [ -n "$GATED_RUN" ]; then
         GATE_SRC="run:$GATED_RUN"
@@ -542,6 +561,7 @@ case "$MODE" in
       OC_REPO="$FORK" OC_LEDGER="$LEDGER" "$VALIDATE" --repo "$FORK" --ledger "$LEDGER" "$SHA" \
         || { shadow_log ship "$SHA" "$FEATURES" "gate-fail"; die 2 "OC_DEPLOY_GATE=order-gate-failed: ORDER gates failed post-push (see validator exit code)"; }
       echo "ORDER gates 4/4 PASS ($SHA)"
+      fi   # end of the landing half (skipped by --from-main)
       # #72: inject the fork release identity so the built binary reports the SAME
       # string its release is named. Dispatch runs BEFORE the seal, so it injects
       # the POST-seal cycle (cycle+1), which is the value the seal will write and

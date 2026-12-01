@@ -3486,6 +3486,47 @@ EOF
   check_rc "eval-docs-skip-compiled-rc1" "$RC" 1
   case "$OUT" in *"GATE-REQUIRED"*) ok "eval-docs-skip-compiled-msg" ;; *) bad "eval-docs-skip-compiled-msg: $OUT" ;; esac
 
+  # 20f. --from-main (ship ontology Phase 4): the EDITOR-LANDED entry point.
+  #      Two arms, and the NEGATIVE one is the point of the flag: it asserts a
+  #      fact and does NOT waive the check, so a sha that is not in origin/main
+  #      must be refused rc 5 rather than quietly entering LEG4. Without this
+  #      arm the flag would be an unverified assertion, which is exactly how a
+  #      chain ships a commit that never reached the trunk.
+  #
+  #      Dry-run on the positive arm on purpose: the fixtures' fake deploy bin
+  #      would otherwise carry the chain into LEG4's carrier dispatch, and what
+  #      this arm is asserting is WHERE the chain enters — the "would enter at
+  #      LEG4" line names that, and names the three skipped legs with it.
+  # CLEARED first: prchecks.log is APPENDED to by every earlier arm in this
+  # suite, so a presence test on a shared file asserts nothing. Measured: this
+  # arm failed on its first run reading a dispatch an earlier leg had logged.
+  rm -f "$T/prchecks.log" "$T/journal.log"
+  FM_MAIN_SHA="$(git -C "$T/clone" rev-parse origin/main)"
+  RM=0; OUT="$(run_chain --from-main "$FM_MAIN_SHA" --dry-run 2>&1)" || RM=$?
+  check_rc "from-main-ancestor-dryrun-rc0" "$RM" 0
+  case "$OUT" in *"would enter at LEG4"*) ok "from-main-enters-at-leg4" ;; *) bad "from-main-enters-at-leg4: $OUT" ;; esac
+  case "$OUT" in *"LEG1/2/3 skipped"*) ok "from-main-names-skipped-legs" ;; *) bad "from-main-names-skipped-legs: $OUT" ;; esac
+  # No --branch on either arm: --from-main must not demand one (the commit is
+  # already on main and its branch may be gone), so a branch-required die here
+  # would make the flag unusable for its own use case.
+  case "$OUT" in *"--branch required"*) bad "from-main-demands-branch" ;; *) ok "from-main-demands-branch" ;; esac
+  # The gate must NOT have fired: entering at LEG4 means no dispatch at all.
+  [ -s "$T/prchecks.log" ] && bad "from-main-dispatched-gate" || ok "from-main-dispatched-gate"
+
+  # The negative arm: a commit that exists locally but is NOT in origin/main.
+  # Built as a fixture so the assertion cannot pass or fail with the box.
+  git -C "$T/clone" checkout -qB unlanded-fixture origin/main
+  printf 'pub fn unlanded() {}\n' >> "$T/clone/src/lib.rs"
+  git -C "$T/clone" add -A && git -C "$T/clone" commit -qm "feat: never landed" --trailer "Session-Id: $FIXTURE_SESSION"
+  UNLANDED_SHA="$(git -C "$T/clone" rev-parse HEAD)"
+  git -C "$T/clone" checkout -q main
+  git -C "$T/clone" reset -q --hard origin/main
+  RM=0; OUT="$(run_chain --from-main "$UNLANDED_SHA" --dry-run 2>&1)" || RM=$?
+  check_rc "from-main-non-ancestor-rc5" "$RM" 5
+  case "$OUT" in *"NOT an ancestor of origin/main"*) ok "from-main-non-ancestor-msg" ;; *) bad "from-main-non-ancestor-msg: $OUT" ;; esac
+  grep -q "LEG3 SKIPPED (--from-main) NOT-ANCESTOR" "$T/journal.log" \
+    && ok "from-main-non-ancestor-journaled" || bad "from-main-non-ancestor-journaled"
+
   # 20d-ter (#69). "Is this a git checkout?" must be answered by GIT's predicate,
   # not by a proxy. A LINKED WORKTREE has a `.git` FILE (a gitdir pointer), so the
   # old `[ -d "$FORK_REPO/.git" ]` pre-flight refused a valid checkout as "not

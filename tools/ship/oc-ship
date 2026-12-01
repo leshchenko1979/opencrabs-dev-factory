@@ -19,8 +19,16 @@
 #                 [--gate-wait <sec>] [--full] [--test-threads <N>]
 #                 [--dry-run] [--no-ledger] [--no-rearm] [--selftest] [--help]
 #                 [--priority low|normal] [--resolve-priority]
+#   oc-ship --from-main <sha> [--wait <sec>] [--dry-run]
 #   oc-ship --eval-docs-skip [<sha>]
 #   oc-ship --in-flight [--n <rows>]
+#
+#   --from-main       Ship a commit that is ALREADY on fork main (the
+#                    editor-landed model). Asserts the sha is an ancestor of
+#                    origin/main, then enters at LEG4: no branch gate, no
+#                    ff-merge, no tip pin, no landing lock. It still refuses
+#                    rc 5 when the sha is NOT an ancestor — the flag asserts a
+#                    fact, it does not waive the check.
 #
 #   --priority low|normal  Scheduling class for the chain and every child it
 #                    forks (default: low = nice 19 + I/O class idle). A chain is
@@ -851,7 +859,7 @@ require_fork_checkout() { # $1 = path; dies rc 3 with the honest cause
     || die "fork checkout not found: $_rfc_path (path exists but is not a git checkout: no .git directory and no gitdir pointer)" 3
 }
 
-SHA=""; BRANCH=""; ISSUE=""; ISSUE_REPO_FLAG=""; REPO=""; DRY=0; NOLEDGER=0; GATED_SHA=""; GATED_RUN=""
+SHA=""; BRANCH=""; ISSUE=""; ISSUE_REPO_FLAG=""; REPO=""; DRY=0; NOLEDGER=0; GATED_SHA=""; GATED_RUN=""; FROM_MAIN=0
 # #14: set ONLY once the invocation has proven it is a chain attempt (both
 # --sha and --branch named). The EXIT-trap wake keys on this, so a NON-chain
 # invocation -- `--help`, or `--eval-docs-skip` (which exits 1/3) -- can never
@@ -1531,6 +1539,10 @@ while [ $# -gt 0 ]; do
                          ''|*[!0-9]*) die "--test-threads needs a non-negative integer (got '$TEST_THREADS')" 2 ;;
                        esac
                        shift ;;
+    --from-main)   # takes an OPTIONAL positional sha, like --eval-docs-skip:
+      FROM_MAIN=1
+      case "${2:-}" in ''|-*) : ;; *) SHA="$2"; shift ;; esac
+      shift ;;
     --dry-run)   DRY=1; shift ;;
     --no-ledger) NOLEDGER=1; shift ;;
     # #77: scheduling class. Validated HERE so a typo dies at the caller's own
@@ -1621,7 +1633,12 @@ if [ "$EVAL_DOCS_SKIP" = "1" ]; then
 fi
 
 [ -n "$SHA" ]    || die "--sha required"
-[ -n "$BRANCH" ] || die "--branch required"
+# --from-main takes no branch: the commit is already on main, so there is no
+# branch to fast-forward and nothing for a branch gate to watch. Demanding one
+# would force the shipper to invent a ref for a commit whose branch is gone.
+if [ "$FROM_MAIN" != "1" ]; then
+  [ -n "$BRANCH" ] || die "--branch required"
+fi
 CHAIN_INTENT=1
 
 # ---- FREEZE GUARD (plan step 3, 2026-09-11; owner-scoped to opencrabs-dev) ----
@@ -2303,6 +2320,13 @@ DIRTY="$(git -C "$FORK_REPO" status --porcelain)"
 # check above, and it costs no dispatch. LEG3 keeps its OWN re-check -- a
 # checkout switched WHILE the gate ran is still a real case, and that check is
 # now a mid-chain re-verify rather than the first look.
+FORK_REMOTE="$(git -C "$FORK_REPO" remote get-url origin 2>/dev/null || true)"
+[ -n "$FORK_REMOTE" ] || die "fork checkout has no 'origin' remote — cannot verify branch '$BRANCH' is pushed" 3
+# --from-main never merges and never pushes (oc-build skips the landing for an
+# already-landed sha), so the checkout's own branch is not a precondition: the
+# sha is already in origin/main. The branch-shaped pre-flights below therefore
+# apply only to the landing chain.
+if [ "$FROM_MAIN" != "1" ]; then
 CUR_PRE="$(git -C "$FORK_REPO" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
 [ "$CUR_PRE" = "main" ] || die "fork checkout on '${CUR_PRE:-unknown}', not main — check out main first (this is read BEFORE the gate, so nothing was dispatched)" 3
 # REMOTE-BRANCH PRE-FLIGHT (defect fix 2026-09-11, lane facd50af report).
@@ -2317,10 +2341,9 @@ CUR_PRE="$(git -C "$FORK_REPO" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
 # from the repo the ff-merge in LEG3 actually targets. `ls-remote --exit-code`
 # returns 2 when the pattern matches nothing; any non-zero is treated as
 # absent, and an unresolvable remote is itself rc 3 rather than a silent pass.
-FORK_REMOTE="$(git -C "$FORK_REPO" remote get-url origin 2>/dev/null || true)"
-[ -n "$FORK_REMOTE" ] || die "fork checkout has no 'origin' remote — cannot verify branch '$BRANCH' is pushed" 3
 git -C "$FORK_REPO" ls-remote --exit-code --heads origin "refs/heads/$BRANCH" >/dev/null 2>&1 \
   || die "branch '$BRANCH' not on the fork remote ($FORK_REMOTE) — push it before chaining (LEG1's gate needs it there)" 3
+fi
 
 # Verify that $SHA exists in the local checkout or fork remote before proceeding
 git -C "$FORK_REPO" rev-parse --verify -q "$SHA^{commit}" >/dev/null 2>&1 \
@@ -2443,10 +2466,39 @@ fi
 # --gated-run paths no leg runs and the gate is CARRIED FORWARD, so a banner
 # derived from FAST_GATE alone states the opposite of the truth.
 
-if [ "$DRY" = "1" ]; then
+if [ "$DRY" = "1" ] && [ "$FROM_MAIN" != "1" ]; then
   echo "DRY-RUN $CHAIN: pre-flight ok (sha=$SHA branch=$BRANCH) — no legs executed"
   echo "DRY-RUN $CHAIN: gate mode $SHIP_GATE_MODE (--full for the test leg)"
   exit 0
+fi
+
+# ---- --from-main: the EDITOR-LANDED entry point (ship ontology Phase 4) ----
+# The editor lane pushes its gated commit and lands it; nothing then re-enters
+# oc-ship on that sha, so LEG1 (a second gate), LEG2 (a second issue comment)
+# and LEG3 (a fast-forward of a commit that is ALREADY on main) are all work
+# that either duplicates a step the editor just did or cannot apply. Entering
+# at LEG4 is the whole point: gate -> land -> build -> swap -> fan-out, with
+# the landing half done by the lane that owns it.
+#
+# THE ANCESTRY CHECK IS NOT WAIVED BY THE FLAG. --from-main asserts "this
+# landed"; the assertion is verified against origin/main in this same turn,
+# because an unverified assertion is how a chain ships a commit that never
+# reached the trunk. A non-ancestor is rc 5 with the same recovery text the
+# landing chain gives, never a silent LEG4 on a stray sha.
+if [ "$FROM_MAIN" = "1" ]; then
+  git -C "$FORK_REPO" fetch origin --quiet || true
+  _fm_main="$(git -C "$FORK_REPO" rev-parse --verify --quiet origin/main || true)"
+  [ -n "$_fm_main" ] || die "--from-main needs origin/main in $FORK_REPO — fetch it first" 3
+  if ! git -C "$FORK_REPO" merge-base --is-ancestor "$SHA" origin/main 2>/dev/null; then
+    journal "LEG3 SKIPPED (--from-main) NOT-ANCESTOR sha=$(printf '%s' "$SHA" | cut -c1-8) origin-main=$(printf '%s' "$_fm_main" | cut -c1-8)"
+    die "--from-main: $SHA is NOT an ancestor of origin/main ($(printf '%s' "$_fm_main" | cut -c1-8)) — the flag asserts the commit already LANDED, it does not waive the check. Land it first (oc-ship --sha $SHA --branch <branch>), or drop --from-main and ship it as a landing chain." 5
+  fi
+  if [ "$DRY" = "1" ]; then
+    echo "DRY-RUN $CHAIN: --from-main $SHA is an ancestor of origin/main — would enter at LEG4 (LEG1/2/3 skipped: no second gate, no ff-merge, no tip pin, no landing lock)"
+    exit 0
+  fi
+  journal "LEG3 SKIPPED (--from-main): $SHA already in origin/main — no ff-merge, no tip pin, no landing lock; entering at LEG4" LANDED
+  MERGED="$(git -C "$FORK_REPO" rev-parse --short origin/main)"
 fi
 
 # ---- docs-only gate skip (#20, owner ruling 2026-09-12 11:04Z) -------------
@@ -2467,6 +2519,14 @@ fi
 # rots silently the moment someone adds an include_str!, and the failure mode of
 # a rotted skip-list is a RED binary that passed a skipped gate.
 #
+# ---- legs 1-3 are the LANDING HALF of the chain ---------------------------
+# Everything from here to release_ship_lock exists to take a gated BRANCH and
+# put its sha on fork main: dispatch the gate, post the per-commit comment,
+# ff-merge under the ship lock. A --from-main run starts from the other side of
+# that boundary — the sha is already on main — so all three legs are skipped as
+# a unit rather than each growing its own `if`. The guard closes immediately
+# after release_ship_lock, which is the last landing-shaped act.
+if [ "$FROM_MAIN" != "1" ]; then
 # ---- leg 1: CI gate -------------------------------------------------------
 # The docs-only branch is FIRST and applies ONLY to a fresh dispatch: --gated-run
 # / --gated-sha are explicit "verify THIS run" requests, so they are honoured
@@ -3370,6 +3430,7 @@ oc_ship_leg_sweep LEG3
 # release_ship_lock is idempotent (LOCK_HELD guard), so the EXIT trap's
 # safety-net call at the end stays exactly where it is.
 release_ship_lock
+fi  # end of the landing half (skipped entirely by --from-main)
 
 # ---- no-self-ping guard ----------------------------------------------------
 # The calling lane invoked this tool and is awake — any session-notify fired by
@@ -3387,6 +3448,13 @@ set +e
 # every lane inherit a BASE-FAULT. An ARRAY, never a string: an unquoted
 # expansion would split the justification's words and leave literal quotes.
 GATE_ARGS=()
+# --from-main passes through to oc-build, which then skips its OWN landing
+# half: the FF test, the #355 gate-before-land check, the push and the
+# post-push ORDER re-validate. Without this the landed sha reaches oc-build's
+# FF test as an ANCESTOR of the tip, is read as non-fast-forward, and gets
+# auto-rebased into an UNGATED sha (oc-build:377) — the exact corruption the
+# flag exists to avoid.
+[ "$FROM_MAIN" = "1" ] && GATE_ARGS+=(--from-main)
 if [ -n "$GATED_RUN" ]; then
   GATE_ARGS+=(--gated-run "$GATED_RUN")
 elif [ -n "$GATED_SHA" ]; then
