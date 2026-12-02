@@ -2319,6 +2319,121 @@ NSTUB3
   else pass=$((pass+1)); fi
   grep -q "publish=skipped" "$SD7/workers-ledger.json" \
     && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: guard run did not record publish=skipped"; }
+  # 17w. TASK 15 — the publish leg commits the cycle bump. The counter moved
+  #      into the tree (`fork-cycle`), so the publish leg is its only writer:
+  #      after a successful publish it commits cycle+1 and pushes it, so the
+  #      NEXT build derives the next number from the tree the runner also sees.
+  #      A publish that releases +fork.N without committing N would make the
+  #      next publish name N again — a collision is_newer_release reports
+  #      forever — so the bump is retried every publish until it lands.
+  local BREPO="$T/brepo" BREMOTE="$T/bremote.git" BSHA=""
+  rm -rf "$BREPO" "$BREMOTE"
+  git init -q --bare "$BREMOTE" 2>/dev/null
+  git init -q "$BREPO" 2>/dev/null
+  _bc() { git -C "$BREPO" -c user.email=t@t -c user.name=t -c commit.gpgsign=false "$@"; }
+  printf 'version = "0.5.4"\n' > "$BREPO/Cargo.toml"
+  printf '352\n' > "$BREPO/fork-cycle"
+  _bc add -A >/dev/null 2>&1; _bc commit -qm seed >/dev/null 2>&1
+  BSHA="$(_bc rev-parse HEAD)"
+  case "$BSHA" in *[!0-9a-f]*|"") fail=$((fail+1)); echo "SELFTEST FAIL: 17w fixture sha missing"; ;; esac
+  _bc remote add origin "$BREMOTE" >/dev/null 2>&1
+  _bc push -q origin HEAD:main >/dev/null 2>&1
+  _pub2() { # $1=sha $2=run $3=nopublish $4=nobump $5=state-dir (default SD7; a fresh dir per leg, since a swap writes deployed.sha into it)
+    local _SD="${5:-$SD7}"
+    OC_DEPLOY_STATE_DIR="$_SD" OC_SWAP_TARGET="$T/bin/oc-fake7" \
+    OC_SWAP_BACKUP_DIR="$SD7/backups" OC_SWAP_RESTART_CMD=true \
+    OC_SWAP_ACTIVE_CMD="echo active" OC_SWAP_SKIP_PROC=1 OC_SWAP_SETTLE=0 OC_SWAP_TRIES=1 \
+    OC_A2A_URL="" OC_DEPLOY_NOTIFY="$SD/notify" OC_DEPLOY_GH="$SD/gh" \
+    OC_DEPLOY_ATTRIB="$SD/tools/attrib-stub" OC_DEPLOY_NOFANOUT=1 \
+    OC_DEPLOY_SEAL="$SD7/tools/ship/oc-seal" OC_DEPLOY_ARTVERIFY="$SD7/tools/ship/oc-verify-artifact" \
+    OC_DEPLOY_REPO="$BREPO" OC_DEPLOY_NOPUBLISH="${3:-0}" OC_DEPLOY_NOBUMP="${4:-0}" \
+    OC_TEST_REL_EXISTS="" OC_TEST_REL_FAIL="" OC_TEST_REL_CAPTURE="$RELCAP/in" \
+    "$SWAP_BIN" swap-execute --sha "$1" --run "$2" --features telegram --artifact-dir "$T/art" 2>&1
+  }
+  # POSITIVE CONTROL: the fixture tree really carries 352, or every assertion
+  # below could pass against a repo that never had the counter.
+  [ "$(cat "$BREPO/fork-cycle")" = "352" ] \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: 17w positive control - fixture fork-cycle is not 352"; }
+  # 17w-a. publish of a tree at 352 -> release named 0.5.4+fork.352, THEN the
+  #        bump commit lands 353 locally AND on the remote's main.
+  : > "$GH_LOG"; rm -f "$RELCAP/in"/*
+  mkdir -p "$T/state7a/tools/ship" "$T/state7a/backups"
+  printf '{"meta":{"oc_deploy_stage":"S2"},"events":[]}' > "$T/state7a/workers-ledger.json"
+  echo prev > "$T/state7a/deployed.sha"
+  printf 'v1-artifact' > "$T/art/opencrabs"
+  out="$(_pub2 "$BSHA" 911 "" "" "$T/state7a")"; rc=$?
+  check_rc "17w-a publish rc" $rc 0
+  grep -q "0.5.4+fork.352" "$GH_LOG" \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: 17w-a release not named from the pre-bump tree counter"; }
+  [ "$(cat "$BREPO/fork-cycle")" = "353" ] \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: 17w-a fork-cycle not bumped to 353 (got '$(cat "$BREPO/fork-cycle")')"; }
+  _bc fetch -q origin >/dev/null 2>&1
+  [ "$(_bc show origin/main:fork-cycle 2>/dev/null | tr -dc '0-9')" = "353" ] \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: 17w-a bump commit not pushed to origin/main"; }
+  grep -q "publish: fork-cycle bumped to 353" <<<"$out" \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: 17w-a bump not announced: $(grep -i 'fork-cycle' <<<"$out" | head -2 | tr '\n' ' ')"; }
+  # 17w-b. idempotent re-publish of the SAME sha: the tree now names 353 and the
+  #        release for this sha exists -> the bump must SKIP, not double-commit.
+  local B_HEAD1; B_HEAD1="$(_bc rev-parse HEAD)"
+  mkdir -p "$T/state7b/tools/ship" "$T/state7b/backups"
+  printf '{"meta":{"oc_deploy_stage":"S2"},"events":[]}' > "$T/state7b/workers-ledger.json"
+  echo prev > "$T/state7b/deployed.sha"
+  printf 'v1-artifact' > "$T/art/opencrabs"
+  out="$(_pub2 "$BSHA" 912 "" "" "$T/state7b")"; rc=$?
+  check_rc "17w-b republish rc" $rc 0
+  [ "$(_bc rev-parse HEAD)" = "$B_HEAD1" ] \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: 17w-b idempotent republish committed AGAIN (HEAD moved)"; }
+  [ "$(cat "$BREPO/fork-cycle")" = "353" ] \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: 17w-b fork-cycle moved on the idempotent republish"; }
+  # 17w-c. OC_DEPLOY_NOBUMP=1 -> no bump commit: the release still publishes.
+  _bc reset -q --hard "$BSHA" >/dev/null 2>&1   # tree back to 352
+  _bc push -q -f origin HEAD:main >/dev/null 2>&1
+  : > "$GH_LOG"
+  mkdir -p "$T/state7c/tools/ship" "$T/state7c/backups"
+  printf '{"meta":{"oc_deploy_stage":"S2"},"events":[]}' > "$T/state7c/workers-ledger.json"
+  echo prev > "$T/state7c/deployed.sha"
+  printf 'v1-artifact' > "$T/art/opencrabs"
+  out="$(_pub2 "$BSHA" 913 0 1 "$T/state7c")"; rc=$?
+  check_rc "17w-c nobump rc" $rc 0
+  [ "$(cat "$BREPO/fork-cycle")" = "352" ] \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: 17w-c NOBUMP bumped anyway"; }
+  grep -q "release create fork-$(_bc rev-parse --short=7 HEAD 2>/dev/null || echo none)" "$GH_LOG" \
+    || grep -q "0.5.4+fork.352" "$GH_LOG" \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: 17w-c NOBUMP suppressed the release itself"; }
+  # 17w-d. NEGATIVE CONTROL for the whole family: the OLD legs' repo (no
+  #        fork-cycle file) must still publish and still SKIP the bump quietly,
+  #        which is what makes 17r pass unchanged.
+  # Own sha AND own state dir: the #72 leg below re-uses e555 against SD7, and a
+  # swap writes deployed.sha into the state dir it is given -- consuming e555
+  # here (or in SD7) would make the later leg's pre-flight refuse with rc 2.
+  mkdir -p "$T/state7d/tools/ship" "$T/state7d/backups"
+  printf '{"meta":{"oc_deploy_stage":"S2"},"events":[]}' > "$T/state7d/workers-ledger.json"
+  echo prev > "$T/state7d/deployed.sha"
+  printf 'v1-artifact' > "$T/art/opencrabs"
+  # The sha must EXIST in $T/crepo: `git show <sha>:Cargo.toml` and the bump
+  # leg's `git show <sha>:fork-cycle` both read $REPO's object store, and a
+  # fabricated hash falls through to the baseline fallback NOTE instead of
+  # the branch this leg asserts (the fork-cycle-missing WARNING). $T/crepo is
+  # a plain dir for every other leg (they all use fake shas), so init it HERE
+  # only. Later legs keep using fake shas, which still fall back the same way.
+  git -C "$T/crepo" rev-parse --git-dir >/dev/null 2>&1 || git -C "$T/crepo" init -q
+  git -C "$T/crepo" add Cargo.toml 2>/dev/null || true
+  git -C "$T/crepo" -c user.name=t -c user.email=t@t -c commit.gpgsign=false \
+      commit -q --allow-empty -m "17w-d legacy tree" || true
+  local DSHA; DSHA="$(git -C "$T/crepo" rev-parse HEAD)"
+  out="$(OC_DEPLOY_STATE_DIR="$T/state7d" OC_SWAP_TARGET="$T/bin/oc-fake7" \
+    OC_SWAP_BACKUP_DIR="$T/state7d/backups" OC_SWAP_RESTART_CMD=true \
+    OC_SWAP_ACTIVE_CMD="echo active" OC_SWAP_SKIP_PROC=1 OC_SWAP_SETTLE=0 OC_SWAP_TRIES=1 \
+    OC_A2A_URL="" OC_DEPLOY_NOTIFY="$SD/notify" OC_DEPLOY_GH="$SD/gh" \
+    OC_DEPLOY_ATTRIB="$SD/tools/attrib-stub" OC_DEPLOY_NOFANOUT=1 \
+    OC_DEPLOY_SEAL="$SD7/tools/ship/oc-seal" OC_DEPLOY_ARTVERIFY="$SD7/tools/ship/oc-verify-artifact" \
+    OC_DEPLOY_REPO="$T/crepo" OC_DEPLOY_NOPUBLISH=0 \
+    "$SWAP_BIN" swap-execute --sha "$DSHA" --run 914 --features telegram --artifact-dir "$T/art" 2>&1)"; rc=$?
+  check_rc "17w-d legacy-repo publish rc" $rc 0
+  [ -f "$T/crepo/fork-cycle" ] \
+    && { fail=$((fail+1)); echo "SELFTEST FAIL: 17w-d bump created a fork-cycle in a repo that had none"; } || pass=$((pass+1))
+  grep -q "fork-cycle missing" <<<"$out" \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: 17w-d the no-counter skip was silent: publish-tail=[$(grep -i 'publish\|fork-cycle\|bump\|WARNING\|missing' <<<"$out" | tail -4 | tr '\n' '|')]"; }
   # 17v. #72 — the carrier dispatch carries the fork release identity, and it is
   #      the SAME string the publish leg names the release with. Both legs are
   #      driven from ONE fixture ($SD7: version 0.5.4, cycle 352), so "same by

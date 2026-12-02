@@ -796,6 +796,76 @@ publish_fork_release() { # $1=sha $2=run_id $3=features $4=binary-path $5=artifa
   fi
 
   echo "publish: fork release '$NAME' published (fork-latest + fork-$SHA7, sha=$SHA)"
+
+  # --- the cycle counter, committed ----------------------------------------
+  # fork_version's counter used to live ONLY in baseline.json on this host.
+  # Task 15 moved the derivation into the tree (`fork-cycle`, committed), so a
+  # runner can compute the same string. That makes THIS leg the counter's only
+  # writer: after a publish SUCCEEDS, commit cycle+1 so the next build reports
+  # the next cycle. It is the LAST leg of the publish, after the releases exist,
+  # because the value must never name a cycle with no release behind it.
+  #
+  # WHY A COMMIT AND NOT A HOST FILE: the runner reads the TREE at the sha it
+  # builds. A host file would leave the runner blind and the two sides diverge
+  # -- the exact defect this migration exists to close.
+  #
+  # FAILURE IS NON-FATAL BUT LOUD, and it repeats: a publish that released
+  # `+fork.N` but failed to commit `N` would leave the counter at `N-1`, and
+  # the NEXT publish would name `N` again -- a release at a cycle that already
+  # exists, which `is_newer_release` then reports forever. So it is retried on
+  # every publish until it lands, and each failure is stated on stderr.
+  #
+  # The commit and the push are BOTH idempotent (up to date = rc 0), and the
+  # push is checked for a DIVERGED remote before it runs: another writer
+  # landing on main between this leg's fetch and push would be silently
+  # overwritten by a force, which is not a mode this leg has.
+  if [ "${OC_DEPLOY_NOBUMP:-0}" != "0" ]; then
+    echo "publish: cycle bump suppressed (OC_DEPLOY_NOBUMP)"
+    return 0
+  fi
+  local NEW_CYC=$((CYC + 1))
+  if git -C "$REPO" show "$SHA:fork-cycle" >/dev/null 2>&1; then
+    local CUR; CUR="$(git -C "$REPO" show "$SHA:fork-cycle" 2>/dev/null | tr -dc '0-9')"
+    if [ -n "$CUR" ] && [ "$CUR" = "$NEW_CYC" ]; then
+      echo "publish: fork-cycle already names $NEW_CYC -- bump is idempotent, skipped"
+      return 0
+    fi
+  fi
+  if [ ! -f "$REPO/fork-cycle" ]; then
+    echo "publish: WARNING -- $REPO/fork-cycle missing, cycle bump skipped (next publish will retry)" >&2
+    return 0
+  fi
+  printf '%s\n' "$NEW_CYC" > "$REPO/fork-cycle"
+  if ! git -C "$REPO" add fork-cycle; then
+    echo "publish: WARNING -- fork-cycle git add failed rc=$? (next publish will retry)" >&2
+    return 0
+  fi
+  local BC_RC=0
+  git -C "$REPO" -c user.name="Alexey Leshchenko" -c user.email="leshchenko@gmail.com" \
+      commit -q fork-cycle -m "chore(fork-cycle): bump to $NEW_CYC after publishing $NAME" \
+      >/dev/null 2>&1 || BC_RC=$?
+  if [ "$BC_RC" != "0" ]; then
+    echo "publish: WARNING -- fork-cycle commit rc=$BC_RC (nothing to commit is the benign case; next publish will retry)" >&2
+    return 0
+  fi
+  # Push on the SAME checkout the release was staged from, ff-only, so a
+  # concurrent landing can never be overwritten by this bump.
+  # Push HEAD:main and let the SERVER enforce the fast-forward. A local
+  # ancestor pre-check is the wrong instrument here: the commit this leg just
+  # made sits ON HEAD (detached or not), so "is HEAD an ancestor of
+  # origin/main" is false BY CONSTRUCTION -- a plain descendant always fails
+  # it, and the leg reported a divergence that was not there (measured in the
+  # battery, 2026-12-01). The remote's own FF check rejects the one real
+  # hazard (another writer landed on main first) with the same rc this arm
+  # already reports as retry-next-publish.
+  local PU_RC=0
+  git -C "$REPO" push origin HEAD:main >/dev/null 2>&1 || PU_RC=$?
+  if [ "$PU_RC" = "0" ]; then
+    git -C "$REPO" fetch origin main >/dev/null 2>&1 || true   # refresh origin/main for the next tick's delta
+  else
+    echo "publish: WARNING -- fork-cycle push rc=$PU_RC (commit stands locally; next publish will retry)" >&2
+  fi
+  echo "publish: fork-cycle bumped to $NEW_CYC (commit $(git -C "$REPO" rev-parse --short HEAD 2>/dev/null || echo '?'))"
   return 0
 }
 
