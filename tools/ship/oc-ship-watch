@@ -499,6 +499,67 @@ EOF4
   return 0
 }
 
+# ship_watch_escalation_body <n_escalated> <escalate rows> -> the owner text.
+#
+# AN ESCALATION IS A QUESTION, NOT A STATUS REPORT. It used to say the chains
+# "need a human decision, not another tick" and then stop -- naming neither the
+# sha nor the choice, so the reader had to open the ledger to learn what they
+# were being asked. The owner has no filesystem and cannot see a session id: the
+# body is the whole of what they see, so the sha, the fact git established about
+# it, and the question all have to be IN it.
+#
+# IT STATES ONLY WHAT IT MEASURED. `on main` is a fact `ship_watch_trunk_has`
+# resolved; "not deployed" is NOT measured here (the deployed guard ran earlier
+# and is not re-read), so it is never claimed -- an unmeasured clause in an
+# escalation is the reader acting on something nobody checked.
+#
+# ONE decision per SHA, naming every chain id that carries it: two chains can
+# share one sha, and either asking twice or naming only the first leaves the
+# owner with a half-decision. The ESCALATE rows stay VERBATIM and FIRST -- the
+# wake map parses them back next tick.
+ship_watch_escalation_body() { # $1=n_escalated $2=rows
+  local n="${1:-0}" rows="${2:-}" _row _s _c rc=0
+  local order="" ids="" seen="" _sha _ids _ask
+  printf 'Ship watchdog ESCALATION: %s chain(s) have stayed STALE past %sh and no lane has moved them.\n' "$n" "$ESCALATE_HOURS"
+  printf '%s' "$rows"
+  # ONE pass to group chain ids by sha. `order` keeps first-seen order so the
+  # body is stable between ticks (a re-ordered body reads as a new question).
+  while IFS= read -r _row; do
+    [ -n "$_row" ] || continue
+    _c="$(printf '%s' "$_row" | sed -n 's/^ESCALATE chain=\([^ ]*\).*/\1/p')"
+    _s="$(printf '%s' "$_row" | sed -n 's/.* sha=\([^ ]*\).*/\1/p')"
+    case "$_s" in *[!0-9a-f]*|"") continue ;; esac
+    [ "${#_s}" -eq 40 ] || continue
+    case " $seen " in
+      *" $_s "*) ;;
+      *) seen="$seen $_s"; order="$order $_s" ;;
+    esac
+    [ -n "$_c" ] || continue
+    ids="${ids}${_s} ${_c}
+"
+  done <<EOF5
+$rows
+EOF5
+  for _sha in $order; do
+    _ids="$(printf '%s' "$ids" | awk -v s="$_sha" '$1==s {printf "%s%s", (f++?", ":""), $2}')"
+    rc=0
+    ship_watch_trunk_has "$_sha" || rc=$?
+    case "$rc" in
+      0) _ask="decide: ${_sha} is on main, so it can be shipped.
+  reply \"ship ${_sha}\" to deploy it, or \"drop ${_ids}\" to retire the chain(s)." ;;
+      1) _ask="decide: ${_sha} is NOT on main, so it cannot be shipped from main.
+  reply \"re-run ${_sha}\" to start the work again, or \"drop ${_ids}\" to retire the chain(s)." ;;
+      *) _ask="decide: cannot tell whether ${_sha} is on main -- the checkout could not answer.
+  reply \"check ${_sha}\" to have it looked up, or \"drop ${_ids}\" to retire the chain(s)." ;;
+    esac
+    printf '\n%s\n' "$_ask"
+  done
+  if [ -z "$order" ]; then
+    printf '\ndecide: none of the escalated rows named a usable sha -- retire them?\n'
+  fi
+  return 0
+}
+
 # ship_watch_notify <tier> <text> — the ONE seam a test drives.
 #
 # Defaulting to a real CLI call makes the tool useful on its own; the override is
@@ -698,8 +759,7 @@ EOF3
       for _wl in $([ "$n_due" -gt 0 ] && printf 'shipper') $([ "$n_escalated" -gt 0 ] && printf 'owner'); do
         if [ "$_wl" = "owner" ]; then
           _tier=owner; _rows="$escalate_lines"
-          _text="Ship watchdog ESCALATION: chain(s) have stayed STALE past ${ESCALATE_HOURS}h and are still unresolved — they need a human decision, not another tick.
-${_rows}"
+          _text="$(ship_watch_escalation_body "$n_escalated" "$_rows")"
         else
           _tier=shipper; _rows="$wake_lines"
           # THE ACTION IS THE BODY. The old header named no command and described
@@ -1367,10 +1427,77 @@ EOF
   # 14d. ESCALATION: a chain stale past ESCALATE_HOURS stops waking the shipper
   # and goes to the OWNER instead. The tier is what makes it an escalation.
   printf '1|2020-01-01T00:00:00Z|WATCHDOG wake-dispatched tier=shipper chain=CHAIN-dead\n' > "$T/notes"
-  : > "$T/notify.log"
+  # CLEAR THE SEND SIDE ONLY. nreset also truncates $T/notes, which would erase
+  # the backdated row this leg exists to age -- and the leg would then assert
+  # against a chain that is merely DUE, passing for the wrong reason.
+  : > "$T/notify.log"; rm -rf "$T/nd"; mkdir -p "$T/nd"
   local wout4; wout4="$(run_wake --wake --apply)" || true
   chk "watch-wake-escalates-tier" "$(cat "$T/notify.log")" "owner"
   case "$wout4" in *"ESCALATE chain=CHAIN-dead"*) ok "watch-wake-reports-escalation" ;; *) bad "watch-wake-reports-escalation: $wout4" ;; esac
+
+  # 14d-b. THE ESCALATION NAMES THE DECISION, NOT THE DELAY. The body must carry
+  # the SHA, its TRUNK MEMBERSHIP, and ONE question -- asserted on the BODY the
+  # owner receives, because stdout is a report nobody outside this box reads.
+  # A body saying "needs a human decision" and nothing else is the defect: the
+  # owner then has to open the ledger to find out what is being asked, which is
+  # precisely what they cannot do.
+  local _ebody; _ebody="$(nbody 1)"
+  case "$_ebody" in
+    *"ESCALATE chain=CHAIN-dead"*) ok "watch-escalate-rows-verbatim" ;;
+    *) bad "watch-escalate-rows-verbatim (body: $_ebody)" ;;
+  esac
+  case "$_ebody" in
+    *"decide: "*"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"*) ok "watch-escalate-names-sha" ;;
+    *) bad "watch-escalate-names-sha (the owner cannot act on a sha the body omits: $_ebody)" ;;
+  esac
+  case "$_ebody" in
+    *"is NOT on main"*|*"is on main, so it can be shipped"*|*"cannot tell whether"*) ok "watch-escalate-names-trunk-membership" ;;
+    *) bad "watch-escalate-names-trunk-membership (body states no verdict about main: $_ebody)" ;;
+  esac
+  # IT MUST NOT CLAIM WHAT IT DID NOT MEASURE. The deployed guard runs EARLIER
+  # and is not re-read here, so "not deployed" is an unmeasured clause and the
+  # owner would be acting on it.
+  case "$_ebody" in
+    *"NOT deployed"*|*"not deployed"*) bad "watch-escalate-no-unmeasured-claim (asserted the sha is not deployed without reading deployed.sha)" ;;
+    *) ok "watch-escalate-no-unmeasured-claim" ;;
+  esac
+  # EXACTLY ONE `decide:` per sha: two chains on one sha is one decision, and a
+  # repeated question reads as two. Counted, not eyeballed.
+  chk "watch-escalate-one-question" "$(printf '%s' "$_ebody" | grep -c 'decide: ' || true)" "1"
+  # ...and the ASK IS ONE LINE, not a paragraph: the reply is one line, so the
+  # question has to be readable as one.
+  case "$_ebody" in
+    *"so it can be shipped."*|*"cannot be shipped from main."*|*"could not answer."*) ok "watch-escalate-asks-a-question" ;;
+    *) bad "watch-escalate-asks-a-question (body states no decision to make: $_ebody)" ;;
+  esac
+  case "$_ebody" in
+    *"human decision"*) bad "watch-escalate-no-vague-ask (still says 'human decision' without naming it)" ;;
+    *) ok "watch-escalate-no-vague-ask" ;;
+  esac
+  # THE REPLY IS PART OF THE ASK: a question whose answers are not spelled out
+  # costs the owner a round-trip to work out what they may say.
+  case "$_ebody" in
+    *'reply "ship '*|*'reply "drop '*|*'reply "check '*|*'reply "re-run '*) ok "watch-escalate-spells-answers" ;;
+    *) bad "watch-escalate-spells-answers (the ask names no reply: $_ebody)" ;;
+  esac
+
+  # 14d-c. NEUTER CONTROL FOR THE VERDICT. With trunk unresolvable the SAME
+  # fixture must say "cannot tell", not "on main" -- so the sentence above is
+  # measured from the classification, not baked into the body builder. Without
+  # this, a builder that always printed "is on main and NOT deployed" would pass
+  # every assertion above while telling the owner the opposite of the truth.
+  printf '1|2020-01-01T00:00:00Z|WATCHDOG wake-dispatched tier=shipper chain=CHAIN-dead\n' > "$T/notes"
+  : > "$T/notify.log"; rm -rf "$T/nd"; mkdir -p "$T/nd"
+  OC_WATCH_TRUNK_REF="refs/heads/no-such-trunk" run_wake --wake --apply >/dev/null 2>&1 || true
+  local _nbody2; _nbody2="$(nbody 1)"
+  case "$_nbody2" in
+    *"cannot tell whether"*) ok "watch-escalate-verdict-is-measured" ;;
+    *) bad "watch-escalate-verdict-is-measured (a broken checkout still produced a verdict: $_nbody2)" ;;
+  esac
+  case "$_nbody2" in
+    *"is on main, so it can be shipped"*) bad "watch-escalate-no-default-verdict (printed 'on main' with trunk unresolvable)" ;;
+    *) ok "watch-escalate-no-default-verdict" ;;
+  esac
 
   # ---- 14e. DEPLOYED-SHA SUPPRESSION (D2/D3) -------------------------------
   # A chain whose sha is ALREADY RUNNING IN PRODUCTION must wake nobody and must
