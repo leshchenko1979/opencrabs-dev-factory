@@ -317,7 +317,22 @@ EOF2
       # The row records an OBSERVED fact and nothing else: the chain's pid was
       # gone at this instant. It does not claim the chain failed, and it does not
       # retry anything -- both are outside this tool's ceiling.
-      if "$led" stamp shipchain "WATCHDOG observed DEAD chain=$_cid sha=$_sha pid=$_pid (no terminal row; the chain's process is gone — recorded, not repaired)" \
+      #
+      # THE `[$_cid]` PREFIX IS LOAD-BEARING, NOT DECORATION (#304). This row is
+      # consumed by `oc-ship --in-flight`, whose `def cid` captures ONLY a leading
+      # `^\[(?<c>[^]]+)\]` prefix and whose filter then drops every row with an
+      # empty cid. Stamped without the brackets — as it was, with the id present
+      # only as `chain=<cid>` — the row grouped to "" and was DISCARDED, so the
+      # repair was a no-op against its own output: the very next tick reported the
+      # same chains STALE and stamped a duplicate row, forever. Measured live
+      # 2026-12-01 on the fleet ledger (n=23461, n=23463) while the 29/29 fixture
+      # battery was green, because a fixture that only asserts "the ledger was
+      # CALLED" never reads its own write back through the reader. The stamp must
+      # be legible to the reader that consumes it; a writer and a reader agreeing
+      # by coincidence is not a contract.
+      # The `chain=/sha=/pid=` fields stay: `oc-ship`'s `field()` helper reads them
+      # AFTER stripping the prefix, and they keep the row self-describing.
+      if "$led" stamp shipchain "[$_cid] WATCHDOG observed DEAD chain=$_cid sha=$_sha pid=$_pid (no terminal row; the chain's process is gone — recorded, not repaired)" \
            --state FAILED --chains "$_cid" 2>/dev/null; then
         printf 'STAMPED chain=%s sha=%s\n' "$_cid" "$_sha"
       else
@@ -617,6 +632,137 @@ EOF
     if printf '%s' "$code_half" | grep -qF -- '--execute'; then
       bad "watch-ceiling-allows[read-only re-poll] (a --execute slipped in)"
     else ok "watch-ceiling-allows[read-only re-poll]"; fi
+  fi
+
+  # ---- #304: THE STAMP MUST BE LEGIBLE TO THE READER THAT CONSUMES IT --------
+  # THE DEFECT THIS LEG EXISTS FOR. Every arm above asserts that `--apply`
+  # REACHES the ledger (2b counts invocations; the chain-name greps read the
+  # argv). None asserts that the row it writes can be READ BACK. It could not:
+  # the stamp carried the chain id only as `chain=<cid>`, while `oc-ship
+  # --in-flight`'s `def cid` captures ONLY a leading `^\[(?<c>[^]]+)\]` prefix and
+  # then drops every row with an empty cid — so the repair wrote a row its own
+  # reader discarded, and the next tick re-reported the same chains STALE and
+  # stamped another duplicate, forever. Measured live 2026-12-01 on the fleet
+  # ledger (n=23461 and n=23463, both from the 21:36Z tick) with 29/29 fixture
+  # arms green. The second break compounded it: `WATCHDOG` was not in the
+  # terminal set, so even a bracketed row fell to the pid branch, `kill -0`
+  # failed on the recorded dead pid, and the verdict came back DEAD -> STALE.
+  #
+  # WHY THIS LEG USES THE REAL `oc-ship` AND THE REAL `oc-ledger` AND NOT THE
+  # STUBS ABOVE. A stub of the reader written by the same act as the writer is
+  # what produced the green 29/29: two sides that agree with each other and not
+  # with the producer (rule 7). The only assertion that can catch this defect is
+  # the round trip through the tools that actually ship — so the fixture writes a
+  # real events.jsonl, stamps through the REAL ledger tool, and reads it back
+  # through the REAL `oc-ship --in-flight`. The reconciler stays a stub: its
+  # census is not load-bearing for classification and the real one reads live
+  # state.
+  local rt="$T/rt304"
+  mkdir -p "$rt/state"
+  cat > "$rt/reconcile" <<'R304'
+#!/usr/bin/env bash
+printf '{"counts":{"GAP":0,"IN_FLIGHT":0}}\n'
+R304
+  chmod +x "$rt/reconcile"
+  # A chain whose recorded pid is PROVABLY dead (the reaped-child idiom the
+  # fixtures above use) and whose NEWEST row is a non-terminal LEG row — the
+  # exact shape the live watchdog found in the wild.
+  cat > "$rt/state/events.jsonl" <<J304
+{"n":1,"t":"2026-12-01T10:00:00Z","by":"fixture","kind":"shipchain","what":"[CHAIN-e2e-dead] START sha=eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee issue=304 pid=$DEAD"}
+{"n":2,"t":"2026-12-01T10:02:00Z","by":"fixture","kind":"shipchain","what":"[CHAIN-e2e-dead] LEG5 verify-artifact OK"}
+J304
+  # THE REAL TOOLS, resolved from this script's own tree (never from an env
+  # override: the oc-root bootstrap reassigns OC_TOOLS_DIR by design).
+  local rt_here rt_ship rt_led
+  rt_here="$(cd "$(dirname "$SELF")" && pwd)"
+  rt_ship="$rt_here/oc-ship"
+  rt_led="$rt_here/../state/oc-ledger"
+  if [ ! -x "$rt_ship" ] || [ ! -x "$rt_led" ]; then
+    bad "watch304-e2e-fixture (no real oc-ship at $rt_ship or oc-ledger at $rt_led — the round trip cannot be driven)"
+  else
+    # `OC_LEDGER` points BOTH tools at the fixture: oc-ship reads it, and the
+    # ledger tool APPENDS to it. `OC_SHIP_LEDGER` is oc-ship's own seam, and it
+    # must be the REAL ledger tool for the same reason the reader is real.
+    rt_run() { # <args...> -> stdout
+      OC_WATCH_RECONCILE="$rt/reconcile" \
+      OC_SHIP_LEDGER="$rt_led" \
+      OC_LEDGER="$rt/state/events.jsonl" \
+      OC_ACTOR=selftest-fixture \
+        bash "$SELF" "$@"
+    }
+    rt_rows() { grep -c '' "$rt/state/events.jsonl" 2>/dev/null || printf '0'; }
+
+    # 1. BEFORE: the chain is STALE for a measured reason, not merely "not
+    #    terminal". The why= is asserted because the repair ceiling keys on it —
+    #    a STALE with any other why= is not stampable and the legs below would
+    #    then be asserting about a stamp that never happened.
+    local rt_before rt_rc=0
+    rt_before="$(rt_run)" || rt_rc=$?
+    chk "watch304-report-rc" "$rt_rc" 0
+    case "$rt_before" in
+      *"STALE chain=CHAIN-e2e-dead"*"why=pid-dead"*)
+        ok "watch304-1: the dead-pid chain reports STALE why=pid-dead" ;;
+      *) bad "watch304-1-stale: got '$(printf '%s' "$rt_before" | tr '\n' ' ')' — the fixture does not reach the stampable class, so the round trip below proves nothing" ;;
+    esac
+
+    # 2. --apply writes exactly one row.
+    local rt_n0 rt_n1 rt_applied
+    rt_n0="$(rt_rows)"
+    rt_rc=0
+    rt_applied="$(rt_run --apply)" || rt_rc=$?
+    chk "watch304-apply-rc" "$rt_rc" 0
+    rt_n1="$(rt_rows)"
+    if [ "$rt_n1" -eq $((rt_n0 + 1)) ]; then
+      ok "watch304-2: --apply appended exactly one row ($rt_n0 -> $rt_n1)"
+    else
+      bad "watch304-2-stamp: row count went $rt_n0 -> $rt_n1, want exactly +1 — the stamp did not land, or landed twice"
+    fi
+
+    # 3. THE LEG THIS ISSUE IS ABOUT. The row just written must be LEGIBLE to
+    #    `oc-ship --in-flight`: the chain must read TERMINAL. A stamp that only
+    #    reached the ledger (2 above) but cannot be consumed leaves the chain
+    #    STALE, which is precisely the live no-op. This assertion FAILS on the
+    #    pre-fix tree in BOTH break directions — an unbracketed stamp groups to
+    #    cid "" and is dropped, and a bracketed WATCHDOG row without the terminal
+    #    arm falls to the pid branch and reads DEAD.
+    local rt_after
+    rt_after="$(rt_run)"
+    case "$rt_after" in
+      *"CHAIN-e2e-dead"*"TERMINAL"*)
+        ok "watch304-3: after --apply the chain reads TERMINAL — the stamp is legible to oc-ship --in-flight" ;;
+      *"CHAIN-e2e-dead"*"STALE"*)
+        bad "watch304-3-legible: the chain STILL reads STALE after its own stamp — the repair is a no-op against its own output (this is #304 itself)" ;;
+      *)
+        bad "watch304-3-legible: the chain vanished from the report after --apply, so 'repaired' and 'dropped' are indistinguishable: $(printf '%s' "$rt_after" | tr '\n' ' ')" ;;
+    esac
+
+    # 4. THE UNBOUNDED-GROWTH HALF. On a now-terminal chain a second --apply
+    #    must stamp NOTHING. Without this leg a fix that made the row legible
+    #    but left the chain stampable would still append one duplicate row per
+    #    15-minute tick — the same unbounded growth, at a slower rate.
+    rt_rc=0
+    rt_run --apply >/dev/null 2>&1 || rt_rc=$?
+    chk "watch304-4-second-apply-rc" "$rt_rc" 0
+    local rt_n2; rt_n2="$(rt_rows)"
+    if [ "$rt_n2" = "$rt_n1" ]; then
+      ok "watch304-4: a second --apply on the now-terminal chain stamped NOTHING (rows stay $rt_n2)"
+    else
+      bad "watch304-4-idempotent: rows went $rt_n1 -> $rt_n2 — the tick re-stamps a chain it already discharged, so the ledger grows without bound"
+    fi
+
+    # 5. NEGATIVE CONTROL FOR THE LEGIBILITY ASSERTION ITSELF. If `case` matched
+    #    an empty pattern the legs above would pass on any output at all, so the
+    #    discriminator is driven directly: a chain named TERMINAL must NOT be
+    #    read as STALE and vice versa. This is the same idiom as the ceiling's
+    #    positive controls — a guard nobody has seen fail is a comment.
+    case "CHAIN-x	1	aa	-	WATCHDOG	t	TERMINAL	-" in
+      *"CHAIN-x"*"STALE"*) bad "watch304-5-control: the STALE scan matches a TERMINAL row, so leg 3 proves nothing" ;;
+      *) ok "watch304-5-control: the STALE scan does NOT match a TERMINAL row" ;;
+    esac
+    case "CHAIN-x	1	aa	-	LEG5	t	STALE	pid-dead" in
+      *"CHAIN-x"*"TERMINAL"*) bad "watch304-5-control-b: the TERMINAL scan matches a STALE row, so leg 3 proves nothing" ;;
+      *) ok "watch304-5-control-b: the TERMINAL scan does NOT match a STALE row" ;;
+    esac
   fi
 
   printf 'selftest: %s/%s OK\n' "$pass" "$((pass + fail))"

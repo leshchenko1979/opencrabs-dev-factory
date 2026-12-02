@@ -1458,6 +1458,16 @@ ship_in_flight() {
                elif test("^SHIP-LOCK ") then "SHIP-LOCK"
                elif test("^LEG") then (capture("^(?<l>LEG[0-9]+)") | .l)
                elif test("^(FATAL|FAIL|RED)") then "FAIL"
+               # #304: WATCHDOG is a FIRST-CLASS event, named here on purpose.
+               # It used to reach this value only by falling through to the
+               # `else (split(" ")[0])` tail — i.e. the vocabulary was CLOSED by
+               # accident rather than by statement, and the terminal set below
+               # (which is matched by this same string) could not be read as the
+               # complete answer to "what ends a chain". A row whose event was
+               # recognised only by its first word is one whitespace change away
+               # from being unrecognisable, and this arm is the row the watchdog
+               # writes, so its meaning must be declared, not inferred.
+               elif test("^WATCHDOG") then "WATCHDOG"
                else (split(" ")[0] // "?") end);
     [ .[] | select(cid != "") | {
         cid: cid, t: (.t // ""), ev: ev,
@@ -1509,7 +1519,20 @@ ship_in_flight() {
       # same answer a chain that was hard-killed gets — so the two would stay
       # indistinguishable. ENDED is the honest verdict for a signal: the chain
       # is over, and its own row says WHY.
-      DONE|RELEASED|FAIL|CANCELLED) verdict="ENDED" ;;
+      #
+      # #304: WATCHDOG is TERMINAL, and that is a statement about what the row
+      # OBSERVED, not about how the ship went. The watchdog may only stamp this
+      # row for a chain whose pid is PROVABLY dead (its repair ceiling), so the
+      # fact it records is "the process is gone" — the chain is over. Without
+      # this arm the row fell to the pid branch below, `kill -0` failed on the
+      # recorded dead pid, and the verdict came back DEAD: the repair could never
+      # discharge the condition that woke it, so every 15-minute tick re-stamped
+      # a duplicate row for the same chain, unbounded. Do NOT fold WATCHDOG into
+      # FAIL above: FAIL is the SHIPPING-FAILURE class and these chains are
+      # healthy (the ones measured on 2026-12-01 both reached LEG5 and launched
+      # state-gc as their last act). Calling a healthy chain failed to make a
+      # classifier happy is the semantic lie this fix exists to avoid.
+      DONE|RELEASED|FAIL|CANCELLED|WATCHDOG) verdict="ENDED" ;;
       *)
         if [ -n "$pid" ] && [ "$pid" != "none" ]; then
           if kill -0 "$pid" 2>/dev/null; then verdict="RUNNING"; else verdict="DEAD"; fi

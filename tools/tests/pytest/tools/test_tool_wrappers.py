@@ -141,6 +141,11 @@ TOOLS = [
     ("oc-swap",                 600),   # 166.5 s  replaces the live binary
     ("oc-fanout",               900),   # 184.3 s  593 legs
     ("oc-harvest-dispatch",    1800),   # 473.0 s  longest; child-measured
+    # #304: the WATCHDOG had NO leg in this list, so its 38 selftest arms — and
+    # the end-to-end stamp round trip added with the fix — never ran in the gate.
+    # That is the same shape as the defect it fixes: a green battery over a tool
+    # nothing was driving. Measured 8.3 s standalone (47 arms); 60 s is ~7x.
+    ("oc-ship-watch",            60),   #   8.3 s  47 legs
 ]
 # DELIBERATELY ABSENT: `oc-questions`. Its selftest does not finish — it ran
 # past a 300 s wall and leaked /tmp/questions-selftest-* dirs (9 orphans, oldest
