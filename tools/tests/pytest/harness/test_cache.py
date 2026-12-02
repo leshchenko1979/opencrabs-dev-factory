@@ -583,6 +583,29 @@ def test_the_real_default_is_not_in_the_repo():
 # =============================================================================
 # the plugin half — options, and the off-by-default silence
 # =============================================================================
+# THE NESTED RUN DOES NOT INHERIT addopts. ``pytester.runpytest`` defaults to
+# ``runpytest_inprocess``, which calls ``_pytest.config.main`` — a FRESH
+# ``PluginManager`` that re-runs ``load_setuptools_entrypoints("pytest11")``
+# with no memory of the outer session's ``-p no:...``. So the gate's
+# ``-p no:logfire -p no:pytest_logfire`` (pytest.ini, 2026-12-02) stops at the
+# process boundary, and the nested run re-imports every globally installed
+# plugin. On this box that is ``logfire``, whose 4.34.0 build imports
+# ``_ExtendedAttributes`` from ``opentelemetry.util.types`` — present in
+# opentelemetry-api 1.41.1, gone in 1.45.3 — so the nested session died in
+# collection with an ImportError naming a package this tree never imports, and
+# both plugin legs failed with ``ValueError: Pytest terminal summary report not
+# found`` on top of it.
+#
+# WHY THIS IS A DUPLICATE OF THE INI RATHER THAN A SILENCE: the blocker is passed
+# as a real argv element, which is exactly what a reader of the gate's
+# definition would type. It does not weaken either leg — they still assert the
+# cache plugin is silent, inert, and announces correctly — and ``no:cacheprovider``
+# was already being passed the same way. The list is named so the reason travels
+# with it, and ``test_gate_defaults`` pins the ini half so the two cannot drift
+# apart silently.
+FOREIGN_PLUGIN_BLOCKERS = ("-p", "no:logfire", "-p", "no:pytest_logfire")
+
+
 def seed_plugin(pytester):
     """Give the NESTED run the same plugin wiring the real run gets.
 
@@ -618,7 +641,8 @@ def test_plugin_is_silent_and_inert_by_default(pytester):
     """)
     seed_plugin(pytester)
     cache_dir = pytester.path / "cachedir"
-    result = pytester.runpytest("-p", "no:cacheprovider", "-q",
+    result = pytester.runpytest(*FOREIGN_PLUGIN_BLOCKERS,
+                                "-p", "no:cacheprovider", "-q",
                                 "--oc-cache-dir", str(cache_dir))
     result.assert_outcomes(passed=1)
     result.stdout.no_fnmatch_line("*oc-cache:*")
@@ -635,7 +659,8 @@ def test_plugin_announces_the_cache_when_asked(pytester):
     """)
     seed_plugin(pytester)
     cache_dir = pytester.path / "cachedir"
-    result = pytester.runpytest("-p", "no:cacheprovider", "-q", "--oc-cache",
+    result = pytester.runpytest(*FOREIGN_PLUGIN_BLOCKERS,
+                                "-p", "no:cacheprovider", "-q", "--oc-cache",
                                 "--oc-cache-verbose", "--oc-cache-dir",
                                 str(cache_dir))
     result.assert_outcomes(passed=1)

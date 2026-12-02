@@ -218,6 +218,37 @@ def test_gate_keeps_loadgroup_scheduling():
         "overlap" % opts[opts.index("--dist") + 1])
 
 
+def test_gate_blocks_the_foreign_pytest_plugin():
+    """The gate must not depend on a plugin this tree never imports.
+
+    ``logfire`` is installed globally on this box, so pytest AUTO-LOADS its two
+    ``pytest11`` entry points into every invocation — including this suite, which
+    imports it zero times. On 2026-12-02 a lane upgraded ``opentelemetry-api`` to
+    1.45.3 while the SDK stayed 1.41.1; logfire's plugin imports
+    ``_ExtendedAttributes`` from ``opentelemetry.util.types``, present in 1.41 and
+    gone in 1.45, so collection died before one test ran, on every pytest on the
+    box, naming a package this suite does not use.
+
+    Blocking it makes the gate's verdict a function of THIS tree rather than of a
+    global plugin's release schedule — the same reason the receipt path and the
+    worker count are pinned. BOTH entry points are asserted, because disabling
+    only ``logfire`` leaves ``pytest_logfire`` (-> logfire._internal.integrations
+    .pytest) free to import the same broken module.
+
+    This is not a silencer: logfire instruments nothing here, so no leg loses
+    coverage. A future leg that genuinely needs it must re-enable the plugin
+    explicitly — and redden this guard on the way, which is the point.
+    """
+    opts = addopts()
+    blocked = {opts[i + 1] for i, a in enumerate(opts) if a == "-p" and i + 1 < len(opts)}
+    assert "no:logfire" in blocked, (
+        "addopts no longer blocks the `logfire` plugin — a globally-installed "
+        "plugin this tree never imports can again break collection before any "
+        "test runs (2026-12-02: opentelemetry-api 1.45 vs sdk 1.41)")
+    assert "no:pytest_logfire" in blocked, (
+        "addopts blocks `logfire` but not `pytest_logfire` — logfire ships TWO "
+        "pytest11 entry points and the second imports the same module")
+
 def test_gate_can_write_the_version_bump_receipt():
     """The gate must be able to produce the file ``oc-ledger sync`` reads.
 
