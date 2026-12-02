@@ -4295,6 +4295,26 @@ EOF
   mv "$T/skill/editor.md.gone" "$T/skill/editor.md"
   bash "$ME" law-digest >/dev/null 2>&1; chk "law-digest-restored-rc2" 0 $?
   bash "$ME" check-version >/dev/null 2>&1; chk "check-version-restored-rc" 0 $?
+  # 2026-12-02 (toolsmith): the UNDECLARED direction — the mirror of the refusal
+  # above, and the half nothing guarded. law_digest refuses a DECLARED name that
+  # is absent (the phantom: #71 war-stories.md, editor-ship.md), but a root law
+  # file that EXISTS and is NOT declared is just as silent: the digest is blind
+  # to every edit inside it, so coverage shrinks with no hash moving. Measured
+  # 2026-12-02: shipper.md and reference-ship-traps.md were both live and both
+  # undeclared — 19 of 21 root files covered, and nothing could tell. This leg
+  # reads the REAL corpus ($ME's own directory), never the fixture: a fixture is
+  # a declared set by construction, so measuring one would be vacuous. The two
+  # documented exclusions are below; anything else must be declared, or excluded
+  # on purpose by editing this list.
+  _realdir="$(cd "$(dirname "$ME")/../.." && pwd)"
+  _lawset=" $(awk '/^LAW_FILES=\(/{f=1;next} f&&/^\)/{f=0} f' "$ME" | tr '\n' ' ' | tr -s ' ') "
+  _undeclared=""
+  for _f in "$_realdir"/*.md; do
+    _b="$(basename "$_f")"
+    case "$_b" in CHANGELOG.md|README.md) continue ;; esac
+    case "$_lawset" in *" $_b "*) ;; *) _undeclared="$_undeclared$_b " ;; esac
+  done
+  if [ -z "$_undeclared" ]; then ok; else bad "law-files-declares-every-root-md (undeclared: $_undeclared)"; fi
   jq '.meta.skill_version = "0.4.1"' "$OC_LEDGER" > "$T/d.json" && mv "$T/d.json" "$OC_LEDGER"
   bash "$ME" check-version > "$T/cv.out" 2>&1; grep -q "meta.skill_version" "$T/cv.out" && ok || bad "check-version-names-field"   # v0.4.72 pipefail: capture-then-grep, pipeline rc no longer masks tool exit
   bash "$ME" check-version >/dev/null 2>&1; chk "check-version-drift-rc" 1 $?
