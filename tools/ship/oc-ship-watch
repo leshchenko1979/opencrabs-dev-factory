@@ -378,7 +378,7 @@ EOF
   # nothing when every stale chain is already inside it. That is the whole point:
   # the cron's trigger_on=non_empty then costs zero tokens on a fleet whose
   # failures are already known and already dispatched.
-  local n_due=0 n_suppressed=0 n_escalated=0 wake_lines="" escalate_lines=""
+  local n_due=0 n_suppressed=0 n_escalated=0 wake_lines="" escalate_lines="" _n_notcommit=0
   if [ "$WAKE" = "1" ] && [ "$n_stale" -gt 0 ]; then
     local now_s _l _cid _sha _age_s _bounds _newest _oldest _map
     now_s="$(date -u +%s)"
@@ -388,6 +388,27 @@ EOF
       _cid="$(printf '%s' "$_l" | sed -n 's/.*chain=\([^ ]*\).*/\1/p')"
       _sha="$(printf '%s' "$_l" | sed -n 's/.*sha=\([^ ]*\).*/\1/p')"
       [ -n "$_cid" ] || continue
+      # A ROW THAT CANNOT NAME A REAL COMMIT MUST NOT BE ABLE TO PAGE ANYONE.
+      # The census above stays FAITHFUL -- it reports what the ledger says, and
+      # a selftest fixture planted in live state is a fact worth seeing. The
+      # WAKE path is different: it decides to interrupt a human, so it refuses
+      # rows whose sha is not lowercase 40-hex.
+      #
+      # The live instance is CHAIN-304dead: `oc-ledger fixture` pins an ordinal
+      # and a stamp and has NO live-state guard, so a fixture row landed in the
+      # live ledger with sha `abcdef1234567` (13 chars) and a long-dead pid. It
+      # reads pid-dead STALE forever and no repair can discharge it, so past
+      # ESCALATE_HOURS it would page the OWNER about a test fixture -- and keep
+      # paging every 24h, because escalation is measured from the FIRST wake.
+      #
+      # The predicate is the SHA'S SHAPE, never the chain's name and never the
+      # `by` label: a name is chosen by whoever planted the row, and `--by` is
+      # stored verbatim (the fixture verb's own docs say it names the planter
+      # and is never derived), so neither can gate anything.
+      case "$_sha" in
+        *[!0-9a-f]*|"") _n_notcommit=$((_n_notcommit + 1)); continue ;;
+      esac
+      [ "${#_sha}" -eq 40 ] || { _n_notcommit=$((_n_notcommit + 1)); continue; }
       _bounds="$(ship_watch_wake_bounds "$_map" "$_cid")" || _bounds=""
       _age_s=""
       if [ -n "$_bounds" ]; then
@@ -662,10 +683,10 @@ EOF
   local US; US="$(printf '\037')"
   mk_rows() {
     printf '%s\n' \
-      "CHAIN-run${US}42${US}aaaa${US}${LIVE}${US}LEG4${US}2026-12-01T10:00:00Z${US}RUNNING" \
-      "CHAIN-dead${US}43${US}bbbb${US}${DEAD}${US}LEG5${US}2026-12-01T10:01:00Z${US}DEAD" \
-      "CHAIN-done${US}44${US}cccc${US}123${US}DONE${US}2026-12-01T10:02:00Z${US}ENDED" \
-      "CHAIN-nopid${US}45${US}dddd${US}-${US}LEG2${US}2026-12-01T10:03:00Z${US}UNKNOWN"
+      "CHAIN-run${US}42${US}aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa${US}${LIVE}${US}LEG4${US}2026-12-01T10:00:00Z${US}RUNNING" \
+      "CHAIN-dead${US}43${US}bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb${US}${DEAD}${US}LEG5${US}2026-12-01T10:01:00Z${US}DEAD" \
+      "CHAIN-done${US}44${US}cccccccccccccccccccccccccccccccccccccccc${US}123${US}DONE${US}2026-12-01T10:02:00Z${US}ENDED" \
+      "CHAIN-nopid${US}45${US}dddddddddddddddddddddddddddddddddddddddd${US}-${US}LEG2${US}2026-12-01T10:03:00Z${US}UNKNOWN"
   }
 
   run_watch() {
@@ -773,7 +794,7 @@ EOF
   cat > "$T/fake-ship-healthy" <<EOF
 #!/usr/bin/env bash
 printf 'CHAIN\tISSUE\tSHA\tPID\tLAST\tAT\tVERDICT\n'
-printf '%s\n' "CHAIN-ok${US}1${US}ee${US}-${US}DONE${US}2026-12-01T10:00:00Z${US}ENDED"
+printf '%s\n' "CHAIN-ok${US}1${US}eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee${US}-${US}DONE${US}2026-12-01T10:00:00Z${US}ENDED"
 EOF
   chmod +x "$T/fake-ship-healthy"
   # rc IS RESET FIRST, every time. `out="$(...)" || rc=$?` leaves rc at its
