@@ -2,6 +2,26 @@
 
 # Changelog — opencrabs-dev
 
+## v0.4.366 — the two shipping models are not the same
+
+**Owner question, verbatim: "Have you taken into account the factory vs binary shipping difference?" The answer was no — and v0.4.365 made it worse.** v0.4.365 retired the false claim that a Toolsmith lane "ships via `oc-ship`" and replaced it with a second false claim: that a push is a hand-off some downstream chain discovers. That is true of one repo on this box and false of the repo the text lives in. The two repos are not the same shape, and the law now says which is which.
+
+**The measured topology — two repos, two models, and only one of them has a ship step:**
+
+| | BINARY | FACTORY (this repo) |
+|---|---|---|
+| Path | `/root/opencrabs` | `~/.opencrabs/profiles/*/skills/opencrabs-dev` |
+| Remote | `leshchenko1979/opencrabs` | `leshchenko1979/opencrabs-dev-factory` |
+| `.github/workflows/` | **yes** — `auto-assign`, `ci`, `fork-fmt-net`, `prerelease`, `release` | **no `.github/` directory at all** |
+| `tools/` | **no** | **yes** — every CLI tool the lanes run |
+| Ships via | carrier build → swap → `deployed.sha` (the SHIPPER's Manifest) | **nothing** — no carrier, no build, no swap, no `deployed.sha` |
+
+**The defect v0.4.365 introduced.** Its replacement text told the Toolsmith lane that "the push is the hand-off, and the SHIPPER discovers it and runs the chain", and that "Shipping it is the SHIPPER's chain". Both are false *for this repo*: the shipper discovers work from the **BINARY trunk delta** — `git fetch origin main` on `/root/opencrabs` against `$STATE_DIR/deployed.sha` — and a `tools/` commit is not in that repo's history at all. A factory lane following that text literally would have pushed, then waited for a chain that can never see its commit: a hand-off to a reader that does not exist.
+
+- **The corrected rule, now in `toolsmith.md` in three places:** a factory commit's finish line **is its push**. Fleet visibility comes from the **version bump plus `oc-ledger sync`**, not from a deployment. The QUIRK-intake paragraph and the Checkable Completion Formula both now say the push ends it — no carrier run, no swap, no fan-out waiting on a `tools/` commit — and the role boundary states the two-model split explicitly rather than leaving it to be inferred from a repo path.
+- **This is a REPLACEMENT of text introduced one version earlier by the same lane** — the "law text must be retired when the defect is fixed" family, applied here to text that *was itself* the defect. v0.4.365's own rule ("when a fix ships, the SAME turn marks the prescribing text `RESOLVED`") is what made this correction owed rather than optional: the prescriber and the defect were the same paragraph.
+- **Stale `editor-ship.md` references the logfire sub-agent found and did NOT fix** (flagged, deliberately out of this commit's scope): `tools/state/oc-ledger:2352` — `LAW_FILES` still declares the file deleted on 2026-12-02, and `law_digest()` hashes a missing file as the constant `ABSENT`, which is the exact silent-shrink defect that file's own comment at ~2335 documents ("an absent file hashes as ABSENT, so a rename or deletion is a law change too") — **not fixed because changing `LAW_FILES` changes version-bump gate behaviour and needs its own decision**; plus the comment-only references at `tools/docs/RC-CONTRACT.md:81`, `tools/ship/oc-ship:2870`, `tools/tests/ship-selftest.sh:1912`, and `tools/archive/compiler.md:333`.
+
 ## v0.4.365 — HQ and TOOLSMITH stop claiming each other's verbs
 
 **Seven seams between the two role files, one of them inside a single document.** The shipping carve-out of 2026-11-30 gave the SHIPPER the chain, but `hq.md` and `toolsmith.md` still described the pre-carve-out world in which a tool lane "ships via `oc-ship`" and HQ verifies dispatch. Neither lane ever had that authority; both files said they did.
