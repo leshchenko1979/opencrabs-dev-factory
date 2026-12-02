@@ -75,7 +75,10 @@
 #   STALE chain=<id> sha=<sha> pid=<pid|-> why=<no-pid|pid-dead|no-terminal-row>
 #   WAKE chain=<id> sha=<sha> why=<...> age=<...>       (--wake only)
 #   ESCALATE chain=<id> sha=<sha> stale-for=<...>        (--wake only)
-#   wake: due=<n> suppressed=<n> escalated=<n>           (--wake only)
+#   wake: due=<n> suppressed=<n> escalated=<n> deployed=<n>   (--wake only)
+#     `deployed` counts stale chains whose sha is ALREADY an ancestor of
+#     deployed.sha: suppressed before the age window, so they neither wake nor
+#     escalate. A MEASURED count, not an inference from a short line.
 # =============================================================================
 set -euo pipefail
 
@@ -243,6 +246,57 @@ ship_watch_ledger_tool() {
   printf '%s' "$led"
 }
 
+# ---- deployed-sha suppression (D2/D3) ---------------------------------------
+# A CHAIN WHOSE SHA IS ALREADY RUNNING IN PRODUCTION MUST WAKE NOBODY, AND MUST
+# NEVER ESCALATE TO THE OWNER. Measured 2026-12-02 over the 452 chain ids in the
+# live ledger: 303 named a sha that was an ancestor of deployed.sha -- work that
+# had shipped -- while escalation is keyed on age-since-first-wake ONLY. So past
+# ESCALATE_HOURS the OWNER was paged about a sha that was already deployed, and
+# would be paged again every 24h forever, because re-waking cannot escape an age
+# bound measured from the first wake. A deployed sha reading as "unresolved" is
+# the watchdog's worst output: it is false, it reaches a human, and it cannot be
+# discharged by any repair.
+#
+# THE PREDICATE IS ANCESTRY OF THE MARKER, NEVER "a chain row exists" AND NEVER
+# "the sha is on main". A sha on trunk but UNDEPLOYED is not an ancestor of the
+# marker, so the one class the shipper can arm still wakes -- that is the whole
+# point, and the selftest's neuter leg asserts it. A rollback moves the marker
+# backwards, the sha stops being an ancestor, and wakes resume: the marker is
+# re-read on every run and nothing is cached.
+#
+# FAIL OPEN, ALWAYS. An absent or unparseable marker, a missing fork checkout, a
+# sha git has never seen (rc 128) -- every one of those KEEPS the wake. A blind
+# watchdog is worse than a noisy one, and silence is indistinguishable from a
+# healthy fleet.
+ship_watch_deployed_sha() {
+  local dep_file="${OC_WATCH_DEPLOYED:-${OC_DEPLOY_STATE_DIR:-$HOME/.opencrabs/profiles/ops/opencrabs-dev}/deployed.sha}"
+  [ -r "$dep_file" ] || return 2
+  local d; d="$(tr -d ' \n\r\t' < "$dep_file" 2>/dev/null)" || return 2
+  case "$d" in *[!0-9a-f]*|"") return 2 ;; esac
+  [ "${#d}" -eq 40 ] || return 2
+  printf '%s' "$d"
+}
+
+# ship_watch_is_deployed -> 0 = deployed (suppress), 1 = not deployed (keep the
+# wake), 2 = CANNOT TELL (keep the wake, fail open). The three-way answer is the
+# point: collapsing 2 into 0 would silence a chain git merely could not resolve.
+ship_watch_is_deployed() { # $1=sha
+  local sha="${1:-}" dep repo
+  [ "${OC_WATCH_NO_DEPLOYED_GUARD:-0}" = "1" ] && return 1   # neuter control, selftest only
+  case "$sha" in *[!0-9a-f]*|"") return 2 ;; esac
+  [ "${#sha}" -eq 40 ] || return 2
+  dep="$(ship_watch_deployed_sha)" || return 2
+  [ "$sha" = "$dep" ] && return 0
+  repo="${OC_WATCH_FORK_REPO:-${OC_FORK_REPO:-$HOME/opencrabs}}"
+  git -C "$repo" rev-parse --git-dir >/dev/null 2>&1 || return 2
+  # BOTH ends must be commits this checkout actually has. A marker naming a sha
+  # the fork has never fetched is a broken marker, not a deployed sha.
+  git -C "$repo" cat-file -e "${dep}^{commit}" 2>/dev/null || return 2
+  git -C "$repo" cat-file -e "${sha}^{commit}" 2>/dev/null || return 2
+  git -C "$repo" merge-base --is-ancestor "$sha" "$dep" 2>/dev/null && return 0
+  return 1
+}
+
 # ship_watch_wake_map -> "<chain> <newest_iso> <oldest_iso>" per chain, ONE read.
 #
 # ONE read for the whole tick, not one per chain: the ledger tail is the
@@ -378,7 +432,7 @@ EOF
   # nothing when every stale chain is already inside it. That is the whole point:
   # the cron's trigger_on=non_empty then costs zero tokens on a fleet whose
   # failures are already known and already dispatched.
-  local n_due=0 n_suppressed=0 n_escalated=0 wake_lines="" escalate_lines="" _n_notcommit=0
+  local n_due=0 n_suppressed=0 n_escalated=0 n_deployed=0 wake_lines="" escalate_lines="" _n_notcommit=0
   if [ "$WAKE" = "1" ] && [ "$n_stale" -gt 0 ]; then
     local now_s _l _cid _sha _age_s _bounds _newest _oldest _map
     now_s="$(date -u +%s)"
@@ -409,6 +463,14 @@ EOF
         *[!0-9a-f]*|"") _n_notcommit=$((_n_notcommit + 1)); continue ;;
       esac
       [ "${#_sha}" -eq 40 ] || { _n_notcommit=$((_n_notcommit + 1)); continue; }
+      # ALREADY DEPLOYED => NO WAKE, NO ESCALATION (D2/D3). Tested here, in the
+      # same predicate position as the shape guard, so the suppression happens
+      # BEFORE the age window: an escalated row is dropped by this test too, and
+      # the owner is never paged about work that already shipped. rc 2 (cannot
+      # tell) keeps the wake -- fail open, always.
+      if ship_watch_is_deployed "$_sha"; then
+        n_deployed=$((n_deployed + 1)); continue
+      fi
       _bounds="$(ship_watch_wake_bounds "$_map" "$_cid")" || _bounds=""
       _age_s=""
       if [ -n "$_bounds" ]; then
@@ -457,7 +519,7 @@ EOF3
     if [ "$n_due" -gt 0 ] || [ "$n_escalated" -gt 0 ]; then
       printf '%s' "$wake_lines" >&"$_wake_fd"
       printf '%s' "$escalate_lines" >&"$_wake_fd"
-      printf 'wake: due=%s suppressed=%s escalated=%s\n' "$n_due" "$n_suppressed" "$n_escalated" >&"$_wake_fd"
+      printf 'wake: due=%s suppressed=%s escalated=%s deployed=%s\n' "$n_due" "$n_suppressed" "$n_escalated" "$n_deployed" >&"$_wake_fd"
     fi
 
     # --apply is what ACTS. Report-only decides and prints, and writes nothing --
@@ -957,7 +1019,11 @@ EOF
   else
     bad "watch-ceiling-permits[stamp note, exactly 1] (found $note_hits call site(s); the wake note has ONE write path)"
   fi
-  if head -n "$code_end" "$SELF" | grep -vE '^[[:space:]]*#' | grep -qF 'WAKE=1'; then
+  # grep -c, NOT grep -q: -q exits on the first match, which SIGPIPEs the
+  # upstream grep -v, and `set -o pipefail` then reports 141 -- so this leg
+  # passed only while the file was small enough for grep -v to finish first.
+  # Measured 2026-12-02: it flipped to FAIL purely because this file grew.
+  if [ "$(head -n "$code_end" "$SELF" | grep -vE '^[[:space:]]*#' | grep -cF 'WAKE=1' || true)" -gt 0 ]; then
     ok "watch-ceiling-wake-gated"
   else
     bad "watch-ceiling-wake-gated (the wake path is not gated on --wake)"
@@ -1096,6 +1162,120 @@ EOF
   local wout4; wout4="$(run_wake --wake --apply)" || true
   chk "watch-wake-escalates-tier" "$(cat "$T/notify.log")" "owner"
   case "$wout4" in *"ESCALATE chain=CHAIN-dead"*) ok "watch-wake-reports-escalation" ;; *) bad "watch-wake-reports-escalation: $wout4" ;; esac
+
+  # ---- 14e. DEPLOYED-SHA SUPPRESSION (D2/D3) -------------------------------
+  # A chain whose sha is ALREADY RUNNING IN PRODUCTION must wake nobody and must
+  # never escalate. The fixture needs a REAL repo: ancestry is a git question, so
+  # a stub that answered "yes" would prove nothing about the predicate.
+  #
+  # THE FIXTURE REPO IS SHAPED SO THE TWO CLASSES DIFFER, and that difference is
+  # the whole test: C_DEPLOYED is the marker (suppress), C_TRUNK is its CHILD and
+  # therefore NOT an ancestor (keep the wake -- this is the class the shipper can
+  # arm, and silencing it would be the one failure worse than the noise).
+  # THREE commits, because two cannot express the distinction that matters:
+  #   C_OLD      an ANCESTOR of the marker  -> deployed, suppress (ancestry, not
+  #                                            equality, is the predicate)
+  #   C_DEPLOYED the marker itself          -> deployed, suppress (equality path)
+  #   C_TRUNK    a CHILD of the marker      -> NOT an ancestor: the one class the
+  #                                            shipper can arm, MUST wake
+  local fork="$T/fork"
+  git init -q "$fork" 2>/dev/null
+  local g="git -C $fork -c user.email=s@t -c user.name=t"
+  $g commit -q --allow-empty -m c0 2>/dev/null
+  local C_OLD; C_OLD="$($g rev-parse HEAD)"
+  $g commit -q --allow-empty -m c1 2>/dev/null
+  local C_DEPLOYED; C_DEPLOYED="$($g rev-parse HEAD)"
+  $g commit -q --allow-empty -m c2 2>/dev/null
+  local C_TRUNK; C_TRUNK="$($g rev-parse HEAD)"
+  printf '%s\n' "$C_DEPLOYED" > "$T/deployed.sha"
+
+  # Three STALE chains, all with a dead pid, one per class.
+  local US2; US2="$(printf '\037')"
+  local DEP_ROWS
+  DEP_ROWS="$(printf '%s\n' \
+    "CHAIN-onship${US2}90${US2}${C_DEPLOYED}${US2}${DEAD}${US2}LEG5${US2}2026-12-01T10:00:00Z${US2}DEAD" \
+    "CHAIN-onancestor${US2}92${US2}${C_OLD}${US2}${DEAD}${US2}LEG5${US2}2026-12-01T10:02:00Z${US2}DEAD" \
+    "CHAIN-ontrunk${US2}91${US2}${C_TRUNK}${US2}${DEAD}${US2}LEG5${US2}2026-12-01T10:01:00Z${US2}DEAD")"
+
+  # ${VAR:-default} NOT $VAR=default: the fail-open legs below pass an explicit
+  # value, and a hard assignment here silently overrode it -- which made those
+  # legs assert nothing (they read the healthy fixture and passed/failed on the
+  # wrong question).
+  run_dep() {
+    OC_WATCH_SHIP="$T/fake-ship" OC_WATCH_RECONCILE="$T/fake-reconcile" \
+    OC_WATCH_LEDGER="$T/ledger-wake" FAKE_NOTE_STATE="$T/notes" \
+    OC_WATCH_NOTIFY="$T/notify" FAKE_NOTIFY_LOG="$T/notify.log" \
+    OC_WATCH_DEPLOYED="${OC_WATCH_DEPLOYED:-$T/deployed.sha}" \
+    OC_WATCH_FORK_REPO="${OC_WATCH_FORK_REPO:-$fork}" \
+    FAKE_INFLIGHT_ROWS="$DEP_ROWS" \
+      bash "$SELF" "$@"
+  }
+
+  # (a) THE DEPLOYED CHAIN IS SILENT, THE UNDEPLOYED ONE STILL WAKES.
+  : > "$T/notes"; : > "$T/notify.log"
+  local dout rc_d=0
+  dout="$(run_dep --wake --apply)" || rc_d=$?
+  chk "watch-deployed-rc" "$rc_d" 0
+  case "$dout" in *"WAKE chain=CHAIN-onship"*) bad "watch-deployed-no-wake (woke about a deployed sha)" ;; *) ok "watch-deployed-no-wake" ;; esac
+  # THE PREDICATE IS ANCESTRY, NOT EQUALITY. A sha that is an ancestor of the
+  # marker but not equal to it is equally deployed -- this is the 303-class leg
+  # and the one an equality-only guard would miss.
+  case "$dout" in *"WAKE chain=CHAIN-onancestor"*) bad "watch-deployed-ancestor-no-wake (woke about an ancestor of the deployed marker)" ;; *) ok "watch-deployed-ancestor-no-wake" ;; esac
+  case "$dout" in *"WAKE chain=CHAIN-ontrunk"*) ok "watch-undeployed-still-wakes" ;; *) bad "watch-undeployed-still-wakes: $dout" ;; esac
+  # The count is a MEASURED number, not an inference from a short line.
+  case "$dout" in *"deployed=2"*) ok "watch-deployed-counted" ;; *) bad "watch-deployed-counted: $dout" ;; esac
+  if grep -q 'chain=CHAIN-onship' "$T/notes"; then
+    bad "watch-deployed-not-recorded (a wake note named a deployed chain)"
+  else ok "watch-deployed-not-recorded"; fi
+  chk "watch-deployed-notifies-once" "$(nnotify)" "1"
+
+  # (b) ESCALATION IS SUPPRESSED TOO -- the 24h owner page is the D3 defect, and
+  # it is the one output that reaches a human about work that already shipped.
+  # A backdated wake on the DEPLOYED chain must NOT escalate: the tier stays
+  # shipper (the undeployed chain is merely due) and no ESCALATE line appears.
+  printf '1|2020-01-01T00:00:00Z|WATCHDOG wake-dispatched tier=shipper chain=CHAIN-onship\n' > "$T/notes"
+  : > "$T/notify.log"
+  local dout_esc; dout_esc="$(run_dep --wake --apply)" || true
+  case "$dout_esc" in *"ESCALATE chain=CHAIN-onship"*) bad "watch-deployed-no-escalate (escalated a deployed sha to the owner)" ;; *) ok "watch-deployed-no-escalate" ;; esac
+  chk "watch-deployed-escalate-tier" "$(cat "$T/notify.log" 2>/dev/null | tr '\n' ' ')" "shipper "
+  # (b-control) AND THE ESCALATION ARM STILL WORKS. Backdate the UNDEPLOYED
+  # chain instead and the tier becomes owner -- so (b) is measuring the guard,
+  # not a dead escalation path.
+  printf '1|2020-01-01T00:00:00Z|WATCHDOG wake-dispatched tier=shipper chain=CHAIN-ontrunk\n' > "$T/notes"
+  : > "$T/notify.log"
+  local dout_esc2; dout_esc2="$(run_dep --wake --apply)" || true
+  case "$dout_esc2" in *"ESCALATE chain=CHAIN-ontrunk"*) ok "watch-undeployed-still-escalates" ;; *) bad "watch-undeployed-still-escalates: $dout_esc2" ;; esac
+  chk "watch-undeployed-escalate-tier" "$(cat "$T/notify.log" 2>/dev/null | tr '\n' ' ')" "owner "
+
+  # (c) NEUTER CONTROL. With the guard disabled the SAME fixture wakes about the
+  # deployed chain -- so leg (a) is measuring the guard, not a fixture that never
+  # had a wake to send. A guard nobody has seen fail is a comment.
+  : > "$T/notes"; : > "$T/notify.log"
+  local dout_neu
+  dout_neu="$(OC_WATCH_NO_DEPLOYED_GUARD=1 run_dep --wake --apply)" || true
+  case "$dout_neu" in *"WAKE chain=CHAIN-onship"*) ok "watch-deployed-neuter-wakes" ;; *) bad "watch-deployed-neuter-wakes: $dout_neu" ;; esac
+
+  # (d) FAIL OPEN ON AN ABSENT MARKER. A blind watchdog is worse than a noisy
+  # one: with no marker to read, the wake MUST go out.
+  : > "$T/notes"; : > "$T/notify.log"
+  local dout_open
+  dout_open="$(OC_WATCH_DEPLOYED="$T/no-such-marker" run_dep --wake --apply)" || true
+  case "$dout_open" in *"WAKE chain=CHAIN-onship"*) ok "watch-deployed-fails-open" ;; *) bad "watch-deployed-fails-open: $dout_open" ;; esac
+
+  # (e) FAIL OPEN WHEN GIT CANNOT RESOLVE THE SHA. A row naming a commit this
+  # checkout cannot reach is NOT evidence of deployment, so the ANCESTOR class
+  # must wake. Tested on the ancestor, not on the marker: the marker is matched
+  # by string EQUALITY before any git call, so an equality-only leg would pass
+  # while the fail-open path was never executed (measured 2026-12-02 -- the
+  # first version of this leg asserted exactly that and proved nothing).
+  : > "$T/notes"; : > "$T/notify.log"
+  local dout_unk
+  dout_unk="$(OC_WATCH_FORK_REPO="$T/no-such-fork" run_dep --wake --apply)" || true
+  case "$dout_unk" in *"WAKE chain=CHAIN-onancestor"*) ok "watch-deployed-fails-open-no-repo" ;; *) bad "watch-deployed-fails-open-no-repo: $dout_unk" ;; esac
+  # ...while the marker itself is still suppressed by equality, which needs no
+  # repo at all: a broken checkout must not resurrect a chain whose sha IS the
+  # deployed one.
+  case "$dout_unk" in *"WAKE chain=CHAIN-onship"*) bad "watch-deployed-equality-needs-no-repo (woke about the marker with a broken checkout)" ;; *) ok "watch-deployed-equality-needs-no-repo" ;; esac
 
   # 14e. A FAILED SEND RECORDS NOTHING. If a failed notify still stamped its
   # note, the chain would be remembered as dispatched and never woken again --
