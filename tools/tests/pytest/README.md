@@ -41,7 +41,7 @@ against 49 names. They are filed by the subject their own docstring states:
 | folder | what lives there |
 |---|---|
 | `harness/` | the pytest harness itself — `conftest` fixtures driven against real tools (`test_fixtures.py`), the battery lock/scratch/cgroup/sigkill/pool harness legs, the serial-witness census, and the receipt (`test_receipt*.py`) |
-| `tools/` | legs that drive a SHIPPED `oc-*` tool: attrib, branch-sweep, deploy stage (fast legs), fanout, fmt, gate, health, issue-dispatch, ledger, notify-fanout, receipts, quoting guard, rc contract/help, review-persist, seal, shadow-rotate, smoke-evidence, tool contracts, the `run_selftest` blanket, usage rc, vendor-drift, verify trio |
+| `tools/` | legs that drive a SHIPPED `oc-*` tool: attrib, branch-sweep, deploy stage (fast legs), fanout, fmt, gate, health, issue-dispatch, ledger, notify-fanout, receipts, quoting guard, rc contract/help, review-persist, seal, shadow-rotate, smoke-evidence, tool contracts, the `run_selftest` blanket, usage rc, the selftest cluster (`test_selftest_cluster.py`), vendor-drift, verify trio |
 | `infra/` | `lib/*.sh` / `lib/*.py` units — claims predicate, embed, flood guard, log lib, notify lib, root resolver, snap, unified-log wire |
 | `e2e/` | legs that build a real tree and run a real subprocess end-to-end: `test_e2e_deploy_stage.py` (slow) and the entry-preamble fixpoint drive |
 | `.` (root) | the two that are about the SUITE rather than a subject: `conftest.py` and `test_foundation.py` (fixture foundations) |
@@ -272,6 +272,36 @@ Rules that are not negotiable:
   Corollary for anyone extending `TOOLS`: rc 0 plus a non-empty line is the weakest possible
   claim. Before adding an entry, ask what its selftest would still pass with if its logic were
   inverted. If the answer is "everything", it needs a named module before it needs a blanket row.
+
+## The selftest cluster (`tools/test_selftest_cluster.py`)
+
+The `run_selftest` halves of the usage/rc cluster — §15, §20, §21, §28, §31,
+§36–§42 and §54 — with measured per-tool bounds. `test_usage_rc.py` owns the
+argv half of those same sections (the `ok`/`bad` legs beside each
+`run_selftest` line); this module owns the `--selftest` line itself.
+
+The split is deliberate, and it is asserted rather than described:
+`test_every_listed_section_has_a_selftest_leg` cross-checks the two tables in
+both directions. Every section in this module's `SELFTESTS` must ALSO have argv
+legs in `RC_CASES`, and every `RC_CASES` section must have its selftest leg
+here or be named in `SELFTEST_OWNER` — §8 → `test_verify_trio.py`, §29 →
+`test_tool_contracts.py`, §51 → `test_issue_dispatch.py`. A section that drifts
+out of one table but not the other reddens there, instead of losing half its
+coverage silently.
+
+Bounds are measured, not guessed: `oc-commit` (§37) and `oc-ship` (§42) are
+`slow`-marked and skipped by the default gate; every other bound is the
+measured figure with roughly 3× headroom, so a genuine hang still trips well
+inside the battery's own budget. Each leg runs the tool DIRECTLY (not via
+`bash`) so the shebang decides the interpreter, and points
+`OC_DEPLOY_STATE_DIR` at a per-test throwaway dir.
+
+What this module adds over the blanket is the CROSS-CHECK, not the rc. The
+blanket drives each tool's `--selftest` and asserts `rc == 0`; it cannot see
+whether the SECTION that selftest came from has a leg anywhere in pytest.
+`test_every_listed_section_has_a_selftest_leg` is that claim, made assertable:
+the two tables cannot drift apart silently again. The per-tool drives below it
+are the evidence the table is real rather than a list of strings.
 
 ## Coverage
 
