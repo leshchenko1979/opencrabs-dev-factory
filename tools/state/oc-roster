@@ -31,6 +31,9 @@
 #                                      (phantom = frankenstein claim authors that were
 #                                       SEEN but never attributed — fork #404)
 #   oc-roster classify [--json]        the roster table; tallies go to stderr
+#   oc-roster poll-targets --since <ISO> [--wave-open <ISO>] [--out <file>] [--json]
+#                                      THE ONLY sanctioned builder of a Duty-4 poll
+#                                      target list (see the verb's own comment).
 #
 # --json emits {"rows":[...]} on stdout for EVERY verb above (classify adds
 # tallies/phantoms/forum_chat/now). Exit stays 0 ok / 2 usage / 3 unreadable —
@@ -62,8 +65,10 @@ usage() { # C-#3: --help/-h answers 0 on STDOUT; a usage error answers 2 on STDE
   local rc="${1:-2}"
   if [ "$rc" = 0 ]; then
     echo "usage: $PROG <live|forum|claims|work|classify> [--detail|--json] | --selftest"
+    echo "       $PROG poll-targets --since <ISO8601> [--wave-open <ISO8601>] [--out <file>] [--json]"
   else
     echo "usage: $PROG <live|forum|claims|work|classify> [--detail|--json] | --selftest" >&2
+    echo "       $PROG poll-targets --since <ISO8601> [--wave-open <ISO8601>] [--out <file>] [--json]" >&2
   fi
   exit "$rc"
 }
@@ -73,9 +78,9 @@ case "$verb" in
   --role|--role=*)
     exec "$SELF_DIR/state/oc-ledger" roster --live "$verb" "$@"
     ;;
-  live|forum|claims|work|classify)
+  live|forum|claims|work|classify|poll-targets)
     OC_ROSTER_TOOLS_DIR="$SELF_DIR" python3 - "$verb" "$@" <<'PY'
-import json, os, re, sqlite3, subprocess, sys, time
+import datetime, json, os, re, sqlite3, subprocess, sys, time
 
 # Claim state is NOT local to this tool. tools/lib/oc_claims.py owns the closure
 # predicate (#313) and four tools had drifted copies; this file's was one of
@@ -283,6 +288,225 @@ def age_h(updated_at):
 verb = sys.argv[1]
 opts = sys.argv[2:]
 con = db()
+
+
+def _epoch(v):
+    """Epoch SECONDS from an integer column that may be ms, or None."""
+    if v is None:
+        return None
+    try:
+        ts = int(v)
+    except (TypeError, ValueError):
+        return None
+    return ts // 1000 if ts > 10 ** 12 else ts
+
+
+def _iso_to_epoch(s):
+    """Parse an ISO-8601 instant (Z or explicit offset) to epoch seconds."""
+    if not s:
+        return None
+    t = s.strip()
+    if t.endswith("Z"):
+        t = t[:-1] + "+00:00"
+    try:
+        return int(datetime.datetime.fromisoformat(t).timestamp())
+    except ValueError:
+        return None
+
+
+def last_activity(con, sid, cutoff, upper):
+    """(epoch, source) of a lane's newest REAL activity STRICTLY BEFORE `upper`.
+
+    BOUNDED BACKWARDS WALK, not an aggregate. The first cut of this function ran
+    `SELECT MAX(created_at) FROM messages WHERE session_id=?` per session, which
+    on this DB (1.9 GB, 42k messages, ~45 KB/row, content-heavy) is a full scan
+    per session: measured 2026-12-02, ONE session did not finish in 100 s, and
+    the orphaned reader blocked every other DB reader for 15 minutes. The walk
+    below is served by `idx_messages_session_id` (session_id, sequence) and
+    costs ~3 s on the single heaviest session, 64 s for a 40-lane wave.
+
+    `upper` is the CURRENT wave's open instant, supplied by the caller, and it
+    is what keeps a lane's own poll-wake from being read back as its activity:
+    the fanout writes a message into every lane it wakes, so an unbounded read
+    taken after the wave reports the wave itself. Measured on c31's 40 targets
+    with cutoff = c29 close: `--wave-open` at the poll's build instant gives
+    25 targeted / 15 excluded; the same query with the bound at NOW (the wave
+    already delivered) gives 39 / 1 -- the wave feeding on its own output.
+
+    `sessions.updated_at` is NEVER read here. Measured on c31: the lanes that
+    had only answered c29 read `updated_at` = 19:58 the same evening (the
+    wave's arrival) against a 299 h silence in `messages`. A first cut kept
+    `updated_at` as a FALLBACK for lanes with no message before the cutoff and
+    re-imported exactly the contamination it was written to remove (9fa7c71a
+    reported "active 19:58" against a 299 h silence). A contaminated signal
+    does not become safe by being a fallback.
+
+    `born` is the ONE exception, and it is not a recency claim: a lane whose
+    session row was CREATED at or after the cutoff has never been polled at
+    all, so it is targeted explicitly and reported as its own source rather
+    than by comparing an instant that cannot be compared.
+    """
+    try:
+        row = con.execute(
+            "SELECT created_at FROM messages WHERE session_id=? AND created_at<? "
+            "ORDER BY sequence DESC LIMIT 1", (sid, upper)).fetchone()
+    except sqlite3.Error:
+        row = None
+    ep = _epoch(row[0]) if row else None
+    if ep is not None:
+        return ep, "messages"
+    row = con.execute("SELECT created_at FROM sessions WHERE id=?", (sid,)).fetchone()
+    born = _epoch(row[0]) if row else None
+    if born is not None and born >= cutoff:
+        return born, "created"
+    return None, "silent"
+
+
+if verb == "poll-targets":
+    # THE ONLY sanctioned builder of a Duty-4 targets file (owner order
+    # 2026-12-02: "you have waken up lanes that haven't been active since the
+    # last poll"). A hand-assembled list has no recency predicate at all, which
+    # is exactly how c31 woke 40 lanes, most of them silent for days.
+    #
+    # THE CUTOFF IS THE PREVIOUS CYCLE'S WINDOW CLOSE -- its poll open instant
+    # PLUS one working day -- and never that cycle's poll open instant. This is
+    # the whole bug, not a detail: a poll's ANSWERS land inside its own window
+    # (hours after it opens, before it closes), so a cutoff at the previous
+    # OPEN counts every lane's answer to the previous poll as fresh work and
+    # re-wakes precisely the lanes that had nothing to say. Measured on c31's
+    # 40 targets against c29 (open 2026-11-19T21:04:27Z, close
+    # 2026-11-20T21:04:27Z): cutoff = c29 OPEN -> 36 targeted / 4 excluded (the
+    # hand-assembled set that was actually woken); cutoff = c29 CLOSE ->
+    # 25 targeted / 15 excluded, and 11 of those 15 last spoke 2026-11-20
+    # 07:42-07:51, i.e. their c29 poll ANSWER and nothing since.
+    #
+    # It is CYCLE-RELATIVE, never a fixed hour window: "active since the last
+    # poll" is the semantic, and a fixed window drifts as cadence changes.
+    since = wave_open = out = scope_file = None
+    for i, a in enumerate(opts):
+        if a == "--since" and i + 1 < len(opts):
+            since = opts[i + 1]
+        elif a.startswith("--since="):
+            since = a.split("=", 1)[1]
+        elif a == "--wave-open" and i + 1 < len(opts):
+            wave_open = opts[i + 1]
+        elif a.startswith("--wave-open="):
+            wave_open = a.split("=", 1)[1]
+        elif a == "--scope" and i + 1 < len(opts):
+            scope_file = opts[i + 1]
+        elif a.startswith("--scope="):
+            scope_file = a.split("=", 1)[1]
+        elif a == "--out" and i + 1 < len(opts):
+            out = opts[i + 1]
+        elif a.startswith("--out="):
+            out = a.split("=", 1)[1]
+    if not since:
+        sys.stderr.write(
+            "oc-roster: poll-targets requires --since <ISO8601> -- the PREVIOUS "
+            "cycle's WINDOW CLOSE (its poll open + one working day), never its "
+            "poll open instant. There is no default: an unbounded list is the "
+            "defect this verb exists to remove.\n")
+        sys.exit(2)
+    cutoff = _iso_to_epoch(since)
+    if cutoff is None:
+        sys.stderr.write("oc-roster: --since %r is not an ISO-8601 instant\n" % since)
+        sys.exit(2)
+    # The upper bound defaults to NOW, which is correct AT BUILD TIME: the list
+    # is built before the wave is sent, so there is nothing yet to exclude. A
+    # rebuild AFTER a wave must pass the wave's open instant, or the wave's own
+    # wake messages read back as every lane's last activity.
+    if wave_open:
+        upper = _iso_to_epoch(wave_open)
+        if upper is None:
+            sys.stderr.write("oc-roster: --wave-open %r is not an ISO-8601 instant\n"
+                             % wave_open)
+            sys.exit(2)
+    else:
+        upper = NOW
+    if upper < cutoff:
+        sys.stderr.write("oc-roster: --wave-open %r precedes --since %r; the upper "
+                         "bound cannot be earlier than the cutoff\n" % (wave_open, since))
+        sys.exit(2)
+
+    scope = set(forum_ids(con))
+    if scope_file:
+        # AUDIT ONLY: evaluate the SAME predicate over an explicit candidate set
+        # (a past cycle's targets.txt) so a historical measurement stays
+        # checkable after the roster drifts. It does NOT bypass the predicate --
+        # every named lane is still judged on its own activity -- and it cannot
+        # widen the domain, only narrow it. Naming a lane that is not live is
+        # REPORTED, never silently counted as dormant.
+        try:
+            want = {l.strip() for l in open(scope_file)
+                    if l.strip() and not l.strip().startswith("#")}
+        except OSError as e:
+            sys.stderr.write("oc-roster: poll-targets: cannot read --scope %s: %s\n"
+                             % (scope_file, e))
+            sys.exit(2)
+        rows = [r for r in sorted(live_rows(con)) if r[0] in want]
+        for gone in sorted(want - {r[0] for r in rows}):
+            sys.stderr.write("NOTLIVE %s scope=%s -- not a live session, not judged\n"
+                             % (gone, scope_file))
+        scope = want
+    else:
+        rows = [r for r in sorted(live_rows(con)) if r[0] in scope]
+    targets, excluded = [], []
+    for sid, title, _upd in rows:
+        ep, src = last_activity(con, sid, cutoff, upper)
+        rec = {"uuid": sid, "title": (title or ""),
+               "last_active_epoch": ep,
+               "last_active": (datetime.datetime
+                               .fromtimestamp(ep, datetime.timezone.utc)
+                               .strftime("%Y-%m-%dT%H:%M:%SZ") if ep else None),
+               "age_h": (round((NOW - ep) / 3600.0, 1) if ep else None),
+               "source": src}
+        # A lane born since the last poll has never been asked; every other
+        # lane qualifies only on activity at or after the cutoff.
+        if ep is not None and ep >= cutoff:
+            targets.append(rec)
+        else:
+            excluded.append(rec)
+    targets.sort(key=lambda r: r["last_active_epoch"] or 0, reverse=True)
+    excluded.sort(key=lambda r: r["last_active_epoch"] or 0, reverse=True)
+
+    # PROVENANCE: the first line of the text form names the cutoff it was
+    # derived from, so `oc-poll open` can refuse a hand-written list instead of
+    # freezing one. It is a COMMENT, not a target -- a reader that counts lines
+    # must skip it (oc-poll does).
+    header = "# since=%s wave_open=%s tool=oc-roster-poll-targets\n" % (
+        since, wave_open or "now")
+
+    if "--json" in opts:
+        doc = {"since": since, "since_epoch": cutoff,
+               "wave_open": wave_open, "wave_open_epoch": upper,
+               "forum_chat": FORUM,
+               "targeted": len(targets), "excluded": len(excluded),
+               "targets": targets, "excluded_rows": excluded}
+        text = json.dumps(doc, indent=1)
+        if out:
+            with open(out, "w") as fh:
+                fh.write(text + "\n")
+            sys.stderr.write("oc-roster: targeted=%d excluded=%d -> %s\n"
+                             % (len(targets), len(excluded), out))
+        else:
+            print(text)
+    else:
+        lines = "".join(r["uuid"] + "\n" for r in targets)
+        if out:
+            with open(out, "w") as fh:
+                fh.write(header + lines)
+            sys.stderr.write("oc-roster: targeted=%d excluded=%d -> %s\n"
+                             % (len(targets), len(excluded), out))
+        else:
+            sys.stdout.write(header + lines)
+        # An exclusion a reader cannot see is indistinguishable from a lane
+        # nobody knew existed: dormant lanes are RECORDED, never silently dropped.
+        for r in excluded:
+            sys.stderr.write("EXCLUDED %s last_active=%s age_h=%s since=%s\n"
+                             % (r["uuid"], r["last_active"] or "never",
+                                "-" if r["age_h"] is None else r["age_h"], since))
+    sys.exit(0)
+
 
 if verb in ("live", "forum"):
     only = set(forum_ids(con)) if verb == "forum" else None

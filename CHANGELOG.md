@@ -2,6 +2,33 @@
 
 # Changelog — opencrabs-dev
 
+## v0.4.368 — the poll target list is derived, and its window is two-sided
+
+**Owner order, verbatim:** *"you have waken up lanes that haven't been active since the last poll."* Two defects in one verb, both of which made the same failure invisible.
+
+**Defect 1 — the cutoff was the previous poll's OPEN, which is the wrong end of the window.** A poll's answers land *hours after it opens and before it closes*. A cutoff at the previous open therefore counts every lane's answer to the previous poll as fresh work, and re-wakes exactly the lanes that had nothing to say. The cutoff is now the previous cycle's **window CLOSE** (its open + one working day), and it is cycle-relative — never a fixed hour window, which drifts as cadence changes.
+
+**Defect 2 — `last_activity` hung.** It ran `SELECT MAX(created_at) FROM messages WHERE session_id=?` per session, which on this DB (1.9 GB, ~42k content-heavy rows) is a full scan per lane: measured 2026-12-02, **one session did not finish in 100 s and the orphaned reader blocked every other DB reader for 15 minutes.** Replaced with a bounded backwards walk (`ORDER BY sequence DESC LIMIT 1` under a `created_at <` bound) served by `idx_messages_session_id` — ~3 s on the single heaviest lane.
+
+**The finding that changed the shape of the fix: the predicate must be TWO-SIDED.** `created_at >= --since` AND `created_at <= --wave-open`. Measured on c31's 40-lane roster, cutoff = c29 close (`2026-11-20T21:04:27Z`), bound = c31's build instant (`2026-12-02T19:13:57Z`):
+
+| cutoff | bound = c31 build | bound = NOW |
+|---|---|---|
+| c29 **open** | 36 / 4 | 39 / 1 |
+| c29 **close** | **25 / 15** | 39 / 1 |
+
+11 of the 15 excluded lanes last spoke `2026-11-20 07:42–07:51` — their c29 answer and nothing since. The right-hand column is the whole argument: **at `upper=NOW` the cutoff choice stops mattering** (39/1 either way) because the c31 wave wrote a wake message into every lane and the wave then reads back as everyone's last activity. The bound pins the read to the instant *before* the wave was sent, so "who was active before we woke them" stays answerable after the fact. Both numbers are in `hq.md` §Duty 4 as the evidence that the bound is load-bearing.
+
+**`sessions.updated_at` is never read.** Measured on c31: lanes that had only answered c29 read `updated_at` = 19:58 the same evening — the wave's arrival — against a 299 h silence in `messages`. A contaminated signal does not become safe by being a fallback; an earlier cut kept it as one and re-imported the exact contamination it was written to remove (`9fa7c71a` reported "active 19:58" against 299 h of silence).
+
+**`oc-poll open` now REFUSES a hand-written target list** (rc 2, naming the builder). The builder writes `# since=… wave_open=… tool=oc-roster-poll-targets` as line 1; a uuid list with no provenance is indistinguishable from one typed from memory, which is how c31 woke 40 lanes. An explicit `--since` is not a substitute — it records the cutoff a *human claims*, not the one the predicate ran on. Every line-counting reader now skips `#` lines: `status` was counting the header as a phantom lane in the denominator, naming it forever as targeted-but-undelivered.
+
+**Selftest 44 → 99 (oc-roster), 23 → 77 (oc-poll).** The discriminating leg is `pt-(e)`: a lane whose ONLY message is the wave's own wake sits after the bound, so it is excluded — and flips to targeted when the bound moves to NOW. **Mutation-proven:** neutering the bound reddens exactly that leg (and `pt-(e)-bound-changes-the-answer`); restoring it is green. The first cut of the fixture failed this test honestly — PL5 was *born* after the cutoff, so the `born` clause targeted it regardless of the bound and the leg passed while testing nothing.
+
+**Battery 874 passed / 0 failed**, including `test_poll_status_fence.py` 6/6 — its `_make` fixture wrote a bare target file and had to be taught the header, which is the fixture catching up to a new contract rather than an assertion being relaxed.
+
+**Unverified finding, flagged for the owner:** of the 45 live forum-bound sessions, c31's hand list included 4 lanes that are **not** forum-bound (`41ca47a9` cron, `6af70ac4`, `b64ca6ba`, `e4f96a33`) and omitted 9 that are. The verb's default scope is today's live forum set; `--scope` exists to audit a past roster against the same predicate (25/15 on the frozen 40 vs 22/23 on today's 45 — the 3-lane difference is exactly the unbound-but-active lanes).
+
 ## v0.4.367 — a deleted law file is no longer invisible
 
 **Bundled commits:** `676739aed` fix(ledger): LAW_FILES was stale in BOTH directions, and an absent name now REFUSES instead of hashing ABSENT · `405c0032e` test(pytest): fixture skill dirs must model a VALID law corpus · `0b8d88eeb` changelog: v0.4.366 names all 13 bundled commits (the C8 entry from the previous bump, which landed after its own sync).

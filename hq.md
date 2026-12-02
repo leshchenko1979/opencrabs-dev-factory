@@ -224,6 +224,34 @@ What STAYS at this factory, because it is process law about US and not about the
   `answer` writes atomically, `status` joins the wave files and names set differences. It does
   not decide who is relevant, when to read, or what the answers mean. Verb list and rc:
   `tools/docs/RC-CONTRACT.md`; inventory: `reference-tools.md`.
+- **The target list is DERIVED, never hand-assembled — and its cutoff is the previous cycle's
+  CLOSE, not its open** (owner order 2026-12-02: *"you have waken up lanes that haven't been
+  active since the last poll"*). The builder is `oc-roster poll-targets --since <ISO> --out
+  <file>`, and the `--since` value is **the previous cycle's close instant**, read from that
+  cycle's own `cycle-manifest.md`/`close-out.md` mtime — never its poll-open instant, and never
+  a fixed hour window.
+  **The open instant is the wrong cutoff by construction:** a poll's answers land hours after
+  it opens and BEFORE it closes, so `--since <prev-open>` counts every lane's answer to the
+  previous poll as fresh activity and re-wakes exactly the lanes that had nothing to say.
+  **The predicate is TWO-SIDED: `created_at >= cutoff AND created_at <= <build instant>`**
+  (`--since` and `--wave-open`). Measured on c31's 40-lane roster, cutoff = c29 close
+  (`2026-11-20T21:04:27Z`), upper bound = c31's build instant (`2026-12-02T19:13:57Z`):
+  **25 targeted / 15 excluded**, and 11 of those 15 last spoke 2026-11-20 07:42–07:51 — their
+  c29 poll ANSWER and nothing since. With the upper bound at NOW instead, the same query gives
+  **39 targeted / 1 excluded**: the c31 wave has already written a wake message into every lane,
+  so the wave reads back as everyone's last activity. **Both numbers are the evidence that the
+  bound is load-bearing** — at `upper=NOW` the cutoff choice stops mattering entirely (c29 open
+  → 39/1, c29 close → 39/1), which is exactly the defect: the signal the cutoff reads has been
+  overwritten by the wave. The bound pins the read to the instant BEFORE the wave was sent, so
+  the question "who was active before we woke them" stays answerable after the fact.
+  For contrast, cutoff at c29's **open** with the bound in place gives **36 targeted / 4
+  excluded** — the hand-assembled set that was actually woken, i.e. what the wrong cutoff buys.
+  **A poll manufactures the activity that justifies the next poll** — `sessions.updated_at` is
+  written by the wave itself, so it can never be the liveness signal. The verb reads message
+  recency, and the two-sided window is what keeps the wave from feeding on its own output.
+  **Dormant lanes are RECORDED, never silently dropped:** the verb prints `EXCLUDED <uuid>
+  last_active=… age_h=…` to stderr for each one. A cycle whose target file was not produced by
+  this verb is not a Duty-4 execution.
 - **An intake read is an event with an INSTANT, and an instant before the poll is not an intake.**
   The authoritative read is taken at or after the poll's own row, recorded as its own row with its
   own instant. A read taken inside the window is a T0 receipt, never the intake. A provisional zero

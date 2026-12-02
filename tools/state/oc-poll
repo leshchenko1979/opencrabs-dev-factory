@@ -108,10 +108,25 @@ cmd_open() {
   if [ "$force" = 0 ] && { [ -e "$dir/targets.txt" ] || [ -e "$dir/census.json" ]; }; then
     die 2 "open: a poll already exists at $dir (targets.txt/census.json present) — refusing to overwrite; pass --force to re-open"
   fi
+  # PROVENANCE: a target list is DERIVED, never hand-assembled. The builder
+  # (`oc-roster poll-targets`) writes `# since=<cutoff> wave_open=<build instant>
+  # tool=...` as line 1, and this verb refuses anything without it. The refusal
+  # is the point: a list of uuids with no provenance is indistinguishable from
+  # one somebody typed from memory, which is exactly how c31 woke 40 lanes,
+  # most of them silent for days. An explicit --since is not a substitute --
+  # it records the cutoff a HUMAN claims, not the one the predicate ran on.
+  local _first=""
+  IFS= read -r _first < "$targets" || _first=""
+  case "$_first" in
+    "# since="*) : ;;
+    *) die 2 "open: $targets has no provenance header (line 1 must be '# since=<cutoff> wave_open=<build instant> tool=oc-roster-poll-targets') — build the list with 'oc-roster poll-targets --since <prev close> [--wave-open <build>] --out <file>'; a hand-written target list is the defect this refusal exists to remove" ;;
+  esac
   mkdir -p "$dir" || die 4 "open: cannot create poll dir: $dir"
   cp "$targets" "$dir/targets.txt" || die 4 "open: cannot copy $targets -> $dir/targets.txt"
   local n tsha ts since_json
-  n="$(grep -c '[^[:space:]]' "$dir/targets.txt" 2>/dev/null)" || n=0
+  # Count TARGETS, not lines: the provenance header is a comment, and a
+  # denominator that includes it is off by one on every poll.
+  n="$(grep -v '^[[:space:]]*#' "$dir/targets.txt" 2>/dev/null | grep -c '[^[:space:]]')" || n=0
   [ -n "$n" ] || n=0
   tsha="$(sha "$dir/targets.txt")"; [ -n "$tsha" ] || die 4 "open: cannot hash $dir/targets.txt"
   ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -212,8 +227,11 @@ cmd_status() {
   : > "$W/targeted"; : > "$W/sent"; : > "$W/answered_raw"
   : > "$W/answered_targeted"
 
+  # `#` lines are PROVENANCE, never targets: targets.txt carries the builder's
+  # `# since=...` header, and counting it would put a phantom lane in the
+  # denominator of every poll (and name it forever as targeted-but-undelivered).
   for f in "$dir/targets.txt" "$dir"/wave-*.targets "$dir"/run/wave-*.targets; do
-    [ -f "$f" ] && sed -e 's/[[:space:]]*$//' -e '/^[[:space:]]*$/d' "$f" >> "$W/targeted"
+    [ -f "$f" ] && sed -e 's/[[:space:]]*$//' -e '/^[[:space:]]*$/d' -e '/^[[:space:]]*#/d' "$f" >> "$W/targeted"
   done
   for f in "$dir"/wave-*.sent "$dir"/run/wave-*.sent; do
     [ -f "$f" ] || continue
@@ -299,17 +317,34 @@ cmd_selftest() {
   sha1() { sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }
   # uuids named under one difference header, and nothing else
   diffuuids() { printf '%s\n' "$1" | sed -n "/^$2 (/,/^[a-z-]* (/{/^$2 (/d;/^[a-z-]* (/d;p;}" | grep -oE '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' | tr '\n' ' ' | sed 's/ *$//'; }
+  # A target list must carry the provenance header the builder writes, so every
+  # fixture list below goes through here rather than a bare printf. `open` now
+  # refuses a headerless list, and an arm that wrote one would be testing the
+  # refusal instead of the behaviour it names.
+  HDR='# since=2026-11-01T00:00:00Z wave_open=2026-11-02T00:00:00Z tool=oc-roster-poll-targets'
+  tlist() { local f="$1"; shift; { printf '%s\n' "$HDR"; printf '%s\n' "$@"; } > "$f"; }
 
   # --- arm 1: open without --targets refuses rc 2, naming the flag ------------
-  printf '%s\n' "$A" > "$T/t1.txt"
+  tlist "$T/t1.txt" "$A"
   o="$(bash "$ME" open "$T/p1" 2>&1)"; chk "1-open-no-targets-rc" 2 $?
   has "$o" "--targets" "1-open-no-targets-names-flag"
+
+  # --- arm 1b: a HAND-WRITTEN target list is refused rc 2 ---------------------
+  # This is the defect the header exists to stop: a list of uuids with no
+  # provenance is indistinguishable from one typed from memory. The refusal must
+  # name the builder, or the operator just adds a header by hand and learns
+  # nothing.
+  printf '%s\n' "$A" > "$T/t1b.txt"
+  o="$(bash "$ME" open "$T/p1b" --targets "$T/t1b.txt" 2>&1)"; chk "1b-open-no-header-rc" 2 $?
+  has "$o" "provenance header" "1b-open-no-header-names-reason"
+  has "$o" "oc-roster poll-targets" "1b-open-no-header-names-builder"
+  [ -e "$T/p1b/targets.txt" ] && F=$((F+1)) && echo "  FAIL oc-poll - 1b-refusal-wrote-nothing" >&2 || P=$((P+1))
 
   # --- arm 2: open twice without --force refuses, targets.txt bytes unchanged -
   bash "$ME" open "$T/p1" --targets "$T/t1.txt" --since "2026-11-01T00:00:00Z" >/dev/null 2>&1
   chk "2-open-happy" 0 $?
   b2="$(sha1 "$T/p1/targets.txt")"
-  printf '%s\n' "$A" "$B" "$C" > "$T/t2.txt"   # a silent overwrite WOULD change these bytes
+  tlist "$T/t2.txt" "$A" "$B" "$C"   # a silent overwrite WOULD change these bytes
   bash "$ME" open "$T/p1" --targets "$T/t2.txt" >/dev/null 2>&1; chk "2-open-twice-rc" 2 $?
   eqv "2-open-twice-targets-unchanged" "$b2" "$(sha1 "$T/p1/targets.txt")"
 
@@ -363,7 +398,7 @@ cmd_selftest() {
   if ls -A "$T/p1" | grep -q '^\.oc-poll-tmp\.'; then F=$((F+1)); echo "  FAIL oc-poll - 7-rename-fault-no-stray-temp" >&2; else P=$((P+1)); fi
 
   # --- arm 8: 3 targeted / 2 delivered / 1 answered, uuids named --------------
-  D8="$T/p8"; printf '%s\n' "$A" "$B" "$C" > "$T/t8.txt"
+  D8="$T/p8"; tlist "$T/t8.txt" "$A" "$B" "$C"
   bash "$ME" open "$D8" --targets "$T/t8.txt" >/dev/null 2>&1; chk "8-open" 0 $?
   printf '%s\n' "$A" "$B" "$C" > "$D8/wave-001.targets"
   printf '%s\n' "$A" "$B"       > "$D8/wave-001.sent"
@@ -374,7 +409,7 @@ cmd_selftest() {
   eqv "8-names-unanswered"  "$B" "$(diffuuids "$o" 'delivered-but-unanswered')"
 
   # --- arm 9: an ABSENT target is undelivered, never answered -----------------
-  D9="$T/p9"; printf '%s\n' "$A" "$B" "$C" "$D" > "$T/t9.txt"
+  D9="$T/p9"; tlist "$T/t9.txt" "$A" "$B" "$C" "$D"
   bash "$ME" open "$D9" --targets "$T/t9.txt" >/dev/null 2>&1; chk "9-open" 0 $?
   printf '%s\n' "$A" "$B" "$C" "$D" > "$D9/wave-001.targets"
   printf '%s\n' "$A" "$B" "$C"    > "$D9/wave-001.sent"
@@ -389,7 +424,7 @@ cmd_selftest() {
 
   # --- arm 10: POSITIVE CONTROL — 3/3/3 with an EMPTY difference -------------
   # Without this arm, arms 8/9 pass on a tool that names uuids unconditionally.
-  D10="$T/p10"; printf '%s\n' "$A" "$B" "$C" > "$T/t10.txt"
+  D10="$T/p10"; tlist "$T/t10.txt" "$A" "$B" "$C"
   bash "$ME" open "$D10" --targets "$T/t10.txt" >/dev/null 2>&1; chk "10-open" 0 $?
   printf '%s\n' "$A" "$B" "$C" > "$D10/wave-001.targets"
   printf '%s\n' "$A" "$B" "$C" > "$D10/wave-001.sent"
@@ -411,7 +446,7 @@ cmd_selftest() {
   # targets.txt must not move the rate. Z is NOT a target.
   Z=99999999-9999-4999-8999-999999999999
   printf 'z\n' > "$T/bodyZ.md"
-  D11="$T/p11"; printf '%s\n' "$A" "$B" "$C" > "$T/t11.txt"
+  D11="$T/p11"; tlist "$T/t11.txt" "$A" "$B" "$C"
   bash "$ME" open "$D11" --targets "$T/t11.txt" >/dev/null 2>&1; chk "11-open" 0 $?
   printf '%s\n' "$A" "$B" "$C" > "$D11/wave-001.targets"
   printf '%s\n' "$A" "$B" "$C" > "$D11/wave-001.sent"
@@ -437,7 +472,7 @@ cmd_selftest() {
   # targets {A,B,C,D} / sent {A,B,C} / index rows {A,B,C,D}: D answered without
   # ever being delivered. One status block must not call D both undelivered and
   # answered (the pre-fix output printed exactly that).
-  D12="$T/p12"; printf '%s\n' "$A" "$B" "$C" "$D" > "$T/t12.txt"
+  D12="$T/p12"; tlist "$T/t12.txt" "$A" "$B" "$C" "$D"
   bash "$ME" open "$D12" --targets "$T/t12.txt" >/dev/null 2>&1; chk "12-open" 0 $?
   printf '%s\n' "$A" "$B" "$C" "$D" > "$D12/wave-001.targets"
   printf '%s\n' "$A" "$B" "$C"    > "$D12/wave-001.sent"
@@ -454,7 +489,7 @@ cmd_selftest() {
   eqv "12-nothing-else-unanswered" "" "$(diffuuids "$o" 'delivered-but-unanswered')"
 
   # --- arm 13: #163 a .sent carrying a NON-TARGET uuid is named, not counted --
-  D13="$T/p13"; printf '%s\n' "$A" "$B" "$C" > "$T/t13.txt"
+  D13="$T/p13"; tlist "$T/t13.txt" "$A" "$B" "$C"
   bash "$ME" open "$D13" --targets "$T/t13.txt" >/dev/null 2>&1; chk "13-open" 0 $?
   printf '%s\n' "$A" "$B" "$C" > "$D13/wave-001.targets"
   printf '%s\n' "$A" "$B" "$C" "$Z" > "$D13/wave-001.sent"

@@ -99,7 +99,13 @@ def poll(tmp_path, run_tool):
 
     def _make(targets, sent, answered, extra_sent=()):
         tfile = tmp_path / "targets-in.txt"
-        tfile.write_text("\n".join(targets) + "\n")
+        # `oc-poll open` refuses a target list without the builder's provenance
+        # header, because a hand-written list is the defect the header exists to
+        # stop. The fixture must therefore write what `oc-roster poll-targets`
+        # actually writes; the assertion under test is the STATUS arithmetic,
+        # not the refusal.
+        tfile.write_text("# since=2026-11-01T00:00:00Z wave_open=2026-11-02T00:00:00Z"
+                         " tool=oc-roster-poll-targets\n" + "\n".join(targets) + "\n")
         pdir = tmp_path / "poll"
         res = run_tool([str(POLL), "open", str(pdir), "--targets", str(tfile)],
                        timeout=60)

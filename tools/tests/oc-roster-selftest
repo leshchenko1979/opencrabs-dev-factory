@@ -417,6 +417,152 @@ chk("#54 threshold moved: the SAME 400 h tree is now busy",
 chk("#54 threshold moved: no stale disclosure", "NOTE(#54)" not in _pB.stderr,
     _pB.stderr[:200])
 
+
+# ---- poll-targets: the recency predicate is TWO-SIDED ----------------------
+# Offline fixture DB of its own: the main fixture has no `messages` table,
+# because no other verb reads message recency. Each lane isolates ONE clause of
+# the predicate, so a leg that fails names the clause that broke:
+#   PL1  message inside (cutoff, upper)            -> TARGETED
+#   PL2  message BEFORE the cutoff (prev answer)   -> EXCLUDED   [leg a]
+#   PL3  no message, session BORN after cutoff     -> TARGETED (source=created)
+#   PL4  no message, born before cutoff            -> EXCLUDED silent
+#   PL5  ONLY a message AFTER upper (the wave's wake) -> EXCLUDED  [leg e]
+# PL5 is the discriminating lane: it is excluded SOLELY because of the upper
+# bound, and it flips to TARGETED when the bound moves to NOW. Without it the
+# suite would still pass with the bound silently ignored.
+# Lanes of their own: the shared PL1..PL5 above live in the BASH scope and are
+# not handed to this interpreter, and reusing them would couple these legs to
+# the roster fixture's shape.
+PL1 = "b1000000-0000-4000-8000-000000000001"
+PL2 = "b1000000-0000-4000-8000-000000000002"
+PL3 = "b1000000-0000-4000-8000-000000000003"
+PL4 = "b1000000-0000-4000-8000-000000000004"
+PL5 = "b1000000-0000-4000-8000-000000000005"
+_PDB = os.path.join(_T, "pdb.sqlite")
+_PCUT = NOW - 100000
+_PUP = NOW - 1000
+
+def _iso(ep):
+    import datetime as _dt
+    return _dt.datetime.fromtimestamp(ep, _dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+_c = _sq.connect(_PDB)
+_c.executescript(
+    # The live `sessions` table carries BOTH instants and `last_activity` falls
+    # back to created_at, so a fixture without it would pass a schema the tool
+    # cannot actually read.
+    "CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT, created_at INTEGER,"
+    " updated_at INTEGER, archived_at INTEGER);"
+    "CREATE TABLE session_bindings (session_id TEXT PRIMARY KEY, channel TEXT, chat_id TEXT, thread_id INTEGER);"
+    "CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, role TEXT,"
+    " content TEXT, sequence INTEGER, created_at INTEGER);"
+    # The index the bounded backwards walk depends on. Without it the walk is
+    # still correct but the fixture would not exercise the real access path.
+    "CREATE INDEX idx_messages_session_id ON messages(session_id, sequence);")
+# PL5 is born BEFORE the cutoff on purpose: born after it, the `created`
+# clause would target the lane regardless of the bound and leg (e) would
+# pass while testing nothing.
+for _u, _born in ((PL1, NOW - 3600), (PL2, NOW - 3600), (PL3, NOW - 10),
+                  (PL4, NOW - 200000), (PL5, NOW - 200000)):
+    _c.execute("INSERT INTO sessions VALUES (?,?,?,?,NULL)",
+               (_u, "pt-" + _u[:8], _born, NOW - 3600))
+    _c.execute("INSERT INTO session_bindings VALUES (?,?,?,?)", (_u, "telegram", FORUM, 1))
+for _u, _ts in ((PL1, NOW - 50000),      # inside the window
+                (PL2, NOW - 200000),     # the PREVIOUS poll's answer
+                (PL5, NOW - 5)):         # the CURRENT wave's own wake
+    _c.execute("INSERT INTO messages (session_id,role,content,sequence,created_at)"
+               " VALUES (?,?,?,?,?)", (_u, "user", "x", 1, _ts))
+_c.commit()
+_c.close()
+chk("pt-fixture-db", os.path.exists(_PDB), _PDB)
+
+def _pt(extra, since="__CUT__", upper="__UP__"):
+    e = dict(os.environ, OC_ROSTER_DB=_PDB, OC_ROSTER_FORUM_CHAT=FORUM,
+             OC_ROSTER_NOW=str(NOW), OC_TOOLS_NOLOG="1")
+    argv = [TOOL_PATH, "poll-targets"]
+    if since == "__CUT__":
+        argv += ["--since", _iso(_PCUT)]
+    elif since is not None:
+        argv += ["--since", since]
+    if upper == "__UP__":
+        argv += ["--wave-open", _iso(_PUP)]
+    elif upper is not None:
+        argv += ["--wave-open", upper]
+    argv += extra
+    return _sp.run(argv, capture_output=True, text=True, env=e)
+
+def _targets_of(text):
+    return [l for l in text.splitlines() if l.strip() and not l.startswith("#")]
+
+# leg (c): a missing or unparseable --since is a usage error, never a default.
+# An unbounded list is the defect this verb exists to remove, so silence here
+# would reintroduce it invisibly.
+_p = _pt([], since=None)
+chk("pt-(c)-missing-since-rc2", _p.returncode == 2, "rc=%d" % _p.returncode)
+chk("pt-(c)-missing-since-explains", "requires --since" in _p.stderr, _p.stderr[:200])
+_p = _pt([], since="not-a-date")
+chk("pt-(c)-bad-since-rc2", _p.returncode == 2, "rc=%d" % _p.returncode)
+# An upper bound BEFORE the cutoff describes no window at all: refuse, don't
+# silently classify every lane as excluded.
+_p = _pt([], upper=_iso(_PCUT - 10))
+chk("pt-(c)-upper-before-cutoff-rc2", _p.returncode == 2, "rc=%d" % _p.returncode)
+
+# leg (d): --out writes the file, the counts go to stderr, header is line 1
+_p = _pt(["--out", os.path.join(_T, "pt.txt")])
+chk("pt-(d)-rc", _p.returncode == 0, "rc=%d err=%s" % (_p.returncode, _p.stderr[:300]))
+_ptext = open(os.path.join(_T, "pt.txt")).read().splitlines()
+chk("pt-(d)-header-first-line", bool(_ptext) and _ptext[0].startswith("# since="),
+    repr(_ptext[:1]))
+chk("pt-(d)-header-names-both-bounds",
+    "since=" in _ptext[0] and "wave_open=" in _ptext[0], repr(_ptext[:1]))
+chk("pt-(d)-stderr-carries-counts",
+    "targeted=" in _p.stderr and "excluded=" in _p.stderr, _p.stderr[:200])
+chk("pt-(d)-excluded-recorded-on-stderr", "EXCLUDED " in _p.stderr, _p.stderr[:300])
+_targets = _targets_of("\n".join(_ptext))
+chk("pt-(d)-header-not-counted-as-target", PL1 in _targets, repr(_targets))
+
+# legs (a)+(b): the cutoff clause. Activity after the previous CLOSE is fresh
+# work; a lane whose last act was answering the previous poll is not.
+chk("pt-(b)-post-close-activity-targeted", PL1 in _targets, repr(_targets))
+chk("pt-(a)-prev-window-answer-excluded", PL2 not in _targets, repr(_targets))
+chk("pt-born-lane-targeted", PL3 in _targets, repr(_targets))
+chk("pt-silent-lane-excluded", PL4 not in _targets, repr(_targets))
+
+# leg (e): THE UPPER BOUND IS LOAD-BEARING. PL5's only message is the wave's own
+# wake, which sits after the bound. Excluded under the bound, TARGETED the
+# moment the bound moves to NOW -- so this leg fails if the bound is ignored.
+chk("pt-(e)-wave-wake-excluded-under-bound", PL5 not in _targets, repr(_targets))
+_pn = _pt([], upper=None)
+_ntext = _targets_of(_pn.stdout)
+chk("pt-(e)-same-lane-targeted-without-bound", PL5 in _ntext, repr(_ntext))
+chk("pt-(e)-bound-changes-the-answer", (PL5 in _ntext) and (PL5 not in _targets),
+    "with_bound=%r without=%r" % (_targets, _ntext))
+
+# --json carries BOTH bounds, so a stored target list can be re-audited
+# without re-deriving the cycle's instants by hand.
+_p = _pt(["--json"])
+try:
+    _j = json.loads(_p.stdout)
+    chk("pt-json-both-bounds",
+        _j.get("since_epoch") == _PCUT and _j.get("wave_open_epoch") == _PUP,
+        repr((_j.get("since_epoch"), _j.get("wave_open_epoch"))))
+    chk("pt-json-counts-match", _j["targeted"] == len(_targets), repr(_j["targeted"]))
+except Exception as _e:
+    chk("pt-json-parses", False, repr(_e))
+
+# --scope narrows the domain but NEVER bypasses the predicate: a lane named in
+# the scope file is still judged on its own activity, and a comment line never
+# becomes a target.
+_scope = os.path.join(_T, "scope.txt")
+with open(_scope, "w") as _fh:
+    _fh.write("# a hand-written comment must not become a target\n%s\n%s\n" % (PL1, PL2))
+_p = _pt(["--scope", _scope])
+_stext = _targets_of(_p.stdout)
+chk("pt-scope-rc", _p.returncode == 0, "rc=%d err=%s" % (_p.returncode, _p.stderr[:200]))
+chk("pt-scope-still-applies-predicate", PL1 in _stext and PL2 not in _stext, repr(_stext))
+chk("pt-scope-excludes-out-of-scope-lane", PL3 not in _stext, repr(_stext))
+chk("pt-scope-missing-file-rc2", _pt(["--scope", os.path.join(_T, "nope.txt")]).returncode == 2)
+
 with open(D + "/pycnt", "w") as fh:
     fh.write("%d %d\n" % (ok, fail))
 sys.exit(1 if fail else 0)
