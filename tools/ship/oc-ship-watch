@@ -289,7 +289,18 @@ ship_watch_notify() {
     OC_WATCH_NOTIFY_TEXT="$text" OC_WATCH_NOTIFY_TIER="$tier" "$OC_WATCH_NOTIFY"
     return $?
   fi
-  if [ "$tier" = "owner" ]; then target="${OC_WATCH_OWNER:-}"; else target="${OC_WATCH_SHIPPER:-}"; fi
+  # DEFAULTS ARE THE FLEET'S REAL LANES, not empty strings. A cron run is a
+  # FRESH session with no inherited environment, so an unset target meant the
+  # wake could NEVER be sent from the one surface that runs this tool
+  # unattended (measured 2026-12-02: `--wake --apply` under cron env exited 2
+  # with "no notify target configured", which is fail-loud and correct but
+  # leaves the watchdog decorative). The env vars still override, which is what
+  # the selftest seam uses.
+  if [ "$tier" = "owner" ]; then
+    target="${OC_WATCH_OWNER:-0117dd29-5f4b-4184-9bf4-d19dc74ac266}"   # OC DEV HQ (the owner-facing lane)
+  else
+    target="${OC_WATCH_SHIPPER:-4d5b4684-6add-4931-aa1f-4a638678be42}" # Ship: Chain Owner
+  fi
   if [ -z "$target" ]; then
     printf 'oc-ship-watch: no notify target configured for tier=%s — the wake is NOT sent\n' "$tier" >&2
     return 2
@@ -403,15 +414,29 @@ EOF
         fi
       fi
       n_due=$((n_due + 1))
-      wake_lines="${wake_lines}WAKE chain=${_cid} sha=${_sha:--} why=$(printf '%s' "$_l" | sed -n 's/.*why=\([^ ]*\).*/\1/p') age=${_age_s:-none}s"$'\n'
+      # THE UNIT IS PART OF THE DEFAULT. `age=${_age_s:-none}s` rendered
+      # "age=nones" for every chain with no wake history (measured 2026-12-02 on
+      # a live 5-chain wake), because ${:-} substituted the word and the literal
+      # `s` still appended. Build the display value instead of the unit.
+      local _age_disp="unknown"
+      [ -n "$_age_s" ] && _age_disp="${_age_s}s"
+      wake_lines="${wake_lines}WAKE chain=${_cid} sha=${_sha:--} why=$(printf '%s' "$_l" | sed -n 's/.*why=\([^ ]*\).*/\1/p') age=${_age_disp}"$'\n'
     done <<EOF3
 $stale_lines
 EOF3
 
+    # WHEN --probe IS ALSO SET, THE WAKE LINES GO TO STDERR. --probe's stdout is
+    # a MACHINE CONTRACT: exactly one line, which the cron substitutes verbatim
+    # into a shell command. Five WAKE lines on stdout would break that command
+    # and make the payload unreadable (measured 2026-12-02: --wake --probe
+    # printed 6 lines). The wake is the ACTION here; the probe line is the
+    # OUTPUT, and they are different surfaces.
+    local _wake_fd=1
+    [ "$PROBE" = "1" ] && _wake_fd=2
     if [ "$n_due" -gt 0 ] || [ "$n_escalated" -gt 0 ]; then
-      printf '%s' "$wake_lines"
-      printf '%s' "$escalate_lines"
-      printf 'wake: due=%s suppressed=%s escalated=%s\n' "$n_due" "$n_suppressed" "$n_escalated"
+      printf '%s' "$wake_lines" >&"$_wake_fd"
+      printf '%s' "$escalate_lines" >&"$_wake_fd"
+      printf 'wake: due=%s suppressed=%s escalated=%s\n' "$n_due" "$n_suppressed" "$n_escalated" >&"$_wake_fd"
     fi
 
     # --apply is what ACTS. Report-only decides and prints, and writes nothing --
@@ -454,14 +479,33 @@ ${_rows}"
 
     # In --wake mode the window IS the answer: when nothing is due, the cron must
     # print nothing at all so trigger_on=non_empty keeps its silence.
-    if [ "$n_due" -eq 0 ] && [ "$n_escalated" -eq 0 ]; then return 0; fi
-    return 0
+    #
+    # BUT NOT WHEN --probe IS ALSO SET. The cron runs `--wake --apply --no-stamp
+    # --probe`, and this block used to RETURN here unconditionally, so the probe
+    # arm below was unreachable and the cron's trigger was ALWAYS empty -- a
+    # watchdog whose trigger can never fire (measured 2026-12-02). With --probe
+    # set, fall through instead: the probe owns stdout and prints the one line
+    # when a chain is stale, and the wake lines already went to stderr above.
+    if [ "$PROBE" != "1" ]; then
+      return 0
+    fi
   fi
 
   # --probe is the cron surface: ZERO BYTES on a healthy system. Only a STALE
   # chain (the one class that needs a human or the shipper) prints anything.
   if [ "$PROBE" = "1" ]; then
     if [ "$n_stale" -eq 0 ]; then
+      return 0
+    fi
+    # ...AND SILENT WHEN EVERY STALE CHAIN IS ALREADY INSIDE ITS WAKE WINDOW.
+    # This is the whole point of running the window before the probe (plan step
+    # 14): a chain that was dispatched an hour ago is still stale, and a probe
+    # that re-announced it every 15 minutes would cost a cron agent session
+    # every 15 minutes for a failure the shipper already knows about. Nothing is
+    # due and nothing escalated => nothing new to say. `n_suppressed` counts the
+    # chains the window just silenced, so this is a MEASURED zero, not an
+    # inference from an empty string.
+    if [ "$WAKE" = "1" ] && [ "$n_due" -eq 0 ] && [ "$n_escalated" -eq 0 ]; then
       return 0
     fi
     # EXACTLY ONE LINE, and it must be SELF-SUFFICIENT. The cron carries this
@@ -569,6 +613,17 @@ ship_watch_selftest() {
   trap 'rm -rf "${SW_T:-}"' EXIT
   local pass=0 fail=0
   ok() { pass=$((pass + 1)); printf 'ok %s\n' "$1"; }
+
+  # ---- THE BATTERY MUST NOT BE ABLE TO WRITE THE LIVE FLEET LEDGER -----------
+  # #304 taught that a fixture can reach live state and nothing notices. The
+  # round-trip leg's stub HELD, but two `by:"selftest"` rows still landed in the
+  # live events.jsonl (n=2, n=3, sha=abcdef1234567, chain CHAIN-304dead) and no
+  # arm looked. A stub cannot prove the absence of a leak: the assertion has to
+  # read the REAL path. Spelled from $HOME and nothing else, mirroring
+  # oc-ledger's LIVE_STATE_DIR, so a test relocating HOME stays off the record.
+  local LIVE_LEDGER="$HOME/.opencrabs/profiles/ops/opencrabs-dev/events.jsonl"
+  local live_before="absent"
+  [ -f "$LIVE_LEDGER" ] && live_before="$(wc -l < "$LIVE_LEDGER" | tr -d ' ')"
   bad() { fail=$((fail + 1)); printf 'FAIL %s\n' "$1"; }
   chk() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1 (want '$3' got '$2')"; fi; }
 
@@ -960,6 +1015,30 @@ EOF
   chk "watch-wake-second-rc" "$rcw2" 0
   chk "watch-wake-second-count" "$(nnotify)" "1"
   chk "watch-wake-second-silent" "$wout2" ""
+  # 14b-bis. THE COMPOSITION THE CRON ACTUALLY RUNS: --wake --apply --no-stamp
+  # --probe. Three properties, each measured:
+  #   (1) stdout stays EXACTLY ONE LINE. --probe's stdout is substituted
+  #       verbatim into the cron's shell command, so a second line is a broken
+  #       payload (measured 2026-12-02: --wake --probe emitted 6 lines before
+  #       the wake was moved to stderr under --probe).
+  #   (2) a chain already inside its window prints NOTHING -- that is the
+  #       rationing, and it is what stops the cron spending a session every 15
+  #       minutes on a failure the shipper already knows about.
+  #   (3) --no-stamp keeps the ceiling off while the wake still lands.
+  : > "$T/notes"; : > "$T/notify.log"
+  local _wp_out _wp_lines
+  _wp_out="$(run_wake --wake --apply --no-stamp --probe 2>/dev/null)" || true
+  _wp_lines="$(printf '%s' "$_wp_out" | grep -c . || true)"
+  chk "watch-cron-composition-one-line" "$_wp_lines" "1"
+  chk "watch-cron-composition-woke" "$(nnotify)" "1"
+  # second tick, same state: silent (2).
+  _wp_out="$(run_wake --wake --apply --no-stamp --probe 2>/dev/null)" || true
+  chk "watch-cron-composition-silent-inside-window" "$(printf '%s' "$_wp_out" | grep -c . || true)" "0"
+  # NEUTER CONTROL for (2): clear the history and the SAME invocation speaks
+  # again, so the silence above is the window and not a probe that never talks.
+  : > "$T/notes"; : > "$T/notify.log"
+  _wp_out="$(run_wake --wake --apply --no-stamp --probe 2>/dev/null)" || true
+  chk "watch-cron-composition-speaks-without-history" "$(printf '%s' "$_wp_out" | grep -c . || true)" "1"
 
   # 14c. THE WINDOW IS NOT A MUZZLE FOREVER: a wake older than WAKE_HOURS wakes
   # again. Backdated rather than slept, so the leg is deterministic.
@@ -1128,6 +1207,13 @@ J304
       *) ok "watch304-5-control-b: the TERMINAL scan does NOT match a STALE row" ;;
     esac
   fi
+
+  # ---- the live-ledger sentinel, asserted LAST so every leg has run ---------
+  # `absent` on both sides is a PASS only when the file was absent to begin
+  # with; a file that APPEARED during the battery is the leak itself.
+  local live_after="absent"
+  [ -f "$LIVE_LEDGER" ] && live_after="$(wc -l < "$LIVE_LEDGER" | tr -d ' ')"
+  chk "watch-selftest-never-writes-live-ledger" "$live_after" "$live_before"
 
   printf 'selftest: %s/%s OK\n' "$pass" "$((pass + fail))"
   [ "$fail" -eq 0 ] || return 1
