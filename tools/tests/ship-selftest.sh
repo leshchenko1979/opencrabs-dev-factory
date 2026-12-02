@@ -3655,6 +3655,13 @@ EOF
   case "$OUT" in *"--branch required"*) bad "from-main-demands-branch" ;; *) ok "from-main-demands-branch" ;; esac
   # The gate must NOT have fired: entering at LEG4 means no dispatch at all.
   [ -s "$T/prchecks.log" ] && bad "from-main-dispatched-gate" || ok "from-main-dispatched-gate"
+  # #1163: the rehearsal WRITES NOTHING. journal.log was cleared a few lines
+  # above, so any content here is a dry-run write and the arm is a positive
+  # control in the other direction too — the same file is asserted NON-empty by
+  # the non-dry-run arms above, so a guard that swallowed every write would
+  # redden those instead.
+  [ -s "$T/journal.log" ] && bad "from-main-dryrun-wrote-journal ($(wc -l < "$T/journal.log") rows: $(head -2 "$T/journal.log" | tr '\n' '|'))" \
+    || ok "from-main-dryrun-wrote-journal"
 
   # The negative arm: a commit that exists locally but is NOT in origin/main.
   # Built as a fixture so the assertion cannot pass or fail with the box.
@@ -3667,8 +3674,12 @@ EOF
   RM=0; OUT="$(run_chain --from-main "$UNLANDED_SHA" --dry-run 2>&1)" || RM=$?
   check_rc "from-main-non-ancestor-rc5" "$RM" 5
   case "$OUT" in *"NOT an ancestor of origin/main"*) ok "from-main-non-ancestor-msg" ;; *) bad "from-main-non-ancestor-msg: $OUT" ;; esac
+  # #1163: a --dry-run WRITES NOTHING, so this row must appear on the DRY-RUN
+  # stderr channel and NOT in the journal. Asserting the journal row here is
+  # what the defect WAS: the rehearsal's refusal text landed as durable state.
+  case "$OUT" in *"LEG3 SKIPPED (--from-main) NOT-ANCESTOR"*) ok "from-main-non-ancestor-reported" ;; *) bad "from-main-non-ancestor-reported: $OUT" ;; esac
   grep -q "LEG3 SKIPPED (--from-main) NOT-ANCESTOR" "$T/journal.log" \
-    && ok "from-main-non-ancestor-journaled" || bad "from-main-non-ancestor-journaled"
+    && bad "from-main-non-ancestor-dryrun-wrote-journal" || ok "from-main-non-ancestor-dryrun-wrote-journal"
 
   # 20d-ter (#69). "Is this a git checkout?" must be answered by GIT's predicate,
   # not by a proxy. A LINKED WORKTREE has a `.git` FILE (a gitdir pointer), so the
