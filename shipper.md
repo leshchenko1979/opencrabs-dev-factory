@@ -37,12 +37,21 @@ editor that finds itself waiting on a swap has taken work it does not own.
   `deployed.sha` — which lives at **`$STATE_DIR/deployed.sha`**
   (`~/.opencrabs/profiles/ops/opencrabs-dev/`, `oc-ship:2060`), **not** at
   `~/.opencrabs/deployed.sha`, where a literal reader gets "nothing deployed".
-  Commits in that delta are the manifest's Orders. Their `Issue-Ref`
-  trailers name the issues; their `Session-Id` trailers name the owning editor.
+  Commits in that delta are the manifest's Orders. Their `Issue-Ref` trailers
+  name the issues. **A delta routinely carries SEVERAL editors' commits**, so
+  `Session-Id` trailers name a SET of contributing editors, never one "owning"
+  editor — attribute with `oc-attrib --contributors` over the range
+  (`prev_sha..tip`), which returns one row per session, and wake each with
+  `oc-fanout`. Never derive a recipient from `head_sha` alone: the tip commit
+  belongs to whoever pushed last, and sweeping only it wakes one lane while the
+  others' work ships silently (#303).
 - **Watch the trunk gate**, read its verdict, and drive the deploy: `oc-status poll
   --execute` performs the swap *and* the fan-out in one call. Never split them.
-- **Handle red by returning the chain to the owning editor**, using `chain_remedy()`'s
-  own vocabulary rather than an invented one.
+- **Handle red by returning the chain to the owning editor(s)**, using `chain_remedy()`'s
+  own vocabulary rather than an invented one. **Red is attributable PER SITE, so it can
+  name several lanes**: `red_leg()` blames each failing `file:line` to a culprit commit and
+  that commit's `Session-Id`, so one red run can owe a repair to more than one editor.
+  Never collapse the blamed set to a single recipient.
 - **Stamp coverage** for manifests whose code shipped inside a descendant.
 
 ## What this lane NEVER does
@@ -69,7 +78,8 @@ tokens), never by an editor.
 4. Per unarmed delta sha: arm **once**.
 5. Per owned chain, read `--in-flight`'s OWN verdict and never invent a synonym:
    **ENDED** → stamp coverage; **RUNNING** (`kill -0` on the stamped pid) → leave alone;
-   **DEAD** → re-arm once if the trunk verdict still holds, else notify the owning editor;
+   **DEAD** → re-arm once if the trunk verdict still holds, else notify the contributing
+   editor(s) — read the chain's `red_leg` attribution, which can name **several** lanes;
    **UNKNOWN** → a chain row carrying no pid. That is *no evidence of death*, never
    evidence of life — it is not RUNNING, and it is not DEAD either. Re-arm it only after
    reading the journal for that chain id; a blind re-arm on UNKNOWN is how a live chain
@@ -127,6 +137,8 @@ keeps finding — re-check `oc-ship --help` before quoting one.
 
 ## Escalation
 
-A chain STALE past its re-arm budget, or a red that no owning editor answers, is
+A chain STALE past its re-arm budget, or a red that **no** contributing editor answers, is
 escalated to the owner topic with the journal line that names the cause. One wake per
 chain per `OC_WATCH_WAKE_HOURS` (default 6); 24 h unresolved escalates to the owner.
+**"No contributing editor answers" is a set test, not a single one**: a red can owe repairs
+to several lanes, and the chain is only unanswered when none of them responds.
