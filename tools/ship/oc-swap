@@ -973,12 +973,30 @@ swap_execute() {
     #     The two legs were split — attribution (compute, pre-receipt) and
     #     delivery (notify, post-receipt) — rather than the whole block being
     #     moved, which is what keeps the receipt's guarantee intact.
-    local FO_RC=0 FO_OUT="" FO_NOTE="skipped"
+    local FO_RC=0 FO_OUT="" FO_NOTE="skipped" FO_UN=0 FO_UR=0 FO_NAMES=""
     if [ "${OC_DEPLOY_NOFANOUT:-0}" != "1" ]; then
       FO_OUT="$( ( fanout_run "$RUN_ID" 0 ) 2>&1 )" || FO_RC=$?
-      FO_NOTE="rc=$FO_RC"
-      jline fanout "$FO_RC" "{\"run\":\"$RUN_ID\"}"   # lens F HIGH-2 (v0.4.79): fanout rc in the swap journal — stderr-only surfacing was a silent-loss path
+      # THE FAN-OUT'S OWN GAP, READ FROM ITS JOURNAL (plan step 5).
+      swap_fanout_gap "$RUN_ID"
+      FO_UN="${SW_FG_UNOWNED:-0}"; FO_UR="${SW_FG_UNRESOLVED:-0}"; FO_NAMES="${SW_FG_NAMES:-}"
+      FO_NOTE="rc=$FO_RC unowned=$FO_UN unresolved=$FO_UR"
+      jline fanout "$FO_RC" "$(jq -cn --arg r "$RUN_ID" --argjson u "$FO_UN" --argjson ur "$FO_UR" --arg n "$FO_NAMES" \
+        '{run:$r, unowned:$u, unresolved:$ur} + (if $n != "" then {unnamed:[$n]} else {} end)')"   # lens F HIGH-2 (v0.4.79): fanout rc in the swap journal — stderr-only surfacing was a silent-loss path
       [ "$FO_RC" = 0 ] || { echo "$OC_DEPLOY_PROG: GREEN fan-out rc=$FO_RC — swap stands; re-run 'oc-fanout --run $RUN_ID'" >&2; printf '%s\n' "$FO_OUT" >&2; }
+      # A NON-ZERO GAP IS ANNOUNCED, on the SAME topic, as a RECEIPT ADDENDUM.
+      # The receipt itself went out BEFORE this leg (a later failure must never
+      # suppress the record that the swap landed), so the counts cannot be
+      # spliced into it — they follow it, and only in the case where somebody's
+      # work is live and nobody was told. Its own rc variable, never A2A_RC:
+      # that one is already journaled against the receipt and reusing it would
+      # make one row's exit code describe a different send.
+      if [ "$FO_UN" -gt 0 ] || [ "$FO_UR" -gt 0 ]; then
+        local _gap_rc=1
+        _gap_rc=1; a2a_notify_retry "[oc-swap RECEIPT ADDENDUM] sha=$SHA run=$RUN_ID — fan-out unowned=$FO_UN unresolved=$FO_UR. Contributors NOT woken: ${FO_NAMES:-<unnamed>}. Their work IS deployed: each needs a manual wake, and an unowned site needs a Session-Id trailer on the culprit commit." && _gap_rc=0
+        jline fanout-gap "$_gap_rc" "$(jq -cn --argjson a "$_gap_rc" --argjson u "$FO_UN" --argjson ur "$FO_UR" --arg n "$FO_NAMES" \
+          '{a2a_accepted:($a==0), unowned:$u, unresolved:$ur, unnamed:$n}')"
+        echo "$OC_DEPLOY_PROG: fan-out gap unowned=$FO_UN unresolved=$FO_UR — announced on the receipt topic; swap stands" >&2
+      fi
     fi
     # --- #766 fork release publish tail — LOGGED AND TOLERATED ----------------
     # Publishes the just-verified binary as fork release assets (design:
@@ -1066,6 +1084,39 @@ swap_execute() {
     die 2 "DRILL FAILED: rollback re-verify did not match — manual attention"
   fi
   die 2 "AUTO-ROLLBACK executed for sha=$SHA — prod restored to $BAK_SHA; investigate journal $JF"
+}
+
+# swap_fanout_gap <run> -> SW_FG_UNOWNED / SW_FG_UNRESOLVED / SW_FG_NAMES
+#
+# TWO CONTRIBUTORS CAN GO UNWOKEN WITHOUT THE FAN-OUT FAILING. `unowned` is a
+# blamed site whose culprit commit carries no Session-Id trailer; `unresolved`
+# is a trailer naming no session on this box. Either way somebody's work is live
+# in production and their lane was never told, and the fan-out still exits 0 --
+# so the gap is visible only to whoever opens the fanout journal. These counts
+# put it on the swap's own record.
+#
+# READ FROM THE JOURNAL, never from the fan-out's echo line: the echo is human
+# text whose shape is not a contract, the `fanout-end` row is. A MISSING OR
+# UNREADABLE JOURNAL IS 0/0, not an error: this leg reports a gap, it does not
+# create one, and a swap that already stands must never fail over bookkeeping.
+swap_fanout_gap() { # $1=run
+  local run="${1:-}" fj="" n u
+  SW_FG_UNOWNED=0; SW_FG_UNRESOLVED=0; SW_FG_NAMES=""
+  [ -n "$run" ] || return 0
+  fj="$(ls -t "${JOURNAL_DIR:?}"/fanout-"$run"-*.jsonl 2>/dev/null | head -1 || true)"
+  [ -n "${fj:-}" ] && [ -s "$fj" ] || return 0
+  u="$(jq -s 'map(select(.step=="fanout-end")) | last | .unowned // 0' "$fj" 2>/dev/null || true)"
+  n="$(jq -s 'map(select(.step=="fanout-end")) | last | .unresolved // 0' "$fj" 2>/dev/null || true)"
+  case "${u:-}" in ''|*[!0-9]*) u=0 ;; esac
+  case "${n:-}" in ''|*[!0-9]*) n=0 ;; esac
+  SW_FG_UNOWNED="$u"; SW_FG_UNRESOLVED="$n"
+  if [ "$u" -gt 0 ] || [ "$n" -gt 0 ]; then
+    SW_FG_NAMES="$(jq -rs '
+      [ .[] | select(.step=="unowned" or .step=="unresolved")
+            | ((.commit // .uuid // "?") + (if .reason then "(" + .reason + ")" else "" end)) ]
+      | unique | join(", ")' "$fj" 2>/dev/null || true)"
+  fi
+  return 0
 }
 
 # ============================================================================

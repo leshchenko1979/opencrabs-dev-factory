@@ -2290,6 +2290,45 @@ NSTUB3
   grep -q "aaaaaaaa-1111" "$NOTIFY_LOG" && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: wiring fanout did not notify live uuid"; }
   jq -e '.runs["777"]' "$SD2/fanout.state" >/dev/null 2>&1 \
     && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: wiring fanout.state unmarked"; }
+  # 17k-bis. THE FAN-OUT GAP RIDES THE SWAP'S RECORD (plan step 5). `unowned`
+  # and `unresolved` contributors leave work live and their lane silent while
+  # the fan-out still exits 0 -- so the counts must be readable from the swap's
+  # own journal, not only from the fanout journal a human has to open.
+  #
+  # A SYNTHETIC JOURNAL, because the real fan-out path attributes against a live
+  # range and cannot be made to produce an unowned site on demand. The helper is
+  # the unit under test; the wiring leg above already proves the real fan-out
+  # runs at the right moment.
+  local GJ="$T/gapjournal"; mkdir -p "$GJ"
+  printf '%s\n' \
+    '{"ts":"t","seq":1,"step":"fanout-start","exit":0,"run":"888"}' \
+    '{"ts":"t","seq":2,"step":"unowned","exit":0,"site":"a.rs:1","run":"888","commit":"deadbeefcafe"}' \
+    '{"ts":"t","seq":3,"step":"unresolved","exit":0,"uuid":"99999999-8888-7777-6666-555555555555","run":"888","reason":"not-in-store","notified":true}' \
+    '{"ts":"t","seq":4,"step":"fanout-end","exit":0,"run":"888","notified":1,"skipped":0,"unowned":1,"unresolved":1}' \
+    > "$GJ/fanout-888-1-1.jsonl"
+  local _save_jd="$JOURNAL_DIR"; JOURNAL_DIR="$GJ"
+  swap_fanout_gap 888
+  check_rc "swap-gap-unowned" "${SW_FG_UNOWNED:-x}" "1"
+  check_rc "swap-gap-unresolved" "${SW_FG_UNRESOLVED:-x}" "1"
+  case "${SW_FG_NAMES:-}" in
+    *deadbeefcafe*99999999-8888-7777-6666-555555555555*|*99999999-8888-7777-6666-555555555555*deadbeefcafe*)
+      pass=$((pass+1)) ;;
+    *) fail=$((fail+1)); echo "SELFTEST FAIL: swap-gap-names-commits (got '${SW_FG_NAMES:-<empty>}'; a count with no commit is unactionable)" ;;
+  esac
+  # A CLEAN RUN READS 0/0 AND NAMES NOBODY -- the control: the leg above cannot
+  # be passing on a helper that always reports a gap.
+  printf '%s\n' '{"ts":"t","seq":1,"step":"fanout-end","exit":0,"run":"889","notified":3,"skipped":0,"unowned":0,"unresolved":0}' \
+    > "$GJ/fanout-889-1-1.jsonl"
+  swap_fanout_gap 889
+  check_rc "swap-gap-clean-unowned" "${SW_FG_UNOWNED:-x}" "0"
+  check_rc "swap-gap-clean-unresolved" "${SW_FG_UNRESOLVED:-x}" "0"
+  check_rc "swap-gap-clean-no-names" "${SW_FG_NAMES:-<none>}" "<none>"
+  # AN ABSENT JOURNAL IS 0/0, NOT AN ERROR: this leg reports a gap, it never
+  # creates one, and a swap that already stands must not fail over bookkeeping.
+  swap_fanout_gap 890
+  check_rc "swap-gap-absent-journal" "${SW_FG_UNOWNED:-x}${SW_FG_UNRESOLVED:-x}" "00"
+  JOURNAL_DIR="$_save_jd"
+
   # 17l. NOFANOUT guard: swap completes, fan-out suppressed entirely.
   local SD3="$T/state3"
   mkdir -p "$SD3/tools/ship" "$SD3/backups"
