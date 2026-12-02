@@ -168,6 +168,38 @@ if [ -n "${OC_TEST_SHIPWAIT_HEAD:-}" ]; then
   exit 0
 fi
 case "$*" in
+  # ---- factory #290 / task 15: THE EXACT-SHA PUSH-RUN PROBE ----------------
+  # oc-build's dispatch leg now asks whether the push that just landed the sha
+  # already started the carrier build, and ADOPTS that run instead of cutting a
+  # duplicate. The query is the fleet's existing identity query
+  # (`actions/runs?head_sha=<40hex>`) filtered to completed-success and
+  # projected to `id<TAB>head_sha<TAB>path` — so this arm answers in EXACTLY
+  # that projected shape, the same way oc-ship's push-arm stub does. A stub that
+  # echoed raw JSON would answer a question the probe never asked (gh applies
+  # --jq before the caller sees anything) and every adopt leg would fail for a
+  # fixture reason instead of a tool reason.
+  #
+  # DEFAULTS ARE EMPTY ON PURPOSE: `{"workflow_runs":[]}` projected is NO ROWS,
+  # i.e. "read OK, nothing adoptable", so every pre-existing execute leg keeps
+  # dispatching exactly as it did and never sees a fail-closed notice.
+  #   OC_TEST_PUSH_ROWS     run id to report (absent => no rows at all)
+  #   OC_TEST_PUSH_SHA      that row's head_sha (default: the sha IN THE QUERY —
+  #                         never a hard-coded one: a leg that ships a different
+  #                         commit would otherwise get "no run for this sha" from
+  #                         the fixture rather than from the tool)
+  #   OC_TEST_PUSH_PATH     that row's workflow path (default: the carrier)
+  #   OC_TEST_PUSH_API_FAIL exit 1 — the read itself failed
+  #   OC_TEST_PUSH_GARBAGE  print a non-row line — the answer is unparseable
+  # `?` is a ONE-CHARACTER GLOB in a case pattern, hence the single quotes.
+  *'runs?head_sha='*)
+    [ -n "${OC_TEST_PUSH_API_FAIL:-}" ] && { echo "HTTP 502: Bad Gateway" >&2; exit 1; }
+    [ -n "${OC_TEST_PUSH_GARBAGE:-}" ] && { printf 'not a run row at all\n'; exit 0; }
+    if [ -n "${OC_TEST_PUSH_ROWS:-}" ]; then
+      _all="$*"; _q="${_all##*head_sha=}"; _q="${_q%%&*}"
+      printf '%s\t%s\t%s\n' "${OC_TEST_PUSH_ROWS}" "${OC_TEST_PUSH_SHA:-$_q}" \
+        "${OC_TEST_PUSH_PATH:-.github/workflows/quick-build-linux.yml}"
+    fi
+    exit 0 ;;
   # Factory #258: `gh run view` — oc-build's GATE-BEFORE-LAND now asks
   # oc-verify-job to bind a GREEN gated run to the sha being landed, and that
   # tool reads the run twice: metadata, then the jobs list whose NAME carries
@@ -758,6 +790,160 @@ CYML
   check_has "ship-pending-resolved-stated" "$out" "swap-pending RESOLVED"
   [ -f "$SD/swap-pending.json" ] && { fail=$((fail+1)); echo "SELFTEST FAIL: #219 receipt survived a resolved swap"; } || pass=$((pass+1))
   rm -f "$SD/deployed.sha"
+
+  # ---------------------------------------------------------------------
+  # 6m-6r. factory #290 / task 15 — ADOPT THE PUSH-TRIGGERED CARRIER RUN.
+  #
+  # The carrier workflow now also carries `on: push: branches: [main]`, so the
+  # landing itself starts the build. oc-build must therefore ASK before it
+  # dispatches, and adopt a completed-success run of THAT workflow on EXACTLY
+  # that sha. Every leg here asserts on the fake gh's ARGV LOG, not only on the
+  # tool's stdout: an output-only assertion is satisfied by a build that prints
+  # "adopted" and dispatches anyway — precisely the duplicate run this task
+  # exists to prevent.
+  #
+  # The arms are a SET: one leg per refusal reason, the fail-closed arm, and a
+  # positive control that the probe was actually ISSUED. Without the control,
+  # every "no workflow run" assertion below would pass on a tree where the probe
+  # had been deleted and the dispatch line simply moved.
+  #
+  # The env is written INLINE on each invocation (the suite's own style) rather
+  # than as `VAR=... helper_function`: bash does not restore a prefix assignment
+  # after a FUNCTION call in non-POSIX mode, so a knob set for one leg would leak
+  # into every leg after it — the same class of fixture bleed the API-counter
+  # file above is per-leg for.
+  local _OTHER_SHA
+  _OTHER_SHA="$(git -C "$T/repo" rev-parse HEAD~1)"
+
+  # 6m. ADOPT: a completed-success push run of the CARRIER on EXACTLY this sha.
+  #     The stub answers the sha IT WAS ASKED ABOUT (never a hard-coded one), so
+  #     a matching row proves the tool asked with $SHA2.
+  : > "$GH_LOG"
+  out="$(cd "$T/repo" && OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_REMOTE="$T/remote.git" \
+    OC_DEPLOY_VALIDATE="$SD/tools/val-ok" OC_DEPLOY_GH="$SD/gh" OC_DEPLOY_CARRIER="$SD/tools/carrier" \
+    OC_TEST_PUSH_ROWS=777001 \
+    "$BUILD_BIN" ship --sha "$SHA2" --allow-ungated-push "selftest fixture: local temp repo, no live gate exists" --execute --wait 0 2>&1)"; rc=$?
+  check_rc "290-adopt-rc" "$rc" 0
+  check_has "290-adopt-line" "$out" "ADOPTED push-triggered carrier run 777001"
+  check_has "290-adopt-line-names-sha" "$out" "for $SHA2"
+  check_has "290-adopt-line-says-no-dispatch" "$out" "no gh workflow run issued"
+  grep -q "adopted-push-run:777001" "$SD/oc-deploy-shadow.log" \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: 290 the adoption was not journaled (no adopted-push-run:777001 row)"; }
+  # POSITIVE CONTROL on the seam itself: the probe must have BEEN ISSUED, with
+  # the shipped sha. A tree that never queries cannot adopt, and every
+  # "no workflow run" assertion below would then pass for the wrong reason.
+  grep -q "runs?head_sha=$SHA2" "$GH_LOG" \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: 290 the exact-sha push-run probe was NEVER issued: $(tr '\n' ' ' < "$GH_LOG")"; }
+  # THE POINT OF THE TASK: no dispatch when the run already exists.
+  if grep -q "workflow run" "$GH_LOG"; then
+    fail=$((fail+1)); echo "SELFTEST FAIL: 290 ADOPTED a run and STILL dispatched (duplicate build): $(grep 'workflow run' "$GH_LOG")"
+  else pass=$((pass+1)); fi
+
+  # 6n. DISPATCH WHEN ABSENT (the negative control): the same ship with NO rows
+  #     returned must dispatch exactly as before. Without this leg an "always
+  #     adopt" build would satisfy 6m and cut no build at all.
+  : > "$GH_LOG"
+  out="$(cd "$T/repo" && OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_REMOTE="$T/remote.git" \
+    OC_DEPLOY_VALIDATE="$SD/tools/val-ok" OC_DEPLOY_GH="$SD/gh" OC_DEPLOY_CARRIER="$SD/tools/carrier" \
+    "$BUILD_BIN" ship --sha "$SHA2" --allow-ungated-push "selftest fixture: local temp repo, no live gate exists" --execute --wait 0 2>&1)"; rc=$?
+  check_rc "290-dispatch-absent-rc" "$rc" 0
+  check_has "290-dispatch-absent-line" "$out" "dispatched carrier run"
+  grep -q "workflow run" "$GH_LOG" \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: 290 with no push run the tool did NOT dispatch: $(tr '\n' ' ' < "$GH_LOG")"; }
+  case "$out" in
+    *ADOPTED*) fail=$((fail+1)); echo "SELFTEST FAIL: 290 adopted a run when the query returned none" ;;
+    *) pass=$((pass+1)) ;;
+  esac
+
+  # 6o. REFUSE A DIFFERENT WORKFLOW: a completed-success run on EXACTLY this sha,
+  #     but of pr-checks. A green GATE is not a green BUILD; adopting it would
+  #     bind the ship to a binary nobody produced.
+  : > "$GH_LOG"
+  out="$(cd "$T/repo" && OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_REMOTE="$T/remote.git" \
+    OC_DEPLOY_VALIDATE="$SD/tools/val-ok" OC_DEPLOY_GH="$SD/gh" OC_DEPLOY_CARRIER="$SD/tools/carrier" \
+    OC_TEST_PUSH_ROWS=777002 OC_TEST_PUSH_PATH=.github/workflows/pr-checks.yml \
+    "$BUILD_BIN" ship --sha "$SHA2" --allow-ungated-push "selftest fixture: local temp repo, no live gate exists" --execute --wait 0 2>&1)"; rc=$?
+  check_rc "290-refuse-wrong-workflow-rc" "$rc" 0
+  case "$out" in
+    *ADOPTED*) fail=$((fail+1)); echo "SELFTEST FAIL: 290 adopted a run of a DIFFERENT workflow (pr-checks) as this build" ;;
+    *) pass=$((pass+1)) ;;
+  esac
+  grep -q "workflow run" "$GH_LOG" \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: 290 a foreign workflow's run suppressed the dispatch: $(tr '\n' ' ' < "$GH_LOG")"; }
+
+  # 6p. REFUSE A DIFFERENT SHA: the carrier's completed-success run names a
+  #     NEIGHBOURING commit. head_sha is compared as a FULL 40-hex string, so a
+  #     prefix/loose match would adopt a build of the wrong tree.
+  : > "$GH_LOG"
+  out="$(cd "$T/repo" && OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_REMOTE="$T/remote.git" \
+    OC_DEPLOY_VALIDATE="$SD/tools/val-ok" OC_DEPLOY_GH="$SD/gh" OC_DEPLOY_CARRIER="$SD/tools/carrier" \
+    OC_TEST_PUSH_ROWS=777003 OC_TEST_PUSH_SHA="$_OTHER_SHA" \
+    "$BUILD_BIN" ship --sha "$SHA2" --allow-ungated-push "selftest fixture: local temp repo, no live gate exists" --execute --wait 0 2>&1)"; rc=$?
+  check_rc "290-refuse-wrong-sha-rc" "$rc" 0
+  case "$out" in
+    *ADOPTED*) fail=$((fail+1)); echo "SELFTEST FAIL: 290 adopted a carrier run for a DIFFERENT sha ($_OTHER_SHA, shipped $SHA2)" ;;
+    *) pass=$((pass+1)) ;;
+  esac
+  grep -q "workflow run" "$GH_LOG" \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: 290 a wrong-sha run suppressed the dispatch"; }
+
+  # 6q. FAIL-CLOSED: the API read FAILS. That is "could not verify", never "no
+  #     run exists" — the ship must still dispatch (as before) AND say on stderr
+  #     that it could not check. Silence here is how a duplicate build becomes
+  #     invisible; adopting here would bind to an unmeasured run.
+  : > "$GH_LOG"
+  out="$(cd "$T/repo" && OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_REMOTE="$T/remote.git" \
+    OC_DEPLOY_VALIDATE="$SD/tools/val-ok" OC_DEPLOY_GH="$SD/gh" OC_DEPLOY_CARRIER="$SD/tools/carrier" \
+    OC_TEST_PUSH_API_FAIL=1 \
+    "$BUILD_BIN" ship --sha "$SHA2" --allow-ungated-push "selftest fixture: local temp repo, no live gate exists" --execute --wait 0 2>&1)"; rc=$?
+  check_rc "290-unreadable-api-rc" "$rc" 0
+  check_has "290-unreadable-api-dispatch" "$out" "dispatched carrier run"
+  check_has "290-unreadable-api-notice" "$out" "could not check for an existing push-triggered carrier run"
+  check_has "290-unreadable-api-notice-token" "$out" "NOT 'no run exists'"
+  grep -q "workflow run" "$GH_LOG" \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: 290 an unreadable probe BLOCKED the dispatch (fail-closed means dispatch, not refuse)"; }
+  # and a NON-ROW answer is the same class: read OK, answer unparseable.
+  : > "$GH_LOG"
+  out="$(cd "$T/repo" && OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_REMOTE="$T/remote.git" \
+    OC_DEPLOY_VALIDATE="$SD/tools/val-ok" OC_DEPLOY_GH="$SD/gh" OC_DEPLOY_CARRIER="$SD/tools/carrier" \
+    OC_TEST_PUSH_GARBAGE=1 \
+    "$BUILD_BIN" ship --sha "$SHA2" --allow-ungated-push "selftest fixture: local temp repo, no live gate exists" --execute --wait 0 2>&1)"; rc=$?
+  check_rc "290-garbage-api-rc" "$rc" 0
+  grep -q "workflow run" "$GH_LOG" \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: 290 a non-row probe answer BLOCKED the dispatch"; }
+
+  # 6r. DRY-RUN: the rehearsal must REPORT the adoption and issue NO dispatch.
+  #     This is the leg the acceptance criterion names — a plan that printed the
+  #     dispatch line would tell a lane a run is about to be created when none
+  #     will be.
+  : > "$GH_LOG"
+  out="$(cd "$T/repo" && OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_REMOTE="$T/remote.git" \
+    OC_DEPLOY_VALIDATE="$SD/tools/val-ok" OC_DEPLOY_GH="$SD/gh" OC_DEPLOY_CARRIER="$SD/tools/carrier" \
+    OC_TEST_PUSH_ROWS=777004 \
+    "$BUILD_BIN" ship --sha "$SHA2" --dry-run 2>&1)"; rc=$?
+  check_rc "290-dryrun-rc" "$rc" 0
+  check_has "290-dryrun-adopt-line" "$out" "would: adopt existing push-triggered carrier run 777004 for $SHA2"
+  check_has "290-dryrun-adopt-line-no-dispatch" "$out" "no gh workflow run issued"
+  case "$out" in
+    *"would: $SD/gh workflow run"*) fail=$((fail+1)); echo "SELFTEST FAIL: 290 dry-run printed the DISPATCH line while an adoptable run existed" ;;
+    *) pass=$((pass+1)) ;;
+  esac
+  if grep -q "workflow run" "$GH_LOG"; then
+    fail=$((fail+1)); echo "SELFTEST FAIL: 290 dry-run ISSUED a dispatch (a plan must execute nothing)"
+  else pass=$((pass+1)); fi
+  # CONTROL: with NO adoptable run the dry-run must still print the dispatch
+  # line, so the arm above cannot pass on a plan that stopped planning.
+  : > "$GH_LOG"
+  out="$(cd "$T/repo" && OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_REMOTE="$T/remote.git" \
+    OC_DEPLOY_VALIDATE="$SD/tools/val-ok" OC_DEPLOY_GH="$SD/gh" OC_DEPLOY_CARRIER="$SD/tools/carrier" \
+    "$BUILD_BIN" ship --sha "$SHA2" --dry-run 2>&1)"; rc=$?
+  check_rc "290-dryrun-no-run-rc" "$rc" 0
+  check_has "290-dryrun-no-run-dispatch-line" "$out" "would: $SD/gh workflow run"
+  case "$out" in
+    *"would: adopt existing"*) fail=$((fail+1)); echo "SELFTEST FAIL: 290 dry-run claimed an adoption when no run existed" ;;
+    *) pass=$((pass+1)) ;;
+  esac
+
   # 6b. F-1 fusion (v0.4.97): ship --execute --wait N bounded-polls the run we
   #     just dispatched. Stub env: OC_TEST_SHIPWAIT_HEAD=the shipped sha (run
   #     555 head matches), OC_TEST_SHIPWAIT_CONCL=completed/success -> GREEN

@@ -76,6 +76,91 @@ oc_deploy_same_patch() {
   [ -n "$pa" ] && [ "$pa" = "$pb" ]
 }
 
+# ---- factory #290 / task 15: ADOPT a push-triggered carrier run -------------
+# The carrier workflow `quick-build-linux.yml` now carries `on: push: branches:
+# [main]` ALONGSIDE `workflow_dispatch`, so landing a commit on fork main
+# STARTS the build by itself. Dispatching on top of that starts a SECOND run for
+# the same sha: duplicate CI minutes, and two GREEN runs whose ids the swap leg
+# then has to disambiguate. So the dispatch leg asks FIRST whether the push has
+# already started one, and ADOPTS that run instead of dispatching a twin.
+#
+# WHAT COUNTS AS THE SAME BUILD — all three, and nothing weaker:
+#   * head_sha == the sha being shipped, compared as the FULL 40-hex string.
+#     Never a prefix: an abbreviated match adopts a NEIGHBOURING commit's build,
+#     which is the same class of identity defect #153/#258 closed for gates.
+#   * the row's `path` names the CARRIER workflow file ($WF). A green run of a
+#     DIFFERENT workflow on the same sha (pr-checks, the trunk gate) says
+#     nothing about this binary and must not be adopted.
+#   * status completed + conclusion success — a queued/in-progress push run is
+#     not a build yet; it is a run the poll leg will find on its own.
+# The query is the SAME identity query oc-ship's push arm uses
+# (`actions/runs?head_sha=<40hex>`), so the fleet keeps ONE of them.
+#
+# FAIL-CLOSED (#932 discipline). A read that FAILS, an answer that is not a
+# `workflow_runs` array, or a row we cannot parse is NOT "no run exists" — it is
+# "I could not verify", and this function says so (rc 2) so the caller dispatches
+# as before AND names the gap. Adopting an unverified run would bind the ship to
+# a build nobody measured.
+#
+# TEST SEAM: none is added. `$GH` is already bound to `${OC_DEPLOY_GH:-gh}`
+# (lib/oc-deploy-lib.sh:107) — this file's ONE GitHub-CLI seam, and the one
+# every battery leg drives by pointing OC_DEPLOY_GH at a stub that answers the
+# URL and records its argv. A second seam here would be a second convention.
+#
+# Contract (globals, because bash returns only a status):
+#   ADOPT_RID  the run id to adopt ("" when there is nothing adoptable)
+#   ADOPT_WHY  one line naming what the probe saw (always set)
+#   rc 0 adopted | 1 read OK, nothing adoptable | 2 could NOT be verified
+adoptable_push_run_for_sha() { # $1=repo $2=sha
+  local repo="${1:-}" sha="${2:-}" rows="" rc=0 id hs path base malformed=0
+  local TAB; TAB="$(printf '\t')"
+  ADOPT_RID=""; ADOPT_WHY=""
+  if [ -z "$repo" ] || [ -z "$sha" ]; then ADOPT_WHY="no repo or sha to query"; return 2; fi
+  # A key that is not 40-hex cannot be compared exactly, so it cannot be
+  # verified — refuse the probe rather than run a weaker comparison.
+  case "$sha" in
+    *[!0-9a-f]*) ADOPT_WHY="sha is not lowercase 40-hex"; return 2 ;;
+  esac
+  [ "${#sha}" -eq 40 ] || { ADOPT_WHY="sha is not 40 hex characters"; return 2; }
+  # The fleet's ONE exact-sha identity query (oc-ship's push arm issues the
+  # same one), filtered server-side to completed-success runs and projected to
+  # id<TAB>head_sha<TAB>path. `|| rc=$?`, never `set +e`: this must not change
+  # the caller's errexit state (the idiom shipchain_verify_job_binding uses).
+  #
+  # WHY THE FILTER IS IN `--jq` AND THE IDENTITY TEST IS NOT: gh renders a
+  # FAILED read and a read that matched NOTHING as the same empty stdout, so the
+  # rc is the only thing that can tell them apart — hence the rc check below,
+  # which is the whole fail-closed rule. The status/conclusion filter is safe
+  # here because it is a property of the API's own answer, while the head_sha and
+  # path tests stay in bash where an unparseable row can still be COUNTED.
+  rows="$("$GH" api "repos/$repo/actions/runs?head_sha=$sha&per_page=20" \
+    --jq '.workflow_runs[]? | select(.status=="completed" and .conclusion=="success")
+          | "\(.id)\t\(.head_sha)\t\(.path)"' 2>/dev/null)" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    ADOPT_WHY="the run-list read failed (gh rc=$rc)"
+    return 2
+  fi
+  # The loop body runs in THIS shell (here-string, not a pipe), so ADOPT_RID
+  # survives it — a pipe would put the assignment in a subshell and adopt
+  # nothing while reporting success.
+  while IFS="$TAB" read -r id hs path; do
+    [ -n "$id" ] || continue
+    case "$id" in *[!0-9]*) malformed=1; continue ;; esac   # a row we cannot trust
+    [ "$hs" = "$sha" ] || continue        # EXACT 40-hex identity, never a prefix
+    base="${path##*/}"                    # `.github/workflows/quick-build-linux.yml`
+    [ "$base" = "$WF" ] || continue       # a DIFFERENT workflow's run is not this build
+    ADOPT_RID="$id"
+    ADOPT_WHY="run $id is a completed-success push run of $WF on $sha"
+    return 0
+  done <<< "$rows"
+  if [ "$malformed" -ne 0 ]; then
+    ADOPT_WHY="the run list carried a row this probe could not parse"
+    return 2
+  fi
+  ADOPT_WHY="no completed-success push run of $WF names $sha"
+  return 1
+}
+
 # ============================================================================
 # main — everything ABOVE defined functions; everything BELOW runs.
 # ============================================================================
@@ -262,6 +347,8 @@ swap_pending_report() { # #219: name an unswapped last ship on the NEXT run
   # those three happens, every ship keeps saying the box is behind.
   return 0
 }
+
+
 
 case "$MODE" in
   # ------------------------------------------------------------------ ship --
@@ -562,34 +649,62 @@ case "$MODE" in
         || { shadow_log ship "$SHA" "$FEATURES" "gate-fail"; die 2 "OC_DEPLOY_GATE=order-gate-failed: ORDER gates failed post-push (see validator exit code)"; }
       echo "ORDER gates 4/4 PASS ($SHA)"
       fi   # end of the landing half (skipped by --from-main)
-      # #72: inject the fork release identity so the built binary reports the SAME
-      # string its release is named. Dispatch runs BEFORE the seal, so it injects
-      # the POST-seal cycle (cycle+1), which is the value the seal will write and
-      # publish will name. evolve compares the two, and a divergence re-downloads
-      # forever. Gated on the carrier's OWN declaration: an undeclared
-      # dispatch input is a hard 422 from the API and would break EVERY ship, so a
-      # carrier that has not shipped the input yet gets the old form plus a NOTE.
-      FV_ARGS=()
-      # `set -e` is ACTIVE here: a bare `cmd; X=$?` would abort the shell on a
-      # non-zero probe instead of capturing it. Capture with `|| X=$?`.
-      FV_PROBE=0
-      _carrier_declares_input fork_version || FV_PROBE=$?
-      case "$FV_PROBE" in
-        0) FORK_VERSION="$(_fork_release_name "$SHA" 1)"   # dispatch precedes the seal: inject cycle+1
-           FV_ARGS=(-f "fork_version=$FORK_VERSION")
-           echo "carrier fork_version=$FORK_VERSION" ;;
-        1) echo "$OC_DEPLOY_PROG: NOTE — carrier $WF@$CARRIER_REF declares no fork_version input; dispatching without it (the binary reports the bare upstream version until the carrier ships the input, #72)" >&2 ;;
-        *) # An unreadable contract is NOT a negative answer: the two ways of
-           # guessing are a hard 422 on every ship (passing an undeclared input)
-           # and a silent re-download loop (omitting a declared one). Refuse.
-           die 2 "cannot read the carrier contract for $WF@$CARRIER_REF (gh api read failed) — refusing to dispatch blind: an undeclared -f fork_version is a 422 on every ship, and omitting a declared one ships a binary whose version never matches its release name (#72). Re-run once the API is reachable." ;;
-      esac
-      "$GH" workflow run "$WF" --repo "$FORK" --ref "$CARRIER_REF" \
-        -f source_repository="$FORK" -f source_ref="$SHA" -f features="$FEATURES" \
-        ${FV_ARGS[@]+"${FV_ARGS[@]}"} \
-        || { shadow_log ship "$SHA" "$FEATURES" "dispatch-fail"; die 2 "carrier dispatch failed"; }
-      echo "dispatched carrier run for $SHA (features=$FEATURES)"
-      shadow_log ship "$SHA" "$FEATURES" "dispatched"
+      # ---- factory #290 / task 15: ADOPT BEFORE DISPATCH -------------------
+      # The push that just landed this sha has ALREADY started the carrier
+      # build (`on: push: branches: [main]`), so a dispatch here would cut a
+      # duplicate run of the same commit. Ask first; adopt when the answer is a
+      # completed-success run of THIS workflow on EXACTLY this sha.
+      #
+      # The probe is deliberately ahead of the fork_version block: an adopted
+      # run needs no dispatch inputs, so a carrier contract that cannot be read
+      # must not refuse (die 2) a ship that was never going to dispatch.
+      ADOPT_RID=""; ADOPT_WHY=""; ADOPT_RC=0
+      adoptable_push_run_for_sha "$FORK" "$SHA" || ADOPT_RC=$?
+      if [ "$ADOPT_RC" -eq 0 ] && [ -n "$ADOPT_RID" ]; then
+        RID="$ADOPT_RID"
+        # The id is journaled with the adoption so the swap leg and any later
+        # reader can tell WHICH run this ship bound to without re-deriving it.
+        echo "$OC_DEPLOY_PROG: ADOPTED push-triggered carrier run $RID for $SHA ($ADOPT_WHY) — no gh workflow run issued"
+        shadow_log ship "$SHA" "$FEATURES" "adopted-push-run:$RID"
+        DISPATCH_HOW="adopted push-triggered run $RID (no dispatch)"
+      else
+        # FAIL-CLOSED: rc 2 means the read could not VERIFY anything, which is
+        # not the same as "the push did not start a run". Dispatch as before —
+        # but never silently, because the operator is about to spend a second
+        # run's worth of CI minutes on an unread answer.
+        if [ "$ADOPT_RC" -eq 2 ]; then
+          echo "$OC_DEPLOY_PROG: WARNING — could not check for an existing push-triggered carrier run for $SHA ($ADOPT_WHY); dispatching a NEW carrier run as before. An unreadable read is NOT 'no run exists' (#290)" >&2
+        fi
+        DISPATCH_HOW="dispatched"
+        # #72: inject the fork release identity so the built binary reports the SAME
+        # string its release is named. Dispatch runs BEFORE the seal, so it injects
+        # the POST-seal cycle (cycle+1), which is the value the seal will write and
+        # publish will name. evolve compares the two, and a divergence re-downloads
+        # forever. Gated on the carrier's OWN declaration: an undeclared
+        # dispatch input is a hard 422 from the API and would break EVERY ship, so a
+        # carrier that has not shipped the input yet gets the old form plus a NOTE.
+        FV_ARGS=()
+        # `set -e` is ACTIVE here: a bare `cmd; X=$?` would abort the shell on a
+        # non-zero probe instead of capturing it. Capture with `|| X=$?`.
+        FV_PROBE=0
+        _carrier_declares_input fork_version || FV_PROBE=$?
+        case "$FV_PROBE" in
+          0) FORK_VERSION="$(_fork_release_name "$SHA" 1)"   # dispatch precedes the seal: inject cycle+1
+             FV_ARGS=(-f "fork_version=$FORK_VERSION")
+             echo "carrier fork_version=$FORK_VERSION" ;;
+          1) echo "$OC_DEPLOY_PROG: NOTE — carrier $WF@$CARRIER_REF declares no fork_version input; dispatching without it (the binary reports the bare upstream version until the carrier ships the input, #72)" >&2 ;;
+          *) # An unreadable contract is NOT a negative answer: the two ways of
+             # guessing are a hard 422 on every ship (passing an undeclared input)
+             # and a silent re-download loop (omitting a declared one). Refuse.
+             die 2 "cannot read the carrier contract for $WF@$CARRIER_REF (gh api read failed) — refusing to dispatch blind: an undeclared -f fork_version is a 422 on every ship, and omitting a declared one ships a binary whose version never matches its release name (#72). Re-run once the API is reachable." ;;
+        esac
+        "$GH" workflow run "$WF" --repo "$FORK" --ref "$CARRIER_REF" \
+          -f source_repository="$FORK" -f source_ref="$SHA" -f features="$FEATURES" \
+          ${FV_ARGS[@]+"${FV_ARGS[@]}"} \
+          || { shadow_log ship "$SHA" "$FEATURES" "dispatch-fail"; die 2 "carrier dispatch failed"; }
+        echo "dispatched carrier run for $SHA (features=$FEATURES)"
+        shadow_log ship "$SHA" "$FEATURES" "dispatched"
+      fi
       # F-1 fusion (v0.4.97): bounded in-process poll of the run we just
       # dispatched — editor.md Phase 6a lens E F-1 promise. GREEN (or any
       # terminal state, success|failure) ends the poll; rc 6 = RED, rc 5 =
@@ -674,7 +789,7 @@ case "$MODE" in
         _D_NOW="$(cat "$DEPLOYED" 2>/dev/null || echo unknown)"
         printf '%s: %s\n' "$OC_DEPLOY_PROG" "==============================================================" >&2
         printf '%s: NOT DEPLOYED — fire-and-forget ship (--wait 0 / OC_BUILD_WAIT=0).\n' "$OC_DEPLOY_PROG" >&2
-        printf '%s:   dispatched: %s (features=%s)\n' "$OC_DEPLOY_PROG" "$SHA" "$FEATURES" >&2
+        printf '%s:   %s: %s (features=%s)\n' "$OC_DEPLOY_PROG" "${DISPATCH_HOW:-dispatched}" "$SHA" "$FEATURES" >&2
         printf '%s:   NOTHING on this box is watching that run, so the SWAP LEG HAS\n' "$OC_DEPLOY_PROG" >&2
         printf '%s:   NOT FIRED and the host still runs %s.\n' "$OC_DEPLOY_PROG" "$_D_NOW" >&2
         printf '%s:   Drive the chain yourself: oc-status poll --sha %s --execute --wait 2700\n' "$OC_DEPLOY_PROG" "$SHA" >&2
@@ -685,7 +800,24 @@ case "$MODE" in
     else
       plan "would: git push $REMOTE $SHA:refs/heads/main"
       plan "would: $VALIDATE --repo $FORK --ledger <ledger> $SHA   # 4 ORDER gates vs live remote"
-      plan "would: $GH workflow run $WF --repo $FORK --ref $CARRIER_REF -f source_ref=$SHA -f features=$FEATURES -f fork_version=$(_fork_release_name "$SHA" 1) (only if the carrier declares the input, #72)"
+      # ---- factory #290 / task 15: the plan must REPORT the adoption --------
+      # The rehearsal is where a lane decides whether the next `--execute` will
+      # spend CI minutes. If a push-triggered run is already GREEN for this sha,
+      # the plan says ADOPT — printing the dispatch line instead would tell the
+      # operator a run is about to be created when none will be.
+      ADOPT_RID=""; ADOPT_WHY=""; ADOPT_RC=0
+      adoptable_push_run_for_sha "$FORK" "$SHA" || ADOPT_RC=$?
+      if [ "$ADOPT_RC" -eq 0 ] && [ -n "$ADOPT_RID" ]; then
+        plan "would: adopt existing push-triggered carrier run $ADOPT_RID for $SHA — no gh workflow run issued"
+      else
+        # Fail-closed, in the plan too: an unreadable probe is named rather than
+        # silently presented as "no push run exists" (the same rc-2 distinction
+        # the execute arm makes).
+        if [ "$ADOPT_RC" -eq 2 ]; then
+          plan "would: NOTE — could not check for an existing push-triggered carrier run ($ADOPT_WHY); the dispatch line below assumes none exists"
+        fi
+        plan "would: $GH workflow run $WF --repo $FORK --ref $CARRIER_REF -f source_ref=$SHA -f features=$FEATURES -f fork_version=$(_fork_release_name "$SHA" 1) (only if the carrier declares the input, #72)"
+      fi
       plan "would: shadow journal appended; fanout notifies contributors on swap"
       shadow_log ship-plan "$SHA" "$FEATURES" "planned"
       echo "plan complete — nothing executed (pass --execute to ship)"
