@@ -2330,8 +2330,10 @@ EOF
 #                    separate ownership carve-out with its own battery; coupling
 #                    them to the skill version would redden on tool work
 #   README.md      — partly the Toolsmith's tool-fleet surface (same reason)
-# An ABSENT file hashes as ABSENT, so a rename or deletion is a law change too:
-# an absent file is a state, not a no-op.
+# An ABSENT declared name is a REFUSAL, not a hash (2026-12-02). It used to hash
+# as the constant ABSENT, which made a deletion invisible: the corpus shrank
+# while the digest stayed stable and never red. A deletion IS a law change —
+# drop the name in the next bump, do not let the tool absorb it silently.
 # #71 (2026-11-17): the set went STALE when v0.4.308/309/310 moved law out of
 # SKILL.md. `war-stories.md` left the corpus (`b79161b3`) while still declared —
 # and an absent file hashes as the constant string ABSENT, so it contributed a
@@ -2346,26 +2348,54 @@ EOF
 # both exist in the skill tree and NEITHER was named here, so a declaration in
 # either was outside the coverage boundary: #47's failure class, reintroduced by
 # a rename. Found by diffing `ls *.md` against this array; `CHANGELOG.md` and
-# `README.md` are the only other unlisted files and both are excluded above by
-# design, so the two names below are the whole gap.
+# `README.md` were, at that pass, the only other unlisted files and both are
+# excluded above by design, so the two names below were the whole gap then.
+# 2026-12-02 (Toolsmith direct dispatch, HQ ruling): the set was stale in BOTH
+# directions at once — the third occurrence of this class. `editor-ship.md` was
+# a PHANTOM: deleted from the tree by 39f16724b ("Split editor/shipper shipping
+# law at the hand-off") and still declared here, so it hashed as the constant
+# ABSENT forever and the corpus silently shrank by one. And `shipper.md` +
+# `reference-ship-traps.md` were UNDECLARED: both tracked and present, so edits
+# to them sat outside the coverage boundary — `shipper.md` is one of SKILL.md's
+# SIX role files, which is the worse direction (a role file nobody measures).
+# The array is corrected below AND `law_digest` now REFUSES an absent name, so
+# the class cannot recur silently: war-stories.md (b79161b3), the 2026-11-29
+# deslop pass, and this are one defect seen three times. After this change
+# `CHANGELOG.md` and `README.md` are again the only unlisted *.md, both excluded
+# above by design.
 LAW_FILES=(
-  SKILL.md editor.md editor-ship.md editor-smoke.md hq.md triage.md
+  SKILL.md editor.md editor-smoke.md hq.md triage.md
   toolsmith.md harvest.md
   fleet-directives.md upstream-merge-runbook.md review-lenses.md
   session-notify.md environment.md s2-swap-journal-spec.md
   reference-glossary.md reference-tools.md
   reference-backstops.md reference-upstream-refs.md
+  shipper.md reference-ship-traps.md
 )
 law_digest() {
-  local f h out=""
+  # 2026-12-02: an ABSENT declared name REFUSES (rc 1) instead of hashing the
+  # constant ABSENT. That constant was the silent-shrink mechanism (#71
+  # war-stories.md, editor-ship.md 2026-12-02): a deleted file kept contributing
+  # a fixed value, so the corpus shrank by one and the digest never moved. A
+  # deletion is a law change and must be declared in the same bump; refusing is
+  # the only shape that cannot be absorbed. Callers turn rc 1 into `die 4`.
+  local f h out="" miss=""
   for f in "${LAW_FILES[@]}"; do
     if [ -f "$SKILL_DIR/$f" ]; then
       h="$(sha256sum "$SKILL_DIR/$f" 2>/dev/null | cut -d' ' -f1)"
     else
-      h="ABSENT"
+      h="ABSENT"; miss="${miss:+$miss }$f"
     fi
     out="$out$f:$h"$'\n'
   done
+  if [ -n "$miss" ]; then
+    local first rest
+    first="${miss%% *}"; rest="${miss#"$first"}"; rest="${rest# }"
+    echo "law_digest: REFUSED — LAW_FILES names '$first' but it is absent from $SKILL_DIR${rest:+ (also absent: $rest)}" >&2
+    echo "  An absent file hashed as the constant ABSENT, so a deletion shrank the corpus silently" >&2
+    echo "  (#71 war-stories.md; editor-ship.md 2026-12-02). A deletion IS a law change: drop the name in the next bump." >&2
+    return 1
+  fi
   printf '%s' "$out" | sha256sum | cut -d' ' -f1
 }
 law_digest_stamped() { # newest skill-bump row's stamp; "" when absent (pre-#47 rows)
@@ -2722,7 +2752,11 @@ cmd_sync() {
   # the version — no second write to forget, and the append-only row cannot be
   # retro-edited by a later bump. Computed only after every gate above passed, so
   # a refused sync leaves no stamp behind (a refused bump must leave no drift).
-  local ldg; ldg="$(law_digest)"
+  # 2026-12-02: law_digest refuses (rc 1) when LAW_FILES names a file that is
+  # absent, so a deletion cannot silently shrink the corpus. Convert that into
+  # this file's sibling refusal code: a bump must never publish a digest over a
+  # corpus that is missing a declared name.
+  local ldg; ldg="$(law_digest)" || die 4 "law_digest refused — LAW_FILES names a missing file (stderr above)"
   with_lock _sync_locked || exit $?
   # skill-repo git leg: commit the version docs + tag.
   # v0.4.63 root-fix (incident n=1405, three strikes v0.4.58/61/62): stage the
@@ -2827,7 +2861,7 @@ cmd_check_version() {
   # publishing act), never the frontmatter: a baseline that can be skipped
   # re-creates the blind spot one layer down.
   local ldg stamped lawbad=0
-  ldg="$(law_digest)"
+  ldg="$(law_digest)" || die 4 "law_digest refused — LAW_FILES names a missing file (stderr above)"
   stamped="$(law_digest_stamped)"
   if [ -z "$stamped" ]; then
     # Pre-#47 row: there is no baseline to contradict. Disclosed, never
@@ -2910,10 +2944,11 @@ cmd_check_version() {
 # verb instead of re-implementing the shape — the same rule that made its roster
 # read go through oc-ledger rather than re-read the ledger schema.
 cmd_law_digest() {
-  case "${1:-}" in -h|--help) echo "usage: oc-ledger law-digest [--json]"; echo "Exit: 0 MATCH or NO-BASELINE / 1 DRIFT / 3 ledger unreadable"; exit 0 ;; esac
+  case "${1:-}" in -h|--help) echo "usage: oc-ledger law-digest [--json]"; echo "Exit: 0 MATCH or NO-BASELINE / 1 DRIFT / 3 ledger unreadable / 4 law_digest refused (LAW_FILES names an absent file — drop the name in the next bump)"; exit 0 ;; esac
   ledger_ok || die 3 "ledger missing or unparseable: $LEDGER"
   local ldg stamped verdict rc
-  ldg="$(law_digest)"; stamped="$(law_digest_stamped)"
+  ldg="$(law_digest)" || die 4 "law_digest refused — LAW_FILES names a missing file (stderr above)"
+  stamped="$(law_digest_stamped)"
   if [ -z "$stamped" ]; then verdict="NO-BASELINE"; rc=0
   elif [ "$stamped" = "$ldg" ]; then verdict="MATCH"; rc=0
   else verdict="DRIFT"; rc=1; fi
@@ -3548,6 +3583,23 @@ cmd_selftest() {
     printf '{"verdict":"PASS","fail":0,"pass":499,"ts":"%s","head_sha":"%s","run_id":"selftest-run"%s}\n' \
       "$(now_iso)" "$sha" "$extra" > "$p"
   }
+  local ME="$0"
+  # 2026-12-02: law_digest now REFUSES (rc 1) a declared name that is absent, so
+  # every fixture skill dir must carry the WHOLE declared corpus. A fixture that
+  # models only SKILL.md is, from the tool's side, exactly the PHANTOM state the
+  # refusal exists to catch — so these fixtures must be VALID corpora, and the
+  # refusal gets its own discriminating legs further down (a deleted name must
+  # redden, not silently shrink). The names are read from the tool's OWN
+  # LAW_FILES array, never a second hardcoded copy: a copy would drift the day a
+  # law file is added, which is the very defect this change fixes.
+  lawmk() { # $1 = skill dir. Creates a stub for each declared law file; NEVER
+            # overwrites (SKILL.md/CHANGELOG.md are written by the caller), and
+            # is idempotent so it doubles as the "restore the corpus" step.
+    local d="$1" n
+    for n in $(awk '/^LAW_FILES=\(/{f=1;next} f&&/^\)/{f=0} f' "$ME" | tr ' ' '\n' | grep -v '^$'); do
+      [ -e "$d/$n" ] || printf '# fixture law: %s\n' "$n" > "$d/$n"
+    done
+  }
   # fixture ledger + repos
   cat > "$T/state/workers-ledger.json" <<EOF
 {"current_skill_version":"0.4.1","meta":{"skill_version":"0.4.1","current_skill_version":"0.4.1"},
@@ -3555,6 +3607,7 @@ cmd_selftest() {
 EOF
   printf 'name: fixture\nversion: 0.4.2\n---\n# fixture\n' > "$T/skill/SKILL.md"
   printf '# fixture changelog\n' > "$T/skill/CHANGELOG.md"
+  lawmk "$T/skill"
   for r in "$T/state" "$T/skill"; do
     git -C "$r" init -q 2>/dev/null
     git -C "$r" config user.email t@t; git -C "$r" config user.name t
@@ -3566,7 +3619,6 @@ EOF
   # actor the way a lane's shell does. The attribution cases below override it
   # inline (an explicit OC_ACTOR always wins; the refusal has its own block).
   export OC_ACTOR="aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
-  local ME="$0"
   # 1-3: stamp happy + n continuity + fields
   bash "$ME" stamp note "one" >/dev/null 2>&1; chk "stamp#1" 0 $?
   bash "$ME" stamp ruling "two" >/dev/null 2>&1; bash "$ME" stamp incident "three" >/dev/null 2>&1
@@ -3772,6 +3824,7 @@ PAYLOAD
     mkdir -p "$x/skill/tools/tests" "$x/state"
     printf 'name: fixture\nversion: 0.4.2\n---\n' > "$x/skill/SKILL.md"
     printf '# fixture changelog\n## v0.4.2\nreceipt\n' > "$x/skill/CHANGELOG.md"
+    lawmk "$x/skill"   # 2026-12-02: a valid corpus, or law_digest refuses
     : > "$x/skill/tools/tests/.keep"
     printf '{"current_skill_version":"0.4.1","meta":{"skill_version":"0.4.1","current_skill_version":"0.4.1"},"updated_at":"2026-01-01T00:00:00Z","workers":[],"events":[]}\n' > "$x/state/workers-ledger.json"
     for r in "$x/skill" "$x/state"; do
@@ -3928,6 +3981,7 @@ PAYLOAD
   : > "$I302/skill/tools/tests/.keep"
   printf 'name: fixture\nversion: 0.4.2\n---\n' > "$I302/skill/SKILL.md"
   printf '# fixture changelog\n## v0.4.2\nreceipt\n' > "$I302/skill/CHANGELOG.md"
+  lawmk "$I302/skill"   # 2026-12-02: a valid corpus, or law_digest refuses
   printf '{"current_skill_version":"0.4.1","meta":{"skill_version":"0.4.1","current_skill_version":"0.4.1"},"updated_at":"2026-01-01T00:00:00Z","workers":[],"events":[]}\n' > "$I302/state/workers-ledger.json"
   git -C "$I302/state" init -q; git -C "$I302/state" config user.email t@t
   git -C "$I302/state" config user.name t; git -C "$I302/state" config commit.gpgsign false
@@ -4013,6 +4067,7 @@ PAYLOAD
 EOF
   printf 'name: fixture\nversion: 0.4.1\n---\n# fixture\n' > "$D151/skill/SKILL.md"
   printf '# fixture changelog\n' > "$D151/skill/CHANGELOG.md"
+  lawmk "$D151/skill"   # 2026-12-02: a valid corpus, or law_digest refuses
   for _r in "$D151/state" "$D151/skill"; do
     git -C "$_r" init -q 2>/dev/null
     git -C "$_r" config user.email t@t; git -C "$_r" config user.name t
@@ -4074,6 +4129,7 @@ EOF
     # agree with $v and the control would pass vacuously.
     printf 'name: fixture\nversion: 0.4.9\n---\n# fixture\n' > "$d/skill/SKILL.md"
     printf '# fixture changelog\n\n## v0.4.9\nprior release\n' > "$d/skill/CHANGELOG.md"
+    lawmk "$d/skill"   # 2026-12-02: a valid corpus, or law_digest refuses
     printf '{"current_skill_version":"0.4.9","meta":{"skill_version":"0.4.9","current_skill_version":"0.4.9"},"updated_at":"2026-01-01T00:00:00Z","workers":[],"events":[]}\n' \
       > "$d/state/workers-ledger.json"
     for r in "$d/state" "$d/skill"; do
@@ -4100,6 +4156,7 @@ EOF
     : > "$d/skill/tools/tests/.keep"
     printf 'name: fixture\nversion: 0.4.9\n---\n# fixture\n' > "$d/skill/SKILL.md"
     printf '# fixture changelog\n\n## v0.4.9\nprior release\n' > "$d/skill/CHANGELOG.md"
+    lawmk "$d/skill"   # 2026-12-02: a valid corpus, or law_digest refuses
     printf '{"current_skill_version":"0.4.9","meta":{"skill_version":"0.4.9","current_skill_version":"0.4.9"},"updated_at":"2026-01-01T00:00:00Z","workers":[],"events":[]}\n' \
       > "$d/state/workers-ledger.json"
     for r in "$d/state" "$d/skill"; do
@@ -4201,9 +4258,9 @@ EOF
   LDG_STAMP="$(jq -r '[.events[] | select(.kind=="skill-bump")] | last | .law_digest // ""' "$OC_LEDGER")"
   # 64 hex chars, no non-hex: a constant or an empty field fails this.
   if [ "${#LDG_STAMP}" -eq 64 ] && [ "${LDG_STAMP#*[!0-9a-f]}" = "$LDG_STAMP" ]; then ok; else bad "law-digest-stamped-in-bump-row"; fi
-  # ANTI-VACUITY: the stamp is a function of the law BYTES, not a constant. A law
-  # file APPEARING where there was none is a law change too (ABSENT -> hash), so
-  # this also covers the deletion/rename direction.
+  # ANTI-VACUITY: the stamp is a function of the law BYTES, not a constant. The
+  # move is a CONTENT change to a declared file (2026-12-02: an absent declared
+  # file is no longer a digest input — it is a REFUSAL, pinned separately below).
   printf 'fixture law\n' > "$T/skill/editor.md"
   LDG_MOVED="$(bash "$ME" law-digest --json 2>/dev/null | jq -r '.current')"
   if [ -n "$LDG_MOVED" ] && [ "$LDG_MOVED" != "$LDG_STAMP" ]; then ok; else bad "law-digest-moves-with-law"; fi
@@ -4217,10 +4274,26 @@ EOF
   _rereceipt   # #302: this arm re-syncs after committing the payload above
   bash "$ME" sync --version 0.4.3 --why "law moved resync" --allow-sweep >"$T/relaw.out" 2>&1; chk "sync-resync-law-moved-refused" 6 $?
   grep -q "a re-sync is not a bump" "$T/relaw.out" && ok || bad "sync-resync-law-moved-names-cause"
-  # restoring the law restores the verdict — a leg stuck red after the state is
-  # repaired would be a false alarm generator, not a guard.
-  rm -f "$T/skill/editor.md"
+  # 2026-12-02: ABSENT is a REFUSAL, not a constant. Deleting a DECLARED law file
+  # must NOT silently shrink the corpus (the #71 / editor-ship.md class) — it must
+  # refuse, name the file, and leave the digest uncomputed. The discriminating
+  # shape: restore the content change first so this measures ABSENCE alone.
+  printf '# fixture law: editor.md\n' > "$T/skill/editor.md"
   bash "$ME" law-digest >/dev/null 2>&1; chk "law-digest-restored-rc" 0 $?
+  mv "$T/skill/editor.md" "$T/skill/editor.md.gone"
+  bash "$ME" law-digest >"$T/absent.out" 2>&1; chk "law-digest-absent-refused-rc" 4 $?
+  grep -q "law_digest: REFUSED — LAW_FILES names 'editor.md' but it is absent" "$T/absent.out"     && ok || bad "law-digest-absent-names-the-file"
+  grep -q "a deletion shrank the corpus silently" "$T/absent.out"     && ok || bad "law-digest-absent-states-the-mechanism"
+  # …and the SAME refusal must reach the publishing act: sync cannot stamp a
+  # digest over a corpus that is missing a declared name.
+  _rereceipt
+  bash "$ME" sync --version 0.4.3 --why "absent law must refuse" --allow-sweep >"$T/abssync.out" 2>&1
+  chk "sync-absent-law-refused-rc" 4 $?
+  grep -q "law_digest refused — LAW_FILES names a missing file" "$T/abssync.out"     && ok || bad "sync-absent-law-names-the-refusal"
+  # restoring the file restores the verdict — a leg stuck red after the state is
+  # repaired would be a false alarm generator, not a guard.
+  mv "$T/skill/editor.md.gone" "$T/skill/editor.md"
+  bash "$ME" law-digest >/dev/null 2>&1; chk "law-digest-restored-rc2" 0 $?
   bash "$ME" check-version >/dev/null 2>&1; chk "check-version-restored-rc" 0 $?
   jq '.meta.skill_version = "0.4.1"' "$OC_LEDGER" > "$T/d.json" && mv "$T/d.json" "$OC_LEDGER"
   bash "$ME" check-version > "$T/cv.out" 2>&1; grep -q "meta.skill_version" "$T/cv.out" && ok || bad "check-version-names-field"   # v0.4.72 pipefail: capture-then-grep, pipeline rc no longer masks tool exit
@@ -4328,6 +4401,7 @@ EOF
   printf '{"workers":[],"current_skill_version":"0.4.8","meta":{"current_skill_version":"0.4.8","skill_version":"0.4.8"},"updated_at":"2026-01-01T00:00:00Z"}' > "$_s188/workers.json"
   printf 'name: fixture\nversion: 0.4.9\n---\n# fixture\n' > "$_s188/skill/SKILL.md"
   printf '# fixture changelog\n## v0.4.9 — bump\nreceipt\n' > "$_s188/skill/CHANGELOG.md"
+  lawmk "$_s188/skill"   # 2026-12-02: a valid corpus, or law_digest refuses
   mkrcpt "$_s188/skill/tools/tests/battery-last.json" "$PWD"
   OC_LEDGER="$_s188/events.jsonl" OC_DEV_STATE="$_s188" OC_SKILL_DIR="$_s188/skill" \
     OC_SHIP_AUDIT_CHAIN=0 OC_LEDGER_LOCK_WAIT=2 OC_LEDGER_PUSH_TIMEOUT=1 OC_LEDGER_PUSH_MIN=1 OC_LEDGER_GIT_TAIL_WAIT=5 \
@@ -4374,6 +4448,7 @@ EOF
     : > "$d/skill/tools/tests/.keep"
     printf 'name: fixture\nversion: 0.4.10\n---\n# fixture\n' > "$d/skill/SKILL.md"
     printf '# fixture changelog\n\n## v0.4.10\ncatch-up receipt\n' > "$d/skill/CHANGELOG.md"
+    lawmk "$d/skill"   # 2026-12-02: a valid corpus, or law_digest refuses
     printf '{"current_skill_version":"%s","meta":{"skill_version":"%s","current_skill_version":"%s"},"updated_at":"2026-01-01T00:00:00Z","workers":[],"events":[]}\n' \
       "$sv" "$sv" "$sv" > "$d/state/workers-ledger.json"
     : > "$d/seed.jsonl"
@@ -4499,6 +4574,7 @@ EOF
   mkdir -p "$C8S/tools/tests" "$C8D"
   printf 'name: fixture\nversion: 0.4.2\n---\n' > "$C8S/SKILL.md"
   printf '# fixture changelog\n' > "$C8S/CHANGELOG.md"
+  lawmk "$C8S"   # 2026-12-02: a valid corpus, or law_digest refuses
   : > "$C8S/tools/tests/.keep"
   printf '{"current_skill_version":"0.4.1","meta":{"skill_version":"0.4.1","current_skill_version":"0.4.1"},"updated_at":"2026-01-01T00:00:00Z","workers":[],"events":[]}\n' > "$C8D/workers-ledger.json"
   for r in "$C8S" "$C8D"; do
@@ -4643,6 +4719,7 @@ EOF
     mkdir -p "$x/skill/tools/tests" "$x/state"
     printf 'name: fixture\nversion: 0.4.1\n---\n' > "$x/skill/SKILL.md"
     printf '# fixture changelog\n' > "$x/skill/CHANGELOG.md"
+    lawmk "$x/skill"   # 2026-12-02: a valid corpus, or law_digest refuses
     printf '{"current_skill_version":"0.4.1","meta":{"skill_version":"0.4.1","current_skill_version":"0.4.1"},"updated_at":"2026-01-01T00:00:00Z","workers":[],"events":[]}\n' > "$x/state/workers-ledger.json"
     for r in "$x/skill" "$x/state"; do
       git -C "$r" init -q; git -C "$r" config user.email t@t; git -C "$r" config user.name t
@@ -7228,6 +7305,7 @@ SHIMEOF
 EOF
   printf 'name: fixture\nversion: 0.4.2\n---\n# fixture\n' > "$W70/skill/SKILL.md"
   printf '# fixture changelog\n' > "$W70/skill/CHANGELOG.md"
+  lawmk "$W70/skill"   # 2026-12-02: a valid corpus, or law_digest refuses
   for _r in "$W70/state" "$W70/skill"; do
     git -C "$_r" init -q 2>/dev/null
     git -C "$_r" config user.email t@t; git -C "$_r" config user.name t
