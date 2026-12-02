@@ -91,8 +91,14 @@ oc_deploy_same_patch() {
 #   * the row's `path` names the CARRIER workflow file ($WF). A green run of a
 #     DIFFERENT workflow on the same sha (pr-checks, the trunk gate) says
 #     nothing about this binary and must not be adopted.
-#   * status completed + conclusion success — a queued/in-progress push run is
-#     not a build yet; it is a run the poll leg will find on its own.
+#   * status completed + conclusion success — that run is a build somebody
+#     measured, and the only ADOPTABLE state. ANY other state is NOT "no run
+#     exists": #1167 (2026-12-02) measured the hole — the filter was
+#     `completed and success`, so a push build still QUEUED or IN_PROGRESS
+#     read as "no run exists" and the caller dispatched a SECOND run of the
+#     same tree. The probe now reports an in-flight run as rc 3 with its id
+#     (ADOPT_RID), and the caller WAITS on it (the ship-wait loop already
+#     knows how) instead of cutting a twin.
 # The query is the SAME identity query oc-ship's push arm uses
 # (`actions/runs?head_sha=<40hex>`), so the fleet keeps ONE of them.
 #
@@ -108,11 +114,14 @@ oc_deploy_same_patch() {
 # URL and records its argv. A second seam here would be a second convention.
 #
 # Contract (globals, because bash returns only a status):
-#   ADOPT_RID  the run id to adopt ("" when there is nothing adoptable)
+#   ADOPT_RID  the run id to adopt ("" when there is nothing adoptable) — for
+#              rc 3 this names the IN-FLIGHT run, not an adoptable one
 #   ADOPT_WHY  one line naming what the probe saw (always set)
 #   rc 0 adopted | 1 read OK, nothing adoptable | 2 could NOT be verified
+#              | 3 read OK, a push run of $WF on $sha is STILL IN FLIGHT
 adoptable_push_run_for_sha() { # $1=repo $2=sha
-  local repo="${1:-}" sha="${2:-}" rows="" rc=0 id hs path base malformed=0
+  local repo="${1:-}" sha="${2:-}" rows="" rc=0 id hs status concl path base malformed=0
+  local INFLOW_RC=0 ADOPT_LAST_CONCL=""
   local TAB; TAB="$(printf '\t')"
   ADOPT_RID=""; ADOPT_WHY=""
   if [ -z "$repo" ] || [ -z "$sha" ]; then ADOPT_WHY="no repo or sha to query"; return 2; fi
@@ -123,43 +132,69 @@ adoptable_push_run_for_sha() { # $1=repo $2=sha
   esac
   [ "${#sha}" -eq 40 ] || { ADOPT_WHY="sha is not 40 hex characters"; return 2; }
   # The fleet's ONE exact-sha identity query (oc-ship's push arm issues the
-  # same one), filtered server-side to completed-success runs and projected to
-  # id<TAB>head_sha<TAB>path. `|| rc=$?`, never `set +e`: this must not change
+  # same one), projected to id<TAB>status<TAB>conclusion<TAB>path WITHOUT a
+  # server-side status filter (#1167): the caller must be able to TELL "no run
+  # exists" (rc 1) from "a run exists and is still going" (rc 3) from "a run
+  # exists and is red" (rc 1, named in ADOPT_WHY) — all three read as "no
+  # completed-success row" once a filter drops them, and only the first may
+  # dispatch. `|| rc=$?`, never `set +e`: this must not change
   # the caller's errexit state (the idiom shipchain_verify_job_binding uses).
   #
-  # WHY THE FILTER IS IN `--jq` AND THE IDENTITY TEST IS NOT: gh renders a
+  # WHY THE IDENTITY TEST IS NOT IN `--jq`: gh renders a
   # FAILED read and a read that matched NOTHING as the same empty stdout, so the
   # rc is the only thing that can tell them apart — hence the rc check below,
-  # which is the whole fail-closed rule. The status/conclusion filter is safe
-  # here because it is a property of the API's own answer, while the head_sha and
+  # which is the whole fail-closed rule. The head_sha and
   # path tests stay in bash where an unparseable row can still be COUNTED.
   rows="$("$GH" api "repos/$repo/actions/runs?head_sha=$sha&per_page=20" \
-    --jq '.workflow_runs[]? | select(.status=="completed" and .conclusion=="success")
-          | "\(.id)\t\(.head_sha)\t\(.path)"' 2>/dev/null)" || rc=$?
+    --jq '.workflow_runs[]? | "\(.id)\t\(.head_sha)\t\(.status)\t\(.conclusion)\t\(.path)"' 2>/dev/null)" || rc=$?
   if [ "$rc" -ne 0 ]; then
     ADOPT_WHY="the run-list read failed (gh rc=$rc)"
     return 2
   fi
   # The loop body runs in THIS shell (here-string, not a pipe), so ADOPT_RID
   # survives it — a pipe would put the assignment in a subshell and adopt
-  # nothing while reporting success.
-  while IFS="$TAB" read -r id hs path; do
+  # nothing while reporting success. Columns are id<TAB>head_sha<TAB>status
+  # <TAB>conclusion<TAB>path, one run per line, projected by the --jq above.
+  while IFS="$TAB" read -r id hs status concl path; do
     [ -n "$id" ] || continue
     case "$id" in *[!0-9]*) malformed=1; continue ;; esac   # a row we cannot trust
     [ "$hs" = "$sha" ] || continue        # EXACT 40-hex identity, never a prefix
     base="${path##*/}"                    # `.github/workflows/quick-build-linux.yml`
     [ "$base" = "$WF" ] || continue       # a DIFFERENT workflow's run is not this build
-    ADOPT_RID="$id"
-    ADOPT_WHY="run $id is a completed-success push run of $WF on $sha"
-    return 0
+    case "$status/$concl" in
+      completed/success)
+        ADOPT_RID="$id"
+        ADOPT_WHY="run $id is a completed-success push run of $WF on $sha"
+        return 0 ;;
+      queued/*|in_progress/*|waiting/*|pending/*)
+        # #1167: a build STILL GOING is not "no run exists". Reporting it (rc 3,
+        # id in ADOPT_RID) lets the caller wait on it instead of cutting a twin;
+        # the LAST such row wins so the newest run is the one waited on.
+        ADOPT_RID="$id"
+        ADOPT_WHY="run $id is a push run of $WF on $sha still in flight (status $status)"
+        INFLOW_RC=3 ;;
+      *)
+        # terminal and NOT success (failure/cancelled/timed_out/startup_failure):
+        # remembered so the caller can say WHAT happened instead of "no run".
+        ADOPT_RID="$id"; ADOPT_LAST_CONCL="$concl" ;;
+    esac
   done <<< "$rows"
   if [ "$malformed" -ne 0 ]; then
     ADOPT_WHY="the run list carried a row this probe could not parse"
     return 2
   fi
-  ADOPT_WHY="no completed-success push run of $WF names $sha"
+  if [ "${INFLOW_RC:-0}" -eq 3 ]; then
+    return 3   # ADOPT_RID + ADOPT_WHY already name the in-flight run
+  fi
+  if [ -n "${ADOPT_LAST_CONCL:-}" ]; then
+    ADOPT_WHY="no successful push run of $WF names $sha (last terminal run $ADOPT_RID concluded $ADOPT_LAST_CONCL)"
+  else
+    ADOPT_WHY="no push run of $WF names $sha"
+  fi
+  ADOPT_RID=""
   return 1
 }
+
 
 # ============================================================================
 # main — everything ABOVE defined functions; everything BELOW runs.
@@ -658,7 +693,10 @@ case "$MODE" in
       # The probe is deliberately ahead of the fork_version block: an adopted
       # run needs no dispatch inputs, so a carrier contract that cannot be read
       # must not refuse (die 2) a ship that was never going to dispatch.
-      ADOPT_RID=""; ADOPT_WHY=""; ADOPT_RC=0
+      ADOPT_RID=""; ADOPT_WHY=""; ADOPT_LAST_CONCL=""; ADOPT_RC=0
+      # #1167: the run this ship ADOPTED and must poll BY ID (rc 3 only). Empty
+      # for every other arm — dispatch, adoption of a finished run, no-run.
+      ADOPT_WAIT_RID=""
       adoptable_push_run_for_sha "$FORK" "$SHA" || ADOPT_RC=$?
       if [ "$ADOPT_RC" -eq 0 ] && [ -n "$ADOPT_RID" ]; then
         RID="$ADOPT_RID"
@@ -667,6 +705,19 @@ case "$MODE" in
         echo "$OC_DEPLOY_PROG: ADOPTED push-triggered carrier run $RID for $SHA ($ADOPT_WHY) — no gh workflow run issued"
         shadow_log ship "$SHA" "$FEATURES" "adopted-push-run:$RID"
         DISPATCH_HOW="adopted push-triggered run $RID (no dispatch)"
+      elif [ "$ADOPT_RC" -eq 3 ] && [ -n "$ADOPT_RID" ]; then
+        # #1167: a push build STILL IN FLIGHT is not "no run exists". Adopt it
+        # as the run to WAIT on — dispatching here would cut a second build of
+        # the same tree while the first is already running (the exact-sha probe
+        # used to filter to completed-success, so an in-flight run read as
+        # absent and the dispatch fired). RID is journaled so the receipt names
+        # the run even when --wait 0 hands it to the operator; the poll leg
+        # below re-derives it and polls it to a terminal state.
+        RID="$ADOPT_RID"
+        ADOPT_WAIT_RID="$ADOPT_RID"
+        echo "$OC_DEPLOY_PROG: WAITING on in-flight push-triggered carrier run $RID for $SHA ($ADOPT_WHY) — no gh workflow run issued"
+        shadow_log ship "$SHA" "$FEATURES" "inflight-push-run:$RID"
+        DISPATCH_HOW="waiting on in-flight push-triggered run $RID (no dispatch)"
       else
         # FAIL-CLOSED: rc 2 means the read could not VERIFY anything, which is
         # not the same as "the push did not start a run". Dispatch as before —
@@ -674,6 +725,11 @@ case "$MODE" in
         # run's worth of CI minutes on an unread answer.
         if [ "$ADOPT_RC" -eq 2 ]; then
           echo "$OC_DEPLOY_PROG: WARNING — could not check for an existing push-triggered carrier run for $SHA ($ADOPT_WHY); dispatching a NEW carrier run as before. An unreadable read is NOT 'no run exists' (#290)" >&2
+        elif [ "$ADOPT_RC" -eq 1 ] && [ -n "$ADOPT_LAST_CONCL" ]; then
+          # A previous push run for this sha already TERMINATED unsuccessful —
+          # the dispatch is a deliberate retry (builds are not always
+          # deterministic), said out loud rather than silently repeating.
+          echo "$OC_DEPLOY_PROG: NOTE — the push-triggered carrier run for $SHA already concluded $ADOPT_LAST_CONCL; dispatching a fresh attempt" >&2
         fi
         DISPATCH_HOW="dispatched"
         # #72: inject the fork release identity so the built binary reports the SAME
@@ -715,7 +771,13 @@ case "$MODE" in
         POLL_INTERVAL="${OC_DEPLOY_POLL_INTERVAL:-15}"
         SW_DEADLINE=$(( $(date +%s) + WAIT_SECS ))
         while :; do
-          RID=""
+          # #1167: an ADOPTED in-flight run is polled BY ID. Re-deriving it from
+          # the workflow listing asked the DISPATCH arm's question (decode job
+          # names off a listing) and discarded the id the probe had already
+          # verified — so an adopted ship polled to its timeout instead of
+          # observing the run's conclusion.
+          RID="${ADOPT_WAIT_RID:-}"
+          if [ -z "$RID" ]; then
           for CANDID in $(RUNS_JSON="$("$GH" api "repos/$FORK/actions/workflows/$WF/runs?per_page=5" 2>/dev/null)" \
             && printf '%s' "$RUNS_JSON" | jq -r '.workflow_runs[].id // empty' 2>/dev/null); do
             # Carrier runs (workflow_dispatch on ci/quick-build-linux) have head_sha == carrier tip,
@@ -735,6 +797,7 @@ case "$MODE" in
             fi
             RID="$CANDID"; break
           done
+          fi
           if [ -n "$RID" ]; then
             CONCL="$("$GH" api "repos/$FORK/actions/runs/$RID" 2>/dev/null | jq -r '.status // empty' 2>/dev/null)"
             case "$CONCL" in
@@ -805,16 +868,24 @@ case "$MODE" in
       # spend CI minutes. If a push-triggered run is already GREEN for this sha,
       # the plan says ADOPT — printing the dispatch line instead would tell the
       # operator a run is about to be created when none will be.
-      ADOPT_RID=""; ADOPT_WHY=""; ADOPT_RC=0
+      ADOPT_RID=""; ADOPT_WHY=""; ADOPT_LAST_CONCL=""; ADOPT_RC=0
       adoptable_push_run_for_sha "$FORK" "$SHA" || ADOPT_RC=$?
       if [ "$ADOPT_RC" -eq 0 ] && [ -n "$ADOPT_RID" ]; then
         plan "would: adopt existing push-triggered carrier run $ADOPT_RID for $SHA — no gh workflow run issued"
+      elif [ "$ADOPT_RC" -eq 3 ] && [ -n "$ADOPT_RID" ]; then
+        # #1167: name the in-flight run in the plan — the rehearsal is where a
+        # lane decides whether the next --execute spends CI minutes, and "no
+        # completed-success run" would read as a free dispatch while a build
+        # of this very sha is already running.
+        plan "would: WAIT on in-flight push-triggered carrier run $ADOPT_RID for $SHA ($ADOPT_WHY) — no gh workflow run issued"
       else
         # Fail-closed, in the plan too: an unreadable probe is named rather than
         # silently presented as "no push run exists" (the same rc-2 distinction
         # the execute arm makes).
         if [ "$ADOPT_RC" -eq 2 ]; then
           plan "would: NOTE — could not check for an existing push-triggered carrier run ($ADOPT_WHY); the dispatch line below assumes none exists"
+        elif [ "$ADOPT_RC" -eq 1 ] && [ -n "$ADOPT_LAST_CONCL" ]; then
+          plan "would: NOTE — the push-triggered carrier run for $SHA already concluded $ADOPT_LAST_CONCL; the dispatch line below is a fresh attempt"
         fi
         plan "would: $GH workflow run $WF --repo $FORK --ref $CARRIER_REF -f source_ref=$SHA -f features=$FEATURES -f fork_version=$(_fork_release_name "$SHA" 1) (only if the carrier declares the input, #72)"
       fi

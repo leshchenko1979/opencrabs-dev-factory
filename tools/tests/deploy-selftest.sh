@@ -188,6 +188,10 @@ case "$*" in
   #                         commit would otherwise get "no run for this sha" from
   #                         the fixture rather than from the tool)
   #   OC_TEST_PUSH_PATH     that row's workflow path (default: the carrier)
+  #   OC_TEST_PUSH_STATUS   that row's status (default: completed)
+  #   OC_TEST_PUSH_CONCL    that row's conclusion (default: success). Status
+  #                         other than completed with any conclusion = #1167's
+  #                         in-flight shape (queued/in_progress => rc 3, wait).
   #   OC_TEST_PUSH_API_FAIL exit 1 — the read itself failed
   #   OC_TEST_PUSH_GARBAGE  print a non-row line — the answer is unparseable
   # `?` is a ONE-CHARACTER GLOB in a case pattern, hence the single quotes.
@@ -196,9 +200,34 @@ case "$*" in
     [ -n "${OC_TEST_PUSH_GARBAGE:-}" ] && { printf 'not a run row at all\n'; exit 0; }
     if [ -n "${OC_TEST_PUSH_ROWS:-}" ]; then
       _all="$*"; _q="${_all##*head_sha=}"; _q="${_q%%&*}"
-      printf '%s\t%s\t%s\n' "${OC_TEST_PUSH_ROWS}" "${OC_TEST_PUSH_SHA:-$_q}" \
+      printf '%s\t%s\t%s\t%s\t%s\n' "${OC_TEST_PUSH_ROWS}" "${OC_TEST_PUSH_SHA:-$_q}" \
+        "${OC_TEST_PUSH_STATUS:-completed}" "${OC_TEST_PUSH_CONCL:-success}" \
         "${OC_TEST_PUSH_PATH:-.github/workflows/quick-build-linux.yml}"
     fi
+    exit 0 ;;
+  # #1167: the poll leg's `actions/runs/<id>` metadata read for an IN-FLIGHT
+  # run that must CONCLUDE during the wait (OC_TEST_PUSH_ROWS=<id> +
+  # OC_TEST_PUSH_STATUS=in_progress). OC_TEST_PUSH_COUNTER (per-leg, the same
+  # seam the #85 flaky stub and the #1162 trunk legs use) flips the answer from
+  # in_progress to completed/success after OC_TEST_PUSH_FLIP reads, so a leg can
+  # observe "waited, then GREEN" rather than a static answer. Without the
+  # counter a stub that always says in_progress would hang the leg to its
+  # timeout and prove nothing about the flip.
+  *actions/runs/777001*)
+    if [ -n "${OC_TEST_PUSH_FLIP:-}" ]; then
+      _cf="${OC_TEST_PUSH_COUNTER:?OC_TEST_PUSH_COUNTER unset with OC_TEST_PUSH_FLIP}"
+      _n=0; [ -f "$_cf" ] && _n="$(cat "$_cf" 2>/dev/null || echo 0)"
+      case "$_n" in ''|*[!0-9]*) _n=0 ;; esac
+      _n=$((_n + 1)); echo "$_n" > "$_cf"
+      if [ "$_n" -le "$OC_TEST_PUSH_FLIP" ]; then
+        echo '{"status":"in_progress","conclusion":null,"head_sha":"'"${OC_TEST_PUSH_SHA:-}"'"}'
+      else
+        echo '{"status":"completed","conclusion":"success","head_sha":"'"${OC_TEST_PUSH_SHA:-}"'"}'
+      fi
+      exit 0
+    fi ;;
+  *actions/runs/777005*)
+    echo '{"status":"completed","conclusion":"failure","head_sha":"'"${OC_TEST_PUSH_SHA:-}"'"}'
     exit 0 ;;
   # Factory #258: `gh run view` — oc-build's GATE-BEFORE-LAND now asks
   # oc-verify-job to bind a GREEN gated run to the sha being landed, and that
@@ -975,6 +1004,71 @@ CYML
     *"would: adopt existing"*) fail=$((fail+1)); echo "SELFTEST FAIL: 290 dry-run claimed an adoption when no run existed" ;;
     *) pass=$((pass+1)) ;;
   esac
+
+  # 6s-6t. #1167 — THE IN-FLIGHT ADOPTION HOLE. The probe used to filter to
+  #     completed-success, so a push build still QUEUED/IN_PROGRESS read as "no
+  #     run exists" and the dispatch arm cut a SECOND run of the same tree.
+  #     Now the probe reports an in-flight run (rc 3, id in ADOPT_RID) and the
+  #     caller WAITS on it. Both legs assert on $GH_LOG, not only on stdout —
+  #     the duplicate-build the tool must NOT cut is a `workflow run` call.
+  #
+  # 6s. WAIT, then GREEN: the in-flight run 777001 concludes success inside the
+  #     --wait window (stub flips after OC_TEST_PUSH_FLIP reads). The ship must
+  #     print the WAITING line, issue NO dispatch, and exit green having
+  #     observed the flip — a static in_progress stub would just hang to the
+  #     timeout, so the flip is what makes "waited" an observation.
+  : > "$GH_LOG"
+  out="$(cd "$T/repo" && OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_REMOTE="$T/remote.git" \
+    OC_DEPLOY_VALIDATE="$SD/tools/val-ok" OC_DEPLOY_GH="$SD/gh" OC_DEPLOY_CARRIER="$SD/tools/carrier" \
+    OC_DEPLOY_POLL_INTERVAL=1 OC_TEST_PUSH_ROWS=777001 OC_TEST_PUSH_STATUS=in_progress \
+    OC_TEST_PUSH_FLIP=2 OC_TEST_PUSH_COUNTER="$T/pushflip1" \
+    "$BUILD_BIN" ship --sha "$SHA2" --allow-ungated-push "selftest fixture: local temp repo, no live gate exists" --execute --wait 10 2>&1)"; rc=$?
+  check_rc "290-inflight-wait-green-rc" "$rc" 0
+  check_has "290-inflight-wait-line" "$out" "WAITING on in-flight push-triggered carrier run 777001"
+  check_has "290-inflight-wait-green" "$out" "SHIP-WAIT: run 777001 GREEN"
+  if grep -q "workflow run" "$GH_LOG"; then
+    fail=$((fail+1)); echo "SELFTEST FAIL: 290 waited on an in-flight run and STILL dispatched (duplicate build): $(grep 'workflow run' "$GH_LOG")"
+  else pass=$((pass+1)); fi
+  grep -q "inflight-push-run:777001" "$SD/oc-deploy-shadow.log" \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: 290 the in-flight adoption was not journaled (no inflight-push-run:777001 row)"; }
+  # The probe itself must have been issued with the shipped sha (the seam's
+  # positive control, same as 6m's).
+  grep -q "runs?head_sha=$SHA2" "$GH_LOG" \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: 290-inflight the exact-sha probe was NEVER issued"; }
+  # 6t. NEUTER CONTROL: with the rc-3 arm removed, the same fixture must
+  #     DISPATCH (the hole's original behaviour) — proving 6s tests the new arm
+  #     and not some accident of the fixture. Built as a sed-neutered copy in
+  #     the same style as the 295 neuter control in ship-selftest.sh.
+  #
+  #     THE COPY MUST LIVE IN THE REAL TOOLS TREE. A copy under $T resolves its
+  #     own root by walking UP from itself (lib/oc-root.sh), finds nothing, and
+  #     falls back to dirname($0) — where tools/lib/oc-deploy-lib.sh is absent,
+  #     so it dies 2 BEFORE any ship arm runs. The control then asserted "did
+  #     not dispatch" against a binary that never started, which is exactly the
+  #     vacuous control this leg exists to prevent (measured 2026-12-02: rc 2
+  #     "broken LOCAL TOOL TREE", zero `workflow run` calls).
+  #     Dot-prefixed and $$-suffixed so it is hidden from the placement sweep
+  #     and cannot collide with a concurrent battery; removed in this leg.
+  _neuter="$OC_TOOLS_DIR/ship/.oc-build-neuter-$$"
+  sed 's/elif \[ "\$ADOPT_RC" -eq 3 \] && \[ -n "\$ADOPT_RID" \]; then/elif false; then/' \
+    "$BUILD_BIN" > "$_neuter" 2>/dev/null || true
+  chmod +x "$_neuter"
+  if cmp -s "$BUILD_BIN" "$_neuter"; then
+    fail=$((fail+1)); echo "SELFTEST FAIL: 290-inflight the sed matched NOTHING (the neuter control is vacuous)"
+  else
+    : > "$GH_LOG"
+    out="$(cd "$T/repo" && OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_REMOTE="$T/remote.git" \
+      OC_DEPLOY_VALIDATE="$SD/tools/val-ok" OC_DEPLOY_GH="$SD/gh" OC_DEPLOY_CARRIER="$SD/tools/carrier" \
+      OC_TEST_PUSH_ROWS=777001 OC_TEST_PUSH_STATUS=in_progress \
+      "$_neuter" ship --sha "$SHA2" --allow-ungated-push "selftest fixture: local temp repo, no live gate exists" --execute --wait 0 2>&1)"; rc=$?
+    case "$out" in
+      *WAITING*) fail=$((fail+1)); echo "SELFTEST FAIL: 290-inflight NEUTERED copy still waited (6s is vacuous)" ;;
+      *) pass=$((pass+1)) ;;
+    esac
+    grep -q "workflow run" "$GH_LOG" \
+      && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: 290-inflight the NEUTERED copy did not dispatch (the control's expected old behaviour)"; }
+  fi
+  rm -f "$_neuter"
 
   # 6b. F-1 fusion (v0.4.97): ship --execute --wait N bounded-polls the run we
   #     just dispatched. Stub env: OC_TEST_SHIPWAIT_HEAD=the shipped sha (run
