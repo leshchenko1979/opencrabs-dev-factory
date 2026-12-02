@@ -2336,6 +2336,91 @@ law_digest_stamped() { # newest skill-bump row's stamp; "" when absent (pre-#47 
   jq_ledger -r '[.events[]? | select(.kind == "skill-bump")] | last | .law_digest // ""' 2>/dev/null
 }
 
+# --- factory #302: the battery receipt must CONTAIN the bump ----------------
+# The #301 hole, one verb over. `oc-issue-close` learned to refuse a stale receipt
+# by scanning the gap between the graded sha and HEAD (48255d405); `cmd_sync` kept
+# the presence-only check — and sync is the WORSE of the two: it is the only verb
+# that writes the durable `gate <n> passed @ sha <m> run <id>` row AND flips the
+# three registry fields, so a stale receipt there publishes a version whose own
+# code the battery never measured.
+#
+# THE RULE: the gap gsha..HEAD must contain NO commit that TOUCHES CODE, except
+# for the three shapes that cannot be the bump's implementation:
+#   * documentation      — *.md / *.mdx / *.markdown, and the bump's own docs
+#                          (SKILL.md, CHANGELOG.md);
+#   * the receipt itself — tools/tests/battery-last.json, which is what this repo
+#                          lands on top of the graded tree (635 commits touch it);
+#   * sync's own landing — a commit that touches no code at all.
+# Containment is decided by the DIFF, never by the commit message.
+#
+# WHY NOT THE MESSAGE. The obvious predicate — "a gap commit that names v<v> and
+# touches code" — is VACUOUS, and measuring this repo is what proves it. `sync`
+# MINTS the `v<v>` token: it is the act that publishes the version, so the code
+# commits of a real bump are written before it and name an issue, not a version.
+# Of the last 25 receipts, `3f088f6fb` has 21 code commits above it and only 5
+# mention any version; `46c583324` has 7 code commits and ZERO. A name-AND-code
+# rule refuses neither, so the actual #302 shape sails through. #301 could key on
+# the issue number because the fix commit legitimately names it; the version is
+# named by the publisher, which is exactly the commit that is NOT the fix.
+#
+# WHY NOT `head_sha == HEAD`. This repo lands every receipt as its own commit on
+# top, so the legitimate "battery at X, receipt committed at X+1, sync at X+1"
+# path would refuse. Measured over the last 25 receipts: 18 are gap=1 and touch
+# nothing but battery-last.json, and 6 more are gap=1 with no code at all.
+#
+# THE COST, stated plainly. A code commit above the receipt now REFUSES, and five
+# historical receipts (114d7de0a, 3f088f6fb, 46c583324, b0c080228, 748a1c019)
+# would be refused today: each carries real code above its graded tree that the
+# battery never ran. That is not a false positive — it is the defect, correctly
+# caught. The repair is a battery re-run at HEAD, which is cheap and is exactly
+# what the refusal prescribes. Failing closed is the point: a count from a tree
+# that cannot see the code is not evidence about the code.
+#
+# WHAT IT CANNOT SEE, so nobody mistakes it for more: a code commit above the
+# graded tree that lands and is then REVERTED inside the gap, or a battery run on
+# a tree whose code later changed without a commit (that is #151's tree_dirty
+# marker, a different gate). This leg answers one question only — "did code land
+# above the tree the battery graded?" — and answers it from the diff.
+#
+# FAIL CLOSED on what it cannot read: an unresolvable head_sha or an unreadable
+# diff counts as CODE. A guard whose job is refusing fabrication must not be
+# talked out of it by a diff it could not read. A diff that reads cleanly and
+# lists nothing is exempt — that commit brought in no code, so there is nothing
+# to have missed.
+#
+# TWO THIN COPIES, NOT A SHARED tools/lib/ HELPER — deliberate, not laziness. The
+# callers share a SHAPE and nothing else: `oc-issue-close` runs in REPO_PATH and
+# asks "does some commit name issue N", while sync runs in SKILL_DIR and asks
+# "did code land above the graded tree". Different questions, different exempt
+# sets, and factoring would put oc-issue-close's 33-arm selftest at risk to save
+# twenty lines. The shape is copied from 48255d405.
+_sync_docs_or_receipt_only() { # $1 = sha; rc 0 = EXEMPT (touches no code)
+  local sha="$1" changed p
+  # Diff against the FIRST PARENT: plain `diff-tree` on a merge prints NOTHING,
+  # which would silently exempt the merge that carries the bump. Against ^1 it
+  # prints exactly what the merge BROUGHT IN.
+  if git -C "$SKILL_DIR" rev-parse -q --verify "$sha^1" >/dev/null 2>&1; then
+    changed="$(git -C "$SKILL_DIR" diff-tree --no-commit-id --name-only -r "$sha^1" "$sha" 2>/dev/null)" || return 1
+  else
+    changed="$(git -C "$SKILL_DIR" diff-tree --no-commit-id --name-only -r --root "$sha" 2>/dev/null)" || return 1
+  fi
+  # A FAILED read is CODE (rc 1 above: "I could not tell" must never resolve to
+  # "it is fine"). A SUCCESSFUL read that lists nothing is different: the commit
+  # brought in no paths at all, so it cannot be the bump's implementation. Those
+  # are exempt — refusing them would red every `--allow-empty` marker commit
+  # (the C8 fixtures build their anchors that way) for a change that is not there.
+  [ -n "$changed" ] || return 0
+  while IFS= read -r p; do
+    case "$p" in
+      SKILL.md|CHANGELOG.md) ;;         # the bump's own docs (also matched by *.md)
+      *.md|*.mdx|*.markdown) ;;         # documentation
+      tools/tests/battery-last.json) ;; # the receipt itself
+      *) return 1 ;;
+    esac
+  done <<< "$changed"
+  return 0
+}
+
 cmd_sync() {
   case "${1:-}" in -h|--help) echo "usage: oc-ledger sync --version <v> --why <text> [--catch-up] [--allow-sweep]"; exit 0 ;; esac
   local v="" why="" catchup=0 allow_sweep=0
@@ -2375,6 +2460,46 @@ cmd_sync() {
   grid="$(jq -r '.run_id // ""' "$rcpt" 2>/dev/null)"
   [ -n "$gpass" ] && [ -n "$gsha" ] && [ -n "$grid" ] \
     || die 5 "sync: battery gate — receipt names no tree (pass='${gpass}' head_sha='${gsha}' run_id='${grid}'): a pass count bound to no commit cannot be audited (#234). Re-run the battery from the skill checkout so battery-last.json carries its head_sha + run_id: cd tools/tests/pytest && python3 -m pytest"
+  # factory #302: the receipt must CONTAIN the bump, not merely name a tree.
+  # #234 above proved the count is bound to SOME commit; it said nothing about
+  # whether that commit is the one being published. Measured shape of the hole:
+  # battery at X, the bump's code lands at X+1..X+n, sync at HEAD — the receipt is
+  # PASS, fresh, and names a real tree, so every gate above holds while the
+  # battery never executed the code the bump publishes. The row then says
+  # `gate <n> passed @ sha <X>` about a version whose own code was absent from the
+  # population that counted <n>. The rule, its rejected predicates and the cost:
+  # see the block comment above `_sync_docs_or_receipt_only`.
+  #
+  # A non-git SKILL_DIR is SKIPPED, not refused, and the skip is DISCLOSED: there
+  # is no history to compare against (the sync's own commit leg no-ops on exactly
+  # the same condition, `_is_git_repo "$SKILL_DIR"`), and a fixture skill dir is
+  # that shape. A silent skip would be the "comment with a pass count" failure, so
+  # the skip is asserted by `sync302-containment-skip-disclosed`.
+  if ! _is_git_repo "$SKILL_DIR"; then
+    echo "sync: containment check SKIPPED — $SKILL_DIR is not a git repo, so there is no history to prove the receipt contains the bump (#302)" >&2
+  else
+    local _gap _c _ncode
+    # Read the range FIRST, decide second — never `git log | grep -q` (#537
+    # class: grep -q closes the pipe early and SIGPIPEs the reader). A failed read
+    # is a REFUSAL, never an empty range: an empty range would pass this leg while
+    # proving nothing, which is the defect itself.
+    if ! _gap="$(git -C "$SKILL_DIR" rev-list "${gsha}..HEAD" 2>/dev/null)"; then
+      die 5 "sync: battery gate — cannot resolve head_sha ${gsha} in $SKILL_DIR (range ${gsha:0:12}..HEAD unreadable), so there is no way to prove the graded tree contains this bump — re-run the battery at HEAD"
+    fi
+    for _c in $_gap; do
+      case "$_c" in ''|*[!0-9a-f]*) continue ;; esac
+      # Containment is decided by the DIFF, never by the message: a bump's code
+      # commits are written BEFORE sync mints the v<v> token, so they name an
+      # issue, not a version (measured: 46c583324 has 7 code commits above it and
+      # ZERO mention any version). An unreadable diff counts as CODE.
+      _sync_docs_or_receipt_only "$_c" && continue
+      # Name what landed, so the refusal is actionable rather than a bare count.
+      # `|| true`: `head` closes the pipe early and pipefail is on (#537 class).
+      _ncode="$( { git -C "$SKILL_DIR" diff-tree --no-commit-id --name-only -r "$_c^1" "$_c" 2>/dev/null \
+        | grep -vE '^(SKILL\.md|CHANGELOG\.md|tools/tests/battery-last\.json)$|\.(md|mdx|markdown)$' | head -3 | tr '\n' ' '; } || true)"
+      die 5 "sync: battery gate — receipt head_sha ${gsha:0:12} does NOT contain this bump: commit ${_c:0:12} lands code above the graded tree (${_ncode:-paths unreadable}) and the battery never ran it, so the pass count excludes that code rather than passing over it — re-run the battery at HEAD and sync again"
+    done
+  fi
   # #151: a commit is not a tree. A receipt whose `tree_dirty` is true graded
   # code that exists in NO commit, so the bump row says so rather than naming the
   # commit and implying the numbers came from it. Additive and fail-OPEN here on
@@ -3547,6 +3672,201 @@ PAYLOAD
     > "$T/skill/tools/tests/battery-last.json"
   bash "$ME" sync --version 0.4.2 >/dev/null 2>"$T/notree.err"; chk "sync-receipt-no-tree-refused" 5 $?
   grep -q 'names no tree' "$T/notree.err" && ok || bad "sync-receipt-no-tree-names-the-defect"
+  # ---- factory #302: the receipt must CONTAIN the bump, not merely name a tree
+  # #234 (just above) binds the count to SOME commit. It never asked whether that
+  # commit is the tree being PUBLISHED. Measured hole: battery at X, the bump's
+  # code lands at X+1, sync at HEAD — PASS, fresh, real tree, every gate above
+  # holds, and the row claims `gate <n> passed @ sha <X>` about a version whose
+  # own code was absent from the population that counted <n>. #301 closed the
+  # identical hole in `oc-issue-close` (48255d405); sync is the worse verb to
+  # leave open because it also flips the three registry fields.
+  #
+  # Each arm gets its OWN root: the shared $T fixture is mid-sequence (later arms
+  # assert v0.4.2 is current and that no v0.4.3 event exists), so a probe that
+  # bumped it would redden unrelated arms for the wrong reason — the
+  # fixture-contamination class factory #70 documents.
+  _302mk() { # $1 = suffix. Prints the root; skill+state are git repos at a base commit
+    local x="$T/302$1"
+    mkdir -p "$x/skill/tools/tests" "$x/state"
+    printf 'name: fixture\nversion: 0.4.2\n---\n' > "$x/skill/SKILL.md"
+    printf '# fixture changelog\n## v0.4.2\nreceipt\n' > "$x/skill/CHANGELOG.md"
+    : > "$x/skill/tools/tests/.keep"
+    printf '{"current_skill_version":"0.4.1","meta":{"skill_version":"0.4.1","current_skill_version":"0.4.1"},"updated_at":"2026-01-01T00:00:00Z","workers":[],"events":[]}\n' > "$x/state/workers-ledger.json"
+    for r in "$x/skill" "$x/state"; do
+      git -C "$r" init -q; git -C "$r" config user.email t@t; git -C "$r" config user.name t
+      git -C "$r" config commit.gpgsign false
+      git -C "$r" add -A; git -C "$r" commit -q -m base
+    done
+    printf '%s' "$x"
+  }
+  _302sync() { # $1 = root, rest = sync args
+    local x="$1"; shift
+    OC_LEDGER="$x/state/workers-ledger.json" OC_SKILL_DIR="$x/skill" \
+      OC_DEPLOY_STATE_DIR="$x/state" OC_SHIP_AUDIT_CHAIN=0 \
+      OC_LEDGER_LOCK_WAIT=2 OC_LEDGER_PUSH_TIMEOUT=1 OC_LEDGER_PUSH_MIN=1 OC_LEDGER_GIT_TAIL_WAIT=5 \
+      bash "$ME" sync "$@"
+  }
+  _302bumps() { jq '[.events[]? | select(.kind == "skill-bump")] | length' "$1/state/workers-ledger.json" 2>/dev/null; }
+
+  # (a) GREEN, and the anti-vacuity baseline every refusal below is measured
+  #     against: receipt at the graded HEAD. If this reddens, the legs below are
+  #     refusing everything and prove nothing.
+  A302="$(_302mk a)"
+  mkrcpt "$A302/skill/tools/tests/battery-last.json" "$A302/skill"
+  _302sync "$A302" --version 0.4.2 --why "302 control receipt at graded head" >/dev/null 2>&1
+  chk "sync302-receipt-at-head-green" 0 $?
+
+  # (b) THE DEFECT ITSELF — RED, in the shape that ACTUALLY occurs. Receipt graded
+  #     at X; a commit that touches CODE and names NO VERSION lands above it; sync
+  #     at HEAD. The message deliberately does not mention v0.4.2, because in the
+  #     wild it cannot: sync MINTS that token, so the bump's code commits are
+  #     written before it exists and name an issue instead. A name-keyed predicate
+  #     would pass this arm's shape in production while its selftest stayed green
+  #     on a version-naming fixture — the vacuous-guard class. Every other gate is
+  #     satisfied (docs say 0.4.2, step is +1, receipt fresh and tree-bound), so
+  #     containment is the ONLY thing that can refuse. Pre-fix this synced rc 0 and
+  #     published the stale count: exactly the defect #302 filed.
+  B302="$(_302mk b)"
+  mkrcpt "$B302/skill/tools/tests/battery-last.json" "$B302/skill"
+  echo 'payload' > "$B302/skill/tools/impl.sh"
+  git -C "$B302/skill" add -A
+  git -C "$B302/skill" commit -q -m "fix(tools): #302 the payload lands above the graded tree"
+  _302sync "$B302" --version 0.4.2 --why "302 stale receipt probe" >"$B302/out" 2>"$B302/err"
+  chk "sync302-stale-receipt-refused" 5 $?
+  # POSITIVE CONTROL: the leg RAN and said why. Without this the arm above passes
+  # on ANY rc 5 — a receipt that failed some unrelated gate would look identical.
+  grep -q 'does NOT contain this bump' "$B302/err" && ok || bad "sync302-refusal-names-the-defect"
+  grep -q "lands code above the graded tree" "$B302/err" && ok || bad "sync302-refusal-names-the-paths"
+  grep -q "tools/impl.sh" "$B302/err" && ok || bad "sync302-refusal-quotes-the-offending-path"
+  # and a refused bump leaves NO drift: no row, no field flip.
+  chk "sync302-refusal-writes-no-event" "0" "$(_302bumps "$B302")"
+  chk "sync302-refusal-leaves-the-registry" "0.4.1" \
+    "$(jq -r '.current_skill_version' "$B302/state/workers-ledger.json")"
+
+  # (c) THE INVERSE OF THE OLD ARM, and the reason this file was rewritten. An
+  #     earlier draft made "unnamed code above stays LEGAL" a passing arm — which
+  #     certified the defect as the policy. The measured truth: a real bump's code
+  #     commits name an issue, never a version (46c583324 has 7 code commits above
+  #     its receipt and ZERO mention a version; 3f088f6fb has 21, of which 5 do).
+  #     So this shape MUST refuse. Same fixture as (b), different message text, to
+  #     prove the message is not what decides.
+  C302="$(_302mk c)"
+  mkrcpt "$C302/skill/tools/tests/battery-last.json" "$C302/skill"
+  echo 'payload' > "$C302/skill/tools/impl.sh"
+  git -C "$C302/skill" add -A
+  git -C "$C302/skill" commit -q -m "chore: land the payload"
+  _302sync "$C302" --version 0.4.2 --why "302 unnamed code above refused" >/dev/null 2>"$C302/err"
+  chk "sync302-unnamed-code-above-refused" 5 $?
+  grep -q 'does NOT contain this bump' "$C302/err" && ok || bad "sync302-unnamed-code-refusal-names-the-defect"
+
+  # (d) FORGED SUBJECT — a lane writing a commit whose SUBJECT imitates sync's own
+  #     landing line (`skill v0.4.2: oc-ledger sync — …`) must NOT be waved
+  #     through. This is why the exemption is keyed on the DIFF and not on the
+  #     subject or authorship: the tool consults no message at all, so there is
+  #     nothing to forge. A subject-prefix exemption would have let this code land
+  #     above the graded tree with the gate's blessing — the `--allow-sweep`
+  #     hazard, closed structurally.
+  D302="$(_302mk d)"
+  mkrcpt "$D302/skill/tools/tests/battery-last.json" "$D302/skill"
+  echo 'payload' > "$D302/skill/tools/impl.sh"
+  git -C "$D302/skill" add -A
+  git -C "$D302/skill" commit -q -m "skill v0.4.2: oc-ledger sync — imitated landing line"
+  _302sync "$D302" --version 0.4.2 --why "302 forged subject refused" >/dev/null 2>"$D302/err"
+  chk "sync302-forged-sync-subject-refused" 5 $?
+  grep -q 'does NOT contain this bump' "$D302/err" && ok || bad "sync302-forged-subject-refusal-names-the-defect"
+
+  # (e) THE NORMAL FLOW — a receipt-committed-on-top tree is GREEN. Measured: 21 of
+  #     the last 25 receipts are gap=1 touching ONLY battery-last.json, because the
+  #     battery writes the receipt and it is then committed as its own commit. If
+  #     this reddens, the fix refuses the path every real bump takes.
+  J302="$(_302mk j)"
+  mkrcpt "$J302/skill/tools/tests/battery-last.json" "$J302/skill"
+  git -C "$J302/skill" add -A
+  git -C "$J302/skill" commit -q -m "chore(receipt): battery PASS 499/0"
+  _302sync "$J302" --version 0.4.2 --why "302 receipt committed on top is normal" >/dev/null 2>&1
+  chk "sync302-receipt-commit-on-top-green" 0 $?
+
+  # (e) DOCS-ONLY commit naming v0.4.2 above the receipt — GREEN. This repo lands
+  #     a receipt or a doc note as its own commit on top (635 commits touch
+  #     battery-last.json), so exempting docs is what keeps the legitimate X ->
+  #     X+1 landing legal. Without this exemption the fix would refuse the very
+  #     path it ships on.
+  E302="$(_302mk e)"
+  mkrcpt "$E302/skill/tools/tests/battery-last.json" "$E302/skill"
+  printf 'note\n' > "$E302/skill/NOTES.md"
+  git -C "$E302/skill" add -A
+  git -C "$E302/skill" commit -q -m "docs: explain the v0.4.2 landing"
+  _302sync "$E302" --version 0.4.2 --why "302 docs commit above stays legal" >/dev/null 2>&1
+  chk "sync302-docs-commit-above-green" 0 $?
+
+  # (f) RECEIPT-ONLY commit naming v0.4.2 above the receipt — GREEN, same reason.
+  F302="$(_302mk f)"
+  mkrcpt "$F302/skill/tools/tests/battery-last.json" "$F302/skill"
+  git -C "$F302/skill" add -A
+  git -C "$F302/skill" commit -q -m "chore(receipt): battery PASS 499/0 for v0.4.2"
+  _302sync "$F302" --version 0.4.2 --why "302 receipt commit above stays legal" >/dev/null 2>&1
+  chk "sync302-receipt-commit-above-green" 0 $?
+
+  # (g) MERGE above the receipt — RED. A merge's plain `diff-tree` prints NOTHING,
+  #     so a naive reader exempts every merge; this arm is what forces the
+  #     first-parent diff. The merged branch carries code naming v0.4.2, so the
+  #     battery never saw it.
+  G302="$(_302mk g)"
+  mkrcpt "$G302/skill/tools/tests/battery-last.json" "$G302/skill"
+  git -C "$G302/skill" checkout -q -b side
+  echo 'payload' > "$G302/skill/tools/side.sh"
+  git -C "$G302/skill" add -A
+  git -C "$G302/skill" commit -q -m "feat: side work for v0.4.2"
+  git -C "$G302/skill" checkout -q -
+  printf 'note\n' > "$G302/skill/NOTES.md"
+  git -C "$G302/skill" add -A
+  git -C "$G302/skill" commit -q -m "docs: mainline note"
+  git -C "$G302/skill" merge -q --no-ff -m "Merge side for v0.4.2" side
+  _302sync "$G302" --version 0.4.2 --why "302 merge above refused" >/dev/null 2>"$G302/err"
+  chk "sync302-merge-above-refused" 5 $?
+  grep -q 'does NOT contain this bump' "$G302/err" && ok || bad "sync302-merge-refusal-names-the-defect"
+
+  # (h) UNRESOLVABLE head_sha — REFUSED, not skipped. A sha this checkout does not
+  #     contain makes containment unprovable, and "I could not tell" must never
+  #     resolve to "it is fine". (The pytest JSONL fixture writes exactly such a
+  #     stand-in sha, which is why that fixture's SKILL_DIR is not a repo and takes
+  #     the disclosed-skip path in (i) instead of this one.)
+  H302="$(_302mk h)"
+  printf '{"verdict":"PASS","fail":0,"pass":499,"ts":"%s","head_sha":"%s","run_id":"302-unresolvable"}\n' \
+    "$(now_iso)" "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" \
+    > "$H302/skill/tools/tests/battery-last.json"
+  _302sync "$H302" --version 0.4.2 --why "302 unresolvable sha refused" >/dev/null 2>"$H302/err"
+  chk "sync302-unresolvable-sha-refused" 5 $?
+  grep -q 'cannot resolve head_sha' "$H302/err" && ok || bad "sync302-unresolvable-sha-names-the-defect"
+
+  # (i) NON-GIT SKILL_DIR — the leg SKIPS, and the skip is DISCLOSED. A silent
+  #     skip is a guard nobody can audit; the tool must say it did not check, so a
+  #     reader never mistakes "no history to compare" for "containment proved".
+  I302="$(mktemp -d)"; mkdir -p "$I302/state" "$I302/skill/tools/tests"
+  : > "$I302/skill/tools/tests/.keep"
+  printf 'name: fixture\nversion: 0.4.2\n---\n' > "$I302/skill/SKILL.md"
+  printf '# fixture changelog\n## v0.4.2\nreceipt\n' > "$I302/skill/CHANGELOG.md"
+  printf '{"current_skill_version":"0.4.1","meta":{"skill_version":"0.4.1","current_skill_version":"0.4.1"},"updated_at":"2026-01-01T00:00:00Z","workers":[],"events":[]}\n' > "$I302/state/workers-ledger.json"
+  git -C "$I302/state" init -q; git -C "$I302/state" config user.email t@t
+  git -C "$I302/state" config user.name t; git -C "$I302/state" config commit.gpgsign false
+  git -C "$I302/state" add -A; git -C "$I302/state" commit -q -m base
+  printf '{"verdict":"PASS","fail":0,"pass":499,"ts":"%s","head_sha":"%s","run_id":"302-nogit"}\n' \
+    "$(now_iso)" "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" \
+    > "$I302/skill/tools/tests/battery-last.json"
+  OC_LEDGER="$I302/state/workers-ledger.json" OC_SKILL_DIR="$I302/skill" \
+    OC_DEPLOY_STATE_DIR="$I302/state" OC_SHIP_AUDIT_CHAIN=0 \
+    OC_LEDGER_LOCK_WAIT=2 OC_LEDGER_PUSH_TIMEOUT=1 OC_LEDGER_PUSH_MIN=1 OC_LEDGER_GIT_TAIL_WAIT=5 \
+    bash "$ME" sync --version 0.4.2 --why "302 non-git skill dir skips" >/dev/null 2>"$I302/err"
+  chk "sync302-non-git-skill-dir-syncs" 0 $?
+  grep -q 'containment check SKIPPED' "$I302/err" && ok || bad "sync302-containment-skip-disclosed"
+  rm -rf "$I302" "$A302" "$B302" "$C302" "$D302" "$E302" "$F302" "$G302" "$H302"
+  # factory #302: the shared $T fixture below syncs a DOZEN times from one receipt
+  # and, between bumps, edits and commits the skill repo — which is exactly the
+  # "code landed above the graded tree" shape the new leg refuses. A real lane
+  # re-runs the battery at HEAD; so does this helper, at fixture speed. Every arm
+  # whose sync is expected to SUCCEED calls it first, which also keeps those arms
+  # measuring their own gate instead of tripping containment for the wrong reason.
+  _rereceipt() { mkrcpt "$T/skill/tools/tests/battery-last.json" "$T/skill"; }
   mkrcpt "$T/skill/tools/tests/battery-last.json" "$T/skill"
   bash "$ME" sync --version banana >/dev/null 2>&1; chk "sync-bad-shape" 6 $?
   sed -i 's/version: 0.4.2/version: 0.4.9/' "$T/skill/SKILL.md"
@@ -3747,6 +4067,7 @@ EOF
   chk "sync-postflight-row-still-landed" "true" \
     "$(jq '[.events[]? | select(.kind == "skill-bump")] | length > 0' "$T/p221a/state/workers-ledger.json")"
   # the repair it prescribes for MISSING-TAG must be the one that CAN work
+  _rereceipt
   bash "$ME" sync --version 0.4.2 --why "resync same version" >"$T/resync.out" 2>"$T/resync.err"; chk "sync-resync-equal" 0 $?
   # #467: AC-1 — a re-sync on an UNCHANGED tree commits nothing, so `git commit`
   # exits non-zero for the benign 'nothing to commit' case and the `||` arm used to
@@ -3761,6 +4082,7 @@ EOF
   printf '#!/bin/sh\nexit 1\n' > "$T/skill/.git/hooks/pre-commit"
   chmod +x "$T/skill/.git/hooks/pre-commit"
   printf 'fixture\n' >> "$T/skill/CHANGELOG.md"
+  _rereceipt
   bash "$ME" sync --version 0.4.2 --why "hook fail deferral" >"$T/lag.out" 2>"$T/lag.err"; chk "sync-hook-fail-rc" 0 $?
   case "$(cat "$T/lag.err")" in
     *"commit-lag: skill commit deferred"*) ok ;;
@@ -3781,6 +4103,7 @@ EOF
   # v0.4.157: the sweep is now EXPLICIT - --allow-sweep is the consent, so a bump can
   # no longer absorb a path nobody agreed to (the 20c8df4f class).
   echo "payload-leg" > "$T/skill/tools/payload-probe.sh"
+  _rereceipt
   PSWEEP_OUT="$(bash "$ME" sync --version 0.4.3 --why "payload sweep fix" --allow-sweep 2>&1)"; chk "sync-payload-sweep" 0 $?
   case "$PSWEEP_OUT" in *"PAYLOAD SWEPT"*) ok ;; *) bad "sync-payload-warning" ;; esac
   git -C "$T/skill" show v0.4.3 --name-only | grep -q "payload-probe.sh" && ok || bad "sync-sweeps-payload"
@@ -3809,6 +4132,7 @@ EOF
   # A re-sync at the SAME version must never launder moved law into a published
   # version. --allow-sweep is passed deliberately: the stray-guard's consent must
   # NOT override this refusal, or the consent flag becomes the laundering route.
+  _rereceipt   # #302: this arm re-syncs after committing the payload above
   bash "$ME" sync --version 0.4.3 --why "law moved resync" --allow-sweep >"$T/relaw.out" 2>&1; chk "sync-resync-law-moved-refused" 6 $?
   grep -q "a re-sync is not a bump" "$T/relaw.out" && ok || bad "sync-resync-law-moved-names-cause"
   # restoring the law restores the verdict — a leg stuck red after the state is
@@ -3875,6 +4199,7 @@ EOF
   for i in 3 4 5 6; do
     sed -i "s/^version: .*/version: 0.4.$i/" "$T/skill/SKILL.md"
     printf '\n## v0.4.%s\npad receipt\n' "$i" >> "$T/skill/CHANGELOG.md"
+    _rereceipt
     bash "$ME" sync --version "0.4.$i" --why "cadence pad bump" >/dev/null 2>&1
   done
   bash "$ME" cadence >/dev/null 2>&1; chk "cadence-fire-rc" 1 $?
@@ -3886,6 +4211,7 @@ EOF
   bash "$ME" cadence | grep -q "0/5 WAIT" && ok || bad "cadence-reset-on-cycle-close"
   sed -i 's/^version: .*/version: 0.4.7/' "$T/skill/SKILL.md"
   printf '\n## v0.4.7\nclose-boundary probe\n' >> "$T/skill/CHANGELOG.md"
+  _rereceipt
   bash "$ME" sync --version 0.4.7 --why "cadence close boundary" >/dev/null 2>&1
   bash "$ME" cadence | grep -q "1/5 WAIT" && ok || bad "cadence-counts-after-close"
   # 22b: sync --catch-up (T2 verdict n=1695, HQ-approved 2026-09-06): the
@@ -3898,6 +4224,7 @@ EOF
   sed -i 's/^version: .*/version: 0.4.4/' "$T/skill/SKILL.md"
   bash "$ME" sync --version 0.4.4 --catch-up --why "downgrade probe refused" >/dev/null 2>&1; chk "sync-catchup-downgrade-rc6" 6 $?
   sed -i 's/^version: .*/version: 0.4.9/' "$T/skill/SKILL.md"
+  _rereceipt
   bash "$ME" sync --version 0.4.9 --catch-up --why "selftest catch-up jump" >/dev/null 2>&1; chk "sync-catchup-happy" 0 $?
   chk "sync-catchup-event" "true" "$(jq -r '[.events[] | select(.kind == "skill-bump")] | last | .what | contains("catch-up from 0.4.7 (skipped 0.4.8)")' "$OC_LEDGER")"
   chk "sync-catchup-heal" "true" "$(jq '(.current_skill_version == "0.4.9") and (.meta.current_skill_version == "0.4.9") and (.meta.skill_version == "0.4.9")' "$OC_LEDGER")"
@@ -4100,6 +4427,11 @@ EOF
   # #234: after the commit, so head_sha names the fixture tree.
   mkrcpt "$C8S/tools/tests/battery-last.json" "$C8S"
   c8sync() { # $1 = version
+    # factory #302: these arms commit code between bumps (that is what the C8
+    # naming check is ABOUT), so the graded tree is stale by the time the next
+    # sync runs. A real lane re-runs the battery at HEAD; this refreshes the
+    # receipt so each arm measures the C8 window and not containment.
+    mkrcpt "$C8S/tools/tests/battery-last.json" "$C8S"
     OC_LEDGER="$C8D/workers-ledger.json" OC_SKILL_DIR="$C8S" OC_DEPLOY_STATE_DIR="$C8D" \
       OPENCRABS_SESSION_ID="${OC_ACTOR:-}" \
       bash "$ME" sync --version "$1" --why "selftest c8 window" 2>&1
@@ -4266,6 +4598,7 @@ EOF
     "$C8J/state/workers-ledger.json" > "$C8J/wl.tmp" && mv "$C8J/wl.tmp" "$C8J/state/workers-ledger.json"
   printf 'name: fixture\nversion: 0.4.2\n---\n' > "$C8J/skill/SKILL.md"
   printf '\n## v0.4.2\nc8 receipt names nothing\n' >> "$C8J/skill/CHANGELOG.md"
+  mkrcpt "$C8J/skill/tools/tests/battery-last.json" "$C8J/skill"   # #302: graded tree = HEAD
   C8JO="$(OC_LEDGER="$C8J/state/workers-ledger.json" OC_SKILL_DIR="$C8J/skill" \
     OC_DEPLOY_STATE_DIR="$C8J/state" bash "$ME" sync --version 0.4.2 --why "selftest 651 bound note" 2>&1 || true)"
   case "$C8JO" in *"BOUNDED to commits after v0.4.4"*) ok ;; *) bad "c8-651-bound-note-missing" ;; esac
@@ -4288,6 +4621,7 @@ EOF
   C8KSHA="$(git -C "$C8K/skill" rev-parse --short HEAD)"
   printf 'name: fixture\nversion: 0.4.2\n---\n' > "$C8K/skill/SKILL.md"
   printf '\n## v0.4.2\nc8 receipt names nothing\n' >> "$C8K/skill/CHANGELOG.md"
+  mkrcpt "$C8K/skill/tools/tests/battery-last.json" "$C8K/skill"   # #302: graded tree = HEAD
   C8KO="$(OC_LEDGER="$C8K/state/workers-ledger.json" OC_SKILL_DIR="$C8K/skill" \
     OC_DEPLOY_STATE_DIR="$C8K/state" bash "$ME" sync --version 0.4.2 --why "selftest 651k fresh anchor" 2>&1 || true)"
   case "$C8KO" in *"BOUNDED to commits after"*)
@@ -4307,6 +4641,7 @@ EOF
     "$C8L/state/workers-ledger.json" > "$C8L/wl.tmp" && mv "$C8L/wl.tmp" "$C8L/state/workers-ledger.json"
   printf 'name: fixture\nversion: 0.4.2\n---\n' > "$C8L/skill/SKILL.md"
   printf '\n## v0.4.2\nc8 receipt names nothing\n' >> "$C8L/skill/CHANGELOG.md"
+  mkrcpt "$C8L/skill/tools/tests/battery-last.json" "$C8L/skill"   # #302: graded tree = HEAD
   C8LO="$(OC_LEDGER="$C8L/state/workers-ledger.json" OC_SKILL_DIR="$C8L/skill" \
     OC_DEPLOY_STATE_DIR="$C8L/state" bash "$ME" sync --version 0.4.2 --why "selftest 651l past head" 2>&1 || true)"
   case "$C8LO" in *"AFTER every commit in the repo"*) ok ;; *) bad "c8-651-past-head-guard-note-missing" ;; esac

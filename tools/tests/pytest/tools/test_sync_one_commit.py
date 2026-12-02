@@ -5,11 +5,16 @@ THE CLAIM THE PLAN MADE, AND WHAT IS ACTUALLY TRUE
     somewhere, so a single commit carrying the implementation AND the version
     docs could not be synced. Nothing enforces that. ``cmd_sync``'s two doc
     gates are CONTENT checks on files (``grep -Eq "^version: $v$" SKILL.md`` /
-    ``grep -Eq "^## v$v…" CHANGELOG.md``) — there is no ``git log``, no HEAD
-    comparison, no "the doc must be in an earlier commit" test anywhere in
-    ``cmd_sync``. And the sync's own commit leg is idempotent: it commits only
-    when ``git diff --cached --quiet`` says something is staged, so on a clean
-    tree it is a benign no-op (#467).
+    ``grep -Eq "^## v$v…" CHANGELOG.md``) — no "the doc must be in an earlier
+    commit" test anywhere in ``cmd_sync``. And the sync's own commit leg is
+    idempotent: it commits only when ``git diff --cached --quiet`` says something
+    is staged, so on a clean tree it is a benign no-op (#467).
+
+    (As of #302 ``cmd_sync`` DOES read git history — but for the opposite
+    question: the battery receipt must CONTAIN the bump, so a commit above the
+    graded tree that names ``v<v>`` and touches code is refused. That constrains
+    when the receipt was graded, not the order of the lane's doc edits, and this
+    module's one-commit tree satisfies it by construction: its receipt names HEAD.)
 
     So ONE commit — implementation + ``SKILL.md`` version + the ``CHANGELOG.md``
     entry — then the battery, then ``oc-ledger sync --version <v>`` is a
@@ -168,6 +173,19 @@ def test_hq_states_the_one_commit_path():
     flat = " ".join(HQ.read_text(encoding="utf-8").split())
     assert "The bump is ONE commit, not two" in flat, (
         "hq.md §Duty 3 bump mechanics no longer state the one-commit path (#159)")
-    assert "no `git log`/HEAD comparison anywhere in `cmd_sync`" in flat, (
-        "hq.md no longer records WHY: the doc gates are content checks, not "
-        "ordering gates (#159)")
+    # #159's original pin was the sentence "no `git log`/HEAD comparison anywhere
+    # in `cmd_sync`". #302 made that sentence FALSE on purpose — sync now reads
+    # the gap between the graded sha and HEAD to prove the battery receipt
+    # CONTAINS the bump. The law must therefore state the surviving half: the
+    # history read is about receipt containment, NOT about the order of the
+    # lane's doc edits, which is what #159 was protecting.
+    assert "sync` does read git history, but for the OPPOSITE question (factory #302)" in flat, (
+        "hq.md no longer distinguishes #159's ordering rule from #302's "
+        "containment read — a reader would think one of the two gates is gone")
+    assert "so ANY commit above the graded tree that touches code" in flat, (
+        "hq.md no longer states the containment rule as a DIFF test; a "
+        "message-keyed phrasing would describe the predicate #302 replaced, "
+        "which is vacuous because sync mints the v<v> token itself")
+    assert "other than docs, the receipt file, and sync's own" in flat, (
+        "hq.md no longer names the three exemptions, so a lane cannot tell "
+        "which commits above the receipt are still legal")

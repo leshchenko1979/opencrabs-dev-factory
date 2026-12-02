@@ -112,10 +112,14 @@ Bump propagation mechanics (B-F4 v0.4.96 — moved out of the table cell):
    implementation, the `SKILL.md` `version:` line and the `CHANGELOG.md` `## v<v>`
    entry ride the SAME commit. Nothing enforces an ordering ritual — `sync`'s two
    doc gates are CONTENT checks on files (`grep -Eq` against `SKILL.md` and
-   `CHANGELOG.md`), with no `git log`/HEAD comparison anywhere in `cmd_sync`, and
-   the sync's own commit leg no-ops on a clean tree (#467) — so a separate
-   changelog-only commit and CI cycle is a process convention lanes invented, not
-   a gate. Proof: `tools/tests/pytest/tools/test_sync_one_commit.py` syncs a
+   `CHANGELOG.md`) — and the sync's own commit leg no-ops on a clean tree (#467),
+   so a separate changelog-only commit and CI cycle is a process convention lanes
+   invented, not a gate. `sync` does read git history, but for the OPPOSITE
+   question (factory #302): the battery receipt must CONTAIN the bump, so ANY
+   commit above the graded tree that touches code — other than docs, the receipt
+   file, and sync's own `skill v<v>:` landing commit — is refused, which
+   constrains when the receipt was graded, never the ORDER of your doc edits.
+   Proof: `tools/tests/pytest/tools/test_sync_one_commit.py` syncs a
    tree whose single commit carries all three paths, rc 0, and asserts the two
    existence refusals (rc 6, naming CHANGELOG.md / SKILL.md) still fire.
 3. TOOL-written stamps (oc-swap swap-execute etc.) are committed by the
