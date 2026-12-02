@@ -11,10 +11,14 @@ THE CLAIM THE PLAN MADE, AND WHAT IS ACTUALLY TRUE
     is staged, so on a clean tree it is a benign no-op (#467).
 
     (As of #302 ``cmd_sync`` DOES read git history — but for the opposite
-    question: the battery receipt must CONTAIN the bump, so a commit above the
-    graded tree that names ``v<v>`` and touches code is refused. That constrains
-    when the receipt was graded, not the order of the lane's doc edits, and this
-    module's one-commit tree satisfies it by construction: its receipt names HEAD.)
+    question: the battery receipt must CONTAIN the bump, so ANY commit above the
+    graded tree that touches code is refused, and the test is the DIFF alone.
+    Docs, the receipt file and a commit that touches nothing are the only
+    exemptions; no commit message or author is ever consulted, because sync
+    MINTS the ``v<v>`` token itself, so a message-keyed rule would be vacuous.
+    That constrains when the receipt was graded, not the order of the lane's doc
+    edits, and this module's one-commit tree satisfies it by construction: its
+    receipt names HEAD.)
 
     So ONE commit — implementation + ``SKILL.md`` version + the ``CHANGELOG.md``
     entry — then the battery, then ``oc-ledger sync --version <v>`` is a
@@ -186,6 +190,23 @@ def test_hq_states_the_one_commit_path():
         "hq.md no longer states the containment rule as a DIFF test; a "
         "message-keyed phrasing would describe the predicate #302 replaced, "
         "which is vacuous because sync mints the v<v> token itself")
-    assert "other than docs, the receipt file, and sync's own" in flat, (
-        "hq.md no longer names the three exemptions, so a lane cannot tell "
-        "which commits above the receipt are still legal")
+    # The exemption SET, named exactly as the code implements it. An earlier
+    # draft of this doc listed "sync's own `skill v<v>:` landing commit" as a
+    # subject-keyed carve-out. There is no such arm in the code — the exemption
+    # is the DIFF — so that sentence described a bypass that cannot fire, and
+    # reading it as real is how a lane would try to forge one. The set asserted
+    # here is the set `_sync_docs_or_receipt_only` implements.
+    assert "docs, the receipt file (`tools/tests/battery-last.json`) and a commit that touches nothing" in flat, (
+        "hq.md no longer names the real exemption set (docs / receipt / empty "
+        "diff), so a lane cannot tell which commits above the receipt are legal")
+    assert "read from the DIFF, never from the commit message or its author" in flat, (
+        "hq.md no longer says the exemptions are diff-based; without that, a "
+        "reader would look for a message or authorship carve-out that does not "
+        "exist and is exactly the --allow-sweep bypass #302 closes")
+    # NEGATIVE PIN: the subject-keyed landing-commit exemption must never come
+    # back into the law. It was shipped once, describing a gate the code does not
+    # have, and this suite certified it — a doc defect a green battery cannot
+    # catch, which is why it gets its own assertion rather than a comment.
+    assert "landing commit" not in flat, (
+        "hq.md names a 'landing commit' exemption again — the code has no "
+        "subject-keyed arm; exemption is decided by the diff alone (#302)")

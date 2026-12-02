@@ -116,10 +116,11 @@ Bump propagation mechanics (B-F4 v0.4.96 — moved out of the table cell):
    so a separate changelog-only commit and CI cycle is a process convention lanes
    invented, not a gate. `sync` does read git history, but for the OPPOSITE
    question (factory #302): the battery receipt must CONTAIN the bump, so ANY
-   commit above the graded tree that touches code — other than docs, the receipt
-   file, and sync's own `skill v<v>:` landing commit — is refused, which
-   constrains when the receipt was graded, never the ORDER of your doc edits.
-   Proof: `tools/tests/pytest/tools/test_sync_one_commit.py` syncs a
+   commit above the graded tree that touches code is refused — docs, the receipt
+   file (`tools/tests/battery-last.json`) and a commit that touches nothing are
+   the only exemptions, and they are read from the DIFF, never from the commit
+   message or its author. That constrains when the receipt was graded, never the
+   ORDER of your doc edits. Proof: `tools/tests/pytest/tools/test_sync_one_commit.py` syncs a
    tree whose single commit carries all three paths, rc 0, and asserts the two
    existence refusals (rc 6, naming CHANGELOG.md / SKILL.md) still fire.
 3. TOOL-written stamps (oc-swap swap-execute etc.) are committed by the
