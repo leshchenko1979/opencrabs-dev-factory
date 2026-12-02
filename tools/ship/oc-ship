@@ -1482,9 +1482,52 @@ ship_in_flight() {
     # those fields must be CARRIED FORWARD from the newest row that has them.
     # The event and its instant still come from the newest row: that is the
     # the chain present state, not its identity.
+    # TERMINAL-NESS IS A PROPERTY OF HISTORY, NOT OF THE NEWEST ROW (measured
+    # live 2026-12-02, the defect the shipper reported against the WATCHDOG
+    # stamp). A chain that ships HEALTHILY does not end on its terminal row: it
+    # ends on the SWEEP lines the chain writes AFTER it, and the last of those
+    # is `sweep LEG5: ...`. Measured on CHAIN-9f7a156d-20261201T233903Z -- 19
+    # rows stamped after `DONE SWAPPED` (n=23576), the last being
+    # `sweep LEG5: oc-deploy/journal/fanout-...`. `sweep` is not in the terminal
+    # set, so the verdict fell to the pid branch, the the chain s pid was long gone,
+    # and the answer was DEAD for a chain whose sha is the DEPLOYED one.
+    #
+    # That false DEAD is not cosmetic: the ship watchdog may stamp a chain only
+    # when its verdict is DEAD, so every healthy chain became eligible for a
+    # stamp that read as a FAILED verdict on a ship that had succeeded -- the
+    # writer defect and this reader defect are the same event seen twice.
+    #
+    # So `ended` is computed over the WHOLE chain and carried onto the row. The
+    # EV still comes from the newest row (that is what it is doing), and the
+    # terminal rows own event is carried beside it so the verdict can name it.
+    # `kill -0` is consulted ONLY when no row of the chain ever reached a
+    # terminal event -- a chain that ended cannot be resurrected by a later
+    # bookkeeping line, which is the whole point.
     | group_by(.cid)
     | map( (last) as $l
+           | ([.[] | select(.ev | test("^(DONE|RELEASED|FAIL|CANCELLED|WATCHDOG)$"))] | last) as $term
+           # ...BUT A TERMINAL EVENT DOES NOT END A CHAIN THAT KEPT WORKING
+           # (measured live 2026-12-02, the shippers report against the first
+           # version of this fix). `SHIP-LOCK released` is classified RELEASED,
+           # which is terminal-class -- and it fires when the lock is dropped
+           # after LEG3, BEFORE LEG4 dispatches the carrier build. Measured on
+           # CHAIN-6a1b0356-20261202T010443Z: n=23650 RELEASED, n=23651
+           # `LEG4 ship start`, n=23652 `LEG4 gate carried into ship`, with the
+           # build process ALIVE (pid 2657055) and its sha on origin/main. The
+           # chain read ENDED for the entire ship window -- exactly the interval
+           # in which the shipper needs to know it is running.
+           #
+           # So terminal-ness is "the newest terminal event, and the chain did
+           # nothing after it". ACTIVITY is the event vocabulary that means the
+           # chain is still working: START, any LEGn, and the SHIP-LOCK events.
+           # Bookkeeping rows (sweep*, state-gc, detached log) are NOT activity
+           # -- they are what a FINISHED chain writes last, which is why the
+           # shipped-chain leg needs them to stay non-terminal.
+           | ([.[] | select(.t > ($term.t // "")) | select(.ev | test("^(START|LEG[0-9]+|SHIP-LOCK)$"))] | length) as $after
+           | ($term != null and $after == 0) as $is_ended
            | { cid: .[0].cid, t: ($l.t // ""), ev: $l.ev,
+               ended: $is_ended,
+               term_ev: ($term.ev // ""),
                issue: ([.[].issue | select(. != "")] | last // ""),
                sha:   ([.[].sha   | select(. != "")] | last // ""),
                pid:   ([.[].pid   | select(. != "")] | last // "") } )
@@ -1495,7 +1538,8 @@ ship_in_flight() {
     # column on every chain whose issue was empty. A non-whitespace separator
     # preserves empty fields, which is what makes a missing fact READ as missing
     # rather than as the neighbouring fact.
-    | [ .cid, (.issue // ""), (.sha // ""), (.pid // ""), .ev, .t ] | join("\u001f")' 2>/dev/null)" || rows=""
+    | [ .cid, (.issue // ""), (.sha // ""), (.pid // ""), .ev, .t,
+        (if .ended then "ENDED" else "LIVE" end), (.term_ev // "") ] | join("\u001f")' 2>/dev/null)" || rows=""
 
   if [ -z "$rows" ]; then
     printf 'oc-ship: --in-flight: ledger rows present but none carried a parseable [CHAIN-...] prefix — cannot group; raw tail follows\n' >&2
@@ -1507,9 +1551,9 @@ ship_in_flight() {
   # failed) and is not in flight. It is listed as ENDED rather than dropped, so
   # "absent" and "finished" stay distinguishable — the distinction whose absence
   # started this issue.
-  local cid issue sha pid ev ts verdict shown=0
+  local cid issue sha pid ev ts ended term_ev verdict shown=0
   printf 'CHAIN\tISSUE\tSHA\tPID\tLAST\tAT\tVERDICT\n'
-  while IFS="$(printf '\037')" read -r cid issue sha pid ev ts; do
+  while IFS="$(printf '\037')" read -r cid issue sha pid ev ts ended term_ev; do
     [ -n "$cid" ] || continue
     shown=$((shown + 1))
     case "$ev" in
@@ -1534,7 +1578,20 @@ ship_in_flight() {
       # classifier happy is the semantic lie this fix exists to avoid.
       DONE|RELEASED|FAIL|CANCELLED|WATCHDOG) verdict="ENDED" ;;
       *)
-        if [ -n "$pid" ] && [ "$pid" != "none" ]; then
+        # THE NEWEST ROW IS NOT THE CHAIN (measured live 2026-12-02). A healthy
+        # chain writes its bookkeeping AFTER its terminal row -- 19 `sweep LEG5:`
+        # rows landed after `DONE SWAPPED` on CHAIN-9f7a156d-20261201T233903Z --
+        # and `sweep` is not a terminal event, so this branch was reached for a
+        # chain that had already shipped and answered DEAD from a pid that was
+        # long gone. That false DEAD is what made every healthy chain eligible
+        # for the watchdog stamp that read as a FAILED verdict on a successful
+        # ship. `ended` is computed over the WHOLE chain by the jq above; the
+        # pid probe is consulted only when NO row of the chain ever reached a
+        # terminal event, because a chain that ended cannot be resurrected by a
+        # later bookkeeping line.
+        if [ "$ended" = "ENDED" ]; then
+          verdict="ENDED"; ev="$term_ev"
+        elif [ -n "$pid" ] && [ "$pid" != "none" ]; then
           if kill -0 "$pid" 2>/dev/null; then verdict="RUNNING"; else verdict="DEAD"; fi
         else
           verdict="UNKNOWN"

@@ -610,8 +610,29 @@ EOF2
       # by coincidence is not a contract.
       # The `chain=/sha=/pid=` fields stay: `oc-ship`'s `field()` helper reads them
       # AFTER stripping the prefix, and they keep the row self-describing.
+      # NO `--state` HERE, AND THAT IS THE FIX (measured 2026-12-02, shipper's
+      # report). The block comment below has always said this row "does not
+      # claim the chain failed" -- and then passed `--state FAILED`, which is
+      # precisely such a claim, written durably into a field every reader KEYS
+      # ON. `state` is the typed SHIP-OUTCOME field; the fact this row records
+      # is a PROCESS OBSERVATION (the recorded pid is gone), which is not a ship
+      # outcome and has no value in that vocabulary -- the closest candidates
+      # were all wrong (FAILED claims a failed ship; ABANDONED is an AUTHOR act,
+      # per oc-ship:651; CANCELLED is a signal). Emitting a near-miss synonym is
+      # the semantic lie oc-ship:1528 tells us never to write to satisfy a
+      # classifier. Measured cost of the lie: 18 rows stamped state=FAILED, four
+      # of them chains whose sha had PROVABLY shipped (a GREEN/DONE row in the
+      # ledger for the same sha -- the DONE rows sat under a DIFFERENT chain id,
+      # two ids one sha, per the shipper's own correction 2026-12-02) -- so the
+      # record said the deployed build FAILED.
+      #
+      # Dropping the flag costs nothing the repair needs: `oc-ship --in-flight`
+      # classifies by the row's EVENT (`WATCHDOG` is a declared first-class
+      # terminal event, oc-ship:1466), never by `state`, so the chain still reads
+      # ENDED and the duplicate-stamp loop #304 fixed stays fixed. What the row
+      # now asserts is exactly what was observed.
       if "$led" stamp shipchain "[$_cid] WATCHDOG observed DEAD chain=$_cid sha=$_sha pid=$_pid (no terminal row; the chain's process is gone — recorded, not repaired)" \
-           --state FAILED --chains "$_cid" 2>/dev/null; then
+           --chains "$_cid" 2>/dev/null; then
         printf 'STAMPED chain=%s sha=%s\n' "$_cid" "$_sha"
       else
         printf 'oc-ship-watch: stamp FAILED for chain=%s — the observed fact is NOT recorded\n' "$_cid" >&2
@@ -1227,14 +1248,137 @@ J304
       *"CHAIN-x"*"TERMINAL"*) bad "watch304-5-control-b: the TERMINAL scan matches a STALE row, so leg 3 proves nothing" ;;
       *) ok "watch304-5-control-b: the TERMINAL scan does NOT match a STALE row" ;;
     esac
+
+    # 6. THE STAMP MUST NOT CARRY A SHIP VERDICT IT DID NOT OBSERVE (measured
+    #    2026-12-02, the shipper's report against #304's fix). Legs 1-5 assert
+    #    that the stamp was CALLED, that it landed once, and that the chain reads
+    #    terminal afterwards -- and a row carrying `--state FAILED` passes all
+    #    five. On the live fleet it did exactly that: 18 rows went in as
+    #    state=FAILED, four of them chains with a GREEN/DONE row earlier in the
+    #    same ledger, one being the currently-DEPLOYED sha. So the durable record
+    #    said the shipped build had FAILED, and every later census keying on
+    #    `state` inherits that lie.
+    #
+    #    The row records a PROCESS OBSERVATION (the recorded pid is gone), not a
+    #    ship outcome, and `state` is the typed SHIP-OUTCOME field. The only
+    #    honest value is NO value: every candidate in STATE_RE is wrong
+    #    (FAILED claims a failed ship, ABANDONED is an author act per
+    #    oc-ship:651, CANCELLED is a signal). Emitting a near-miss to satisfy a
+    #    classifier is the semantic lie oc-ship:1528 forbids. Nothing the repair
+    #    needs depends on it -- oc-ship classifies by EVENT (`WATCHDOG` is a
+    #    declared terminal event), never by `state`.
+    local rt_st_row rt_st_state
+    rt_st_row="$(grep -F 'WATCHDOG observed DEAD' "$rt/state/events.jsonl" 2>/dev/null | tail -1)"
+    if [ -z "$rt_st_row" ]; then
+      bad "watch304-6-no-stamp-row: the stamped row is not in the fixture ledger, so this arm cannot read its verdict"
+    else
+      rt_st_state="$(printf '%s' "$rt_st_row" | jq -r 'if has("state") then (.state // "<null>") else "<absent>" end' 2>/dev/null)"
+      chk "watch304-6-stamp-carries-no-ship-verdict" "<absent>" "$rt_st_state"
+    fi
+
+    # 7. A CHAIN THAT SHIPPED MUST NOT READ DEAD (measured live 2026-12-02).
+    #    Leg 6's live evidence came from chains whose OWN history said they
+    #    succeeded, so the reader that called them DEAD was wrong too -- and a
+    #    false DEAD is what made them stampable in the first place. The shape is
+    #    the one a healthy chain actually leaves behind: the terminal row is NOT
+    #    the last one, because 19 `sweep LEG5:` bookkeeping rows follow it. The
+    #    reader took `last` only, `sweep` is not a terminal event, so the verdict
+    #    fell to the pid branch and answered DEAD for a chain that had shipped.
+    #    This leg fails on the pre-fix oc-ship and passes only when terminal-ness
+    #    is read from the chain's HISTORY.
+    # The ledger tool resolves its RECORD from the sibling `events.jsonl` beside
+    # the given path, so the fixture must be a real state DIR, not a bare file:
+    # a lone .jsonl reads as an unparseable ledger and the verb answers "no
+    # shipchain row" — a false negative that would make this leg pass vacuously
+    # in the wrong direction.
+    # THE FIXTURE MUST LIVE IN ITS OWN DIRECTORY. `oc-ledger` remaps a path whose
+    # basename is not events.jsonl onto its SIBLING events.jsonl (oc-ledger:284),
+    # so a fixture written as $rt/state/anything-else.jsonl was silently read as
+    # $rt/state/events.jsonl — the DEAD chain above — and this leg failed for the
+    # fixture's location rather than for the product. A dedicated dir removes the
+    # sibling that could be picked instead.
+    mkdir -p "$rt/shipped"
+    cat > "$rt/shipped/events.jsonl" <<'JSHIPPED'
+{"n":1,"t":"2026-12-01T23:39:16Z","by":"fixture","kind":"shipchain","what":"[CHAIN-e2e-shipped] START sha=ffffffffffffffffffffffffffffffffffffffff issue=305 pid=-"}
+{"n":2,"t":"2026-12-01T23:51:43Z","by":"fixture","kind":"shipchain","what":"[CHAIN-e2e-shipped] DONE SWAPPED sha=ffffffffffffffffffffffffffffffffffffffff","state":"DEPLOYED"}
+{"n":3,"t":"2026-12-01T23:52:11Z","by":"fixture","kind":"shipchain","what":"[CHAIN-e2e-shipped] sweep LEG5: oc-deploy/journal/fanout-1"}
+{"n":4,"t":"2026-12-01T23:52:20Z","by":"fixture","kind":"shipchain","what":"[CHAIN-e2e-shipped] state-gc launched (bg)"}
+JSHIPPED
+    printf '{"workers":[],"meta":{}}\n' > "$rt/shipped/workers.json"
+    local rt_shipped
+    rt_shipped="$(OC_SHIP_LEDGER="$rt_led" OC_LEDGER="$rt/shipped/events.jsonl" OC_ACTOR=selftest-fixture \
+      "$rt_ship" --in-flight 2>/dev/null)"
+    case "$rt_shipped" in
+      *"CHAIN-e2e-shipped"*"ENDED"*)
+        ok "watch304-7: a chain that SHIPPED and then swept reads ENDED — history, not the newest row, decides" ;;
+      *"CHAIN-e2e-shipped"*"DEAD"*)
+        bad "watch304-7-history: a chain whose own row says DONE SWAPPED reads DEAD because 19 bookkeeping rows followed it — every healthy chain is then stampable, which is how the false FAILED verdicts were produced" ;;
+      *)
+        bad "watch304-7-history: the shipped chain did not read ENDED: $(printf '%s' "$rt_shipped" | tr '\n' ' ')" ;;
+    esac
+
+    # 8. A TERMINAL EVENT DOES NOT END A CHAIN THAT KEPT WORKING (measured live
+    #    2026-12-02, the shipper's report against leg 7's first fix). Leg 7 makes
+    #    terminal-ness a property of HISTORY, which over-corrects: `SHIP-LOCK
+    #    released` is terminal-class but fires when the lock drops after LEG3,
+    #    BEFORE LEG4 dispatches the carrier build. Measured on
+    #    CHAIN-6a1b0356-20261202T010443Z: RELEASED at n=23650, `LEG4 ship start`
+    #    at n=23651, build ALIVE (pid 2657055) and its sha on origin/main — the
+    #    chain read ENDED for the whole ship window, the one interval where the
+    #    shipper needs it to read RUNNING.
+    #
+    #    So both legs must hold at once, and neither alone is the rule:
+    #      leg 7  a shipped chain whose last rows are sweep bookkeeping  -> ENDED
+    #      leg 8  a chain that released its lock and then started a leg  -> RUNNING
+    #    The discriminator is ACTIVITY AFTER the terminal event (START/LEGn/
+    #    SHIP-LOCK), not the presence of one anywhere in history.
+    mkdir -p "$rt/running"
+    # A LIVE pid, because this leg asserts RUNNING and the pid branch is what
+    # answers it: `pid=$$` inside a quoted heredoc stays the literal string "$$",
+    # `kill -0 "$$"` fails, and the leg then reads DEAD for the fixture's own
+    # reason. The child is reaped on the way out.
+    sleep 60 & _rt_livepid=$!
+    printf '%s\n' \
+      "{\"n\":1,\"t\":\"2026-12-02T01:04:59Z\",\"by\":\"fixture\",\"kind\":\"shipchain\",\"what\":\"[CHAIN-e2e-live] START sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa pid=$_rt_livepid\"}" \
+      '{"n":2,"t":"2026-12-02T01:06:02Z","by":"fixture","kind":"shipchain","what":"[CHAIN-e2e-live] SHIP-LOCK released"}' \
+      '{"n":3,"t":"2026-12-02T01:06:04Z","by":"fixture","kind":"shipchain","what":"[CHAIN-e2e-live] LEG4 ship start (oc-build ship --execute --wait 2400)"}' \
+      > "$rt/running/events.jsonl"
+    printf '{"workers":[],"meta":{}}\n' > "$rt/running/workers.json"
+    local rt_live
+    rt_live="$(OC_SHIP_LEDGER="$rt_led" OC_LEDGER="$rt/running/events.jsonl" OC_ACTOR=selftest-fixture \
+      "$rt_ship" --in-flight 2>/dev/null)"
+    case "$rt_live" in
+      *"CHAIN-e2e-live"*"RUNNING"*)
+        ok "watch304-8: a chain that released its lock and then started LEG4 reads RUNNING, not ENDED" ;;
+      *"CHAIN-e2e-live"*"ENDED"*)
+        bad "watch304-8-activity: the chain read ENDED while its LEG4 build was starting — the verdict is unusable for the entire ship window" ;;
+      *)
+        bad "watch304-8-activity: the running chain did not read RUNNING: $(printf '%s' "$rt_live" | tr '\n' ' ')" ;;
+    esac
+    kill "$_rt_livepid" 2>/dev/null || true
   fi
 
   # ---- the live-ledger sentinel, asserted LAST so every leg has run ---------
   # `absent` on both sides is a PASS only when the file was absent to begin
   # with; a file that APPEARED during the battery is the leak itself.
-  local live_after="absent"
-  [ -f "$LIVE_LEDGER" ] && live_after="$(wc -l < "$LIVE_LEDGER" | tr -d ' ')"
-  chk "watch-selftest-never-writes-live-ledger" "$live_after" "$live_before"
+  # A LINE COUNT IS A WINDOW, NOT A PREDICATE (measured 2026-12-02, on this very
+  # arm). The live record is APPENDED BY OTHER LANES while the battery runs — a
+  # real ship chain and a shipper note landed mid-run and reddened this leg for
+  # traffic the battery never wrote. A sentinel that fires on a peer's honest
+  # write is worse than no sentinel: it trains the reader to ignore it. So the
+  # predicate is CONTENT: no row added during the battery may name a fixture
+  # chain or the fixture actor. Those are the two things this battery could
+  # possibly plant, and neither can be produced by a live lane.
+  local live_leak=""
+  if [ -f "$LIVE_LEDGER" ]; then
+    live_leak="$(tail -n +"$((live_before + 1))" "$LIVE_LEDGER" 2>/dev/null \
+      | grep -E 'CHAIN-e2e-|"by":"selftest-fixture"' | head -3 || true)"
+  fi
+  if [ -n "$live_leak" ]; then
+    bad "watch-selftest-never-writes-live-ledger (the battery PLANTED rows in the live record: $(printf '%s' "$live_leak" | tr '\n' ' '))"
+  else
+    ok "watch-selftest-never-writes-live-ledger (no fixture row landed in the live record; concurrent live writes are not this battery's)"
+  fi
 
   printf 'selftest: %s/%s OK\n' "$pass" "$((pass + fail))"
   [ "$fail" -eq 0 ] || return 1

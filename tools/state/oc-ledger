@@ -1927,6 +1927,42 @@ cmd_fixture() {
     what="$(cat)"
   fi
   [ -n "$what" ] || die 2 "fixture: what must be non-empty"
+  # A FIXTURE ROW MUST NOT LAND IN THE LIVE RECORD (factory #304, measured
+  # 2026-12-02). `fixture` exists to pin an ordinal and a stamp, and --n/--t are
+  # REQUIRED for exactly that reason -- which makes a fixture row trivially
+  # identifiable in the record and, without this guard, equally trivially
+  # PLANTABLE there. Two rows with n=2 and n=3 in an 11,896-line events.jsonl
+  # are that signature: `stamp` derives n from the tip, so only a forced ordinal
+  # produces them.
+  #
+  # Why it matters beyond litter: a planted row is a permanent, undischargeable
+  # STALE chain in every census that reads the record (its pid never existed, so
+  # no repair can clear it), and past ESCALATE_HOURS the ship watchdog escalates
+  # it to the OWNER and keeps escalating every 24h, because escalation is
+  # measured from the FIRST wake.
+  #
+  # This is the WRITER-side twin of the reader-side arm the watchdog carries. A
+  # reader guard alone cannot help: it can only decline rows it already sees,
+  # while the writer can still plant them. Scope is deliberately NARROW, the same
+  # shape as worktree_ledger_refusal above -- it refuses only the LIVE state dir
+  # itself. Every battery fixture builds its own throwaway repo (root $T/state,
+  # never $LIVE_STATE_DIR), so all selftest arms and pytest sandboxes stay lawful
+  # with no exemption at all.
+  #
+  # Refusal is rc 7, the SAME code as the worktree guard and for the same reason:
+  # "this write would put a test artefact in the shared record". Opt out with the
+  # same style the worktree guard uses when the fixture is genuinely deliberate.
+  if [ "${OC_LEDGER_ALLOW_LIVE_FIXTURE:-0}" != "1" ] && is_live_state_dir "$(STATE_DIR)"; then
+    echo "oc-ledger: REFUSED — 'fixture' would append a TEST ROW to the LIVE ledger." >&2
+    echo "oc-ledger:   ledger dir : $(STATE_DIR)" >&2
+    echo "oc-ledger:   A forced ordinal (--n) is what a fixture row exists to pin, so it can" >&2
+    echo "oc-ledger:   never be told apart from a real transition by its shape alone — and a" >&2
+    echo "oc-ledger:   row planted here is a permanent STALE chain no repair can discharge," >&2
+    echo "oc-ledger:   which the ship watchdog will eventually escalate to the OWNER." >&2
+    echo "oc-ledger:   Fix: point the fixture at a throwaway state dir (OC_DEV_STATE=<tmpdir>)." >&2
+    echo "oc-ledger:   If planting here is deliberate: OC_LEDGER_ALLOW_LIVE_FIXTURE=1." >&2
+    die 7 "fixture: refusing to append a test row to the live ledger (factory #304)"
+  fi
   ledger_ok || die 3 "fixture: ledger missing or unparseable: $LEDGER"
   # Mirrors cmd_stamp's append shape EXACTLY (same atomic_jq program, same lock,
   # same read-back discipline) so the JSONL branch is the one already proven:
@@ -3657,6 +3693,52 @@ PAYLOAD
     "$(OC_LEDGER="$FX/workers-ledger.json" bash "$ME" mode --factory opencrabs-dev 2>/dev/null | cut -f3)"
   OC_LEDGER="$FX/workers-ledger.json" bash "$ME" fixture --n 15 --t 2026-09-24T00:00:04Z \
     --kind note --by hq --factory >/dev/null 2>&1; chk "fixture-factory-novalue-rc2" 2 $?
+
+  # --- the LIVE-STATE refusal (factory #304, measured 2026-12-02) -------------
+  # `fixture` is the one writer that forces `n`, which is what makes a fixture
+  # row identifiable in the record and equally what makes it PLANTABLE there.
+  # Two rows at n=2/n=3 in an 11,896-line events.jsonl are that signature.
+  #
+  # The live dir is spelled from $HOME and nothing else (see LIVE_STATE_DIR), so
+  # this leg RELOCATES $HOME rather than pointing the guard at the real record —
+  # the guard is exercised on a path that IS the live dir by identity, and the
+  # real ledger is never in reach. A guard that a test can only drive against
+  # the thing it protects is a guard nobody dares test.
+  local FXH="$T/fakehome"; mkdir -p "$FXH/.opencrabs/profiles/ops/opencrabs-dev"
+  printf '[]\n' > "$FXH/.opencrabs/profiles/ops/opencrabs-dev/events.jsonl"
+  printf '{"workers":[],"meta":{}}\n' > "$FXH/.opencrabs/profiles/ops/opencrabs-dev/workers.json"
+  # The SELFTEST HARNESS exports OC_LEDGER (line ~3439), which outranks the
+  # $HOME resolution -- measured: with it inherited, the child resolved to
+  # $T/state, the guard compared $T/state against the fake home, no match, rc 0.
+  # So every child here DROPS the harness pin and is resolved from $HOME alone,
+  # which is exactly the surface the guard protects.
+  env -u OC_LEDGER -u OC_DEPLOY_STATE_DIR HOME="$FXH" bash "$ME" fixture --n 2 \
+    --t 2026-12-01T00:00:00Z --kind note --by selftest \
+    --what "planted" >/dev/null 2>"$T/livefix.err"; chk "fixture-live-state-refused" 7 $?
+  grep -q 'LIVE ledger' "$T/livefix.err" && ok || bad "fixture-live-state-refused-names-the-reason"
+  # NOTHING WAS WRITTEN: the refusal precedes the append, so the record is
+  # byte-identical to its seed -- one line, the empty JSON array, and no row
+  # carrying the planted marker. (jq -s length is WRONG here: the seed `[]` is
+  # already 1 JSON document, so a length of 1 can never discriminate.)
+  chk "fixture-live-state-wrote-nothing" "1" "$(wc -l < "$FXH/.opencrabs/profiles/ops/opencrabs-dev/events.jsonl")"
+  if grep -q 'planted' "$FXH/.opencrabs/profiles/ops/opencrabs-dev/events.jsonl"; then
+    bad "fixture-live-state-marker-absent"
+  else ok; fi
+  # ...AND THE OVERRIDE STILL WORKS, in the same style as the worktree guard.
+  # Without this leg the guard is indistinguishable from one that simply broke
+  # `fixture` for everyone.
+  env -u OC_LEDGER -u OC_DEPLOY_STATE_DIR HOME="$FXH" OC_LEDGER_ALLOW_LIVE_FIXTURE=1 \
+    bash "$ME" fixture --n 2 --t 2026-12-01T00:00:00Z \
+    --kind note --by selftest --what "deliberate" >/dev/null 2>&1; chk "fixture-live-state-override" 0 $?
+  grep -q 'deliberate' "$FXH/.opencrabs/profiles/ops/opencrabs-dev/events.jsonl" \
+    && ok || bad "fixture-live-state-override-wrote"
+  # NEGATIVE CONTROL for the relocation itself: with $HOME back to the real one,
+  # a THROWAWAY dir must still be allowed -- otherwise the leg above passes for
+  # a guard that refuses everything, and `fixture` is useless to every battery.
+  local FXOK="$T/throwaway"; mkdir -p "$FXOK"; printf '[]\n' > "$FXOK/events.jsonl"
+  env -u OC_LEDGER -u OC_DEPLOY_STATE_DIR OC_DEV_STATE="$FXOK" bash "$ME" fixture --n 2 \
+    --t 2026-12-01T00:00:00Z --kind note --by selftest \
+    --what "lawful" >/dev/null 2>&1; chk "fixture-throwaway-still-allowed" 0 $?
   # 9-13: sync gates
   bash "$ME" sync --version 0.4.2 >/dev/null 2>&1; chk "sync-no-receipt" 5 $?
   mkrcpt "$T/skill/tools/tests/battery-last.json" "$T/skill"
