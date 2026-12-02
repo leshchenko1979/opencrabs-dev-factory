@@ -4306,11 +4306,11 @@ EOF
   # a declared set by construction, so measuring one would be vacuous. The two
   # documented exclusions are below; anything else must be declared, or excluded
   # on purpose by editing this list.
-  _realdir="$(cd "$(dirname "$ME")/../.." && pwd)"
+  _realdir="$(cd "$(_oc_dirname "$ME")/../.." && pwd)"
   _lawset=" $(awk '/^LAW_FILES=\(/{f=1;next} f&&/^\)/{f=0} f' "$ME" | tr '\n' ' ' | tr -s ' ') "
   _undeclared=""
   for _f in "$_realdir"/*.md; do
-    _b="$(basename "$_f")"
+    _b="$(_oc_basename "$_f")"
     case "$_b" in CHANGELOG.md|README.md) continue ;; esac
     case "$_lawset" in *" $_b "*) ;; *) _undeclared="$_undeclared$_b " ;; esac
   done
