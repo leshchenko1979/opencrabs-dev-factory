@@ -4,6 +4,8 @@
 
 ## v0.4.368 — the poll target list is derived, and its window is two-sided
 
+**Bundled commits:** `b0b16a2c5` fix(roster): poll-targets takes the previous poll's CLOSE, and its window is two-sided · `107ebe4dd` oc-ledger: use the pure-bash path helpers in the new corpus leg · `b719ace61` fix(drift-check): the law-digest advisory measures the CALLER's tree, not canonical · `3a94da630` oc-ledger: selftest leg refuses an undeclared root law file. The last three are other lanes' work carried in by the range; this entry's own change is the first.
+
 **Owner order, verbatim:** *"you have waken up lanes that haven't been active since the last poll."* Two defects in one verb, both of which made the same failure invisible.
 
 **Defect 1 — the cutoff was the previous poll's OPEN, which is the wrong end of the window.** A poll's answers land *hours after it opens and before it closes*. A cutoff at the previous open therefore counts every lane's answer to the previous poll as fresh work, and re-wakes exactly the lanes that had nothing to say. The cutoff is now the previous cycle's **window CLOSE** (its open + one working day), and it is cycle-relative — never a fixed hour window, which drifts as cadence changes.
