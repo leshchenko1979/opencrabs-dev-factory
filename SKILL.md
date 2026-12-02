@@ -2,8 +2,8 @@
 name: opencrabs-dev
 description: >
   OpenCrabs source ops (~/opencrabs): roles EDITOR (fork issues, per-task
-  worktrees, CI gate (pr-checks), signed commits, push + sha hand-off, oc-build ship,
-  smoke-test-on-notify), HQ (skill set + worker ledger),
+  worktrees, CI gate (pr-checks), signed commits, push + sha hand-off, smoke-test-on-notify),
+  SHIPPER (the trunk: landing → DEPLOYED — arms `oc-ship --from-main`, reads reds, stamps COVERED), HQ (skill set + worker ledger),
   TRIAGE (interrupt lane: fix routing, enforcement),
   TOOLSMITH (CLI tool lane: owns tools/ — makes and fixes the CLI tools every other role uses),
   HARVEST (upstream contribution lane: ports a READY cluster, gates it, files the upstream PR and owns its lifecycle); Compiler role RETIRED 2026-08-28).
@@ -31,9 +31,9 @@ metadata:
 
 **Owns:** everything touching `~/opencrabs` source, its GitHub Actions runs, or the
 installed `opencrabs` binary. This file = shared facts + role router only. Actual
-procedures live in FIVE role files (`editor.md` / `hq.md` / `triage.md` / `toolsmith.md` / `harvest.md`),
-with the editor's Phase 5 and Phase 6 appendices split out as `editor-ship.md` / `editor-smoke.md`;
-load ONLY the one matching the session's role.
+procedures live in SIX role files (`editor.md` / `hq.md` / `triage.md` / `toolsmith.md` / `harvest.md` / `shipper.md`),
+with the editor's Phase 6 body split out as `editor-smoke.md`; the ship chain's trap stack is
+`reference-ship-traps.md` (reference, not a role file); load ONLY the one matching the session's role.
 
 **Binding owner directives** (sync policy, upstream PR law, carriers/builds, cargo
 prohibition, telegram surface law, gates, editor creation, tool-problem triage (Triage lane),
@@ -48,7 +48,7 @@ Ask the operator which role this session employs.
 
 | Role | Owns | Procedure file |
 |------|------|----------------|
-| **EDITOR** | Commits + error fixes: claim issue → worktree → code → CI gate → sign → push → ff-merge into fork `main` → `oc-build ship` → smoke on notify | `editor.md` |
+| **EDITOR** | Commits + error fixes: claim issue → worktree → code → CI gate → sign → push → ff-merge into fork `main` → **stop** (the SHIPPER ships it) → smoke on notify | `editor.md` |
 | **HQ** | Skill set maintenance, worker ledger, Duty 4 worker polls, Duty 6 periodic lens reviews — count derived from the catalog at gate time (details in `hq.md` and `review-lenses.md`) | `hq.md` |
 | **TRIAGE** | Intake & hygiene: issue assignment, repo hygiene patrols, rebase/merge execution delegated from HQ, upstream lifecycle tracking (delta watch, PR census, dependency tracking folded from Harvester v0.4.176) | `triage.md` |
 | **TOOLSMITH** | CLI tools author & maintainer: owns `tools/` code, test battery stewardship, direct recipient of tool quirks/defects (v0.4.176) | `toolsmith.md` |
@@ -58,13 +58,14 @@ Ask the operator which role this session employs.
 Roles **DO NOT intersect**:
 
 - The Editor NEVER installs/swaps binaries, NEVER restarts daemons, NEVER dispatches
-  BUILD runs — shipping goes through `oc-build ship` (S3). Build triggers: §Hard rules
+  BUILD runs, and NEVER arms a ship chain. Build triggers: §Hard rules
   (A3 ruling 2026-08-29); the Phase-7 step-2c pr-checks dispatch is a lint/test gate,
   not a build trigger.
-- Hand-off point: the Editor produces (branch pushed AND fast-forwarded into fork
-  `main` + reported shas); `oc-build ship` takes it from there (dispatch → poll
-  → swap-execute, consent eliminated 2026-08-28). If the run is RED, `oc-build`
-  reports evidence and stops — fixing code is always Editor work.
+- **Hand-off point — one, and it is the push:** the Editor's work ends when the gated sha
+  is on fork `main` (branch pushed, gate green, ff-merged, shas reported). The **SHIPPER**
+  takes it from there (`shipper.md`): it finds the sha in the trunk delta and runs
+  `oc-ship --from-main <sha>` (adopt build → swap → fan-out, consent eliminated 2026-08-28).
+  It returns to the editor ONLY a red whose cause is CODE; fixing code is always Editor work.
 No lane settles protocol disputes — rulings are HQ Duty 5.
 
 | Lane | NEVER |
@@ -72,9 +73,10 @@ No lane settles protocol disputes — rulings are HQ Duty 5.
 | TRIAGE | edits skill files (single-writer law: HQ is the sole author) · executes builds/swaps (strict routing) |
 | TOOLSMITH (`tools/` CODE only) | skill markdown + `fleet-directives` (HQ-only) · daemon/carrier source (Editor territory) |
 | HARVEST (upstream PR lifecycle only) | edits skill markdown (HQ-only) · installs/swaps binaries · restarts daemons · dispatches builds |
+| SHIPPER (the trunk: landing → `DEPLOYED`) | edits code · files upstream PRs · fixes a red it hands back · acks an editor (acknowledgement is a ledger state transition, never a message) |
 - **The EDITOR's obligation ends at a behavioural PASS on the running binary.** Harvest census, porting, upstream branch creation, PR filing and upstream lifecycle belong to the HARVEST lane — an editor lane that finds itself harvesting has taken work it does not own.
   - **CARVE-OUT — an editor MAY execute a `[HARVEST DISPATCH]` envelope** (2026-11-19, Duty-4 1a63f103 P2): receive the unit, prepare and validate the branch, push it, and run the CI gate. What stays HARVEST-only is **port SELECTION, upstream PR filing, and PR lifecycle**. This is what the dispatch tool actually enforces — `oc-harvest-dispatch`'s `OC_HARVEST_ROLES` default (`editor,harvest`) is the accepted pool — and the tool's own comment on that default records why the pool was widened. Refusing a `[HARVEST DISPATCH]` on the strength of the sentence above is a wrong answer to a legitimate dispatch; the boundary that matters is selection and filing, not execution.
-- **PRIORITY AUTHORITY (owner order 2026-09-15):** every lane (Editor, HQ, Triage, Toolsmith, Harvest) owns priorities, sequencing and task ordering within its codified scope — never ask the operator about priorities (`fleet-directives.md` §Autonomous Priority Authority Law).
+- **PRIORITY AUTHORITY (owner order 2026-09-15):** every lane (Editor, HQ, Triage, Toolsmith, Harvest, Shipper) owns priorities, sequencing and task ordering within its codified scope — never ask the operator about priorities (`fleet-directives.md` §Autonomous Priority Authority Law).
 
 If the request mixes roles (e.g. "fix X and deploy it"), split into separate
 role loads — do not fuse the roles in one pass without Alexey saying so explicitly.
@@ -280,7 +282,7 @@ Upstream movement is WATCHED and ABSORBED on a schedule per the matrix below:
   **READ a relation with `gh issue view <N> --json parent,subIssues,blockedBy,blocking` — NEVER the issue object's `.parent` projection.** `gh api ... --jq '.parent.number'` returns a confident **null for every issue**, since the REST issue object omits the field; the same call returns a real title, so the null reads as "no parent". A recorded false negative defeated a GUARD that skipped on "already parented" — a guard and a verifier need the same authority (`war-stories.md`, brain dir).
 - Restart scope: **`opencrabs-ops` ONLY.** The `family` and default-profile daemons require Alexey's explicit approval EVERY time. Exception (v0.4.71, lens B2 #3; sanctioned v0.4.59 #47): HQ may mechanically restart the `opencrabs-family.service` SIDECAR (journal-sequence verified) — never the default-profile daemon.
 - Never trust watcher exit codes alone — read the run's own `conclusion` via API.
-- BUILD TRIGGERS = exactly TWO, NO exceptions (v0.4.3, S3-rewired 2026-08-28; A3 owner ruling 2026-08-29): an editor's `oc-build ship --sha <full-sha>` background task, or Alexey's word. No other dispatch — the direct PR-head dispatch is retired (superseded by `oc-gate`; ORDER gate 3 containment rejects any sha outside fork `main` anyway). All builds serialize under single-flight.
+- BUILD TRIGGERS = exactly TWO, NO exceptions (v0.4.3, S3-rewired 2026-08-28; A3 owner ruling 2026-08-29; **re-pointed at the SHIPPER 2026-11-30**): **the SHIPPER's chain** — the landing's own push-triggered carrier run, adopted by `oc-ship --from-main <sha>` at LEG4 (a fresh `oc-build ship --sha <full-sha>` dispatch happens ONLY when no run exists for that sha) — or Alexey's word. **No editor dispatches a build.** No other dispatch — the direct PR-head dispatch is retired (superseded by `oc-gate`; ORDER gate 3 containment rejects any sha outside fork `main` anyway). All builds serialize under single-flight.
 
 ## Shared war stories (why these rules exist)
 

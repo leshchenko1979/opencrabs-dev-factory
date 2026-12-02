@@ -12,7 +12,9 @@ This README is the repo map; **SKILL.md is the law.** Where they disagree, SKILL
 | Path | What it is |
 |---|---|
 | `SKILL.md` | Main entry: roles, hard rules, tool register, ship path, glossary |
-| `editor.md` | EDITOR role procedure — Phases 0–6b (Phase 5 body in `editor-ship.md`, Phase 6 body in `editor-smoke.md`): claim → worktree → edit → gate → commit → ship → smoke + a Phase-7 pointer; the obligation ends at a PASS demonstrated on the running binary |
+| `editor.md` | EDITOR role procedure — Phases 0–6b (Phase 5 is four beats, in place; Phase 6 body in `editor-smoke.md`): claim → worktree → edit → gate → commit → push → watch → land → **stop** → smoke + a Phase-7 pointer; the obligation ends at a PASS demonstrated on the running binary |
+| `shipper.md` | SHIPPER role procedure — the trunk: tick the delta, arm `oc-ship --from-main <sha>`, read a red, return code-caused reds to the contributing editors, stamp `COVERED`. Never edits code |
+| `reference-ship-traps.md` | REFERENCE — the ship chain's rc/failure-mode trap stack, loaded on demand by the shipper or an editor reading a hand-back |
 | `harvest.md` | HARVEST role procedure — Phases 7 / 7b / 7c (feature complete → owner-ordered upstream PR, if any → PR lifecycle → mechanized harvest) |
 | `hq.md` | HQ role — worker roster, duty cadence, review lenses, issue triage |
 | `triage.md` | TRIAGE role procedure — intake & assignment, dispatch hygiene, hygiene patrols, upstream lifecycle tracking |
@@ -43,7 +45,8 @@ This README is the repo map; **SKILL.md is the law.** Where they disagree, SKILL
 
 | Role | State | Runs |
 |---|---|---|
-| **EDITOR** | live | Fork issues, per-task worktrees, CI gates, signed commits, `oc-build ship` |
+| **EDITOR** | live | Fork issues, per-task worktrees, CI gates, signed commits, push + land, smoke on notify |
+| **SHIPPER** | live | The trunk: landing → `DEPLOYED` — `oc-ship --from-main`, red triage, `COVERED` stamping |
 | **HQ** | live | Worker ledger, duty cadence, multi-lens code/structure reviews, direct directive proposals |
 | **TRIAGE** | live (v0.4.86 carve-out) | Issue assignment, repo hygiene patrols, rebase/merge execution, upstream lifecycle tracking (folded from Harvester v0.4.176) |
 | **TOOLSMITH** | live (v0.4.87 carve-out) | Owns `tools/` CODE — makes and fixes the CLI tools every other role uses, direct recipient of tool quirks/defects (v0.4.176) |

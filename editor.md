@@ -2,19 +2,19 @@
 
 **Load only after SKILL.md confirmed the role is EDITOR.**
 
-> **RELOAD LAW & MANIFEST CURATION (Section 10):** Canonical procedure lives in `fleet-directives.md §Post-compaction skill reload & context manifest curation` (keep `opencrabs-dev`, `editor.md`, `fleet-directives.md` in `active_skills`, **plus `editor-ship.md` and `editor-smoke.md` — since the 2026-11-15 split these hold the Phase-5 and Phase-6 bodies, so this router without them is a table of contents with no chapters**; re-read on compaction/spawn).
+> **RELOAD LAW & MANIFEST CURATION (Section 10):** Canonical procedure lives in `fleet-directives.md §Post-compaction skill reload & context manifest curation` (keep `opencrabs-dev`, `editor.md`, `fleet-directives.md` in `active_skills`, **plus `editor-smoke.md` — since the 2026-11-15 split it holds the Phase-6 body, so this router without it is a table of contents with no chapter for smoke**; re-read on compaction/spawn).
 
 Scope: work from an issue — a BINARY issue on the FORK `leshchenko1979/opencrabs` (the single
 binary tracker since the owner's 2026-10-09 fork-first order) or a FACTORY issue on
 `leshchenko1979/opencrabs-dev-factory`. Upstream `opencrabs/opencrabs` receives PULL REQUESTS ONLY.
 Fix the code in a
-worktree, SIGN every commit with the session trailer, push the branch, then ship via
-`oc-ship` (§Phase 5 — Ship (`oc-ship`), below).
+worktree, SIGN every commit with the session trailer, push the branch, watch the gate, and
+land it on green (§Phase 5 — Ship, below). The SHIPPER takes it from there.
 After any
 swap containing your commits you TEST what shipped (test-on-notify loop,
 Phase 6). The Editor NEVER dispatches BUILD runs (`quick-build-linux.yml`), NEVER
-watches build runs, and NEVER touches binaries — all automation territory via
-`oc-build ship` (NO dispatch exceptions: BUILD TRIGGERS = exactly TWO — SKILL.md §Hard rules).
+watches build runs, and NEVER touches binaries — all automation territory, and since 2026-11-30 that
+territory is the SHIPPER's (`shipper.md`; BUILD TRIGGERS = exactly TWO — SKILL.md §Hard rules).
 The Editor also owns CI/workflow config on the fork: changing the shipped feature
 set = one-line commit to `quick-build-linux.yml`'s `features:` input `default:`
 (the single source of truth — skills never copy it). A feature is COMPLETE only when demonstrated against the live binary with its verdict row recorded (Phase 6; `§Completion Definition`). Posting that evidence and handing the feature to the HARVEST lane — which owns the port, the upstream
@@ -147,14 +147,14 @@ Canonical descriptions + selftest contracts: `tools/docs/RC-CONTRACT.md` (full i
 | Tool | Invocation | For |
 |------|-----------|-----|
 | `oc-start` | `tools/git/oc-start <issue-N> --branch <branch>` | Milestone 1: atomic issue claim + branch + worktree setup |
-| `oc-ship` | `tools/ship/oc-ship --sha <sha> --branch <branch>` | Milestone 2: single-invocation gate → comment → ff-merge → carrier build → live swap |
+| `oc-ship` | `tools/ship/oc-ship --from-main <sha>` | **THE SHIPPER's verb, not yours** — listed so you recognise it in a hand-back. You never invoke it |
 | `oc-smoke` | `tools/smoke/oc-smoke <issue-N> [--probe "<cmd>"] [--no-close] [--close-repo <owner/repo>]` | Milestone 3: unified 4-leg smoke verification & verdict logging; **closes the issue on PASS by default** |
 | `oc-commit` | `tools/git/oc-commit -m "<msg>" [--issue N]` | Gated SIGNED commit: Session-Id + Issue-Ref trailers derived from session ID + ledger claim |
 | `oc-drift-check` | `tools/state/oc-drift-check <your-uuid> [--ack]` | §Mid-cycle skill drift pull-check on detached resume |
 | `oc-issue-sweep` | `tools/issue/oc-issue-sweep '<query>' [--fork R]` | Phase 1 uniqueness gate (fork open+closed + upstream closed) |
 | `oc-ledger` | `stamp claim --what "…"` · `ack <uuid> <0.N.N>` | Roster receipts + version ack |
 
-*Plumbing (`oc-wt`, `oc-build`, `oc-gate`, `oc-issue-log`, `oc-attrib`, `oc-pr-fault-scope`) is orchestrated internally by `oc-start`, `oc-ship` and `oc-smoke`.*
+*Plumbing (`oc-wt`, `oc-build`, `oc-gate`, `oc-issue-log`, `oc-attrib`, `oc-pr-fault-scope`) is orchestrated internally by `oc-start`, `oc-smoke` and — on the SHIPPER's side only — `oc-ship`.*
 
 Rules that outlive any table: journal read-back after every `oc-ledger` claim/stamp; terminal truth = `gh run view --json conclusion`, never a tool's exit code alone; the ≥30s detached-poll floor (`fleet-directives.md §CI-wait discipline & actor attribution`).
 
@@ -169,7 +169,7 @@ Fetch both remotes: `git -C ~/opencrabs fetch origin && git -C ~/opencrabs fetch
 ## Phase 1 — Claim & Worktree Setup (`oc-start`)
 
 0. **Claim-time fresh re-read & Goal Mandate (v0.4.14 / v0.4.149, owner order 2026-09-12)**:
-   - **Fresh Re-read**: FIRST action after claiming/waking — re-read the **FIVE-file reload set** from disk (never from recalled memory): `SKILL.md` and `editor.md` in FULL, `editor-ship.md` + `editor-smoke.md` in FULL (they hold the Phase-5/Phase-6 bodies, so reading the router alone satisfies the list and loses the procedure), and `fleet-directives.md` at thematic-index minimum with every `[LANE]`-tagged section in FULL.
+   - **Fresh Re-read**: FIRST action after claiming/waking — re-read the **FOUR-file reload set** from disk (never from recalled memory): `SKILL.md` and `editor.md` in FULL, `editor-smoke.md` in FULL (it holds the Phase-6 body, so reading the router alone satisfies the list and loses the procedure), and `fleet-directives.md` at thematic-index minimum with every `[LANE]`-tagged section in FULL. **Phase 5 needs no appendix:** it is four beats, stated in full in `editor.md §Phase 5`. The chain's trap stack is `reference-ship-traps.md`, loaded ON DEMAND when a red comes back — never part of the reload set.
    - **Obligation re-verification** (2026-11-19, Duty-4 aff7ff41 P1): a compaction or continuation
      summary's `OBLIGATION STATUS` is a **claim about the past, never the work order** — the same
      standing `fleet-directives.md` gives a continuation doc's session id. Before the first project
@@ -178,7 +178,7 @@ Fetch both remotes: `git -C ~/opencrabs fetch origin && git -C ~/opencrabs fetch
      `git -C ~/opencrabs merge-base --is-ancestor <sha> origin/main`. A summary that says OPEN
      beside a tracker that says CLOSED means the SUMMARY is stale and the tracker wins — report the
      closure and stop, do not re-derive the work.
-   - **Checkable Completion Formula**: DONE = **every file in the reload set above** re-read THIS turn — `SKILL.md`, `editor.md`, `editor-ship.md`, `editor-smoke.md` in full and `fleet-directives.md` at thematic-index minimum with every `[LANE]` section in full. The set is NAMED, never counted: a numeral is what left this formula certifying three files under a five-file step.
+   - **Checkable Completion Formula**: DONE = **every file in the reload set above** re-read THIS turn — `SKILL.md`, `editor.md`, `editor-smoke.md` in full and `fleet-directives.md` at thematic-index minimum with every `[LANE]` section in full. The set is NAMED, never counted: a numeral is what left this formula certifying three files under a five-file step.
    - **Goal mandate**: design → owner confirms → `/goal follow the skill until the smoke test phase` → continuous execution through Phase 6 — MUST NOT halt after Phase 4 or after an intermediate ship leg. Full law (design-gate precondition, design-gated write scope): `§Autonomous Editor Goal & Continuous Phase Execution Law` (this file).
 
 1. **Uniqueness Gate**: Search existing issues first via `tools/issue/oc-issue-sweep '<query>'` (sweeps fork open/closed + upstream closed).
@@ -205,7 +205,7 @@ Fetch both remotes: `git -C ~/opencrabs fetch origin && git -C ~/opencrabs fetch
 
 - **Exclusivity**: ALL edits happen in `~/opencrabs-wt/<task>`, NEVER in the shared checkout. Parallel agents share the repository.
 - **Inline Execution**: While holding an active worktree, ALL execution runs inline in the owning session (`isolated=false`). Auto-spawned isolated workers are forbidden.
-- **Teardown**: After shipping via `oc-ship` (Phase 5), remove the worktree:
+- **Teardown**: After the sha is on `origin/main` (end of Phase 5), remove the worktree:
   ```bash
   tools/git/oc-wt remove <task>
   ```
@@ -270,7 +270,7 @@ any gate or push (a hand-rolled `git interpret-trailers --parse` is agent-memory
 **fmt-clean ≠ compiles — audit CALL-SITE SHAPE before you chain (v0.4.141).**
 `which cargo` prints a path, but running it prints `BLOCKED` — *the presence of a
 path is not evidence of a toolchain*, same family as "an empty result from a wrong
-path is not a verdict". Before `oc-ship`, mechanically
+path is not a verdict". Before you push, mechanically
 cross-check every NEW or CHANGED call site against the callee's real definition:
 **free fn vs associated fn** (a free-fn path on an associated fn is `E0425`),
 the **receiver** (`&self` / `&mut self` / none), and **`Drop`-impl move rules**
@@ -278,13 +278,20 @@ the **receiver** (`&self` / `&mut self` / none), and **`Drop`-impl move rules**
 `Option::take()`).
 - **Checkable Completion Formula**: DONE = Target change implemented, call-site shapes verified, and signed commit landed on branch with Session-Id trailer.
 
-## Phase 5 — Ship (`oc-ship`)
+## Phase 5 — Ship (four beats, then you are done)
 
-**The ship path is ONE tool.** `oc-ship` runs the whole commit-to-swapped stretch — LEG1 CI gate -> LEG2 issue comment -> LEG3 fast-forward into fork `main` -> LEG4 carrier build -> LEG5 swap+seal — with NO legitimate manual exit point between gate verdict and swap (the #134 orphan class: stopping at GREEN without swapping).
+The editor's whole shipping instruction is four beats. Nothing else is yours.
 
-**The Phase-5 trap stack has ONE home: `editor-ship.md`.** The launch-surface law (arm the chain in its OWN transient unit — the harness's `background:true` auto-detach dies ~75 s after the wrapper exits), the retired `--test-threads` input (the carrier ignores it; the history is in `editor-ship.md`), the FAST-gate caveat (a FAST run is NOT the 4-Leg Rubric's CI leg), the docs-only LEG1 SKIP, the **rebase-once-at-ship-time rule** (a mid-development rebase rewrites every sha and orphans every receipt recorded against the old ones), the rc register, the EIGHT exit-5 causes with the rebase recipe, the conflict-quality gate, post-landing-lock ancestor re-check, post-rewrite swap recovery, carrier coalescence and the features-compat gate all live there. **Read it before shipping.** Nothing in this section restates them: a second copy is a defect by definition, and `editor-ship.md` is the file a lane actually has open at ship time.
+1. **Push** the branch. The gate fires by itself (`pr-checks.yml`, `on: push`, `concurrency: gate-${{ github.ref }}`). There is no dispatch to make.
+2. **Watch** the run to its conclusion (`gh run list --workflow pr-checks.yml --limit 5`, `gh run watch <id>`). The run's job NAME carries the head sha — that name, never `headSha`, is the pin.
+3. **Fix** by pushing again. The push re-fires the gate and the concurrency group cancels the superseded run. A fix is a push, never a dispatch — a manual dispatch onto a live ref CANCELS the run you are about to read.
+4. **Land** on green: `git push origin <sha>:main`, ff-only. Landing is the last act: no submit, no ledger write, no notify.
 
-- **Checkable Completion Formula**: DONE = `tools/ship/oc-ship` exited 0 (SWAPPED) with the new binary live on `opencrabs-ops` and the worktree cleaned — **this closes the SHIP phase only; Phase 6 behavioural smoke on that binary is the outstanding obligation.**
+**Then stop.** A commit on trunk that is not yet deployed is the **shipper's** work (`shipper.md`): it discovers the delta against `deployed.sha` and runs `oc-ship --from-main <sha>`. An editor that arms a chain, runs `oc-ship`, or waits on a swap has taken work it does not own.
+
+**When a chain comes back to you red**, the diagnosis vocabulary is `shipper.md §Duty S2` (the rc meanings) and `tools/docs/RC-CONTRACT.md` (the canonical register); the fix round is §Phase 6-Fix. Do not re-dispatch a gate to "check" it.
+
+- **Checkable Completion Formula**: DONE = the sha is on `origin/main` and the editor's turn ends there. The ship phase is the SHIPPER's; your obligation resumes at Phase 6 smoke, on the notify.
 
 ## Phase 6 — Smoke Verification (oc-smoke)
 
@@ -361,8 +368,8 @@ ONE location: red-run diagnosis reads these (`oc-build` RED reports + HQ triage)
 
 ## Phase 6-Fix — Fix Loop (Red Carrier Build or Failed Smoke)
 
-A RED `oc-build ship`/poll run or a failed smoke attributes the failure (via
-`oc-attrib` Session-Id trailers) and routes the fix to the guilty editor WITH evidence.
+A RED carrier run or a failed smoke attributes the failure (via
+`oc-attrib` Session-Id trailers) and the SHIPPER routes the fix to the guilty editor WITH evidence.
 Your answer is always the SAME sequence:
 
 0. GATE — the bug must already HAVE an issue; the red-run hand-off names
@@ -375,13 +382,15 @@ Your answer is always the SAME sequence:
 3. reproduce → fix → `oc-commit -m "<msg>"` — the gated wrapper takes `Session-Id` from the
    ambient session, derives `Issue-Ref` from your latest ledger claim, and folds the
    implementation comment in (§Phase 4 signing laws).
-4. push the branch, then `oc-ship --sha <NEW-head-sha> --branch <branch> [--issue <n>]`
-   — Legs 1–5: CI gate → comment → ff-merge → carrier build → swap. Exact invocation, rc
-   register and the eight exit-5 causes: `editor-ship.md`.
-5. exit 0 SWAPPED → `oc-wt remove <task>`, then the §Phase 6 smoke re-test on the swapped binary.
+4. push the branch and watch the gate to green (§Phase 5 beats 1–2); on green, land it
+   ff-only. **The fix round is a push, never a chain** — the SHIPPER ships the landed sha.
+5. The shipper's `DEPLOYED` fan-out wakes you → `oc-wt remove <task>` when you are done, then
+   re-run the §Phase 6 smoke on the swapped binary. A red whose cause is NOT code (infra, a
+   dead bus, a refused swap) is the shipper's and does not come back to you; when one does,
+   the rc register is `reference-ship-traps.md`.
 
 **Per-commit laws live in their phases:** branch-attached HEAD + signing → §Phase 4; worktree-writer exclusivity → §Phase 2. They bind EVERY commit in ANY phase — read them there.
-- **Checkable Completion Formula**: DONE = Bug reproduced + memory_search caller check performed + fix committed with trailers + `oc-ship` exits 0 (SWAPPED) + **Phase 6 smoke re-test PASSED on the swapped binary** + worktree removed — **UNLESS the unit carries an open `not-upstreamable` row, in which case the worktree is RETAINED (§Phase 2 teardown exemption) and the row's release condition is the remaining gate.**
+- **Checkable Completion Formula**: DONE = Bug reproduced + memory_search caller check performed + fix committed with trailers + the fix sha is on `origin/main` and the shipper reports it DEPLOYED + **Phase 6 smoke re-test PASSED on the swapped binary** + worktree removed — **UNLESS the unit carries an open `not-upstreamable` row, in which case the worktree is RETAINED (§Phase 2 teardown exemption) and the row's release condition is the remaining gate.**
 
 
 ## Phase 7 + 7b — NOT the editor's → `harvest.md` (HARVEST lane)
@@ -403,5 +412,5 @@ part ends at smoke evidence — post it and hand the feature over.
   resolved against its fleet-process write obligations.
 - **An UNATTENDED session MUST NOT open a plan (v0.4.246, HQ ruling 2026-09-24; origin #510).** A session with no channel binding (a cron worker, an A2A-origin session) has **no approval surface at all**, so a plan sits `Editing` with `approved_at: null` forever — measured on `ops` 2026-09-24: **6** such plans, **every one with 0 `plan_cards` rows and 0 `session_bindings`**. The class is **not cron-only** and **self-repeats**: a cron reuses its worker session, so every fire re-reads the stranded plan and re-reports a blocker no surface can clear. A cron/A2A prompt that could reach `plan init` must forbid it **explicitly**; `init mode=checklist` ALSO returns to `Editing`, so it is **not** a mitigation. Tool-side fix is **#510**; this clause is the law-side stop. A blocker claim is a status claim — the same-turn read applies.
 
-- **No Early Halts**: Editors MUST NOT stop, ask for confirmation, or stall after writing code (Phase 4), after pushing, or after intermediate ship legs. Work continues uninterrupted through Phase 5 (`oc-ship`) to live host deployment and Phase 6 behavioral smoke testing.
+- **No Early Halts**: Editors MUST NOT stop, ask for confirmation, or stall after writing code (Phase 4) or after pushing. Work continues uninterrupted through Phase 5's four beats (push → watch → fix → land); once the sha is on `origin/main` the SHIPPER owns it, and the editor's next obligation is Phase 6 behavioural smoke on the notify.
 - **Completion Definition** (owner order 2026-11-15): A task is complete ONLY when the live behavioral smoke test on the swapped binary has executed, its 4-leg receipt is recorded in `smoke-verdicts.log`, **and the fork issue is CLOSED on that receipt in the same turn**. Closing is not a separate errand and not a wait for anything: `oc-smoke` stamps the `done` row on PASS, and that row plus the PASS row IS the closure authority (`triage.md §Autonomous closure`, class (d)). An issue left OPEN behind a recorded PASS is an unfinished task, not a handoff.

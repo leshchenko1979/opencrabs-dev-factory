@@ -28,6 +28,17 @@ has pushed a gated commit and landed it, it stops — it never arms a chain, nev
 ship script, and never waits for a reply. This lane discovers the work by itself. An
 editor that finds itself waiting on a swap has taken work it does not own.
 
+**The hand-off, both directions, and it is the only one:**
+
+| Direction | Carried by | What the receiving lane owes |
+|---|---|---|
+| EDITOR → SHIPPER | the push to `main`. Nothing else — no notify, no ledger write, no dispatch | this lane discovers it in the next tick's delta and ships it |
+| SHIPPER → EDITOR | a red whose cause is CODE: a carrier build failure, or a trunk-gate red blamed per site | the editor fixes and pushes; this lane does not edit code |
+| SHIPPER → EDITOR | a `DEPLOYED` fan-out wake (`oc-fanout`, one wake per contributing lane) | the editor runs the behavioural smoke (Phase 6) and closes its issue |
+
+A red whose cause is NOT code (infra, a dead bus, a refused swap, a stale chain) never
+crosses to an editor: it is this lane's to reconcile inside its repair ceiling.
+
 ## Affirmative scope
 
 - **Own the Manifest** from landing to `DEPLOYED` (or `COVERED`, or one of the
@@ -45,8 +56,8 @@ editor that finds itself waiting on a swap has taken work it does not own.
   `oc-fanout`. Never derive a recipient from `head_sha` alone: the tip commit
   belongs to whoever pushed last, and sweeping only it wakes one lane while the
   others' work ships silently (#303).
-- **Watch the trunk gate**, read its verdict, and drive the deploy: `oc-status poll
-  --execute` performs the swap *and* the fan-out in one call. Never split them.
+- **Ship a landed sha with ONE verb: `oc-ship --from-main <sha>`.** It enters at LEG4 (build) and runs through the swap and fan-out itself — there is no second call to make, and none to make in its place. Do not run `oc-build`, `oc-swap` or `oc-status poll --execute` as a substitute: each is a fragment of the chain, and invoking one directly is how a sha gets built twice or swapped without its fan-out.
+- **Watch the trunk gate** and read its verdict. The gate fires by itself on the landing (`fork-trunk-gate.yml`, `on: push: branches: [main]`) — never dispatch it. A verdict that is not green, or is absent, is a HOLD: the landing stands, production keeps the last good `deployed.sha`, and the chain goes back to the contributing editor(s) as a NEW manifest, never a repair in place.
 - **Handle red by returning the chain to the owning editor(s)**, using `chain_remedy()`'s
   own vocabulary rather than an invented one. **Red is attributable PER SITE, so it can
   name several lanes**: `red_leg()` blames each failing `file:line` to a culprit commit and
@@ -61,6 +72,10 @@ editor that finds itself waiting on a swap has taken work it does not own.
 - **Never files upstream PRs.** That is HARVEST, and only for groups the owner names.
 - **Never re-dispatches a gate that already ran.** A fresh dispatch onto a gated ref
   **cancels the live run** — an auto-fixer would destroy the verdict it is waiting for.
+- **Never dispatches a BUILD either.** The landing already fired a push-triggered carrier
+  run; LEG4 **adopts** it by `head_sha` (`adoptable_push_run_for_sha` in `oc-build`) and
+  dispatches only when no run exists for that sha. Two builds for one sha is the defect
+  this replaces; a run that already concluded RED is a refusal, never a retry.
 - **Never touches `tools/audit/oc-ship-reconcile`.** It is consumed, never edited
   (factory #282 owns it).
 - **Never acks.** There is no handshake to answer: acknowledgement is a *state
@@ -75,7 +90,14 @@ tokens), never by an editor.
 2. `oc-ship --in-flight` for owned chains — **TSV**, `CHAIN/ISSUE/SHA/PID/LAST/AT/VERDICT`.
    There is no `--json` on this verb; asking for one is how a reader concludes the tool is broken.
 3. `oc-ship-reconcile --json` for gaps — **read-only**, reconciled against the above.
-4. Per unarmed delta sha: arm **once**.
+4. Per unarmed delta sha: arm **once** — `oc-ship --from-main <sha>`, **in its own transient
+   unit** (`--unit=… --collect`). ⚠️ **The launch surface is load-bearing:** a chain armed via
+   the harness's `background:true` mode dies `rc=143` (SIGTERM) ~75 s after the wrapper exits,
+   even inside its own user scope; armed as a `systemd-run --unit=… --collect` transient unit it
+   survives and polls. The cause is not established — the discriminator is. The cost is not just
+   a lost chain: the killed run leaves its gate/build `in_progress` with nobody polling it.
+   ⚠️ **Never pass `--test-threads` or set `OC_SHIPCHAIN_TEST_THREADS`** — the carrier declares
+   `test_threads` and ignores it (#178, #181); that input is retired.
 5. Per owned chain, read `--in-flight`'s OWN verdict and never invent a synonym:
    **ENDED** → stamp coverage; **RUNNING** (`kill -0` on the stamped pid) → leave alone;
    **DEAD** → re-arm once if the trunk verdict still holds, else notify the contributing
@@ -101,9 +123,12 @@ matter most:
   re-gate*; `STALE-LOCAL-MAIN` / `LOCAL-MAIN-AHEAD` / `LOCAL-MAIN-DIVERGED` say *do not
   rebase*; `NON-FF` says *rebase*. Read the journal line naming the LEG3 cause before
   acting — a blind rebase rewrites a possibly correct gated tip and burns the gate.
-- **rc 6 is INFRASTRUCTURE, not a verdict.** Naming a gate cannot fix a dead user bus or
-  a refused swap. The chain re-arms this class only when the gate was never dispatched, so
-  a rc 6 wake means the re-arm budget is spent — do not re-dispatch a gate that already ran.
+- **An rc number means nothing without the tool that emitted it.** `oc-ship` rc 6 is
+  INFRASTRUCTURE (dispatch/poll), while `oc-build` rc 6 is CARRIER-RED (a terminal-RED
+  carrier run). Naming a gate cannot fix a dead user bus or a refused swap. The chain
+  re-arms the INFRA class only when the gate was never dispatched, so a rc 6 wake means
+  the re-arm budget is spent — do not re-dispatch a gate that already ran. Canonical
+  register, one row per tool: `tools/docs/RC-CONTRACT.md`.
 
 `red_leg()` in `oc-fanout` already maps failing jobs to `file:line` sites and to the
 culprit's `Session-Id`. Use it; do not hand-roll attribution.
@@ -113,11 +138,11 @@ culprit's `Session-Id`. Use it; do not hand-roll attribution.
 | Purpose | Invocation |
 |---|---|
 | What is shipping now | `./tools/ship/oc-ship --in-flight [--n <rows>]` (TSV) |
-| Ship a landed sha | `./tools/ship/oc-ship --from-main <sha>` — enters at LEG4; **no `--branch`** |
+| **Ship a landed sha (THE tick verb)** | `./tools/ship/oc-ship --from-main <sha>` — enters at LEG4 (adopt the push build), runs LEG5 swap + fan-out; **no `--branch`** |
 | Rehearse without acting | `./tools/ship/oc-ship --sha <sha> --branch <branch> --dry-run` |
 | Coverage gaps, report-only | `./tools/audit/oc-ship-reconcile --json` |
 | Stamp `COVERED` | `./tools/audit/oc-ship-reconcile --write-coverage` — **the reconciler's flag, not `oc-ship`'s** |
-| Deploy | `./tools/ship/oc-status poll --sha <sha> --execute --wait <sec>` (swap **and** fan-out) |
+| **Recovery only** — chain already reached LEG4, died at LEG5 | `./tools/ship/oc-status poll --sha <sha> --execute --wait <sec>` (swap **and** fan-out). Never a substitute for the ship verb: on an unbuilt sha it swaps nothing and skips the build |
 
 **None of these resolve on `PATH`** — they are repo files under `tools/`, so every
 invocation carries its directory prefix or it fails as `command not found`. Run them from
