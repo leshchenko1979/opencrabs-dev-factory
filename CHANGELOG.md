@@ -2,6 +2,23 @@
 
 # Changelog — opencrabs-dev
 
+## v0.4.367 — a deleted law file is no longer invisible
+
+**Bundled commits:** `676739aed` fix(ledger): LAW_FILES was stale in BOTH directions, and an absent name now REFUSES instead of hashing ABSENT · `405c0032e` test(pytest): fixture skill dirs must model a VALID law corpus · `0b8d88eeb` changelog: v0.4.366 names all 13 bundled commits (the C8 entry from the previous bump, which landed after its own sync).
+
+**One defect, three passes, both directions at once.** `LAW_FILES` is the coverage boundary of the law digest — it decides which files the skill-bump stamp measures. It was wrong in both directions simultaneously, and neither direction was visible from the digest, because the digest never reported what it had measured.
+
+- **PHANTOM (over-declared).** `editor-ship.md` was deleted from the tree by `39f16724b` ("Split editor/shipper shipping law at the hand-off") and still declared. `law_digest()` hashed a missing file as the constant string `ABSENT`, so the corpus silently shrank by one file and the digest never moved. **A deletion was unmeasurable.** Same class as #71 (`war-stories.md`, `b79161b3`) and the 2026-11-29 deslop pass.
+- **UNDECLARED (under-declared).** `shipper.md` and `reference-ship-traps.md` were both tracked and present and neither was named, so edits to them sat *outside* the coverage boundary. `shipper.md` is one of SKILL.md's **six role files** — a role file nobody measures is the worse of the two directions, because the digest reads clean while the law moves.
+
+**The root cause was the `ABSENT` constant, so that is what changed.** `law_digest()` now collects every absent declared name and **refuses** (rc 1) with three stderr lines naming the file, the mechanism and the remedy. A deletion *is* a law change and must be declared in the same bump; refusing is the only shape that cannot be absorbed silently. Digest output is byte-identical when the corpus is whole, so no published stamp is invalidated by the refusal itself.
+
+**All three file-reading call sites turn rc 1 into `die 4`** — `sync` (before the lock, so a refused bump writes no stamp), `check-version`, and `law-digest` — so a bump can never publish a digest over a corpus that lost a declared name. `law-digest --help` and `tools/docs/RC-CONTRACT.md:64` document the code as `4 write-or-LAW-CORPUS-REFUSAL`.
+
+**Selftest 965 → 971.** Fixtures gained a `lawmk()` helper that reads the tool's **own** `LAW_FILES` array — never a second hardcoded copy, because a copy drifts the day a law file is added, which is the defect being fixed — stubbing the corpus at 11 sites. Six new discriminating legs pin the refusal itself: absent file rc 4, the message names the file, it states the mechanism, `sync` refuses rc 4, and the verdict is restored once the file returns.
+
+**The refusal reddened 7 battery legs, all for one reason** (`405c0032e`): `ledger_sandbox`, `health_corpus` and the `jsonl` fixture built a skill dir with only `SKILL.md` + `CHANGELOG.md` — which is, from the tool's side, precisely the PHANTOM state the guard exists to catch. A shared `_law_stub()` in conftest now reads the declared names from the tool's own array and stubs what it does not find, so the fixtures model what they always claimed to: a **publishable** skill tree. Measured `7 failed / 867 passed` → `874 passed / 0 failed`.
+
 ## v0.4.366 — the two shipping models are not the same
 
 **Bundled commits (C8, named per the sync WARN):** this version publishes a backlog, not one fix. `8c9a8e1b6` fix(ship): adopt an in-flight push-triggered carrier run instead of dispatching a duplicate (#1167) · `b79147056` fix(ship): refuse a duplicate build when the push run already concluded RED (#1167) · `49113b0e3` test(pytest): land the usage/rc selftest cluster under tools/ · `5a5a4cf68` chore(receipt): battery PASS 873/0 at 49113b0e3 · `347a28257` fix(ship): a deployed sha must wake nobody and never escalate · `46878bac2` fix(ship): the wake tells the shipper the one thing to do · `ba356c761` fix(ship): an escalation asks the question, not the delay · `39f16724b` split editor/shipper shipping law at the hand-off; one verb per role · `8a5fb384c` fix(ship): the swap receipt carries the fan-out gap · `2ce662ca5` v0.4.365 — HQ and TOOLSMITH stop claiming each other's verbs · `dabdc8c6d` exclude logfire from the pytest gate by default · `5b6d4d115` toolsmith: a factory commit's finish line is its push, not a ship chain · `f80be86c7` fix(ship): the wake carries the fleet delta, not just the chain count. The range is other lanes' work plus the two law commits below; graded green at `f80be86c7` (874/0).
