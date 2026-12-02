@@ -22,7 +22,8 @@
 #
 # REPAIR CEILING (plan step 11). Under --apply this tool may ONLY stamp a
 # terminal row for a chain whose pid is PROVABLY dead and whose last event is
-# non-terminal — a record of an observed fact, never a repair of the chain. It
+# non-terminal. --no-stamp drops that arm entirely (the wake write survives),
+# so a lane that cannot accept a stamp still gets the wake discipline. — a record of an observed fact, never a repair of the chain. It
 # may NOT dispatch a workflow, re-arm oc-ship, swap, land, restart a unit, or
 # write any file except through oc-ledger. A fresh dispatch onto a gated ref
 # CANCELS the live run, so an auto-fixer here would destroy the very verdict it
@@ -49,8 +50,19 @@
 # shipper is indistinguishable from a dead one.
 #
 # Usage:
-#   oc-ship-watch [--dry-run] [--apply] [--probe] [--wake] [--json]
+#   oc-ship-watch [--dry-run] [--apply] [--no-stamp] [--probe] [--wake] [--json]
 #                 [--n <ledger-rows>] [--selftest]
+#
+# --no-stamp NARROWS --apply to the wake write alone (2026-12-02). --apply has
+# two independent write paths: the wake note (rationing, so a stale chain is
+# dispatched once per window) and the repair-ceiling terminal stamp (a record
+# that a chain's pid was observed dead). They were one switch, so a lane that
+# needed the wake was forced to also re-mint the dead-chain rows it did not
+# want -- measured: the shipper declined --apply for a whole evening over
+# factory #304, which is exactly that stamp, while the wake discipline could
+# not run at all. The two are now separable: --apply --no-stamp writes the wake
+# note and NOTHING else, so the ceiling stays off while the wake still runs.
+# --no-stamp without --apply is inert (both arms are gated on APPLY).
 #
 # --wake is the WAKE DISCIPLINE (plan step 14) and it is an explicit opt-in like
 # --apply: it is the only mode that DECIDES whether the shipper gets woken, and
@@ -70,6 +82,7 @@ set -euo pipefail
 SELF="${BASH_SOURCE[0]}"
 
 APPLY=0
+NO_STAMP=0   # --apply --no-stamp: the wake write only, never the repair ceiling
 PROBE=0
 WAKE=0
 JSON=0
@@ -96,6 +109,7 @@ usage() { # #306 / C-#3: --help/-h answers 0 on STDOUT; a usage error keeps this
 while [ $# -gt 0 ]; do
   case "$1" in
     --apply) APPLY=1; shift ;;
+    --no-stamp) NO_STAMP=1; shift ;;
     --dry-run) APPLY=0; shift ;;
     --probe) PROBE=1; shift ;;
     --wake) WAKE=1; shift ;;
@@ -497,7 +511,9 @@ EOF2
   # A terminal row is stamped ONLY for a chain whose pid was recorded and is now
   # provably gone (why=pid-dead). A chain with no pid (why=no-pid) is UNKNOWN's
   # sibling: nothing observed it, so nothing may be recorded about it.
-  if [ "$APPLY" = "1" ] && [ "$n_stale" -gt 0 ]; then
+  # --no-stamp keeps the wake write and drops THIS arm: the two --apply writes
+  # are independent, and #304 makes the stamp the one a lane may not want.
+  if [ "$APPLY" = "1" ] && [ "$NO_STAMP" = "0" ] && [ "$n_stale" -gt 0 ]; then
     local led="${OC_WATCH_LEDGER:-}"
     if [ -z "$led" ]; then
       local here; here="$(cd "$(dirname "$SELF")" && pwd)"
@@ -676,6 +692,23 @@ EOF
   if grep -q 'chain=CHAIN-done\|chain=CHAIN-run' "$T/ledger.log"; then
     bad "watch-apply-skips-non-stale (stamped a terminal or running chain)"
   else ok "watch-apply-skips-non-stale"; fi
+
+  # 2c. --no-stamp NARROWS --apply to the wake write: the same fixture under
+  # --apply --no-stamp must reach the ledger ZERO times for the ceiling. Without
+  # this leg the flag could be parsed and silently ignored -- the exact defect
+  # class #305 was (a flag accepted and never read).
+  : > "$T/ledger.log"
+  FAKE_LEDGER_LOG="$T/ledger.log" run_watch "$T/ledger" --apply --no-stamp >/dev/null 2>&1 || true
+  chk "watch-no-stamp-suppresses-ceiling" "$(wc -l < "$T/ledger.log" | tr -d ' ')" "0"
+  # 2d. NEUTER CONTROL for 2c: drop the flag and the SAME fixture stamps again.
+  # Without this, 2c could pass on a fixture that never stamps at all (and 2b
+  # above is the proof that it does -- so the pair is load-bearing, not either
+  # leg alone).
+  : > "$T/ledger.log"
+  FAKE_LEDGER_LOG="$T/ledger.log" run_watch "$T/ledger" --apply >/dev/null 2>&1 || true
+  local n_nostamp_ctl; n_nostamp_ctl="$(wc -l < "$T/ledger.log" | tr -d ' ')"
+  if [ "$n_nostamp_ctl" -ge 1 ]; then ok "watch-no-stamp-control-stamps-without-flag (neuter control: $n_nostamp_ctl call(s))"
+  else bad "watch-no-stamp-control-stamps-without-flag: the control made no call, so 2c is vacuous"; fi
 
   # 3. THE PROBE IS SILENT WHEN HEALTHY, and says one line when not. A watchdog
   # that prints on a healthy system costs tokens every tick and gets switched
