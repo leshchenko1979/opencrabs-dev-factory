@@ -2,6 +2,81 @@
 
 # Changelog — opencrabs-dev
 
+## v0.4.364 — the shipper gets a watchdog, the sync learns containment, and the battery gets 4× faster
+
+**Bundled commits:** 79 since v0.4.363 (the bump commit `e56ff4da1`), 10 of them touching law files.
+This bump exists because the law moved and nobody published a version: `check-version` reported
+UNBUMPED-LAW at 2026-12-02T08:38:13Z. **There is no split bump to finish and no version to revert** —
+measured: no commit on any ref ever wrote `version: 0.4.364` or `version: 0.4.365`, and no
+`## v0.4.364` heading existed anywhere. The `v0.4.364`/`v0.4.365` strings in the receipt commit
+subjects (`1ac0c5b45`, `6c43d5e49`, `3b67e636b`) are battery labels a lane chose while running the
+suite, not published versions — neither tag exists, locally or on the remote.
+
+**The shipper gets a watchdog — `oc-ship-watch` (new tool, `d3af52fda`).** A ship chain that stops
+mid-flight used to be indistinguishable from one still working. The watchdog reads the chain's own
+journal and stamps a verdict, and everything since has been making it honest: `--probe` is exactly
+one self-sufficient line (`d29bc8ade`, `20c99812b`); the repair ceiling matches the plan and counts
+the permitted write (`c316bb10d`, pinned to a strict subset at `a9bab9cfb`); the wake is rationed one
+per chain per window, escalating at 24 h (`62791bde6`), with `--no-stamp` separating the wake write
+from that ceiling (`fceed56e9`); fleet-default wake targets, a real age unit and a live-ledger
+sentinel (`1c99ce9af`); `--help` exits 0 on stdout, not 2 on stderr (`db6c3f2dc`, #306); a row that
+cannot name a real commit must not page a human (`ae714c084`); the stamp is legible to the reader
+that consumes it (`81d4809a7`, #304); and **never stamp a ship verdict the watchdog did not
+observe** — terminal-ness is history minus later activity (`493942242`). The wake discipline and its
+rc-2 refusals are documented (`d42f968c5`).
+
+**A cancelled trunk-gate run is not a verdict (`1a2d47331`)** — the concurrency rule was holding
+every swap; the ship now waits for an in-flight trunk gate instead of refusing on it (`8420230d8`,
+#1162). `oc-ship --dry-run` writes nothing and reports the LEG4 adoption decision (`0a9f95399`);
+a green push run is adopted in LEG1 instead of dispatching a second (`bb27023ad`, `786d0d6c5`);
+the trunk and the tools resolve as the two trees they are (`d4c66a958`); `--from-main` lets a landed
+sha enter at LEG4 (`82ddd63b7`, `c2da0b8eb`); the fork-cycle bump is committed after a successful
+publish (`c142b0f50`) and `fork_version`'s cycle is read from the tree, not this host (`90d609b1c`);
+`oc-ship-discover` lands as the trunk-delta discovery loop, one tick note row per run (`fec8271be`,
+`aa98f763e`); `--in-flight` honours `--n` and drops the dead `--full` (`9f84bf0b6`, #305).
+
+**The sync learns containment (#302).** `oc-ledger sync` refused a receipt that merely named a tree;
+it now refuses one that does not **CONTAIN** the bump — the gap `head_sha..HEAD` may hold only
+documentation, the receipt itself, and commits touching no code, and containment is decided by the
+DIFF, never the message (`988029b75`). `hq.md` names the real exemption set rather than a
+subject-keyed one (`777aa1177`). The same hole one verb over: `oc-issue-close` guard 2 must prove the
+graded tree contains the fix (`48255d405`, #301), with rc 5 documented to cover containment
+(`b8c966e74`).
+
+**The battery got 4× faster without losing a leg.** `-n 4` is the default — 175.9 s warm against
+294.7 s at `-n 2`, 798+2S with zero EAGAIN (`74be974f3`); the wrappers' selftest serialiser became a
+real semaphore, default 1 (`3c2c37d6d`), clamped by the LIVE pids cap rather than the requested count
+(`ba3d82bda`); `oc-health`'s per-worktree git-status fan-out is parallelised — 8.7× cold, parity warm
+(`7e203229e`) — and its sweep leg now runs on a hermetic fixture corpus, 3.28 s against 323.20 s,
+red arm proven (`bf9a28856`); `branch_sweep` builds its 120-branch fixture with `commit-tree` instead
+of a merge loop (`55ccf74a5`); the default-slot control is hermetic (`80025a040`); `test_gate_identity`
+pins `OC_CARRIER_GH`/`OC_CARRIER_REPO` instead of making a live `gh api` call (`ed4e227ea`).
+
+**Process hot paths stopped forking.** The flood guard reads a bounded journal window instead of the
+whole 24 MB file — 1.50 s to 0.23 s median, interleaved A/B (`7de5db359`); `oc-ledger`'s path
+builtins are bash, not 5,988 `execve` forks, with the dirname no-slash arm as the fix (`11a08d395`,
+`8a1e3db05`); file-mode changes, division and one-field re-parses stop spawning `python3`
+(`e9b2e07fc`); the census engine is an importable module, not a 3,327-line stdin heredoc
+(`448982a73`), with four byte-identical helpers shared between census and dispatch (`971a4d04d`) and
+`oc_priority_apply` lifted into `lib/oc-priority.sh` (`cea2e26a6`).
+
+**Correctness and contract fixes.** `oc-fanout`'s jobs list gained three arms so zero-job runs stop
+mailing the range (`e88c5e710`, #303); the SIGTERM bound is re-measured once instead of trusting one
+sample — #300's red was a stale bound, not a lost journal (`0453c8641`); the receipt-artifact case
+gets a 300 s bound because it hashes a 108 MB binary (`f9efb7b48`); the layout law is under test and
+its enumeration corrected — a stray tool at `tools/` root now reddens the battery (`104b83caf`), and
+one definition per shared helper is pinned with a negative control so a blind scanner cannot pass
+(`019cbf898`); `instruments/` is populated, not empty (`684c09ebd`), the rc-contract register scanner
+no longer hides it (`5c333f2d2`), and ontology-coverage takes a script-relative `--doc`, an honest
+absence message and skips on a fresh clone (`e5a552320`, `37b742033`).
+
+**New role card.** The SHIPPER is a role now, routed from STEP ZERO (`0e1330306`, `shipper.md`), and
+a delta carries SEVERAL editors, so attribution is a SET (`c9ef4b8e0`).
+
+**Docs corrected.** `environment.md`'s SQL routing rules — which table gets which access, with the
+measured cost of getting it wrong (#309) — plus the earlier trunk-gate correction ride this bump
+(`8420230d8`).
+
 ## v0.4.363 — the ship ontology lands, and the skill finally documents what shipped
 
 **Bundled commits:** 19 since v0.4.362 (the v0.4.362 bump commit `35d0607dd`).

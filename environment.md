@@ -282,6 +282,30 @@ codegen-units=16 — carrier yml since fork 8994be14)*. Upstream #1186 (missing 
   different database with a different row population. A
   query that parses, resolves and returns plausible counts from the wrong file is the failure
   this bullet exists to prevent.
+- **SQL routing rules — which table gets which access (HQ amendment, factory #309, 2026-12-02).**
+  Measured cost of getting this wrong, factory #309: a `LIKE '%…%'` over `messages.content`
+  across all sessions ran **>170 s** in one lane and was killed unfinished; a census
+  `LIKE` in another sat **27 m 38 s**; two more were killed or timed out. The same
+  question through the right surface answers in milliseconds.
+  1. **Never `LIKE '%term%'` on `messages.content` cross-session.** Cross-session text search
+     → `session_search` `session='all'` — it is **FTS-backed since 2026-12-02** (#855: ops
+     store `messages_fts` built; MATCH 9.3 ms warm / 3.6 s cold per the Database lane; the
+     tool REFUSES with an error rather than fall back to `LIKE` when the index is missing —
+     verified at deployed sha `00b3b441d`). Substring within one session → pass `session=<id>`
+     (the scoped arm is a bounded LIKE — fast by construction). FTS MATCH is blind to partial
+     words and camelCase: an empty hit on a term you know exists is a tokenizer miss, not
+     absence — fall back to a scoped `session=` LIKE before concluding anything.
+  2. **`tool_executions` has no FTS and needs none** — its census queries take the
+     rowid-bounded window above (this bullet) and **state the window** beside the number.
+  3. **`EXPLAIN QUERY PLAN` before trusting a timing.** A `SCAN` over a >100k-row table
+     measures the box, not the query — the plan, not the stopwatch, is the verdict.
+  4. **Scope before scanning**: a leading `session_id`/`chat_id`/rowid bound turns a table scan
+     into an indexed probe. The 2026-12-02 box regime (load 36 on 4 cores, greps in D-state
+     27–32 min) turned even innocent counts into minutes — see the load-regime rule in
+     `TOOLS.md §session_search`, which governs every number this file quotes.
+  5. **Every performance number carries its regime** — cold/warm AND the box load at the
+     instant. The same query measured 3.6 s and 9.3 ms on this box within minutes
+     (factory #309); a timing taken at load ≥ cores×2 is a box reading, not a query reading.
 - **A second `--include` on `grep -r` VOIDS the filter — the patterns are OR-additive.** Measured
   2026-11-20 (tool poll, lane `a38499fc`): `grep -rn "X" . --include=*.md --include=*` scans
   **every** file in the tree, because `--include=*` matches everything and ORs with the first, at
