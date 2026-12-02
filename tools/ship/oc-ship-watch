@@ -452,10 +452,31 @@ ship_watch_action_block() { # $1=n_arm $2=arm_sha $3=owner_lanes $4=check_shas
 # STALE and due for a wake" -- a description of the trigger's own work, which
 # read as a brief and was obeyed twice. A reader who wants the verdict now gets
 # it from the action line, which names the ONE thing to do.
+# THE FLEET LINE IS THE ONE NUMBER THAT DECIDES A TICK, AND IT RIDES THE WAKE.
+# The action block says what to DO; this says whether the fleet is actually
+# behind trunk, which is the shipper's real question (`deployed.sha` vs
+# origin/main). Without it a reader cannot tell "one chain is stale" from "ten
+# commits are undeployed", and the delta was only ever visible by re-running
+# oc-ship-discover. It is measured HERE, at notify time, never inferred.
+# FAIL OPEN: an unreadable marker or trunk prints `delta=?` and still wakes --
+# a blind watchdog is worse than a noisy one. Delta 0 is a MEASURED zero.
+ship_watch_fleet_line() {
+  local dep ref delta
+  dep="$(ship_watch_deployed_sha 2>/dev/null)" || dep=""
+  ref="${OC_WATCH_TRUNK_REF:-origin/main}"
+  local repo="${OC_WATCH_FORK_REPO:-${OC_FORK_REPO:-$HOME/opencrabs}}"
+  if [ -n "$dep" ] && git -C "$repo" rev-parse --git-dir >/dev/null 2>&1; then
+    delta="$(git -C "$repo" rev-list --count "${dep}..${ref}" 2>/dev/null)" || delta=""
+  fi
+  case "${delta:-}" in ''|*[!0-9]*) delta="?" ;; esac
+  printf 'fleet: deployed=%s %s delta=%s\n' "${dep:-?}" "$ref" "$delta"
+}
+
 ship_watch_shipper_body() { # $1=n_due $2=rows
   local n="${1:-0}" rows="${2:-}" _row _c _s rc=0
   local arm_sha="" owner_lanes="" check_shas="" n_arm=0
   printf 'Ship watchdog: %s chain(s) are STALE and due for a wake.\n' "$n"
+  ship_watch_fleet_line
   printf '%s' "$rows"
   # ONE PASS over the rows to classify each chain, then ONE action block. A
   # per-row action line would repeat `arm:` for two chains sharing a sha and
