@@ -1070,6 +1070,36 @@ CYML
   fi
   rm -f "$_neuter"
 
+  # 6u. #1167 row 2: a push run that already TERMINATED unsuccessful is a
+  #     broken landing, not an absence — the execute arm REFUSES (rc 6,
+  #     CARRIER-RED) and issues NO dispatch. Before this it dispatched "a
+  #     fresh attempt", rebuilding a tree the carrier had already rejected.
+  : > "$GH_LOG"
+  out="$(cd "$T/repo" && OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_REMOTE="$T/remote.git" \
+    OC_DEPLOY_VALIDATE="$SD/tools/val-ok" OC_DEPLOY_GH="$SD/gh" OC_DEPLOY_CARRIER="$SD/tools/carrier" \
+    OC_TEST_PUSH_ROWS=777005 OC_TEST_PUSH_STATUS=completed OC_TEST_PUSH_CONCL=failure \
+    "$BUILD_BIN" ship --sha "$SHA2" --allow-ungated-push "selftest fixture: local temp repo, no live gate exists" --execute --wait 0 2>&1)"; rc=$?
+  check_rc "290-red-refuse-rc" "$rc" 6
+  check_has "290-red-refuse-token" "$out" "CARRIER-RED"
+  check_has "290-red-refuse-names-sha" "$out" "$SHA2"
+  grep -q "workflow run" "$GH_LOG" \
+    && { fail=$((fail+1)); echo "SELFTEST FAIL: 290-red a TERMINAL-FAILURE push run was refused AND STILL dispatched (duplicate build of a rejected tree): $(grep 'workflow run' "$GH_LOG")"; } \
+    || pass=$((pass+1))
+
+  # 6v. DRY-RUN of the same refusal: the rehearsal must REPORT the refusal and
+  #     print NO dispatch line — a plan that says "fresh attempt" would tell
+  #     the lane the opposite of what --execute does.
+  out="$(cd "$T/repo" && OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_REMOTE="$T/remote.git" \
+    OC_DEPLOY_VALIDATE="$SD/tools/val-ok" OC_DEPLOY_GH="$SD/gh" OC_DEPLOY_CARRIER="$SD/tools/carrier" \
+    OC_TEST_PUSH_ROWS=777005 OC_TEST_PUSH_STATUS=completed OC_TEST_PUSH_CONCL=failure \
+    "$BUILD_BIN" ship --sha "$SHA2" --allow-ungated-push "selftest fixture: local temp repo, no live gate exists" --dry-run 2>&1)"; rc=$?
+  check_rc "290-red-dryrun-rc" "$rc" 0
+  check_has "290-red-dryrun-refuse" "$out" "would: REFUSE — the push-triggered carrier run for $SHA2 already concluded failure"
+  case "$out" in
+    *"would: $SD/gh workflow run"*) fail=$((fail+1)); echo "SELFTEST FAIL: 290-red dry-run printed the DISPATCH line for a tree the carrier already rejected" ;;
+    *) pass=$((pass+1)) ;;
+  esac
+
   # 6b. F-1 fusion (v0.4.97): ship --execute --wait N bounded-polls the run we
   #     just dispatched. Stub env: OC_TEST_SHIPWAIT_HEAD=the shipped sha (run
   #     555 head matches), OC_TEST_SHIPWAIT_CONCL=completed/success -> GREEN

@@ -117,13 +117,17 @@ oc_deploy_same_patch() {
 #   ADOPT_RID  the run id to adopt ("" when there is nothing adoptable) — for
 #              rc 3 this names the IN-FLIGHT run, not an adoptable one
 #   ADOPT_WHY  one line naming what the probe saw (always set)
+#   ADOPT_LAST_CONCL  rc 1 only: the conclusion of the LAST terminal
+#              non-success run seen ("" when no such row). A GLOBAL, not a
+#              local — the caller must read it to tell "no run" (dispatch)
+#              from "a run already failed" (refuse, #1167 row 2).
 #   rc 0 adopted | 1 read OK, nothing adoptable | 2 could NOT be verified
 #              | 3 read OK, a push run of $WF on $sha is STILL IN FLIGHT
 adoptable_push_run_for_sha() { # $1=repo $2=sha
   local repo="${1:-}" sha="${2:-}" rows="" rc=0 id hs status concl path base malformed=0
-  local INFLOW_RC=0 ADOPT_LAST_CONCL=""
+  local INFLOW_RC=0
   local TAB; TAB="$(printf '\t')"
-  ADOPT_RID=""; ADOPT_WHY=""
+  ADOPT_RID=""; ADOPT_WHY=""; ADOPT_LAST_CONCL=""
   if [ -z "$repo" ] || [ -z "$sha" ]; then ADOPT_WHY="no repo or sha to query"; return 2; fi
   # A key that is not 40-hex cannot be compared exactly, so it cannot be
   # verified — refuse the probe rather than run a weaker comparison.
@@ -726,10 +730,14 @@ case "$MODE" in
         if [ "$ADOPT_RC" -eq 2 ]; then
           echo "$OC_DEPLOY_PROG: WARNING — could not check for an existing push-triggered carrier run for $SHA ($ADOPT_WHY); dispatching a NEW carrier run as before. An unreadable read is NOT 'no run exists' (#290)" >&2
         elif [ "$ADOPT_RC" -eq 1 ] && [ -n "$ADOPT_LAST_CONCL" ]; then
-          # A previous push run for this sha already TERMINATED unsuccessful —
-          # the dispatch is a deliberate retry (builds are not always
-          # deterministic), said out loud rather than silently repeating.
-          echo "$OC_DEPLOY_PROG: NOTE — the push-triggered carrier run for $SHA already concluded $ADOPT_LAST_CONCL; dispatching a fresh attempt" >&2
+          # #1167: a push run of THIS sha that already TERMINATED unsuccessful
+          # is a broken landing, not an absence. Dispatching a twin would
+          # rebuild a tree the carrier already rejected — the same duplicate
+          # the in-flight arm refuses, one state later. Hand it back: the
+          # owning editor fixes the tree and re-lands, which re-fires the
+          # push trigger. rc 6 is the register's "terminal RED" code
+          # (RC-CONTRACT.md, oc-build row).
+          die 6 "CARRIER-RED: $ADOPT_WHY — NOT dispatching a duplicate build of a tree the carrier already rejected (#1167). The owning editor fixes the tree and re-lands; the push re-fires the build."
         fi
         DISPATCH_HOW="dispatched"
         # #72: inject the fork release identity so the built binary reports the SAME
@@ -885,9 +893,14 @@ case "$MODE" in
         if [ "$ADOPT_RC" -eq 2 ]; then
           plan "would: NOTE — could not check for an existing push-triggered carrier run ($ADOPT_WHY); the dispatch line below assumes none exists"
         elif [ "$ADOPT_RC" -eq 1 ] && [ -n "$ADOPT_LAST_CONCL" ]; then
-          plan "would: NOTE — the push-triggered carrier run for $SHA already concluded $ADOPT_LAST_CONCL; the dispatch line below is a fresh attempt"
+          # #1167: the rehearsal must say the execute arm will REFUSE, not
+          # that it will dispatch — a plan that prints the dispatch line for a
+          # tree the carrier already rejected tells the lane the opposite of
+          # what --execute does.
+          plan "would: REFUSE — the push-triggered carrier run for $SHA already concluded $ADOPT_LAST_CONCL; no gh workflow run issued (the owning editor fixes the tree and re-lands, #1167)"
+        else
+          plan "would: $GH workflow run $WF --repo $FORK --ref $CARRIER_REF -f source_ref=$SHA -f features=$FEATURES -f fork_version=$(_fork_release_name "$SHA" 1) (only if the carrier declares the input, #72)"
         fi
-        plan "would: $GH workflow run $WF --repo $FORK --ref $CARRIER_REF -f source_ref=$SHA -f features=$FEATURES -f fork_version=$(_fork_release_name "$SHA" 1) (only if the carrier declares the input, #72)"
       fi
       plan "would: shadow journal appended; fanout notifies contributors on swap"
       shadow_log ship-plan "$SHA" "$FEATURES" "planned"
