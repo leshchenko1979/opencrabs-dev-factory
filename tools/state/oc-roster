@@ -31,9 +31,19 @@
 #                                      (phantom = frankenstein claim authors that were
 #                                       SEEN but never attributed — fork #404)
 #   oc-roster classify [--json]        the roster table; tallies go to stderr
-#   oc-roster poll-targets --since <ISO> [--wave-open <ISO>] [--out <file>] [--json]
+#   oc-roster poll-targets --since <ISO> [--wave-open <ISO>] [--scope <file>]
+#                          [--out <file>] [--json]
 #                                      THE ONLY sanctioned builder of a Duty-4 poll
 #                                      target list (see the verb's own comment).
+#                                      --since  = PREVIOUS cycle's window CLOSE (rc 2
+#                                                 with no default).
+#                                      --wave-open = upper bound; defaults NOW, correct
+#                                                 only at build time (rc 2 if it
+#                                                 precedes --since).
+#                                      --scope  = AUDIT ONLY: judge an explicit past
+#                                                 roster (e.g. a cycle's targets.txt)
+#                                                 under the SAME predicate; narrows the
+#                                                 domain, never bypasses the predicate.
 #
 # --json emits {"rows":[...]} on stdout for EVERY verb above (classify adds
 # tallies/phantoms/forum_chat/now). Exit stays 0 ok / 2 usage / 3 unreadable —
@@ -65,10 +75,10 @@ usage() { # C-#3: --help/-h answers 0 on STDOUT; a usage error answers 2 on STDE
   local rc="${1:-2}"
   if [ "$rc" = 0 ]; then
     echo "usage: $PROG <live|forum|claims|work|classify> [--detail|--json] | --selftest"
-    echo "       $PROG poll-targets --since <ISO8601> [--wave-open <ISO8601>] [--out <file>] [--json]"
+    echo "       $PROG poll-targets --since <ISO8601> [--wave-open <ISO8601>] [--scope <file>] [--out <file>] [--json]"
   else
     echo "usage: $PROG <live|forum|claims|work|classify> [--detail|--json] | --selftest" >&2
-    echo "       $PROG poll-targets --since <ISO8601> [--wave-open <ISO8601>] [--out <file>] [--json]" >&2
+    echo "       $PROG poll-targets --since <ISO8601> [--wave-open <ISO8601>] [--scope <file>] [--out <file>] [--json]" >&2
   fi
   exit "$rc"
 }

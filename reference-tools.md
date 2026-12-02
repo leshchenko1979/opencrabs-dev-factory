@@ -62,3 +62,4 @@
 | `./tools/git/oc-rebase-safety overlap\|audit` | re-gate split rule arithmetic |
 | `./tools/git/oc-fmt [--check] [--base <ref>] [--all] [<file>…]` | format ONLY the Rust files a lane touched (vs the merge-base with `origin/main`; `--all` is the repo sweep, `--check` reports and exits 1). Host infra, repo copy is the source of record (#88) |
 | `./tools/state/oc-roster <live|forum|claims|work|classify>` | the DERIVED in-progress roster; stores nothing; `--role <role>` delegates to `oc-ledger roster`. |
+| `./tools/state/oc-roster poll-targets --since <ISO> [--wave-open <ISO>] [--scope <file>] [--out <file>] [--json]` | THE ONLY sanctioned builder of a Duty-4 target list: two-sided message-recency predicate (`--since` = previous cycle's window CLOSE; `--wave-open` = build/wave instant, default NOW). Prints excluded lanes to stderr. rc 2 without `--since` or on a bad/preceding bound. |
