@@ -373,6 +373,13 @@ case "$*" in
   #   OC_TEST_TRUNK_WRONGSUBJ=1: a GREEN run for a DIFFERENT sha (the case the
   #     client-side headSha re-check exists to catch).
   #   OC_TEST_TRUNK_SLEEP=n  : the read SLEEPS n seconds (the timeout case)
+  #   OC_TEST_TRUNK_FLIP=n   : #1162 — answer `in_progress` for the first n reads
+  #     and `completed success` from read n+1 on, i.e. a gate that is STILL
+  #     RUNNING and then CONCLUDES GREEN. Requires OC_TEST_TRUNK_COUNTER=<path>
+  #     (the per-leg read counter). This is the knob the wait legs need: without
+  #     an answer that CHANGES, "waited and then proceeded" and "never waited"
+  #     are the same observation. OC_TEST_TRUNK_FLIP_RED=1 makes that concluding
+  #     read a FAILURE instead of a success (the wait -> red path).
   #
   #   The pattern is `*--commit*` ON PURPOSE: only the trunk read passes
   #   --commit, so every OTHER `gh run list` call in the suite keeps the old
@@ -391,6 +398,31 @@ case "$*" in
       [ "$_w" = "--commit" ] && _prev="--commit"
     done
     [ -n "${OC_TEST_TRUNK_WRONGSUBJ:-}" ] && _tsha="eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+    # #1162: a gate that is IN FLIGHT and then CONCLUDES. The measured defect was
+    # a swap that refused while the run was still going, and the fix WAITS for it
+    # — so the fixture has to be able to CHANGE ITS ANSWER between reads, which
+    # no other knob here does. `OC_TEST_TRUNK_FLIP=n` answers `in_progress` for
+    # the first n reads and `completed success` from read n+1 on. The read count
+    # lives in OC_TEST_TRUNK_COUNTER (per-leg, exactly like the #85 flaky stub's
+    # counter): a shared path would let one leg's reads conclude another leg's
+    # run, and the leg that "passed" would be measuring the wrong read.
+    if [ -n "${OC_TEST_TRUNK_FLIP:-}" ]; then
+      _cf="${OC_TEST_TRUNK_COUNTER:?OC_TEST_TRUNK_COUNTER unset with OC_TEST_TRUNK_FLIP}"
+      _n=0; [ -f "$_cf" ] && _n="$(cat "$_cf" 2>/dev/null || echo 0)"
+      case "$_n" in ''|*[!0-9]*) _n=0 ;; esac
+      _n=$((_n + 1)); echo "$_n" > "$_cf"
+      if [ "$_n" -le "$OC_TEST_TRUNK_FLIP" ]; then
+        printf '[{"databaseId":997,"headSha":"%s","status":"in_progress","conclusion":null}]\n' "$_tsha"
+      elif [ -n "${OC_TEST_TRUNK_FLIP_RED:-}" ]; then
+        # the run concludes RED instead of green: the wait must hand off to the
+        # ordinary red path (stamp FAILED_TRUNK_RED, refuse), not to a refusal
+        # that pretends the measurement never happened.
+        printf '[{"databaseId":997,"headSha":"%s","status":"completed","conclusion":"failure"}]\n' "$_tsha"
+      else
+        printf '[{"databaseId":997,"headSha":"%s","status":"completed","conclusion":"success"}]\n' "$_tsha"
+      fi
+      exit 0
+    fi
     case "${OC_TEST_TRUNK_CONCL:-success}" in
       in_progress) printf '[{"databaseId":991,"headSha":"%s","status":"in_progress","conclusion":null}]\n' "$_tsha" ;;
       failure)     printf '[{"databaseId":992,"headSha":"%s","status":"completed","conclusion":"failure"}]\n' "$_tsha" ;;
@@ -2313,11 +2345,116 @@ NSTUB3
   [ "${_tg_abs_n:-1}" = "0" ] && pass=$((pass+1)) \
     || { fail=$((fail+1)); echo "SELFTEST FAIL: an ABSENT trunk verdict stamped FAILED_TRUNK_RED (${_tg_abs_n:-?} rows) — 'never measured' was recorded as 'measured red'"; }
   # 17t4. STILL RUNNING is NOT green — an in-flight trunk run must not ship.
-  export OC_TEST_TRUNK_CONCL=in_progress
+  #       #1162 changed only WHEN this answer arrives: the gate now WAITS for a
+  #       run that is still in flight (bounded by OC_SWAP_TRUNK_WAIT) instead of
+  #       refusing on the first read, so this leg pins the wait to 2 s and the
+  #       refusal still lands — rc 4, marker unmoved, message naming the run.
+  export OC_TEST_TRUNK_CONCL=in_progress OC_SWAP_TRUNK_POLL=1 OC_SWAP_TRUNK_WAIT=2
   tg_swap
-  unset OC_TEST_TRUNK_CONCL
+  unset OC_TEST_TRUNK_CONCL OC_SWAP_TRUNK_POLL OC_SWAP_TRUNK_WAIT
   check_rc "trunkgate-pending-rc" $TGRC 4
   check_has "trunkgate-pending-msg" "$TGERR" "in flight"
+  check_has "trunkgate-pending-names-run" "$TGERR" "run 991"
+  [ "$(cat "$SDTG/deployed.sha")" = "$TGPREV" ] && pass=$((pass+1)) \
+    || { fail=$((fail+1)); echo "SELFTEST FAIL: an in-flight trunk run let deployed.sha advance"; }
+  # 17t4e-17t4g. #1162 — AN UNFINISHED MEASUREMENT IS NOT A FINAL ONE
+  #       (2026-12-02). Measured: a ship chain died 2026-12-02T01:22:25Z after 12
+  #       swap polls refusing `trunk-gate-absent`, while run 46784506389 for that
+  #       very sha concluded SUCCESS at 01:48:55Z — the gate was still RUNNING
+  #       (~42 min) when the poll window closed. The reader was already honest
+  #       (absent + a message naming the in-flight run); the CALLER collapsed
+  #       "not measured yet" into "refused", so the chain died on an unfinished
+  #       measurement.
+  #        17t4e in flight, then GREEN          -> the swap PROCEEDS
+  #        17t4f in flight, deadline expires    -> rc 4 naming the run + elapsed
+  #        17t4g cancelled, NOTHING in flight   -> rc 4 IMMEDIATELY (#292 guard)
+  #       17t4g is the NEUTER CONTROL's counterpart: it must stay green in BOTH
+  #       arms of the fix, because #292's cancelled-run semantics may not move.
+  #
+  # 17t4e. IN FLIGHT, THEN GREEN. `OC_TEST_TRUNK_FLIP=1` answers in_progress on
+  #        the first read and success on the second, so "the swap proceeded" is
+  #        only reachable by actually RE-READING after the wait — the one thing
+  #        the old code could not do. The counter file proves the second read
+  #        happened, so this leg cannot pass on a single lucky green.
+  : > "$T/tg.flip.counter"
+  export OC_TEST_TRUNK_FLIP=1 OC_TEST_TRUNK_COUNTER="$T/tg.flip.counter" \
+         OC_SWAP_TRUNK_POLL=1 OC_SWAP_TRUNK_WAIT=30
+  tg_swap
+  unset OC_TEST_TRUNK_FLIP OC_TEST_TRUNK_COUNTER OC_SWAP_TRUNK_POLL OC_SWAP_TRUNK_WAIT
+  check_rc "trunkgate-inflight-green-rc" $TGRC 0
+  check_has "trunkgate-inflight-green-complete" "$TGOUT" "SWAP COMPLETE"
+  check_has "trunkgate-inflight-green-waited" "$TGERR" "is still in flight; waiting"
+  [ "$(cat "$SDTG/deployed.sha")" = "$TGSHA" ] && pass=$((pass+1)) \
+    || { fail=$((fail+1)); echo "SELFTEST FAIL: #1162 a trunk run that went in-flight -> green did not advance deployed.sha"; }
+  _tg_reads="$(cat "$T/tg.flip.counter" 2>/dev/null || echo 0)"
+  [ "${_tg_reads:-0}" -ge 2 ] && pass=$((pass+1)) \
+    || { fail=$((fail+1)); echo "SELFTEST FAIL: #1162 the swap proceeded without RE-READING the trunk gate (reads=${_tg_reads:-0}) — it cannot have seen the run conclude"; }
+  # 17t4e2. IN FLIGHT, THEN RED. The wait must hand the verdict to the ORDINARY
+  #         red path — FAILED_TRUNK_RED stamped, rc 4, marker unmoved — because a
+  #         run that concludes red IS a measurement about the tree. A wait that
+  #         swallowed the red (e.g. by re-labelling it `absent`) would let a
+  #         genuinely red trunk through on a retry, which is worse than the
+  #         defect being fixed.
+  : > "$T/tg.flipred.counter"
+  export OC_TEST_TRUNK_FLIP=1 OC_TEST_TRUNK_FLIP_RED=1 OC_TEST_TRUNK_COUNTER="$T/tg.flipred.counter" \
+         OC_SWAP_TRUNK_POLL=1 OC_SWAP_TRUNK_WAIT=30
+  tg_swap
+  unset OC_TEST_TRUNK_FLIP OC_TEST_TRUNK_FLIP_RED OC_TEST_TRUNK_COUNTER OC_SWAP_TRUNK_POLL OC_SWAP_TRUNK_WAIT
+  check_rc "trunkgate-inflight-red-rc" $TGRC 4
+  check_has "trunkgate-inflight-red-verdict" "$TGERR" "is red"
+  check_has "trunkgate-inflight-red-names-run" "$TGERR" "run 997"
+  check_has "trunkgate-inflight-red-concl" "$TGERR" "concluded 'failure'"
+  [ "$(cat "$SDTG/deployed.sha")" = "$TGPREV" ] && pass=$((pass+1)) \
+    || { fail=$((fail+1)); echo "SELFTEST FAIL: #1162 a trunk run that went in-flight -> red MOVED deployed.sha"; }
+  TG_EV="$(OC_LEDGER="$SDTG/workers-ledger.json" "$OC_TOOLS_DIR/state/oc-ledger" \
+            events --kind manifest --json 2>/dev/null || echo '[]')"
+  _tg_fr_n="$(printf '%s' "$TG_EV" | jq -r '[.[] | select(.state=="FAILED_TRUNK_RED")] | length' 2>/dev/null || echo 0)"
+  [ "${_tg_fr_n:-0}" = "1" ] && pass=$((pass+1)) \
+    || { fail=$((fail+1)); echo "SELFTEST FAIL: #1162 a trunk run that concluded RED after the wait did not stamp exactly one FAILED_TRUNK_RED row (got ${_tg_fr_n:-none})"; }
+  # 17t4f. IN FLIGHT FOREVER, DEADLINE EXPIRES. The refusal must name the RUN,
+  #        the ELAPSED wait and the RE-READ command: an operator reading this
+  #        needs to know it was an unfinished measurement, not a red tree, and
+  #        how to answer the question later. It must NOT stamp
+  #        FAILED_TRUNK_RED — nothing was measured red.
+  export OC_TEST_TRUNK_CONCL=in_progress OC_SWAP_TRUNK_POLL=1 OC_SWAP_TRUNK_WAIT=2
+  tg_swap
+  unset OC_TEST_TRUNK_CONCL OC_SWAP_TRUNK_POLL OC_SWAP_TRUNK_WAIT
+  check_rc "trunkgate-inflight-expire-rc" $TGRC 4
+  check_has "trunkgate-inflight-expire-not-decided" "$TGERR" "is absent — STILL NOT DECIDED"
+  check_has "trunkgate-inflight-expire-names-run" "$TGERR" "run 991"
+  check_has "trunkgate-inflight-expire-names-elapsed" "$TGERR" "still in flight after waiting 2s"
+  check_has "trunkgate-inflight-expire-names-budget" "$TGERR" "OC_SWAP_TRUNK_WAIT=2"
+  check_has "trunkgate-inflight-expire-names-reread" "$TGERR" "Re-read it with: gh run list"
+  check_has "trunkgate-inflight-expire-token" "$TGERR" "OC_DEPLOY_GATE=red-trunk"
+  [ "$(cat "$SDTG/deployed.sha")" = "$TGPREV" ] && pass=$((pass+1)) \
+    || { fail=$((fail+1)); echo "SELFTEST FAIL: #1162 a wait-expiry refusal MOVED deployed.sha"; }
+  [ "$(cat "$T/bin/oc-tg")" = "v0-current" ] && pass=$((pass+1)) \
+    || { fail=$((fail+1)); echo "SELFTEST FAIL: #1162 a wait-expiry refusal replaced the binary"; }
+  grep -q 'trunk-gate-absent-wait-expired' "$SDTG/oc-deploy-shadow.log" 2>/dev/null && pass=$((pass+1)) \
+    || { fail=$((fail+1)); echo "SELFTEST FAIL: #1162 a wait-expiry refusal left no shadow row"; }
+  TG_EV="$(OC_LEDGER="$SDTG/workers-ledger.json" "$OC_TOOLS_DIR/state/oc-ledger" \
+            events --kind manifest --json 2>/dev/null || echo '[]')"
+  _tg_exp_n="$(printf '%s' "$TG_EV" | jq -r '[.[] | select(.state=="FAILED_TRUNK_RED")] | length' 2>/dev/null || echo 0)"
+  [ "${_tg_exp_n:-1}" = "0" ] && pass=$((pass+1)) \
+    || { fail=$((fail+1)); echo "SELFTEST FAIL: #1162 a WAIT EXPIRY stamped FAILED_TRUNK_RED (${_tg_exp_n:-?} rows) — an unfinished measurement was recorded as 'measured red'"; }
+  # 17t4g. #292 REGRESSION GUARD — CANCELLED, NOTHING IN FLIGHT. There is no run
+  #        left to wait for, so this must refuse IMMEDIATELY: the budget below is
+  #        600 s and the poll 30 s, so a wait that wrongly engaged would take at
+  #        least 30 s. Ten seconds of headroom separates "refused at once" from
+  #        "entered the wait". This leg MUST stay green in the neutered arm.
+  export OC_TEST_TRUNK_CONCL=cancelled OC_SWAP_TRUNK_POLL=30 OC_SWAP_TRUNK_WAIT=600
+  _tg_t0="$(date +%s)"
+  tg_swap
+  _tg_dt=$(( $(date +%s) - _tg_t0 ))
+  unset OC_TEST_TRUNK_CONCL OC_SWAP_TRUNK_POLL OC_SWAP_TRUNK_WAIT
+  check_rc "trunkgate-cancelled-nowait-rc" $TGRC 4
+  check_has "trunkgate-cancelled-nowait-absent" "$TGERR" "is absent"
+  check_has "trunkgate-cancelled-nowait-names-run" "$TGERR" "cancelled run(s) 994"
+  [ "$_tg_dt" -lt 10 ] && pass=$((pass+1)) \
+    || { fail=$((fail+1)); echo "SELFTEST FAIL: #1162 a cancelled run with NOTHING in flight WAITED ${_tg_dt}s instead of refusing immediately — the #292 semantics moved"; }
+  grep -q 'trunk-gate-absent-wait-expired' "$SDTG/oc-deploy-shadow.log" 2>/dev/null \
+    && { fail=$((fail+1)); echo "SELFTEST FAIL: #1162 a cancelled-with-nothing-in-flight refusal entered the WAIT path"; } \
+    || pass=$((pass+1))
   # 17t4b-17t4d. #292 — A CANCELLED RUN IS NOT A VERDICT (2026-12-01).
   #       `fork-trunk-gate.yml` declares `concurrency: {group:
   #       fork-trunk-gate-${{ github.ref }}, cancel-in-progress: true}`, so every
@@ -2352,9 +2489,13 @@ NSTUB3
   _tg_can_n="$(printf '%s' "$TG_EV" | jq -r '[.[] | select(.state=="FAILED_TRUNK_RED")] | length' 2>/dev/null || echo 0)"
   [ "${_tg_can_n:-1}" = "0" ] && pass=$((pass+1)) \
     || { fail=$((fail+1)); echo "SELFTEST FAIL: a CANCELLED-only trunk verdict stamped FAILED_TRUNK_RED (${_tg_can_n:-?} rows) — a superseded run was recorded as 'measured red'"; }
-  export OC_TEST_TRUNK_CONCL=cancelled_inflight
+  # #1162: this shape HAS a run in flight (995), so the gate now WAITS on it
+  # before refusing. The budget is pinned here so the leg stays fast; the
+  # refusal it asserts is unchanged, and 17t4g above pins the no-run shape to
+  # refuse IMMEDIATELY.
+  export OC_TEST_TRUNK_CONCL=cancelled_inflight OC_SWAP_TRUNK_POLL=1 OC_SWAP_TRUNK_WAIT=2
   tg_swap
-  unset OC_TEST_TRUNK_CONCL
+  unset OC_TEST_TRUNK_CONCL OC_SWAP_TRUNK_POLL OC_SWAP_TRUNK_WAIT
   check_rc "trunkgate-cancelled-inflight-rc" $TGRC 4
   check_has "trunkgate-cancelled-inflight-verdict" "$TGERR" "is absent"
   check_has "trunkgate-cancelled-inflight-names-run" "$TGERR" "cancelled run(s) 994"

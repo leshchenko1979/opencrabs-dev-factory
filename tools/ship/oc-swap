@@ -241,13 +241,29 @@ post_verify() { # $1=expected_sha  $2=expected_marker_sha  $3=expect_meta(0/1) ;
 # DRILL is skipped, exactly as the features-compat gate above is: a drill
 # installs a byte-copy of the running binary and never touches a real verdict.
 #
+# AN UNFINISHED MEASUREMENT IS NOT A FINAL ONE (factory #1162, 2026-12-02).
+# Measured: a ship chain died 2026-12-02T01:22:25Z after 12 swap polls all
+# refusing `trunk-gate-absent`, while `fork-trunk-gate.yml` run 46784506389 for
+# that very sha concluded SUCCESS at 01:48:55Z. The gate was never red and never
+# absent — it was still RUNNING (~42 min) when the poll window closed, and this
+# reader was already honest about that (`absent` + a TG_WHY naming the in-flight
+# run). The defect was the CALLER: the gate arm below treated `absent` as a hard
+# refusal whether or not a run was still in flight, so it killed the chain on an
+# unfinished measurement. The reader therefore now ALSO exports the in-flight run
+# id (TG_PENDING_ID, empty when nothing is in flight) so the caller can WAIT for
+# the verdict it is about to be refused on. NOTHING about the verdict rules
+# moved: `green`/`red`/`absent` are computed exactly as before, and a cancelled
+# run with NOTHING in flight stays `absent` with an empty TG_PENDING_ID (#292).
+#
 # Test seams (all unset in production): OC_SWAP_TRUNK_TIMEOUT (seconds),
 # OC_SWAP_TRUNK_WORKFLOW (workflow file name), OC_DEPLOY_GH / OC_DEPLOY_FORK
 # (the gh binary and repo slug every other read in this tool already uses).
-trunk_gate_read() { # $1 = sha (40-hex) ; sets TG_VERDICT green|red|absent, TG_RUN_ID, TG_WHY
+# The two bounded-wait seams (OC_SWAP_TRUNK_POLL, OC_SWAP_TRUNK_WAIT) are read
+# by the CALLER — the gate arm in swap_execute — not here.
+trunk_gate_read() { # $1 = sha (40-hex) ; sets TG_VERDICT green|red|absent, TG_RUN_ID, TG_WHY, TG_PENDING_ID
   local sha="$1" secs="${OC_SWAP_TRUNK_TIMEOUT:-60}" wf="${OC_SWAP_TRUNK_WORKFLOW:-fork-trunk-gate.yml}"
   local out rc n runs
-  TG_VERDICT="absent"; TG_RUN_ID=""; TG_WHY=""
+  TG_VERDICT="absent"; TG_RUN_ID=""; TG_WHY=""; TG_PENDING_ID=""
   # The argv is built as an ARRAY so a gh path carrying spaces (a fixture
   # stub under a tmpdir) is not word-split into a different command.
   local -a argv
@@ -342,6 +358,13 @@ trunk_gate_read() { # $1 = sha (40-hex) ; sets TG_VERDICT green|red|absent, TG_R
   # running?", which would send case (3) below down the in-flight branch and
   # describe a run that does not exist. The explicit null test is the fix.
   pending="$(printf '%s' "$runs" | jq -r '([.[] | select(.status != "completed")][0]) as $p | if $p == null then "" else "\($p.databaseId // "?") \($p.status // "unknown")" end' 2>/dev/null)"
+  # #1162: the SAME in-flight run, exported on its own so the caller can NAME it
+  # and wait for it. `${pending%% *}` takes the id field of the string above, and
+  # on the empty string it is empty — so "nothing in flight" and "a run is in
+  # flight" stay distinguishable at the caller. Deliberately NOT a second gh
+  # read: a second read could name a DIFFERENT run than the one TG_WHY describes,
+  # and the caller would then wait on one while reporting the other.
+  TG_PENDING_ID="${pending%% *}"
   TG_VERDICT="absent"
   if [ -n "$cancelled_ids" ]; then
     if [ -n "$pending" ]; then
@@ -553,6 +576,72 @@ swap_execute() {
   #     Skipped under --drill exactly as the features gate is. ---
   if [ "$DRILL" != "1" ]; then
     trunk_gate_read "$SHA"
+    # --- 0a. AN UNFINISHED MEASUREMENT IS NOT A FINAL ONE (factory #1162,
+    #     2026-12-02). `absent` has TWO shapes and the gate used to collapse
+    #     them: (a) NOTHING is in flight — the gate never ran on this sha, or
+    #     every run it finished was cancelled by the concurrency rule (#292) —
+    #     which is a FINAL answer, and (b) a run for this sha is STILL RUNNING,
+    #     which is a measurement that has not concluded yet. Measured cost of
+    #     the collapse: a ship chain died 2026-12-02T01:22:25Z after 12 swap
+    #     polls refusing `trunk-gate-absent`, while run 46784506389 concluded
+    #     SUCCESS for that very sha at 01:48:55Z — the gate was neither red nor
+    #     absent, it was ~42 min into its run when the poll window closed.
+    #     So shape (b) WAITS for the verdict it was about to be refused on,
+    #     bounded, and shape (a) still dies IMMEDIATELY (the #292 semantics,
+    #     untouched). The wait can only END in a real verdict or a deadline;
+    #     it never manufactures a green, and it never weakens the refusal —
+    #     expiry is still rc 4, a shadow row, and deployed.sha does not advance.
+    #     NOT taken when the audited override is active: the operator has
+    #     already decided, and an escape hatch that first blocks 45 minutes is
+    #     not an escape hatch.
+    #
+    #     LOCK NOTE (measured, accepted): swap-execute runs inside the
+    #     host-swap.lock flock, so this wait HOLDS that lock for its duration. A
+    #     second manifest arriving meanwhile blocks on the lock and stamps
+    #     QUEUED — which is the designed shape for a contended swap (one deploy
+    #     at a time), and strictly better than the alternative it replaces: a
+    #     chain that dies and must be re-armed by hand. The wait is read-only,
+    #     so nothing is at risk while it holds; only throughput is serialised.
+    if [ "$TG_VERDICT" = "absent" ] && [ -n "${TG_PENDING_ID:-}" ] && [ "${ALLOW_RED_TRUNK:-0}" != "1" ]; then
+      # Test seams, like OC_SWAP_TRUNK_TIMEOUT above — both unset in production.
+      # The 2700 s default is the measured 42-min gate plus margin; the 30 s
+      # poll is one gh read per half-minute, far cheaper than a dead chain.
+      local _tg_wait="${OC_SWAP_TRUNK_WAIT:-2700}" _tg_poll="${OC_SWAP_TRUNK_POLL:-30}"
+      # A malformed seam must not turn the bound into an unbounded loop (a
+      # non-integer makes `-lt` fail, which under `set -u` would abort with a
+      # message about the COMPARISON instead of the gate). Fall back to default.
+      case "$_tg_wait" in ''|*[!0-9]*) _tg_wait=2700 ;; esac
+      case "$_tg_poll" in ''|*[!0-9]*|0) _tg_poll=30 ;; esac
+      local _tg_waited=0 _tg_slept _tg_rid="$TG_PENDING_ID"
+      while [ "$_tg_waited" -lt "$_tg_wait" ]; do
+        _tg_slept="$_tg_poll"
+        [ $((_tg_waited + _tg_slept)) -gt "$_tg_wait" ] && _tg_slept=$((_tg_wait - _tg_waited))
+        echo "$OC_DEPLOY_PROG: trunk gate for $SHA is NOT decided — run ${_tg_rid} is still in flight; waiting ${_tg_slept}s (${_tg_waited}/${_tg_wait}s waited) before re-reading" >&2
+        sleep "$_tg_slept"
+        _tg_waited=$((_tg_waited + _tg_slept))
+        # An operator abort must work DURING the wait, not only before it.
+        kill_brake
+        trunk_gate_read "$SHA"
+        if [ "$TG_VERDICT" = "green" ] || [ "$TG_VERDICT" = "red" ]; then break; fi
+        # Still `absent`. If NOTHING is in flight any more the run concluded
+        # without a verdict about this sha (cancelled, or the sha was
+        # superseded): more polling cannot change that answer, so stop and let
+        # the normal refusal below speak. Waiting on would be dead time.
+        [ -n "${TG_PENDING_ID:-}" ] || break
+      done
+      if [ "$TG_VERDICT" = "absent" ] && [ -n "${TG_PENDING_ID:-}" ]; then
+        # DEADLINE. The run is STILL in flight after the full budget, so this is
+        # a refusal about a measurement that never concluded — the message has
+        # to say exactly that, name the run, and hand the reader the command
+        # that answers the question later. Still rc 4: the host keeps the last
+        # good sha either way.
+        shadow_log swap "$SHA" "$FEATURES" "trunk-gate-absent-wait-expired"
+        die 4 "OC_DEPLOY_GATE=red-trunk: trunk gate (ship ontology Phase 4): the post-merge verdict for $SHA is absent — STILL NOT DECIDED. Run ${TG_PENDING_ID} of ${OC_SWAP_TRUNK_WORKFLOW:-fork-trunk-gate.yml} is still in flight after waiting ${_tg_waited}s (OC_SWAP_TRUNK_WAIT=${_tg_wait}), so this is an UNFINISHED measurement, not a red trunk and not a final absent. ${TG_WHY}. The host keeps the last good sha; deployed.sha does NOT advance. Re-read it with: gh run list --repo $FORK --workflow ${OC_SWAP_TRUNK_WORKFLOW:-fork-trunk-gate.yml} --commit $SHA, then re-run the swap once run ${TG_PENDING_ID} has concluded green (raise OC_SWAP_TRUNK_WAIT if the gate legitimately takes longer)."
+      fi
+      # green/red now fall through to the ordinary paths below, UNCHANGED: the
+      # green verdict continues the swap, the red verdict stamps
+      # FAILED_TRUNK_RED and refuses. The wait never invents a verdict.
+    fi
     if [ "$TG_VERDICT" != "green" ]; then
       if [ "${ALLOW_RED_TRUNK:-0}" = "1" ]; then
         # Audited override: the gate itself is broken and an operator decided to

@@ -220,9 +220,16 @@ codegen-units=16 — carrier yml since fork 8994be14)*. Upstream #1186 (missing 
   `quick-build-linux.yml`'s dispatch default). Every other workflow on `main` is
   `disabled_manually`.
   **The trunk gate is read, not remembered.** `oc-swap`'s `trunk_gate_read()`
-  (`tools/ship/oc-swap:230`) queries a COMPLETED run of `fork-trunk-gate.yml` at the sha and
+  (`tools/ship/oc-swap:263`) queries a COMPLETED run of `fork-trunk-gate.yml` at the sha and
   sets `TG_VERDICT=green|red|absent` — bounded by `OC_SWAP_TRUNK_TIMEOUT` (60 s default), so it
-  never hangs. A non-green verdict holds the SWAP (`:493`), and the `red` arm stamps the
+  never hangs. It also exports `TG_PENDING_ID` (the in-flight run id, empty when nothing is
+  running), because `absent` has two shapes: **a FINAL absent** (no run ever finished for this
+  sha — including the #292 cancelled-only case, which refuses IMMEDIATELY) and an
+  **UNFINISHED measurement** (a run is still in flight). #1162 (2026-12-02): the second shape
+  is WAITED on — re-reading every `OC_SWAP_TRUNK_POLL` (30 s) for up to `OC_SWAP_TRUNK_WAIT`
+  (2700 s) — instead of refused, because a chain once died on 12 `trunk-gate-absent` polls
+  while run 46784506389 concluded green for that same sha 26 min later. Expiry is still rc 4
+  and still holds the swap. A non-green verdict holds the SWAP (`:645`), and the `red` arm stamps the
   ship-ontology terminal `FAILED_TRUNK_RED`; `absent` stamps nothing, because "never measured"
   is not "measured red". The PRE-merge PR-lane gate (`oc-ship` LEG1) remains the substantive
   gate on the way IN; the trunk gate is what proves the MERGED tree. **Never read `main`'s
