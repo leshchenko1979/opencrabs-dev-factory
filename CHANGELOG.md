@@ -2,6 +2,12 @@
 
 # Changelog — opencrabs-dev
 
+## v0.4.369 — `--scope` is named where a lane will look for it
+
+**Change:** `a53fe9e5c` docs(roster): the audit flag `--scope` (added in v0.4.368) was in `RC-CONTRACT.md` but absent from `oc-roster`'s own `usage()` output, from the file header, and from `reference-tools.md`. A flag a lane cannot discover by getting the invocation wrong is documentation that only helps the lane that already knew. No behaviour change: `bash -n` clean, `--selftest` 99/0, `--help` now names it.
+
+**Why it matters:** without `--scope`, `poll-targets` is evaluated over *today's* 45 live forum-bound lanes and returns 22/23 — so the c31 measurement of 25/15 is not reproducible from the CLI after the roster drifts. `--scope` is what keeps a historical claim checkable: it evaluates the **same** predicate over an explicit past roster (a cycle's `targets.txt`), narrowing the domain and never bypassing the predicate.
+
 ## v0.4.368 — the poll target list is derived, and its window is two-sided
 
 **Bundled commits:** `b0b16a2c5` fix(roster): poll-targets takes the previous poll's CLOSE, and its window is two-sided · `107ebe4dd` oc-ledger: use the pure-bash path helpers in the new corpus leg · `b719ace61` fix(drift-check): the law-digest advisory measures the CALLER's tree, not canonical · `3a94da630` oc-ledger: selftest leg refuses an undeclared root law file. The last three are other lanes' work carried in by the range; this entry's own change is the first.
