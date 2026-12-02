@@ -73,6 +73,10 @@ absence message and skips on a fresh clone (`e5a552320`, `37b742033`).
 **New role card.** The SHIPPER is a role now, routed from STEP ZERO (`0e1330306`, `shipper.md`), and
 a delta carries SEVERAL editors, so attribution is a SET (`c9ef4b8e0`).
 
+**Battery receipts bundled (evidence only, no code):** `8afdb01c7`, `922aa491a`, `ce5f86032`,
+`3b1d44097`, `0dcbf8f28`, `fa80047d1`, `83fadbdb7`, `64708d6fd`, `2db8ce8ae` — the PASS rows the
+fast-battery work left in its wake. Each names the tree it graded; none changes behaviour.
+
 **Docs corrected.** `environment.md`'s SQL routing rules — which table gets which access, with the
 measured cost of getting it wrong (#309) — plus the earlier trunk-gate correction ride this bump
 (`8420230d8`).
