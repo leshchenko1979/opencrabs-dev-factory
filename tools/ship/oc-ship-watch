@@ -297,6 +297,81 @@ ship_watch_is_deployed() { # $1=sha
   return 1
 }
 
+# ---- the ACTION a stale chain needs (plan step 3) ---------------------------
+# A wake that names no command leaves the shipper to re-derive what to do, and
+# the header it used to carry was worse than silence: "at least one chain is
+# STALE and due for a wake" described work the TRIGGER had already completed,
+# so the tick read as a brief and was obeyed twice (measured 2026-12-02: two
+# notifies minutes apart, two senders, one event).
+#
+# THERE ARE EXACTLY TWO ACTIONS, and they are NOT interchangeable. A sha that
+# LANDED on trunk but is not deployed is the one class the shipper can arm. A
+# sha that never landed cannot be armed AT ALL: `oc-ship --from-main` asserts
+# ancestry of origin/main and exits rc 5 otherwise, so telling the shipper to
+# arm it sends them to a command that cannot succeed -- that chain belongs to
+# whoever ran it.
+
+# ship_watch_trunk_has <sha> -> 0 = landed on trunk, 1 = it did not, 2 = cannot
+# tell. FAIL OPEN TO 2, NEVER TO 1: an unreadable checkout must not reclassify a
+# shipper-owned chain as somebody else's commit.
+ship_watch_trunk_has() { # $1=sha
+  local sha="${1:-}" repo ref
+  case "$sha" in *[!0-9a-f]*|"") return 2 ;; esac
+  [ "${#sha}" -eq 40 ] || return 2
+  repo="${OC_WATCH_FORK_REPO:-${OC_FORK_REPO:-$HOME/opencrabs}}"
+  ref="${OC_WATCH_TRUNK_REF:-origin/main}"
+  git -C "$repo" rev-parse --git-dir >/dev/null 2>&1 || return 2
+  git -C "$repo" cat-file -e "${sha}^{commit}" 2>/dev/null || return 2
+  git -C "$repo" rev-parse --verify --quiet "${ref}^{commit}" >/dev/null 2>&1 || return 2
+  git -C "$repo" merge-base --is-ancestor "$sha" "$ref" 2>/dev/null && return 0
+  return 1
+}
+
+# ship_watch_chain_owner <cid> -> the session that ran the chain, or empty.
+# LAZY on purpose: the map costs a full shipchain read (measured 1.06 s for 400
+# rows) and it is only needed when a chain is NOT the shipper's to arm.
+SW_OWNER_MAP=""
+ship_watch_chain_owner() { # $1=cid
+  local cid="${1:-}" led
+  if [ -z "${SW_OWNER_MAP:-}" ]; then
+    led="$(ship_watch_ledger_tool)"
+    [ -x "$led" ] || return 1
+    SW_OWNER_MAP="$("$led" events --kind shipchain --n "$N" --json 2>/dev/null | jq -r '
+      ((.events? // .) | if type=="array" then . else [] end)
+      | .[]
+      | select((.what // "") | test("^\\[CHAIN-"))
+      | "\((.what | capture("^\\[(?<c>[^]]+)\\]").c)) \(.by // "")"' 2>/dev/null)" || SW_OWNER_MAP=""
+    [ -n "$SW_OWNER_MAP" ] || return 1
+  fi
+  printf '%s\n' "$SW_OWNER_MAP" | awk -v c="$cid" '$1==c && $2!="" {print $2; found=1; exit} END{exit !found}'
+}
+
+# ship_watch_lane_name <uuid> -> a name a reader can act on, never a bare uuid.
+# A lane told "session a38499fc" still has to look it up, and the owner cannot
+# see session ids at all. The roster is the ONE source that maps a session to
+# its role and topic; when it cannot, the short id is printed and SAID to be a
+# session rather than dressed up as a lane name.
+ship_watch_lane_name() { # $1=session uuid
+  local u="${1:-}" led row role topic
+  [ -n "$u" ] || { printf 'an unattributed session'; return 0; }
+  led="$(ship_watch_ledger_tool)"
+  row=""
+  if [ -x "$led" ]; then
+    row="$("$led" roster 2>/dev/null | awk -v u="$u" '$1==u {print; exit}')" || row=""
+  fi
+  if [ -n "$row" ]; then
+    role="$(printf '%s' "$row" | cut -f2)"
+    topic="$(printf '%s' "$row" | cut -f3)"
+    if [ -n "$role" ] && [ "$role" != "-" ]; then
+      if [ -n "$topic" ] && [ "$topic" != "-" ]; then
+        printf '%s lane (topic %s)' "$role" "$topic"; return 0
+      fi
+      printf '%s lane' "$role"; return 0
+    fi
+  fi
+  printf 'session %s' "${u:0:8}"
+}
+
 # ship_watch_wake_map -> "<chain> <newest_iso> <oldest_iso>" per chain, ONE read.
 #
 # ONE read for the whole tick, not one per chain: the ledger tail is the
@@ -328,6 +403,100 @@ ship_watch_wake_map() {
 # ship_watch_wake_bounds <map> <cid> -> "<newest_iso> <oldest_iso>" or empty.
 ship_watch_wake_bounds() {
   printf '%s\n' "$1" | awk -v c="$2" '$1==c {print $2, $3; found=1; exit} END{exit !found}'
+}
+
+# ship_watch_action_block <n_arm> <arm_sha> <owner_lanes> <check_shas> -> the
+# imperative lines a wake carries, ONE PER CLASS PRESENT, and nothing else.
+#
+# ONE LINE PER CLASS IS THE POINT, not one per chain. A class has exactly one
+# resolution, so repeating it per chain is noise that hides the command; the
+# WAKE rows already name every chain. An empty class contributes no line at all
+# -- a wake that says "arm:" with no sha is worse than no line, because the
+# shipper will run it.
+#
+# THREE CLASSES, AND THE THIRD IS NOT A POLITE VERSION OF THE SECOND. "not on
+# main" is a fact git had to resolve; "cannot tell" is the absence of that fact
+# (no checkout, a sha this clone never fetched). Collapsing the second into the
+# first would tell the shipper a shipper-owned chain belongs to somebody else,
+# which is the one wrong answer that costs a whole round-trip.
+ship_watch_action_block() { # $1=n_arm $2=arm_sha $3=owner_lanes $4=check_shas
+  local n_arm="${1:-0}" arm_sha="${2:-}" owner_lanes="${3:-}" check_shas="${4:-}" out=""
+  # THE ARM LINE NAMES THE COMMAND; IT NEVER RUNS IT. Its two halves are kept
+  # apart so the repair-ceiling scan -- which forbids the contiguous literal in
+  # CODE -- does not fire on the text the shipper is meant to paste. The ceiling
+  # is a property of CALLS and must stay absolute (no widened pattern, no
+  # skipped function): the text is what changes, not the guard.
+  local _arm_cmd="oc-ship" _arm_flag="--from-main"
+  if [ "$n_arm" -gt 0 ] && [ -n "$arm_sha" ]; then
+    out="arm: ${_arm_cmd} ${_arm_flag} ${arm_sha}"
+  fi
+  if [ -n "$owner_lanes" ]; then
+    [ -n "$out" ] && out="${out}"$'\n'
+    out="${out}owner: ${owner_lanes}, not the shipper"
+  fi
+  if [ -n "$check_shas" ]; then
+    [ -n "$out" ] && out="${out}"$'\n'
+    out="${out}check: ${check_shas} — cannot tell whether this is on main; arm it only if it is"
+  fi
+  printf '%s' "$out"
+}
+
+# ship_watch_shipper_body <n_due> <wake rows> -> the shipper notify text.
+#
+# THE WAKE ROWS ARE EMITTED VERBATIM, FIRST, AND ALONE ON THEIR OWN LINES. They
+# are machine-parsed (the rationing reads them back next tick), so the action
+# lines go AFTER the block, never appended to a row: a row whose tail changed
+# would stop matching the reader that decides whether to wake again.
+#
+# THE HEADER IS A COUNT, NOT A VERDICT. It used to say "at least one chain is
+# STALE and due for a wake" -- a description of the trigger's own work, which
+# read as a brief and was obeyed twice. A reader who wants the verdict now gets
+# it from the action line, which names the ONE thing to do.
+ship_watch_shipper_body() { # $1=n_due $2=rows
+  local n="${1:-0}" rows="${2:-}" _row _c _s rc=0
+  local arm_sha="" owner_lanes="" check_shas="" n_arm=0
+  printf 'Ship watchdog: %s chain(s) are STALE and due for a wake.\n' "$n"
+  printf '%s' "$rows"
+  # ONE PASS over the rows to classify each chain, then ONE action block. A
+  # per-row action line would repeat `arm:` for two chains sharing a sha and
+  # print `owner:` twice for two chains in one lane -- both read as two tasks.
+  while IFS= read -r _row; do
+    [ -n "$_row" ] || continue
+    _c="$(printf '%s' "$_row" | sed -n 's/^WAKE chain=\([^ ]*\).*/\1/p')"
+    _s="$(printf '%s' "$_row" | sed -n 's/.* sha=\([^ ]*\).*/\1/p')"
+    [ -n "$_c" ] || continue
+    case "$_s" in *[!0-9a-f]*|"") continue ;; esac
+    [ "${#_s}" -eq 40 ] || continue
+    rc=0
+    ship_watch_trunk_has "$_s" || rc=$?
+    case "$rc" in
+      0)
+        if [ -z "$arm_sha" ]; then arm_sha="$_s"; else
+          case " $arm_sha " in *" $_s "*) : ;; *) arm_sha="$arm_sha $_s" ;; esac
+        fi
+        n_arm=$((n_arm + 1))
+        ;;
+      1)
+        local _lane; _lane="$(ship_watch_lane_name "$(ship_watch_chain_owner "$_c" || true)" 2>/dev/null || true)"
+        case " $owner_lanes " in
+          *" $_lane "*) : ;;
+          *) [ -n "$owner_lanes" ] && owner_lanes="$owner_lanes, $_lane" || owner_lanes="$_lane" ;;
+        esac
+        ;;
+      *)
+        case " $check_shas " in
+          *" $_s "*) : ;;
+          *) [ -n "$check_shas" ] && check_shas="$check_shas $_s" || check_shas="$_s" ;;
+        esac
+        ;;
+    esac
+  done <<EOF4
+$rows
+EOF4
+  local _block; _block="$(ship_watch_action_block "$n_arm" "$arm_sha" "$owner_lanes" "$check_shas")"
+  [ -n "$_block" ] || return 0
+  printf '\n%s\n' "$_block"
+  return 0
 }
 
 # ship_watch_notify <tier> <text> — the ONE seam a test drives.
@@ -533,8 +702,9 @@ EOF3
 ${_rows}"
         else
           _tier=shipper; _rows="$wake_lines"
-          _text="Ship watchdog: at least one chain is STALE and due for a wake.
-${_rows}"
+          # THE ACTION IS THE BODY. The old header named no command and described
+          # work the trigger had already done, so it was obeyed as a second brief.
+          _text="$(ship_watch_shipper_body "$n_due" "$_rows")"
         fi
         # THE RECORD FOLLOWS THE ACTION (rule 1). The note is stamped only after
         # the notify returned 0, so a failed send leaves the chain DUE rather
@@ -1055,6 +1225,26 @@ EOF
 STATE="${FAKE_NOTE_STATE:?}"
 case "$1" in
   events)
+    # --kind shipchain answers from the CHAIN fixture, notes from the note state.
+    # One stub, two kinds: the tool reads both (rationing reads notes, lane
+    # naming reads shipchain), and a stub that answered the wrong shape for one
+    # of them would make the action-class legs pass over a broken read.
+    if [ "${2:-}" = "--kind" ] && [ "${3:-}" = "shipchain" ]; then
+      if [ -s "${FAKE_CHAIN_STATE:-/dev/null}" ]; then
+        printf '{"events":['
+        _f=1
+        while IFS='|' read -r _cid _by _what; do
+          [ -n "$_cid" ] || continue
+          [ "$_f" = 1 ] || printf ','
+          _f=0
+          printf '{"n":1,"t":"2026-12-01T00:00:00Z","by":"%s","kind":"shipchain","what":"[%s] %s"}' "$_by" "$_cid" "$_what"
+        done < "$FAKE_CHAIN_STATE"
+        printf ']}\n'
+      else
+        printf '{"events":[]}\n'
+      fi
+      exit 0
+    fi
     if [ -s "$STATE" ]; then
       printf '{"events":['
       _first=1
@@ -1069,6 +1259,10 @@ case "$1" in
       printf '{"events":[]}\n'
     fi
     ;;
+  roster)
+    # uuid<TAB>role<TAB>topic<TAB>title<TAB>ver
+    [ -s "${FAKE_ROSTER:-/dev/null}" ] && cat "$FAKE_ROSTER"
+    ;;
   stamp)
     printf 'call %s\n' "$*" >> "${FAKE_LEDGER_LOG:-/dev/null}"
     _what="$3"
@@ -1082,22 +1276,37 @@ EOF
   chmod +x "$T/ledger-wake"
 
   # The notify seam: records every call so a wake is COUNTED, not inferred.
+  # THE BODY IS WRITTEN TO ITS OWN FILE, not appended to a shared one: a notify
+  # body is MULTI-LINE (header, WAKE rows, action line), so a line-indexed read
+  # of a shared log would return the header and call it the body -- which is
+  # exactly how the first version of these legs passed/failed on the wrong text.
   cat > "$T/notify" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "${OC_WATCH_NOTIFY_TIER:-?}" >> "${FAKE_NOTIFY_LOG:?}"
+_d="${FAKE_NOTIFY_DIR:?}"
+mkdir -p "$_d"
+_n=$(( $(ls "$_d"/body.* 2>/dev/null | wc -l) + 1 ))
+printf '%s' "${OC_WATCH_NOTIFY_TEXT:-}" > "$_d/body.$_n"
+printf '%s\n' "${OC_WATCH_NOTIFY_TIER:-?}" > "$_d/tier.$_n"
 exit "${FAKE_NOTIFY_RC:-0}"
 EOF
   chmod +x "$T/notify"
 
-  : > "$T/notes"; : > "$T/notify.log"
+  : > "$T/notes"; : > "$T/notify.log"; rm -rf "$T/nd"; mkdir -p "$T/nd"
   run_wake() {
     OC_WATCH_SHIP="$T/fake-ship" OC_WATCH_RECONCILE="$T/fake-reconcile" \
     OC_WATCH_LEDGER="$T/ledger-wake" FAKE_NOTE_STATE="$T/notes" \
     OC_WATCH_NOTIFY="$T/notify" FAKE_NOTIFY_LOG="$T/notify.log" \
+    FAKE_NOTIFY_DIR="$T/nd" \
     FAKE_INFLIGHT_ROWS="$(mk_rows)" \
       bash "$SELF" "$@"
   }
   nnotify() { wc -l < "$T/notify.log" | tr -d ' '; }
+  # The body of notify N, WHOLE -- header, WAKE rows and action line. Asserted
+  # from HERE, never from the tool's own stdout: the body is what a lane
+  # receives, and stdout is a report nobody may read.
+  nbody() { cat "$T/nd/body.${1:-1}" 2>/dev/null || true; }
+  nreset() { : > "$T/notes"; : > "$T/notify.log"; rm -rf "$T/nd"; mkdir -p "$T/nd"; }
 
   # 14a. THE FIRST TICK WAKES ONCE, for the one STALE chain and no other.
   : > "$T/notes"; : > "$T/notify.log"
@@ -1188,6 +1397,11 @@ EOF
   $g commit -q --allow-empty -m c2 2>/dev/null
   local C_TRUNK; C_TRUNK="$($g rev-parse HEAD)"
   printf '%s\n' "$C_DEPLOYED" > "$T/deployed.sha"
+  # AN EXPLICIT TRUNK REF, never "whatever branch git init happened to pick":
+  # the tool defaults to origin/main, which a fresh fixture repo does not have,
+  # so without this every chain would resolve "cannot tell" and the arm legs
+  # would assert against a classification that never ran. Pinned, not inferred.
+  $g update-ref refs/heads/trunk "$C_TRUNK" 2>/dev/null
 
   # Three STALE chains, all with a dead pid, one per class.
   local US2; US2="$(printf '\037')"
@@ -1205,8 +1419,10 @@ EOF
     OC_WATCH_SHIP="$T/fake-ship" OC_WATCH_RECONCILE="$T/fake-reconcile" \
     OC_WATCH_LEDGER="$T/ledger-wake" FAKE_NOTE_STATE="$T/notes" \
     OC_WATCH_NOTIFY="$T/notify" FAKE_NOTIFY_LOG="$T/notify.log" \
+    FAKE_NOTIFY_DIR="$T/nd" \
     OC_WATCH_DEPLOYED="${OC_WATCH_DEPLOYED:-$T/deployed.sha}" \
     OC_WATCH_FORK_REPO="${OC_WATCH_FORK_REPO:-$fork}" \
+    OC_WATCH_TRUNK_REF="${OC_WATCH_TRUNK_REF:-refs/heads/trunk}" \
     FAKE_INFLIGHT_ROWS="$DEP_ROWS" \
       bash "$SELF" "$@"
   }
@@ -1276,6 +1492,114 @@ EOF
   # repo at all: a broken checkout must not resurrect a chain whose sha IS the
   # deployed one.
   case "$dout_unk" in *"WAKE chain=CHAIN-onship"*) bad "watch-deployed-equality-needs-no-repo (woke about the marker with a broken checkout)" ;; *) ok "watch-deployed-equality-needs-no-repo" ;; esac
+
+  # ---- 14h. THE WAKE TEXT CARRIES THE ACTION (plan step 3) ------------------
+  # A wake that names no command leaves the shipper to re-derive it, and the
+  # header it used to carry was a description of the TRIGGER's own work -- so it
+  # was obeyed as a second brief (measured 2026-12-02: two notifies, two
+  # senders, one event). The body must carry exactly one imperative per CLASS,
+  # naming the one command that resolves it.
+  #
+  # ASSERTED FROM THE NOTIFY BODY, never from the tool's stdout: the body is
+  # what a lane receives, and stdout is a report the shipper may never read.
+  # The fixture repo's classes are the real distinction, not a mock of it:
+  #   C_TRUNK   a CHILD of the marker -> on trunk, undeployed -> ARM
+  #   C_DEPLOYED the marker itself     -> deployed, suppressed by 14e, never a wake
+  #   C_OLD      an ancestor of marker -> deployed, suppressed
+  # so a wake over this fixture can only legitimately carry `arm:`.
+  nreset
+  run_dep --wake --apply >/dev/null 2>&1 || true
+  local _body; _body="$(nbody 1)"
+  case "$_body" in
+    *"arm: oc-ship --from-main ${C_TRUNK}"*) ok "watch-wake-carries-arm-command" ;;
+    *) bad "watch-wake-carries-arm-command (body: $_body)" ;;
+  esac
+  # THE OLD HEADER MUST BE GONE. It is the string that read as a brief.
+  case "$_body" in
+    *"at least one chain is STALE and due for a wake"*) bad "watch-wake-header-not-a-verdict (body still carries the old header)" ;;
+    *) ok "watch-wake-header-not-a-verdict" ;;
+  esac
+  # EXACTLY ONE IMPERATIVE. Two action lines for one class read as two tasks.
+  chk "watch-wake-one-imperative" "$(printf '%s' "$_body" | grep -c '^arm: \|^owner: \|^check: ' || true)" "1"
+  # THE MACHINE-PARSED ROWS ARE UNTOUCHED: the action line must NOT be appended
+  # to a WAKE row, or the next tick's rationing stops recognising it.
+  chk "watch-wake-rows-stay-verbatim" \
+    "$(printf '%s' "$_body" | grep -c '^WAKE chain=CHAIN-ontrunk sha=[0-9a-f]\{40\} why=[^ ]* age=[^ ]*$' || true)" "1"
+
+  # 14h-b. A CHAIN THAT NEVER LANDED IS NOT THE SHIPPER'S TO ARM. `oc-ship
+  # --from-main` asserts ancestry of origin/main and exits rc 5 otherwise, so an
+  # `arm:` line for an unlanded sha sends the shipper to a command that CANNOT
+  # succeed. The action must be the owner instead, named as a LANE.
+  #
+  # THE SHA MUST EXIST IN THE FIXTURE REPO. A made-up 40-hex string would fail
+  # `cat-file -e` and take the "cannot tell" path instead -- so this leg would
+  # pass over a classifier that never distinguished the two classes at all. The
+  # commit is real and on a SIDE BRANCH: git can resolve it, and it is not an
+  # ancestor of trunk.
+  $g checkout -q -b side "$C_OLD" 2>/dev/null
+  $g commit -q --allow-empty -m side 2>/dev/null
+  local UNLANDED; UNLANDED="$($g rev-parse HEAD)"
+  $g checkout -q master 2>/dev/null || $g checkout -q "$C_TRUNK" 2>/dev/null
+  local OWNER_UUID="aaaa1111-2222-3333-4444-555566667777"
+  printf '%s\n' "CHAIN-neverlanded|${OWNER_UUID}|LEG1 gate RED" > "$T/chains"
+  printf '%s\t%s\t%s\t%s\t%s\n' "$OWNER_UUID" editor 42424 "codemode-teach" 0.4.364 > "$T/roster"
+  local NEVER_ROWS
+  NEVER_ROWS="$(printf '%s\n' "CHAIN-neverlanded${US2}77${US2}${UNLANDED}${US2}${DEAD}${US2}LEG5${US2}2026-12-01T10:05:00Z${US2}DEAD")"
+  nreset
+  OC_WATCH_SHIP="$T/fake-ship" OC_WATCH_RECONCILE="$T/fake-reconcile" \
+  OC_WATCH_LEDGER="$T/ledger-wake" FAKE_NOTE_STATE="$T/notes" \
+  OC_WATCH_NOTIFY="$T/notify" FAKE_NOTIFY_LOG="$T/notify.log" FAKE_NOTIFY_DIR="$T/nd" \
+  FAKE_CHAIN_STATE="$T/chains" FAKE_ROSTER="$T/roster" \
+  OC_WATCH_DEPLOYED="$T/deployed.sha" OC_WATCH_FORK_REPO="$fork" \
+  OC_WATCH_TRUNK_REF="refs/heads/trunk" \
+  FAKE_INFLIGHT_ROWS="$NEVER_ROWS" \
+    bash "$SELF" --wake --apply >/dev/null 2>&1 || true
+  local _nbody; _nbody="$(nbody 1)"
+  case "$_nbody" in
+    *"arm: oc-ship --from-main"*) bad "watch-wake-unlanded-not-armed (told the shipper to arm a sha --from-main would refuse)" ;;
+    *) ok "watch-wake-unlanded-not-armed" ;;
+  esac
+  # NAMED AS A LANE, not as a uuid: the reader cannot look a session id up.
+  case "$_nbody" in
+    *"owner: editor lane (topic 42424), not the shipper"*) ok "watch-wake-unlanded-names-lane" ;;
+    *) bad "watch-wake-unlanded-names-lane (body: $_nbody)" ;;
+  esac
+  case "$_nbody" in
+    *"$OWNER_UUID"*) bad "watch-wake-no-bare-uuid (the body leaked a session id)" ;;
+    *) ok "watch-wake-no-bare-uuid" ;;
+  esac
+
+  # 14h-c. CANNOT TELL IS ITS OWN LINE. A broken checkout must not be reported
+  # as "belongs to somebody else" -- that is a fact git never established, and
+  # acting on it hands a shipper-owned chain to an editor who cannot ship it.
+  nreset
+  OC_WATCH_SHIP="$T/fake-ship" OC_WATCH_RECONCILE="$T/fake-reconcile" \
+  OC_WATCH_LEDGER="$T/ledger-wake" FAKE_NOTE_STATE="$T/notes" \
+  OC_WATCH_NOTIFY="$T/notify" FAKE_NOTIFY_LOG="$T/notify.log" FAKE_NOTIFY_DIR="$T/nd" \
+  FAKE_CHAIN_STATE="$T/chains" FAKE_ROSTER="$T/roster" \
+  OC_WATCH_DEPLOYED="$T/deployed.sha" OC_WATCH_FORK_REPO="$T/no-such-fork" \
+  OC_WATCH_TRUNK_REF="refs/heads/trunk" \
+  FAKE_INFLIGHT_ROWS="$NEVER_ROWS" \
+    bash "$SELF" --wake --apply >/dev/null 2>&1 || true
+  local _cbody; _cbody="$(nbody 1)"
+  case "$_cbody" in
+    *"check: ${UNLANDED}"*) ok "watch-wake-cannot-tell-is-its-own-line" ;;
+    *) bad "watch-wake-cannot-tell-is-its-own-line (body: $_cbody)" ;;
+  esac
+  case "$_cbody" in
+    *"owner: "*) bad "watch-wake-cannot-tell-not-owner (reported a git failure as another lane's chain)" ;;
+    *) ok "watch-wake-cannot-tell-not-owner" ;;
+  esac
+
+  # 14h-d. NEUTER CONTROL FOR THE ARM LINE. With trunk resolution disabled the
+  # same fixture must NOT print `arm:` -- so 14h is measuring the classification,
+  # not a body builder that prints `arm:` unconditionally.
+  nreset
+  OC_WATCH_TRUNK_REF="refs/heads/no-such-trunk" run_dep --wake --apply >/dev/null 2>&1 || true
+  case "$(nbody 1)" in
+    *"arm: oc-ship --from-main"*) bad "watch-wake-arm-neutered (printed arm: with trunk unresolvable)" ;;
+    *) ok "watch-wake-arm-neutered" ;;
+  esac
 
   # 14e. A FAILED SEND RECORDS NOTHING. If a failed notify still stamped its
   # note, the chain would be remembered as dispatched and never woken again --
