@@ -187,7 +187,16 @@ cmd_drift() {
   local law_note=""
   if [ "$no_history" = "0" ]; then
     local ldg_rc
-    OC_LEDGER="$LEDGER" "$_OC_DIR/state/oc-ledger" law-digest >/dev/null 2>&1; ldg_rc=$?
+    # 2026-12-02: OC_SKILL_DIR is PASSED THROUGH, exactly as the `ack` call below
+    # does. oc-ledger resolves `SKILL_DIR="${OC_SKILL_DIR:-<canonical>}"`, so
+    # omitting it made a --skill-dir caller's advisory measure the CANONICAL
+    # corpus while the verdict above measured the caller's tree — a verdict about
+    # a tree the caller never named, and one that reads CLEAN for a caller whose
+    # own law moved (reproduced 2026-12-02 against the live corpus: --skill-dir
+    # on a tree with an un-bumped law edit printed no note at all, because the
+    # canonical digest still matched its stamp). The two reads must target the
+    # same tree; this is the second of them.
+    OC_LEDGER="$LEDGER" OC_SKILL_DIR="$SKILL_DIR" "$_OC_DIR/state/oc-ledger" law-digest >/dev/null 2>&1; ldg_rc=$?
     if [ "$ldg_rc" -eq 1 ]; then
       law_note="NOTE: the law files moved AFTER the newest skill-bump stamp (oc-ledger law-digest: DRIFT) — your ack names $cur, but that version no longer describes the law on disk; re-read the changed law now and expect the next bump to publish it"
     elif [ "$ldg_rc" -ne 0 ]; then
@@ -258,6 +267,43 @@ EOF
   printf 'name: fixture\nversion: 0.4.58\n---\n' > "$T/skill/SKILL.md"
   git -C "$T" init -q 2>/dev/null
   local ME="$0"
+  # 2026-12-02: THE FIXTURE CARRIES THE WHOLE LAW CORPUS.
+  # `law_digest` REFUSES (rc 1 -> oc-ledger rc 4) when LAW_FILES names a file
+  # absent from the skill dir, so a fixture holding only SKILL.md models the
+  # PHANTOM state that refusal exists to catch. Before the advisory read passed
+  # OC_SKILL_DIR (below), that never mattered: the advisory silently measured
+  # CANONICAL, which is complete. Threading the override in makes this fixture's
+  # corpus the one being measured, so an incomplete fixture would turn the
+  # advisory into a FALSE "NOT evaluated" note on every --skill-dir leg — a guard
+  # disarmed by the act of fixing it. The corpus is therefore materialised, never
+  # the advisory suppressed: a guard that goes silent when its corpus is broken
+  # is disarmed by exactly the defect it exists to catch (silent-shrink class:
+  # #71 war-stories.md, the 2026-11-29 deslop pass, editor-ship.md).
+  # The names come from oc-ledger's OWN LAW_FILES array, never a second hardcoded
+  # list: a copy would drift the day a law file is added, which is the very
+  # defect this change fixes. SHAPE copied from oc-ledger:3593 (`lawmk` in its
+  # cmd_selftest) — duplicated rather than sourced, because oc-ledger is a 9.7k-
+  # line script whose sourcing has side effects; the awk one-liner is the whole
+  # dependency. Idempotent + never overwrites, so it doubles as "restore the
+  # corpus" after a leg deletes a name.
+  local _lawnames _ldg_setup=0
+  _lawnames="$(awk '/^LAW_FILES=\(/{f=1;next} f&&/^\)/{f=0} f' \
+                 "$_OC_DIR/state/oc-ledger" | tr ' ' '\n' | grep -v '^$')"
+  [ -n "$_lawnames" ] && ok || bad "fixture-law-corpus-names (could not read LAW_FILES from $_OC_DIR/state/oc-ledger)"
+  lawmk() { # $1 = skill dir
+    local d="$1" n
+    for n in $_lawnames; do
+      [ -e "$d/$n" ] || printf '# fixture law: %s\n' "$n" > "$d/$n"
+    done
+  }
+  lawmk "$T/skill"
+  # the corpus is now COMPLETE — prove it, so a future edit that drops a stub
+  # reddens here rather than silently re-arming the false-skip note. rc 4 is the
+  # corpus-REFUSAL code; the fixture ledger carries no skill-bump row, so a
+  # complete corpus answers NO-BASELINE rc 0. Asserted as "not 4" rather than
+  # "== 0" so the leg tests the corpus and not the ledger's verdict.
+  OC_LEDGER="$T/state-ledger.json" OC_SKILL_DIR="$T/skill" "$_OC_DIR/state/oc-ledger" law-digest >/dev/null 2>&1 || _ldg_setup=$?
+  [ "$_ldg_setup" -ne 4 ] && ok || bad "fixture-corpus-complete (law-digest refused the fixture corpus, rc=$_ldg_setup — LAW_FILES names a name lawmk did not create)"
   bash "$ME" u1 0.4.58 --skill-dir "$T/skill" >/dev/null 2>&1; chk "no-drift-rc0" 0 $?
   bash "$ME" u1 v0.4.58 --skill-dir "$T/skill" >/dev/null 2>&1; chk "v-prefix-rc0" 0 $?
   bash "$ME" u1 0.4.57 --skill-dir "$T/skill" >/dev/null 2>&1; chk "drift-rc1" 1 $?
@@ -453,6 +499,53 @@ EOF
   chk "bump-unknown-rc-unchanged" 0 "$RC"
   case "$OUT" in *"NOTE: no skill-bump ledger event"*) B4=yes ;; *) B4=no ;; esac
   chk "bump-unknown-no-note" "no" "$B4"
+  # ---- PROOF LEG (2026-12-02): the advisory measures the CALLER's tree ------
+  # THE DEFECT: the law-digest advisory ran WITHOUT OC_SKILL_DIR while the `ack`
+  # call in the same function passed it, so a --skill-dir caller's advisory
+  # measured the CANONICAL corpus — a verdict about a tree the caller never
+  # named. Reproduced live 2026-12-02 against the real corpus: --skill-dir on a
+  # tree carrying an un-bumped law edit printed NO note, because canonical's
+  # digest still matched its stamp.
+  #
+  # TWO TREES, LAW CONTENT DIFFERING BY ONE BYTE, and the fixture ledger stamps
+  # tree A's digest as the newest skill-bump row. A must read CLEAN; B must read
+  # DRIFT. Both arms are load-bearing in opposite directions:
+  #   * "B drifts" alone is NOT evidence — the unfixed code measured canonical,
+  #     whose digest matches no fixture stamp, so it printed the note on BOTH
+  #     trees. It is the "A is clean" arm that reddens on the unfixed code.
+  #   * "A is clean" alone is not evidence either — a tool that never emits the
+  #     note passes it. The pair is what pins the tree.
+  cp -r "$T/skill" "$T/skill-b"
+  printf '\n<!-- un-bumped law edit: ONLY in the second caller tree -->\n' >> "$T/skill-b/editor.md"
+  _dga="$(OC_LEDGER="$T/state-ledger.json" OC_SKILL_DIR="$T/skill"   "$_OC_DIR/state/oc-ledger" law-digest --json 2>/dev/null | jq -r '.current // ""')"
+  _dgb="$(OC_LEDGER="$T/state-ledger.json" OC_SKILL_DIR="$T/skill-b" "$_OC_DIR/state/oc-ledger" law-digest --json 2>/dev/null | jq -r '.current // ""')"
+  # vacuity guard: the two trees must actually digest DIFFERENTLY, or the leg
+  # below would be satisfied by a tool that reads one tree twice.
+  if [ -n "$_dga" ] && [ -n "$_dgb" ] && [ "$_dga" != "$_dgb" ]; then ok; else
+    bad "proof-two-trees-digest-differently (A='$_dga' B='$_dgb' — the fixture trees are not distinguishable)"
+  fi
+  jq --arg d "$_dga" '.events = [{"n":1,"t":"2026-01-01T00:00:00Z","by":"oc-ledger sync","kind":"skill-bump","what":"v0.4.58 — fixture","law_digest":$d}]' \
+    "$T/state-ledger.json" > "$T/l.tmp" && mv "$T/l.tmp" "$T/state-ledger.json"
+  # A: caller tree whose law MATCHES the stamp -> advisory silent.
+  RC=0; PA="$(OC_LEDGER="$T/state-ledger.json" bash "$ME" "$AU" 0.4.58 --skill-dir "$T/skill" 2>&1)" || RC=$?
+  chk "proof-advisory-rc-unchanged-a" 0 "$RC"
+  # NEITHER law note may appear: a DRIFT note means the advisory read another
+  # tree, and a NOT-evaluated note means the fixture corpus was incomplete (the
+  # naive-patch failure mode this fix must not reintroduce). Measured on the
+  # reverted (unfixed) code: BOTH trees print the DRIFT note, because canonical's
+  # digest matches no fixture stamp — so this arm, not the B arm, is the one that
+  # reddens there. Verified: reverting the one-line fix reddens this leg alone.
+  case "$PA" in *"law files moved AFTER"*|*"drift advisory NOT evaluated"*) NLA=yes ;; *) NLA=no ;; esac
+  chk "proof-advisory-silent-on-matching-tree" "no" "$NLA"
+  # B: same invocation, caller tree with ONE changed law byte -> advisory FIRES.
+  RC=0; PB="$(OC_LEDGER="$T/state-ledger.json" bash "$ME" "$AU" 0.4.58 --skill-dir "$T/skill-b" 2>&1)" || RC=$?
+  chk "proof-advisory-rc-unchanged-b" 0 "$RC"
+  case "$PB" in *"law files moved AFTER the newest skill-bump stamp"*) NLB=yes ;; *) NLB=no ;; esac
+  chk "proof-advisory-fires-on-the-caller-tree" "yes" "$NLB"
+  # the verdict itself is untouched by the advisory (advisory never the verdict)
+  case "$PB" in *"NO-DRIFT"*) NDB=yes ;; *) NDB=no ;; esac
+  chk "proof-advisory-does-not-change-verdict" "yes" "$NDB"
+  rm -rf "$T/skill-b"
   rm -rf "$T"
   echo "oc-drift-check selftest: PASS=$P FAIL=$F"
   [ "$F" -eq 0 ]
