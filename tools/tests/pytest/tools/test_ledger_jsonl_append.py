@@ -99,6 +99,9 @@ def jsonl(scratch, monkeypatch):
     state.mkdir(parents=True, exist_ok=True)
     (skill / "tools" / "tests").mkdir(parents=True, exist_ok=True)
     (skill / "tools" / "tests" / ".keep").write_text("")
+    # 2026-12-02: sync dies 4 on a corpus missing a declared LAW_FILES name, so
+    # this fixture must model a PUBLISHABLE skill tree, not just a SKILL.md.
+    cf._law_stub(skill)
 
     ev = state / "events.jsonl"
     wf = state / "workers.json"

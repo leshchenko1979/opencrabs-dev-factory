@@ -33,6 +33,7 @@ from __future__ import annotations
 import itertools
 import json
 import os
+import re
 import shlex
 import shutil
 import signal
@@ -254,6 +255,44 @@ def _git(cwd, *args, check=True):
     ]
     return subprocess.run(cmd, capture_output=True, text=True, check=check)
 
+def _law_names():
+    """The declared LAW_FILES names, read from the TOOL's own array.
+
+    Deliberately parsed out of ``tools/state/oc-ledger`` at call time rather than
+    copied here. A second hardcoded list is the defect this helper exists to
+    absorb: the day a law file is added to the array, a copy silently stops
+    describing the corpus, and every fixture built from the copy models a state
+    the tool would REFUSE — which is exactly how the 2026-12-02 ``editor-ship.md``
+    phantom survived three passes.
+    """
+    src = (TOOLS_DIR / "state" / "oc-ledger").read_text()
+    m = re.search(r"^LAW_FILES=\((.*?)^\)", src, re.S | re.M)
+    if not m:
+        raise AssertionError("conftest: could not parse LAW_FILES out of oc-ledger")
+    return m.group(1).split()
+
+def _law_stub(skill_dir):
+    """Give a fixture skill dir a WHOLE, valid law corpus.
+
+    2026-12-02: ``law_digest()`` REFUSES (rc 1 -> callers ``die 4``) when
+    ``LAW_FILES`` names a file that is absent, instead of hashing the constant
+    ``ABSENT``. That refusal is the fix for a silent corpus shrink (#71
+    ``war-stories.md``; ``editor-ship.md``), but it means a fixture that models
+    only ``SKILL.md`` is, from the tool's side, the PHANTOM state the guard
+    exists to catch: every ``sync``/``check-version``/``law-digest`` leg against
+    it dies 4.
+
+    So fixtures must carry a VALID corpus, and the refusal keeps its own
+    discriminating legs elsewhere (oc-ledger's selftest: a deleted declared name
+    must redden rc 4 and name the file). NEVER overwrites — ``SKILL.md`` and
+    ``CHANGELOG.md`` are written by the caller with real content, and a stub must
+    not clobber them.
+    """
+    d = Path(skill_dir)
+    for name in _law_names():
+        f = d / name
+        if not f.exists():
+            f.write_text("# fixture law: %s\n" % name)
 
 # =============================================================================
 # 1. scratch — one root per worker, ownership marker, controller-side reaper
@@ -438,6 +477,10 @@ def health_corpus(root, name="default", dirty=False, materialise=True):
         (repo / "base.txt").write_text("base\n")
     (skill / "SKILL.md").write_text("name: fixture\nversion: %s\n---\n# fixture\n"
                                     % HEALTH_FIXTURE_VERSION)
+    # 2026-12-02: check 6 (git_vcs) drives ``check-version``, which dies 4 on a
+    # corpus missing a declared law name. A stub corpus is the right shape here:
+    # these legs measure oc-health's ROUTING, not the law's content.
+    _law_stub(skill)
     for repo in (fork, skill):
         _git(repo, "add", "-A")
         _git(repo, "commit", "-q", "-m", "base")
@@ -765,6 +808,10 @@ def ledger_sandbox(scratch, env_guard, monkeypatch):
     (state / "workers-ledger.json").write_text(_LEDGER_JSON)
     (skill / "SKILL.md").write_text("name: fixture\nversion: 0.4.2\n---\n# fixture\n")
     (skill / "CHANGELOG.md").write_text("# fixture changelog\n")
+    # 2026-12-02: a WHOLE law corpus, or law_digest refuses rc 1 -> sync/
+    # check-version die 4. The fixture models a publishable skill tree, and a
+    # publishable tree by definition has every declared law file present.
+    _law_stub(skill)
     (skill / "tools" / "tests" / ".keep").write_text("")
 
     for repo in (state, skill):
