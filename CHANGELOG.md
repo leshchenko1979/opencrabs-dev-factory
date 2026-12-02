@@ -2,6 +2,27 @@
 
 # Changelog — opencrabs-dev
 
+## v0.4.365 — HQ and TOOLSMITH stop claiming each other's verbs
+
+**Seven seams between the two role files, one of them inside a single document.** The shipping carve-out of 2026-11-30 gave the SHIPPER the chain, but `hq.md` and `toolsmith.md` still described the pre-carve-out world in which a tool lane "ships via `oc-ship`" and HQ verifies dispatch. Neither lane ever had that authority; both files said they did.
+
+**`toolsmith.md` — four seams, all now naming the lane that owns the verb:**
+
+- **"ships via `oc-ship`" → push-and-stop.** The QUIRK intake paragraph ended by telling Toolsmith to ship its own fix, which is the one verb the carve-out reserves to the shipper. It now lands the commit by push and stops; the shipper discovers it.
+- **`dual-pushed` deleted.** The Duty TM1 completion formula ended with a verb that existed in exactly one place in the whole corpus and was defined nowhere — an invented requirement a lane could not satisfy or even check. Replaced with *committed and PUSHED*, defined the way the rest of the tree defines it: **the sha is on the remote's own ref** (`git ls-remote origin refs/heads/main`), never "`git push` exited 0".
+- **Triage was a relay in two places and a non-relay in a third.** Line 63 routed HQ-authored skill text "via the TRIAGE lane's intake" and line 128 routed daemon/carrier defects "via TRIAGE if that's the faster path", while line 145 declares Triage an auditor that must never be a relay hub. Both relays are now direct dispatches: skill text from HQ directly, carrier defects to the SHIPPER directly.
+- **A missing carve-out.** The file said skill markdown is "strictly HQ" with no exception, while `fleet-directives.md` §EXCEPTION 5 delegates a promoted instrument's own law file to that instrument's owner. Named in place rather than left for a lane to discover by being told it may not do the thing it was ordered to do.
+
+**`hq.md` — three seams:**
+
+- **A self-contradiction in one file.** Line 14 reads "the HQ NEVER dispatches builds"; the upstream-sync bullet read "Ensure carrier proof-dispatch runs clean" — an instruction to dispatch the thing the same document forbids. It now reads the run's conclusion and never dispatches one.
+- **The retired-verb guard is gone.** The PROCESS-TOOL OWNERSHIP guard still described the build cycle as `oc-build` ship / `oc-status` poll / `oc-swap` swap-execute "running the cycle themselves" — three verbs, none of which any lane runs that way since the carve-out. Replaced with the current division: the SHIPPER runs `oc-ship --from-main`, an EDITOR runs `oc-gate` on its own branch, HQ runs neither and owns the invariant set.
+- **STRICT ROUTING did not name the owner.** It said orders are "routed to the owning worker session" without saying who that is, which is how a routed order bounces between lanes. It now names all three: EDITOR for code and branch gates, SHIPPER from a landed sha onward, TOOLSMITH for `tools/` code.
+
+**`SKILL.md`** follows: the TOOLSMITH role row and NEVER row both now state that the lane authors the chain's code and never runs it.
+
+**Why this is one version and not seven commits:** every seam is the same defect — a role file asserting an authority the 2026-11-30 carve-out moved. Split across versions they would read as seven unrelated tidyings; together they are one correction of one boundary.
+
 ## v0.4.364 — the shipper gets a watchdog, the sync learns containment, and the battery gets 4× faster
 
 **Bundled commits:** 79 since v0.4.363 (the bump commit `e56ff4da1`), 10 of them touching law files.

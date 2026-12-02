@@ -15,7 +15,7 @@ globs:
   - ~/.opencrabs/profiles/*/skills/opencrabs-dev/**
   - ~/.opencrabs/profiles/*/opencrabs-dev/**
   - ~/.opencrabs/profiles/*/projects/opencrabs-dev/**
-version: 0.4.364
+version: 0.4.365
 author: leshchenko1979
 metadata:
   tags: [opencrabs, rust, ci, quick-build, binary-swap, worktree, session-notify]
@@ -51,7 +51,7 @@ Ask the operator which role this session employs.
 | **EDITOR** | Commits + error fixes: claim issue → worktree → code → CI gate → sign → push → ff-merge into fork `main` → **stop** (the SHIPPER ships it) → smoke on notify | `editor.md` |
 | **HQ** | Skill set maintenance, worker ledger, Duty 4 worker polls, Duty 6 periodic lens reviews — count derived from the catalog at gate time (details in `hq.md` and `review-lenses.md`) | `hq.md` |
 | **TRIAGE** | Intake & hygiene: issue assignment, repo hygiene patrols, rebase/merge execution delegated from HQ, upstream lifecycle tracking (delta watch, PR census, dependency tracking folded from Harvester v0.4.176) | `triage.md` |
-| **TOOLSMITH** | CLI tools author & maintainer: owns `tools/` code, test battery stewardship, direct recipient of tool quirks/defects (v0.4.176) | `toolsmith.md` |
+| **TOOLSMITH** | CLI tools author & maintainer: owns `tools/` code, test battery stewardship, direct recipient of tool quirks/defects (v0.4.176). **Authors the ship chain's code; never RUNS it** — a tool fix lands as a pushed commit and the SHIPPER ships it | `toolsmith.md` |
 | **HARVEST** | Upstream contribution: port → CI gate → file → follow. Consumes a cluster Triage surfaced and marked READY; owns the harvest branch, the gate dispatch, the upstream PR and its lifecycle (v0.4.250, owner order 2026-09-24 centralising harvest) | `harvest.md` |
 | **SHIPPER** | The trunk: owns the Manifest from landing on `main` to `DEPLOYED`; finds work in the trunk delta, so no editor calls it; drives swap + fan-out as one call, stamps `COVERED`. Never edits code, never files upstream PRs | `shipper.md` |
 
@@ -71,7 +71,7 @@ No lane settles protocol disputes — rulings are HQ Duty 5.
 | Lane | NEVER |
 |---|---|
 | TRIAGE | edits skill files (single-writer law: HQ is the sole author) · executes builds/swaps (strict routing) |
-| TOOLSMITH (`tools/` CODE only) | skill markdown + `fleet-directives` (HQ-only) · daemon/carrier source (Editor territory) |
+| TOOLSMITH (`tools/` CODE only) | skill markdown + `fleet-directives` (HQ-only) · daemon/carrier source (Editor territory) · **running the ship chain** (SHIPPER's) · swapping binaries |
 | HARVEST (upstream PR lifecycle only) | edits skill markdown (HQ-only) · installs/swaps binaries · restarts daemons · dispatches builds |
 | SHIPPER (the trunk: landing → `DEPLOYED`) | edits code · files upstream PRs · fixes a red it hands back · acks an editor (acknowledgement is a ledger state transition, never a message) |
 - **The EDITOR's obligation ends at a behavioural PASS on the running binary.** Harvest census, porting, upstream branch creation, PR filing and upstream lifecycle belong to the HARVEST lane — an editor lane that finds itself harvesting has taken work it does not own.

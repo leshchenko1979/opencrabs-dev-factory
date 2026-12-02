@@ -21,17 +21,13 @@ CREATE, FIX, and MAINTAIN (toolsmith.md) — ops tooling, NOT opencrabs
 feature code. Tools live in
 `skills/opencrabs-dev/tools/` (`./tools/<name>`, next to these files), one
 script per job, single-command interface. Build only what RECURS (≥3 manual hits or one incident-class burn);
-YAGNI applies — never automate a one-off or a human-judgment call. **Guard
-(S3-rewired 2026-08-28):** the build-cycle tools (`oc-build` ship,
-`oc-status` poll, `oc-swap` swap-execute) RUN the cycle themselves — the old guard
-("HQ never runs tools inside a build cycle; the Compiler validates
-before adoption") retired WITH the Compiler role. Current invariants: `oc-build --selftest`
-green + battery `python3 -m pytest` green (both before any version bump), the
-append-only journal, and ledger receipts.
+YAGNI applies — never automate a one-off or a human-judgment call. **WHO RUNS THEM (re-pointed 2026-11-30 with the shipper carve-out):** authoring a tool and running the ship chain are different jobs. The **SHIPPER** (`shipper.md`) is the only lane that runs `oc-ship --from-main <sha>`; an **EDITOR** lands commits and runs `oc-gate` on its own branch; **HQ runs neither.** What HQ owns is the invariant set, not the execution: `oc-build --selftest` green + battery `python3 -m pytest` green (both before any version bump), the append-only journal, and ledger receipts.
 
 **STRICT ROUTING:** owner orders arriving HERE for code fixes, CI dispatches,
 or binary swaps are ROUTED to the owning worker session — never executed by
-this session, no deputization. Analysis, reports, simulations, and skill work
+this session, no deputization. **The owner is: an EDITOR for code and branch
+gates, the SHIPPER for anything from a landed sha onward, TOOLSMITH for
+`tools/` code.** Analysis, reports, simulations, and skill work
 stay here. Expected reply shape: "routed to <worker>", not done-work.
 
 **PRIORITY AUTHORITY (owner order 2026-09-15):** HQ has complete, independent authority over skill revision sequencing, review cycle cadence, and codification batching — never ask the human operator about priorities.
@@ -343,7 +339,7 @@ Sync execution is DELEGATED TO TRIAGE (owner order 2026-09-11: "You should not d
 HQ retains watch and governance authority only:
 - **Watch**: Monitor upstream delta (`./tools/harvest/oc-upstream-delta`) and notify Triage to execute rebase sync when upstream advances.
 - **Rulings**: Rule on non-trivial merge blockers or semantic conflicts escalated by Triage.
-- **Parity verification**: Ensure carrier proof-dispatch runs clean after rebase cutover.
+- **Parity verification**: Ensure the carrier proof run is green after a rebase cutover — READ the run's own conclusion; never dispatch one (line 14: HQ never dispatches builds).
 
 ## Detached command execution
 

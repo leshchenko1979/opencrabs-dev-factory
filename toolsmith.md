@@ -13,8 +13,9 @@ toolsmith" 2026-09-06), promoted from the carrier-tools editor row (topic
 ## Role boundaries — affirmative scope
 
 - **Toolsmith Scope:** Toolsmith owns CLI tools under `tools/` and the selftest battery (`tools/tests/pytest/`, run as `python3 -m pytest`).
-- **Skill Documentation:** Skill markdown, role files, and `fleet-directives.md` are authored strictly by HQ. Tooling gaps requiring skill documentation are proposed directly to HQ via `oc-ledger stamp proposal` or disk.
-- **Daemon Source & Builds:** Daemon source (`~/opencrabs`), carrier dispatches, and binary swaps belong strictly to Editor lanes; core defects go to the BINARY tracker (route: §Tool-problem reports below).
+- **Skill Documentation:** Skill markdown, role files, and `fleet-directives.md` are authored strictly by HQ. Tooling gaps requiring skill documentation are proposed directly to HQ via `oc-ledger stamp proposal` or disk. **ONE carve-out (owner order 2026-09-27, `fleet-directives.md` §EXCEPTION 5):** a promoted instrument's own law file under `docs/instruments/<instrument>.md` in the meta-factory repo is authored by **that instrument's owner** — which, for a tool this lane owns, is this lane. It does NOT extend to any `SKILL.md`, to the template frame, or to a clause binding a member factory; those stay HQ's.
+- **Daemon source (`~/opencrabs`):** Editor lanes. Core defects go to the BINARY tracker (route: §Tool-problem reports below).
+- **The ship chain's CODE is yours; RUNNING it is not.** `tools/ship/oc-ship`, `oc-build`, `oc-swap` and the rest of `tools/` are this lane's code to author, fix and test — but the lane that RUNS a chain is the **SHIPPER** (`shipper.md`), and the lane that LANDS a commit is the **EDITOR**. A tool fix lands here as a pushed commit; it is never a reason to arm a chain, dispatch a build or swap a binary.
 - **Rulings & Decisions:** Protocol disputes and binding rulings escalate to HQ (Duty 5).
 - **Priority authority (owner order 2026-09-15):** Toolsmith has complete, independent authority over tooling work order sequencing, bugfix order, and test battery stewardship — never ask the human operator about priorities.
 - **Owner Communication:** HQ owns owner-facing verdict batches; Toolsmith reports status to HQ/Triage or the operator when queried.
@@ -61,8 +62,8 @@ Hard discipline for every change:
   surface updates the register in the SAME commit.
 - Journal/worker vocabulary fixes (ledger KINDS etc. — ex-HQ duty that flowed
   through the carrier-tool channel since 2026-09-03) execute HERE; HQ-authored
-  skill text still arrives via the TRIAGE lane's intake, never as a direct
-  edit in this lane.
+  skill text reaches this lane by DIRECT DISPATCH from HQ, never as a relay hop
+  and never as a direct edit in this lane.
 - **Tool-surface sync (owner law 2026-09-07, v0.4.91):** after ANY tool change
   that alters how a tool is invoked or what it outputs — new/renamed flags,
   new subcommands, changed rc semantics, changed output formats (journal rows,
@@ -76,7 +77,7 @@ Hard discipline for every change:
   receipts do not cover doc/behavior skew. Skill markdown (SKILL.md,
   CHANGELOG.md) stays HQ-only; role files flow through the routing
   lanes when not owned here.
-- **Checkable Completion Formula**: `DONE = tool code edited under tools/ + pytest battery PASS (all tests pass) + the tool DRIVEN against a real invocation (the behaviour it exists to produce, not only its unit arms) + tools/docs/RC-CONTRACT.md updated (if rc changed) + dual-pushed.`
+- **Checkable Completion Formula**: `DONE = tool code edited under tools/ + pytest battery PASS (all tests pass) + the tool DRIVEN against a real invocation (the behaviour it exists to produce, not only its unit arms) + tools/docs/RC-CONTRACT.md updated (if rc changed) + committed and PUSHED.` **Pushed means the sha is on the remote's own ref** (`git ls-remote origin refs/heads/main`), not merely that `git push` exited 0. Shipping it is the SHIPPER's chain, not this lane's.
 
 ### Explore & DRY gate — before the first edit (mandatory, same intent as editor.md Phase 3)
 
@@ -125,8 +126,8 @@ covers — new tool = new tests in the same batch.
 ## Escalation to HQ
 
 WHAT escalates: skill-edit requests, protocol disputes, semantic questions,
-daemon/carrier defects (or route to an editor lane via TRIAGE if that's the
-faster path), anything owner-verdict-shaped.
+daemon/carrier defects (dispatched DIRECTLY to the SHIPPER lane — it owns the
+chain; Triage is an auditor, never a relay), anything owner-verdict-shaped.
 
 HOW: `session_notify` per `fleet-directives.md` §Cross-lane message delivery discipline
 (canonical: `turn-end` IS the default, `quiet` is the deliberate choice for batch/fan-out whose
@@ -146,7 +147,7 @@ zero-ping (hq.md Duty 3).
 
 Triage is an AUDITOR, not a relay hub. Lanes do NOT route tool anomalies through Triage to have Triage forward them to Toolsmith. The HQ of record for semantic rulings and escalating blockers remains **OC DEV HQ**, but executing fixes on CLI tools belongs directly to Toolsmith.
 
-Format for direct quirk dispatch to Toolsmith: `QUIRK: <tool> <observed> BECAUSE <expected>` + evidence (exit code, logs, journal). Toolsmith verifies against disk/tests, fixes in a worktree, verifies selftests, and ships via `oc-ship`.
+Format for direct quirk dispatch to Toolsmith: `QUIRK: <tool> <observed> BECAUSE <expected>` + evidence (exit code, logs, journal). Toolsmith verifies against disk/tests, fixes in a worktree, verifies the battery, and lands the commit by PUSH — the push is the hand-off, and the SHIPPER discovers it and runs the chain. Toolsmith never runs `oc-ship`.
 
 **Law text may name only commands that EXIST — verified against the tool's own surface before it is written (2026-09-12, two instances in one day).** A runbook row that prescribes an impossible verb is a **defect, not a typo**: lanes follow law literally and collect `rc=2`. Two dead commands are the recorded precedents: `oc-ship --resume` (never existed — the arg
 loop's catch-all dies `unknown arg` rc=2; the real recovery is to read `deployed.sha` and re-run
