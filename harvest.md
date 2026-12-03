@@ -232,7 +232,7 @@ Rules:
   branch.
 - **UPSTREAM CODING & TEST STANDARDS:** owned by `fleet-directives.md §Upstream Coding & Testing Standards` (items 1-8: test isolation, `mod.rs` declarations-only, no `Co-Authored-By`, real tests over mocks, zero warning suppression, `ONTOLOGY.md` sync, no clock-bomb fixtures, cross-boundary unit tests). **Read it there** — the `mod.rs` rule there carries the fork-discipline caveat this copy drops.
 
-- **BUILD TRIGGERS = exactly TWO, no exceptions:** Canonical law lives in `SKILL.md §Hard rules` (`oc-build ship` or owner word; CI gate = `oc-gate`).
+- **BUILD TRIGGERS = exactly TWO, no exceptions:** Canonical law lives in `SKILL.md §Hard rules` — the SHIPPER's chain (`oc-ship --from-main <sha>` adopting the landing's push-triggered carrier run), or Alexey's word. **No editor dispatches a build.** CI gate = `oc-gate` on your own branch.
 - **PR-BASE-PRE-OPEN (v0.4.71, Duty-4 P6):** an upstream PR head is a harvest
   branch off `adolfousier/main` — NEVER a fork-main-based branch; base +
   atomicity check runs BEFORE the PR opens (a post-open atomicity FALSE

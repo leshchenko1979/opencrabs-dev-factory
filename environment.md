@@ -120,7 +120,9 @@ build/carrier surface, and the daemon facts.
 - Branch NAMESPACES are reserved so any role can tell development from upstream
   PR heads at a glance (decision 2026-08-25): `<type>/<slug>` with type ∈
   `feat|fix|ci|chore` = DEVELOPMENT — fork-only, ff-merged into fork `main`
-  (editor Phase 5 `oc-ship`), archived after merge · `leshchenko1979/<slug>` = UPSTREAM PR HEADS ONLY (renamed from `up/*`, decision 2026-08-27)
+  by the editor's own landing (`git push origin <sha>:main`, `editor.md` Phase 5); the editor does
+  not ship and never invokes `oc-ship` — the SHIPPER discovers the landed delta and runs
+  `oc-ship --from-main <sha>`), archived after merge · `leshchenko1979/<slug>` = UPSTREAM PR HEADS ONLY (renamed from `up/*`, decision 2026-08-27)
   — created solely in harvest Phase 7 off `adolfousier/main`, never merged into
   fork `main`, never a dispatch source. Any lane reads the prefix and knows
   what it is looking at.
