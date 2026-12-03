@@ -131,6 +131,7 @@ TOOLS = [
     ("oc-ledger",               600),   # ~296 s   the longest in the battery
     ("oc-ship",                 900),   # orchestrator; execs into ship-selftest.sh
     ("oc-issue-dispatch",       900),   # 226+ legs; oc-roster classify has a 120 s budget
+    ("oc-land",                 300),   # ~240 s  real git fixtures (bare origin + lane tree)
     # -- coverage gap closed (#270): tools whose --selftest no pytest leg drove.
     # Each wall time below was MEASURED standalone on 2026-11-30, not inherited;
     # the bound is ~3x that so a loaded box does not red them spuriously.
@@ -165,6 +166,7 @@ SLOW = frozenset({
     "oc-ledger",
     "oc-ship",
     "oc-issue-dispatch",
+    "oc-land",
     # the measured-minutes tier added by #270: each is >100 s standalone, so a
     # quick gate must be able to deselect them with -m "not slow".
     "oc-harvest-census",

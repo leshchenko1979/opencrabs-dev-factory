@@ -1,0 +1,796 @@
+#!/usr/bin/env bash
+# oc-land — land a branch tip on its CARRIED branch-gate verdict (Landing v2).
+#
+# Owner-approved design (session plan 4d5b4684, approved 2026-12-03): a green
+# branch gate certifies the branch's OWN patches; if the branch is behind
+# trunk and its rebase onto origin/main is clean and content-identical (every
+# branch patch survives unchanged, audited per-commit by oc-rebase-safety),
+# the tip lands on the carried verdict — no second branch gate, no re-gate
+# loop. Everything else about the landing machinery is unchanged; the trunk
+# gate keeps proving the merged tree exactly as today, cancelling included.
+#
+# Usage:
+#   oc-land --sha <40-hex gated tip> --run <gate run id> [--repo <slug>]
+#           [--branch <name>] [--selftest] [--help]
+#
+# Preconditions, in order, all fail-closed:
+#   P1 instrument   sha shape; --repo verified against the tree's origin URL
+#                   (the factory-vs-fork slip, measured 2026-12-03); gh, jq,
+#                   ledger and rebase-safety resolvable (rc 6 if not)
+#   P2 verdict      gh run view, read LIVE: completed+success; >=1 job name
+#                   pins --sha (exact 40-hex via oc_job_sha) with THAT job's
+#                   own conclusion success; no job name pins a DIFFERENT
+#                   40-hex; every job conclusion in {success,skipped,neutral};
+#                   >=1 success job. No age bound (content is immutable; P3
+#                   is the licence). A gh failure is rc 6, NEVER a verdict;
+#                   a run id that resolves to nothing is rc 4 (a markdown-
+#                   only push starts no branch-gate run at all).
+#   P3 content      detached temp worktree from the fork tree; fetch;
+#                   checkout --detach <sha>; rebase origin/main (a conflict
+#                   aborts the rebase and refuses — never hand-resolved);
+#                   rev-list --merges origin/main..<sha> empty; then
+#                   oc-rebase-safety audit --old-tip <sha> --new-tip <rebased>
+#                   rc 0 (the RANGE audit, never a tip-only compare); then
+#                   rev-list --count origin/main..HEAD > 0. Worktree cleanup
+#                   is unconditional (EXIT trap, every path).
+#   P4 attribution  oc_session_trailer on the rebased tip (last trailer wins,
+#                   rc 3 = unreadable, never "unsigned"); the uuid must have
+#                   a workers-ledger row with a non-empty role. Refused BEFORE
+#                   the push: a post-push refusal would leave an unattributed
+#                   commit on trunk with ledger surgery as the only repair.
+#   P5 push         git push origin HEAD:refs/heads/main — plain, with NO
+#                   flag of any force kind (measured 2026-12-03 on a fixture:
+#                   force-with-lease after a fetch returned rc 0 and DELETED
+#                   the concurrent lane's commit from remote main; the plain
+#                   push's non-fast-forward rejection IS the race detector).
+#                   Rejection maps to rc 5 TRUNK-MOVED; the lane re-runs —
+#                   the tool never loops internally.
+#   P6 receipt      oc-ledger stamp shipchain --state LANDED --tip <landed>
+#                   --by oc-land --what-stdin (kind=shipchain: the ledger's
+#                   KINDS has no land; --what-stdin: a --what argument is
+#                   expanded by the CALLER's shell and loses text by
+#                   construction). A ledger failure warns and never changes
+#                   the rc: the landing already happened.
+#
+# Exit codes (oc-ship's vocabulary, RC-CONTRACT row):
+#   0 LANDED · 1 invocation context unusable · 2 usage/arg-shape/repo-mismatch
+#   · 3 UNSIGNED or roster miss · 4 verdict-or-content refusal · 5 TRUNK-MOVED
+#   · 6 instrument fault
+#
+# Selftest-only neuter knobs (each reddens exactly its own leg when asserted):
+#   OC_LAND_NEUTER_AUDIT=1  force the audit rc to 0   (control for AUDIT-LOSS)
+#   OC_LAND_NEUTER_MERGES=1 skip the --merges check   (control for MERGES-IN-RANGE)
+#   OC_LAND_NEUTER_COUNT=1  skip the count check      (control for NOTHING-TO-LAND)
+# Env seams: OC_GH (gh shim), OC_LEDGER_BIN, OC_REBASE_SAFETY_BIN,
+#            OC_FORK_REPO (the lane's fork checkout), OC_TOOLS_NOLOG/OC_TOOLS_LOG.
+
+_oc_r="$(cd "$(dirname "$0")" 2>/dev/null && pwd)" || _oc_r="."; _oc_d="$_oc_r"; while [ "$_oc_r" != "/" ] && [ "$_oc_r" != "." ] && ! { [ -f "$_oc_r/lib/oc-root.sh" ] && [ ! -L "$_oc_r/lib" ]; } && [ "$(basename "$_oc_r")" != "tools" ]; do _oc_r="$(dirname "$_oc_r")"; done
+if [ "$(basename "$_oc_r")" = "tools" ]; then _oc_d="$_oc_r"; fi
+if [ -f "$_oc_r/lib/oc-root.sh" ] && [ ! -L "$_oc_r/lib" ]; then . "$_oc_r/lib/oc-root.sh"; else OC_TOOLS_DIR="$(cd "$_oc_d" && pwd)"; fi
+
+set -u
+set -o pipefail
+
+SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
+TOOLS_DIR="$OC_TOOLS_DIR"
+if [ -f "$TOOLS_DIR/lib/oc-patch.sh" ]; then . "$TOOLS_DIR/lib/oc-patch.sh"; fi
+_OC_LIB="$TOOLS_DIR/lib/oc-log.sh"
+if [ -f "$_OC_LIB" ]; then
+  # shellcheck disable=SC1090
+  . "$_OC_LIB"
+  oc_log_init "oc-land" "$@"
+else
+  oc_log_finish() { :; }
+  oc_log_extra() { :; }
+fi
+
+GH_BIN="${OC_GH:-gh}"
+LEDGER_BIN="${OC_LEDGER_BIN:-$TOOLS_DIR/state/oc-ledger}"
+RESAFE_BIN="${OC_REBASE_SAFETY_BIN:-$TOOLS_DIR/git/oc-rebase-safety}"
+FORK_TREE="${OC_FORK_REPO:-$HOME/opencrabs}"
+if [ ! -f "$LEDGER_BIN" ]; then
+  LEDGER_BIN="$(command -v oc-ledger 2>/dev/null || true)"
+fi
+if [ -z "$LEDGER_BIN" ] || [ ! -x "$LEDGER_BIN" ]; then LEDGER_BIN="oc-ledger"; fi
+if [ ! -f "$RESAFE_BIN" ]; then
+  RESAFE_BIN="$(command -v oc-rebase-safety 2>/dev/null || true)"
+fi
+if [ -z "$RESAFE_BIN" ] || [ ! -x "$RESAFE_BIN" ]; then RESAFE_BIN="oc-rebase-safety"; fi
+
+LAND_SHA="" LAND_RUN="" LAND_REPO="leshchenko1979/opencrabs" LAND_BRANCH=""
+LAND_REBASED="" LAND_LANDED="" LAND_ROLE="" LAND_WT="" TMPD=""
+
+die() { printf 'oc-land: %s\n' "${2:-}" >&2; exit "${1:-2}"; }
+
+land_cleanup() {
+  local rc_wt="$LAND_WT" rc_tmp="$TMPD"
+  if [ -n "$rc_wt" ]; then
+    git -C "$FORK_TREE" worktree remove --force "$rc_wt" >/dev/null 2>&1 || true
+    rm -rf "$rc_wt" 2>/dev/null || true
+    git -C "$FORK_TREE" worktree prune >/dev/null 2>&1 || true
+  fi
+  [ -n "$rc_tmp" ] && rm -rf "$rc_tmp" 2>/dev/null || true
+  return 0
+}
+trap 'land_rc=$?; land_cleanup; oc_log_finish "$land_rc"' EXIT
+
+# refuse — the ONE refusal shape: reason token, run id, gated/rebased 8-char
+# prefixes, extra evidence lines verbatim, and EXACTLY ONE Remedy line.
+refuse() { # $1=rc $2=token $3=remedy  $4..=extra lines
+  local r_rc="$1" r_tok="$2" r_rem="$3" r_x r_rb="-"
+  shift 3 2>/dev/null || true
+  [ -n "$LAND_REBASED" ] && r_rb="${LAND_REBASED:0:8}"
+  printf 'oc-land: REFUSED %s\n' "$r_tok" >&2
+  printf '  run=%s gated=%s rebased=%s\n' "${LAND_RUN:-}" "${LAND_SHA:0:8}" "$r_rb" >&2
+  for r_x in "$@"; do
+    [ -n "$r_x" ] || continue
+    printf '  %s\n' "$r_x" >&2
+  done
+  printf 'Remedy: %s\n' "$r_rem" >&2
+  exit "$r_rc"
+}
+
+usage() {
+  awk 'NR>=2 && NR<=68 { sub(/^# ?/,""); print }' "$SELF"
+  exit 0
+}
+
+# --- P1: instrument and repo --------------------------------------------------
+p1_instrument() {
+  [ -n "$LAND_SHA" ] && [ -n "$LAND_RUN" ] || die 2 "--sha and --run are required (see --help)"
+  printf '%s' "$LAND_SHA" | grep -Eq '^[0-9a-f]{40}$' || die 2 "--sha must be 40 lowercase hex (got: $LAND_SHA)"
+  command -v git >/dev/null 2>&1 || die 6 "git not found"
+  command -v jq >/dev/null 2>&1 || die 6 "jq not found"
+  command -v "$GH_BIN" >/dev/null 2>&1 || die 6 "gh not resolvable: $GH_BIN"
+  [ -x "$LEDGER_BIN" ] || die 6 "ledger tool not executable: $LEDGER_BIN"
+  [ -x "$RESAFE_BIN" ] || die 6 "rebase-safety tool not executable: $RESAFE_BIN"
+  # `[ -d "$FORK_TREE/.git" ]` would be WRONG here: in a LINKED WORKTREE `.git`
+  # is a small ASCII file holding `gitdir: …`, not a directory, so a lane
+  # running from a worktree would be told it is "not a git checkout" (factory
+  # #70 — the same predicate bug that made a worktree read as "no repo" across
+  # the state tail). Ask git instead of the filesystem.
+  git -C "$FORK_TREE" rev-parse --git-dir >/dev/null 2>&1 \
+    || die 1 "fork tree is not a git checkout: $FORK_TREE (set OC_FORK_REPO)"
+  # Repo identity, read from the RAW config (`git config --get`), never from
+  # `git remote get-url`: get-url RESOLVES `url.<x>.insteadOf` rewrites, so a
+  # tree whose GitHub URL is rewritten to a local mirror reports the mirror path
+  # and the slug becomes unverifiable — the check would then have nothing to
+  # compare and would either pass vacuously or refuse a correct tree. The push in
+  # P5 still goes through `origin`, so the rewrite keeps applying where it must.
+  local url norm
+  url="$(git -C "$FORK_TREE" config --get remote.origin.url 2>/dev/null)" || url=""
+  [ -n "$url" ] || die 1 "no remote.origin.url in $FORK_TREE (set OC_FORK_REPO to the lane's fork checkout)"
+  # Normalize BOTH sides symmetrically: the scheme/host prefix is stripped ONLY
+  # for github URL shapes, and a non-github origin is compared VERBATIM against
+  # `--repo`. The old single unconditional sed stripped `.git` off the origin
+  # while the caller passed the raw path, so a local-path origin
+  # (`/tmp/x/origin.git` vs `--repo /tmp/x/origin.git`) could never compare
+  # equal — measured 2026-12-03: 85 of 106 selftest legs red on this one
+  # asymmetric compare, not on the rebase/push machinery.
+  case "$url" in
+    https://github.com/*|git@github.com:*)
+      norm="$(printf '%s' "$url" | sed -e 's#^https://github.com/##' -e 's#^git@github\.com:##' -e 's#\.git$##' -e 's#/*$##')"
+      ;;
+    *) norm="$url" ;;
+  esac
+  [ "$norm" = "$LAND_REPO" ] || die 2 "repo mismatch: --repo $LAND_REPO but $FORK_TREE's origin is $url — a landing aimed at the wrong remote is refused before any read"
+}
+
+# --- P2: the verdict, bound to the sha ----------------------------------------
+p2_verdict() {
+  local out grc status concl pairs name c js ha
+  out="$("$GH_BIN" run view "$LAND_RUN" -R "$LAND_REPO" --json status,conclusion,event,headBranch,headSha,jobs 2>"$TMPD/gh.err")" && grc=0 || grc=$?
+  if [ "$grc" -ne 0 ]; then
+    if grep -qi 'not found' "$TMPD/gh.err" 2>/dev/null; then
+      refuse 4 VERDICT-NOT-GREEN "no run $LAND_RUN in $LAND_REPO — a markdown-only push starts no branch-gate run at all; push a commit the gate will run, or dispatch the gate with the branch as ref" || true
+      # refuse exits; the line above is the shape guard for readers
+    fi
+    die 6 "gh could not read run $LAND_RUN (the API did not answer — never read as a verdict)"
+  fi
+  printf '%s' "$out" > "$TMPD/run.json"
+  status="$(jq -r '.status // empty' "$TMPD/run.json")"
+  concl="$(jq -r '.conclusion // empty' "$TMPD/run.json")"
+  if [ "$status" != "completed" ] || [ "$concl" != "success" ]; then
+    [ -n "$status" ] || status="unknown"
+    [ -n "$concl" ] || concl="none"
+    refuse 4 VERDICT-NOT-GREEN "run $LAND_RUN is $status/$concl — cancelled is NOT green (the trunk gate's cancel behaviour must not leak into a carry); a carry needs a completed, successful run"
+  fi
+  pairs="$(jq -r '.jobs[]? | [.name, (.conclusion // "none")] | @tsv' "$TMPD/run.json")"
+  local pin=0 pin_ok=0 succ=0 other="" badjob=""
+  while IFS=$'\t' read -r name c; do
+    [ -n "$name" ] || continue
+    ha="$(oc_job_sha "$name")"
+    if [ -n "$ha" ]; then
+      if [ "$ha" = "$LAND_SHA" ]; then
+        pin=1
+        [ "$c" = "success" ] && pin_ok=1
+      else
+        other="$other [$name]"
+      fi
+    fi
+    case "$c" in
+      success) succ=$((succ+1)) ;;
+      skipped|neutral) : ;;
+      *) badjob="$badjob [$c: $name]" ;;
+    esac
+  done <<< "$pairs"
+  if [ -n "$(printf '%s' "$other" | tr -d '[:space:]')" ]; then
+    refuse 4 RUN-OTHER-SHA "the run's job names pin other content:$other — a run pinning other content is a run for other content, whatever its conclusion reads"
+  fi
+  [ "$succ" -ge 1 ] || refuse 4 VERDICT-NOT-GREEN "no job on run $LAND_RUN concluded success — an all-skipped run attests nothing"
+  [ "$pin" = 1 ] || refuse 4 RUN-OTHER-SHA "no job name on run $LAND_RUN carries the tested sha — the verdict is not pinned to ${LAND_SHA:0:8}, so it certifies nothing about it"
+  [ "$pin_ok" = 1 ] || refuse 4 VERDICT-NOT-GREEN "the job that pins this sha did not itself succeed — a green run whose pinning job failed carries nothing"
+  if [ -n "$(printf '%s' "$badjob" | tr -d '[:space:]')" ]; then
+    refuse 4 VERDICT-NOT-GREEN "jobs on the run concluded outside success/skipped/neutral:$badjob — a soft-failed step is not evidence"
+  fi
+  [ "$succ" -ge 1 ] || refuse 4 VERDICT-NOT-GREEN "no job on run $LAND_RUN concluded success — an all-skipped run attests nothing"
+}
+
+# --- P3: content identity -----------------------------------------------------
+p3_content() {
+  LAND_WT="$(mktemp -d "${TMPDIR:-/tmp}/oc-land-wt.XXXXXX")" || die 6 "mktemp for the worktree failed"
+  rmdir "$LAND_WT" || die 6 "cannot clear the mktemp path for the worktree: $LAND_WT"
+  git -C "$FORK_TREE" worktree add --detach "$LAND_WT" >/dev/null 2>&1 || die 6 "worktree add failed at $LAND_WT"
+  git -C "$LAND_WT" fetch -q origin >/dev/null 2>&1 || die 6 "fetch from origin failed in the worktree"
+  if ! git -C "$LAND_WT" cat-file -e "$LAND_SHA^{commit}" 2>/dev/null; then
+    refuse 4 UNFETCHED-SHA "the gated tip is not present after fetch — push the branch, or pass the full 40-hex sha the gate tested"
+  fi
+  git -C "$LAND_WT" checkout -q --detach "$LAND_SHA" || die 6 "checkout of ${LAND_SHA:0:8} failed in the worktree"
+  if [ "${OC_LAND_NEUTER_MERGES:-0}" != 1 ]; then
+    local merges
+    merges="$(git -C "$LAND_WT" rev-list --merges origin/main.."$LAND_SHA")"
+    if [ -n "$merges" ]; then
+      # Name each merge by sha AND subject: a bare 40-hex list tells a lane
+      # nothing about which commit it has to linearize.
+      local mrows=""
+      while IFS= read -r m; do
+        [ -n "$m" ] || continue
+        mrows="$mrows\n  merge ${m:0:8} $(git -C "$LAND_WT" log -1 --format=%s "$m" 2>/dev/null)"
+      done <<< "$merges"
+      refuse 4 MERGES-IN-RANGE "merge commits inside the branch hide their own resolution from the audit, and the rebase flattens them away — re-gate a linearized branch:$mrows"
+    fi
+  fi
+  if git -C "$LAND_WT" merge-base --is-ancestor origin/main "$LAND_SHA" 2>/dev/null; then
+    LAND_REBASED="$LAND_SHA"
+  else
+    if ! git -C "$LAND_WT" rebase origin/main >/dev/null 2>&1; then
+      git -C "$LAND_WT" rebase --abort >/dev/null 2>&1 || true
+      refuse 4 REBASE-CONFLICT "the rebase onto origin/main did not apply cleanly — oc-land never resolves conflicts; rebase the branch, re-gate it, then land"
+    fi
+    LAND_REBASED="$(git -C "$LAND_WT" rev-parse HEAD)"
+    local aud_out aud_rc
+    aud_out="$("$RESAFE_BIN" audit --repo "$LAND_WT" --old-tip "$LAND_SHA" --new-tip "$LAND_REBASED" 2>/dev/null)"
+    aud_rc=$?
+    [ "${OC_LAND_NEUTER_AUDIT:-0}" = 1 ] && aud_rc=0
+    case "$aud_rc" in
+      0) : ;;
+      1) refuse 4 AUDIT-LOSS "the branch's patches did not all survive the rebase (CHANGED/DROPPED rows verbatim):${aud_out}" "keep every branch patch intact across the rebase (no squash, no edit, no dropped commit), re-gate, then land" ;;
+      *) die 6 "oc-rebase-safety audit exited rc=$aud_rc — an instrument fault is never read as a content verdict" ;;
+    esac
+  fi
+  if [ "${OC_LAND_NEUTER_COUNT:-0}" != 1 ]; then
+    local cnt
+    cnt="$(git -C "$LAND_WT" rev-list --count origin/main..HEAD 2>/dev/null)"
+    [ "$(printf '%s' "$cnt" | tr -cd '0-9')" = "$cnt" ] && [ "$cnt" -gt 0 ] 2>/dev/null || \
+      refuse 4 NOTHING-TO-LAND "the rebase left nothing to land (every branch patch is already on main) — a LANDED row must never name a sha that never moved"
+  fi
+}
+
+# --- P4: attribution, pre-push ------------------------------------------------
+p4_attribution() {
+  local msg sid wrc wout role
+  msg="$(git -C "$LAND_WT" log -1 --format=%B "$LAND_REBASED")"
+  sid="$(oc_session_trailer "$msg")" && wrc=0 || wrc=$?
+  [ "$wrc" = 0 ] || die 3 "Session-Id trailer unreadable (oc_session_trailer rc=$wrc — git could not run); refusing an unattributable tip"
+  [ -n "$sid" ] || refuse 3 UNSIGNED "the rebased tip carries no Session-Id trailer — commit under the lane's session id and re-gate"
+  wout="$("$LEDGER_BIN" worker --uuid "$sid" 2>/dev/null)" && wrc=0 || wrc=$?
+  role="$(printf '%s\n' "$wout" | awk 'NR==1{print $2}')"
+  if [ "$wrc" -ne 0 ] || [ -z "$role" ]; then
+    refuse 3 ROSTER-MISS "Session-Id ${sid} has no workers-ledger row with a role (worker read rc=$wrc) — enroll the lane before landing"
+  fi
+  LAND_ROLE="$role"
+  oc_log_extra lane "$LAND_ROLE"
+  oc_log_extra session_id "$sid"
+}
+
+# --- P5: the push (plain; the rejection IS the race detector) ------------------
+p5_push() {
+  local prc perr="$TMPD/push.err"
+  git -C "$LAND_WT" push origin "HEAD:refs/heads/main" 2>"$perr" && prc=0 || prc=$?
+  if [ "$prc" -ne 0 ]; then
+    if grep -qE 'non-fast-forward|rejected' "$perr" 2>/dev/null; then
+      refuse 5 TRUNK-MOVED "main moved while the rebase ran and the plain push was rejected — re-run oc-land (seconds, no gate burned)"
+    fi
+    die 6 "push failed (transport or ruleset): $(head -c 300 "$perr" 2>/dev/null)"
+  fi
+  LAND_LANDED="$(git -C "$LAND_WT" rev-parse HEAD)"
+}
+
+# --- P6: the receipt -----------------------------------------------------------
+p6_receipt() {
+  local lrc what
+  what="$(printf 'oc-land: landed %s on fork main carrying the branch-gate verdict\nverdict_run=%s\ntested_sha=%s\nlanded_sha=%s\npatch_ids_equal=true\nlane=%s\n' \
+    "${LAND_LANDED:0:8}" "$LAND_RUN" "$LAND_SHA" "$LAND_LANDED" "${LAND_ROLE:-unknown}")"
+  printf '%s' "$what" | "$LEDGER_BIN" stamp shipchain --state LANDED --tip "$LAND_LANDED" --by oc-land --what-stdin >/dev/null 2>"$TMPD/led.err" && lrc=0 || lrc=$?
+  if [ "$lrc" -ne 0 ]; then
+    printf 'oc-land: NOTE ledger stamp failed rc=%s — the landing already happened; the receipt is best-effort and never changes this exit\n' "$lrc" >&2
+  fi
+  oc_log_extra verdict_run "$LAND_RUN"
+  oc_log_extra tested_sha "$LAND_SHA"
+  oc_log_extra landed_sha "$LAND_LANDED"
+  oc_log_extra lane "$LAND_ROLE"
+}
+
+main() {
+  case "${1:-}" in
+    -h|--help) usage ;;
+    --selftest) shift; selftest "$@"; exit $? ;;
+  esac
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --sha) [ $# -ge 2 ] || die 2 "--sha needs a value"; LAND_SHA="$2"; shift 2 ;;
+      --run) [ $# -ge 2 ] || die 2 "--run needs a value"; LAND_RUN="$2"; shift 2 ;;
+      --repo) [ $# -ge 2 ] || die 2 "--repo needs a value"; LAND_REPO="$2"; shift 2 ;;
+      --branch) [ $# -ge 2 ] || die 2 "--branch needs a value"; LAND_BRANCH="$2"; shift 2 ;;
+      *) die 2 "unknown arg: $1 (see --help)" ;;
+    esac
+  done
+  TMPD="$(mktemp -d "${TMPDIR:-/tmp}/oc-land-t.XXXXXX")" || die 6 "mktemp failed"
+  p1_instrument
+  p2_verdict
+  p3_content
+  p4_attribution
+  p5_push
+  p6_receipt
+  printf 'oc-land: LANDED %s (tested %s, run %s, verdict carried; lane %s, branch %s)\n' \
+    "${LAND_LANDED:0:8}" "${LAND_SHA:0:8}" "$LAND_RUN" "${LAND_ROLE:-unknown}" "${LAND_BRANCH:-}"
+  exit 0
+}
+
+# ==== SELFTEST ====
+# Offline: an OC_GH shim serves run fixtures; a ledger stub answers
+# worker/stamp; the fork is a REAL bare origin + lane-tree pair, so rebase,
+# push, patch-id and worktree behaviour are the real instruments, not mocks.
+# The oc-rebase-safety stub arms exist only for the audit-outcome legs (3–5,
+# instrument) — the audit itself has its own selftest; oc-land's contract is
+# the MAPPING of its outcome to a refusal.
+selftest() {
+  local T PASS=0 FAIL=0
+  T="$(mktemp -d "${TMPDIR:-/tmp}/oc-land-st.XXXXXX")"
+  trap 'rm -rf "$T"' EXIT
+  OC_TOOLS_NOLOG="${OC_TOOLS_NOLOG:-1}"
+
+  say() { printf 'ok %s\n' "$1"; PASS=$((PASS+1)); }
+  fail() { printf 'FAIL %s: %s\n' "$1" "$2"; FAIL=$((FAIL+1)); }
+  chk()  { if [ "$2" = "$3" ]; then say "$1"; else fail "$1" "want '$3' got '$2'"; fi; }
+  has()  { if printf '%s' "$2" | grep -qF -- "$3"; then say "$1"; else fail "$1" "missing: $3"; fi; }
+  nhas() { if printf '%s' "$2" | grep -qF -- "$3"; then fail "$1" "unwanted: $3"; else say "$1"; fi; }
+
+  # mk_repo <dir> — bare origin + lane tree on main with a 2-line f.txt; echoes the bare path
+  mk_repo() {
+    git init -q --bare -b main "$1/origin.git"
+    git init -q -b main "$1/tree"
+    git -C "$1/tree" config user.email t@t
+    git -C "$1/tree" config user.name t
+    git -C "$1/tree" remote add origin "$1/origin.git"
+    printf 'base\nmid\n' > "$1/tree/f.txt"
+    git -C "$1/tree" add -A
+    git -C "$1/tree" commit -qm base
+    git -C "$1/tree" push -q origin main:refs/heads/main 2>/dev/null
+    # Echoed WITH the `.git` suffix: P1 compares a NON-github origin VERBATIM
+    # against `--repo`, so the fixture path and the caller's argument must be
+    # byte-identical — no normalization happens on this shape.
+    printf '%s\n' "$1/origin.git"
+  }
+  # mk_branch <dir> <name> — branch work on top of main: appends to f.txt (EOF,
+  # context far from the trunk line) and adds g.txt; carries a Session-Id trailer
+  mk_branch() {
+    git -C "$1/tree" checkout -qb "$2"
+    printf 'br\n' >> "$1/tree/f.txt"
+    printf 'x\n' > "$1/tree/g.txt"
+    git -C "$1/tree" add -A
+    git -C "$1/tree" commit -qm "branch work
+
+Session-Id: 00000000-0000-4000-8000-000000000001"
+  }
+  # mk_trunk_move <dir> — a trunk commit that prepends to f.txt (far from the
+  # branch hunk's context) and adds h.txt; pushes to the bare
+  mk_trunk_move() {
+    git -C "$1/tree" checkout -q main
+    printf 'pre\n%s\nmid\n' "$(head -c0 /dev/null; printf '')" > /dev/null # no-op keep shellcheck quiet
+    printf 'pre\n' | cat - "$1/tree/f.txt" > "$1/tree/f.txt.new" && mv "$1/tree/f.txt.new" "$1/tree/f.txt"
+    printf 'h\n' > "$1/tree/h.txt"
+    git -C "$1/tree" add -A
+    git -C "$1/tree" -c user.email=t@t -c user.name=t commit -qm "trunk moves on"
+    git -C "$1/tree" push -q origin main 2>/dev/null
+    git -C "$1/tree" checkout -q "$2" 2>/dev/null
+  }
+  mk_gh() { # $1=path $2=mode $3=sha — modes: green othersha red cancelled mixed allskip pinfail inflight notfound transport
+    cat > "$1" <<GH
+#!/usr/bin/env bash
+case "\$*" in
+  *"run view"*)
+    case "$2" in
+      notfound) echo "run $3 not found in $2" >&2; exit 1 ;;
+      transport) echo "server error: 502" >&2; exit 1 ;;
+      inflight) printf '%s\n' '{"status":"in_progress","conclusion":null,"event":"push","headBranch":"b","headSha":"$3","jobs":[]}' ;;
+      green) printf '%s\n' '{"status":"completed","conclusion":"success","event":"push","headBranch":"b","headSha":"$3","jobs":[{"name":"gate / PR-lane gates ($3)","conclusion":"success","status":"completed"},{"name":"gate / PR-lane nextest (blocking verdict)","conclusion":"success","status":"completed"}]}' ;;
+      othersha) printf '%s\n' '{"status":"completed","conclusion":"success","event":"push","headBranch":"b","headSha":"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee","jobs":[{"name":"gate / PR-lane gates (eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee)","conclusion":"success","status":"completed"}]}' ;;
+      red) printf '%s\n' '{"status":"completed","conclusion":"failure","event":"push","headBranch":"b","headSha":"$3","jobs":[{"name":"gate / PR-lane gates ($3)","conclusion":"failure","status":"completed"}]}' ;;
+      cancelled) printf '%s\n' '{"status":"completed","conclusion":"cancelled","event":"push","headBranch":"b","headSha":"$3","jobs":[{"name":"gate / PR-lane gates ($3)","conclusion":"cancelled","status":"completed"}]}' ;;
+      mixed) printf '%s\n' '{"status":"completed","conclusion":"success","event":"push","headBranch":"b","headSha":"$3","jobs":[{"name":"gate / PR-lane gates ($3)","conclusion":"success","status":"completed"},{"name":"gate / Linux amd64 (via TOOLS)","conclusion":"failure","status":"completed"}]}' ;;
+      allskip) printf '%s\n' '{"status":"completed","conclusion":"success","event":"push","headBranch":"b","headSha":"$3","jobs":[{"name":"gate / PR-lane nextest (blocking verdict)","conclusion":"skipped","status":"completed"}]}' ;;
+      pinfail) printf '%s\n' '{"status":"completed","conclusion":"success","event":"push","headBranch":"b","headSha":"$3","jobs":[{"name":"gate / PR-lane gates ($3)","conclusion":"failure","status":"completed"}]}' ;;
+      pinskip) printf '%s\n' '{"status":"completed","conclusion":"success","event":"push","headBranch":"b","headSha":"$3","jobs":[{"name":"gate / PR-lane gates ($3)","conclusion":"skipped","status":"completed"},{"name":"gate / PR-lane nextest (blocking verdict)","conclusion":"success","status":"completed"}]}' ;;
+    esac ;;
+  *) echo "gh shim: unsupported: \$*" >&2; exit 64 ;;
+esac
+GH
+    chmod +x "$1"
+  }
+  # mk_ledger <path> <mode> <tree-dir> — modes: ok norole stampfail competitor
+  # competitor: the WORKER call (which sits between the rebase and the push)
+  # injects a rival commit on the fixture's main, so the plain push meets a
+  # moved trunk exactly as a concurrent lane would produce.
+  mk_ledger() {
+    cat > "$1" <<LB
+#!/usr/bin/env bash
+TREE="$3"
+case "\$1" in
+  worker)
+    if [ "\$2" = "--uuid" ]; then u="\$3"; else u="\$2"; fi
+    case "$2" in
+      norole) exit 1 ;;
+      competitor)
+        git -C "\$TREE" fetch -q origin 2>/dev/null
+        git -C "\$TREE" checkout -q main 2>/dev/null
+        printf 'rival\n' > "\$TREE/rival.txt"
+        git -C "\$TREE" add -A
+        git -C "\$TREE" -c user.email=r@t -c user.name=r commit -qm rival
+        git -C "\$TREE" push -q origin main 2>/dev/null
+        git -C "\$TREE" checkout -q b 2>/dev/null
+        printf '%s\t%s\t%s\t%s\n' "\$u" editor 0 ACTIVE
+        exit 0 ;;
+      *) printf '%s\t%s\t%s\t%s\n' "\$u" editor 0 ACTIVE; exit 0 ;;
+    esac ;;
+  stamp)
+    case "$2" in
+      stampfail) exit 7 ;;
+      *) exit 0 ;;
+    esac ;;
+  *) echo "ledger stub: unsupported" >&2; exit 64 ;;
+esac
+LB
+    chmod +x "$1"
+  }
+  # mk_resafe <path> <mode> — modes: same|changed|dropped|squash|die
+  mk_resafe() {
+    cat > "$1" <<RS
+#!/usr/bin/env bash
+case "$2" in
+  changed) printf 'FILE\tf.txt\tCHANGED\tpatch-id old=aaa new=bbb (branch patch changed or lost: aaa)'; exit 1 ;;
+  dropped) printf 'FILE\tg.txt\tDROPPED\tchange absent from new tip'; exit 1 ;;
+  squash)  printf 'FILE\tf.txt\tCHANGED\tsquash shape'; exit 1 ;;
+  die)     exit 2 ;;
+  *)       echo "AUDIT: clean — no dropped or changed hunks" >&2; exit 0 ;;
+esac
+RS
+    chmod +x "$1"
+  }
+  run_land() { # $@ = VAR=value env words first, then the oc-land invocation
+    local _e=() _a=() _w _in_a=0
+    for _w in "$@"; do
+      if [ "$_in_a" = 0 ] && printf '%s' "$_w" | grep -Eq '^[A-Za-z_][A-Za-z0-9_]*='; then
+        _e+=("$_w")
+      else
+        _in_a=1; _a+=("$_w")
+      fi
+    done
+    T_OUT="$(env "${_e[@]}" "${_a[@]}" 2>&1)" && T_RC=0 || T_RC=$?
+  }
+  assert_refusal() { # $1=leg $2=want-rc $3=want-token
+    chk "$1 rc" "$T_RC" "$2"
+    has "$1 token" "$T_OUT" "REFUSED $3"
+    has "$1 run id" "$T_OUT" "run="
+    has "$1 gated prefix" "$T_OUT" "gated=${T_SHA:0:8}"
+    has "$1 remedy" "$T_OUT" "Remedy:"
+    # Exactly ONE Remedy line is the contract. Counting beats a two-line
+    # `grep -F` needle: grep reads an embedded newline as two ALTERNATIVES, so
+    # the old form matched on the single legitimate line and every leg failed.
+    local _nrem
+    _nrem="$(printf '%s\n' "$T_OUT" | grep -c '^Remedy: ' || true)"
+    chk "$1 one remedy line" "$_nrem" "1"
+  }
+  SOK="leshchenko1979/opencrabs"
+
+  # --- 1. transfers-on-identical: lossless rebase onto moved main touching the SAME file
+  D="$T/l1"; mkdir -p "$D"; ORIG="$(mk_repo "$D")"
+  mk_branch "$D" b; SHA="$(git -C "$D/tree" rev-parse HEAD)"
+  mk_trunk_move "$D" b
+  mk_gh "$D/gh" green "$SHA"; mk_ledger "$D/led" ok "$D/tree"
+  run_land OC_GH="$D/gh" OC_LEDGER_BIN="$D/led" OC_REBASE_SAFETY_BIN="$TOOLS_DIR/git/oc-rebase-safety" \
+    OC_FORK_REPO="$D/tree" OC_TOOLS_NOLOG=1 "$SELF" --sha "$SHA" --run 555 --repo "$ORIG" --branch b
+  chk "transfers-on-identical rc" "$T_RC" "0"
+  has "transfers-on-identical says carried" "$T_OUT" "verdict carried"
+  G_ON_MAIN="$(git -C "$D/tree" fetch -q origin 2>/dev/null; git -C "$D/tree" show origin/main:g.txt 2>/dev/null)"
+  chk "transfers-on-identical tip moved" "$G_ON_MAIN" "x"
+  PRE_ON_MAIN="$(git -C "$D/tree" show origin/main:f.txt 2>/dev/null | head -1)"
+  chk "transfers-on-identical trunk line kept" "$PRE_ON_MAIN" "pre"
+  BR_ON_MAIN="$(git -C "$D/tree" show origin/main:f.txt 2>/dev/null | tail -1)"
+  chk "transfers-on-identical branch line kept" "$BR_ON_MAIN" "br"
+  has "transfers-on-identical ledger saw run" "$T_OUT" "555"
+  has "transfers-on-identical branch field" "$T_OUT" "branch b"
+
+  # --- 2. transfers-on-empty-head-marker
+  D="$T/l2"; mkdir -p "$D"; ORIG="$(mk_repo "$D")"
+  mk_branch "$D" b
+  git -C "$D/tree" commit -q --allow-empty -m "marker
+
+Session-Id: 00000000-0000-4000-8000-000000000002"
+  SHA="$(git -C "$D/tree" rev-parse HEAD)"
+  mk_trunk_move "$D" b
+  mk_gh "$D/gh" green "$SHA"; mk_ledger "$D/led" ok "$D/tree"
+  run_land OC_GH="$D/gh" OC_LEDGER_BIN="$D/led" OC_REBASE_SAFETY_BIN="$TOOLS_DIR/git/oc-rebase-safety" \
+    OC_FORK_REPO="$D/tree" OC_TOOLS_NOLOG=1 "$SELF" --sha "$SHA" --run 555 --repo "$ORIG"
+  chk "transfers-on-empty-head-marker rc" "$T_RC" "0"
+  MARKER_ON_MAIN="$(git -C "$D/tree" fetch -q origin 2>/dev/null; git -C "$D/tree" log -1 --format=%B origin/main 2>/dev/null)"
+  has "transfers-on-empty-head-marker marker survived" "$MARKER_ON_MAIN" "Session-Id: 00000000-0000-4000-8000-000000000002"
+
+  # --- 3/4/5. audit-outcome refusals via the resafe stub (oc-land maps rc 1 -> AUDIT-LOSS)
+  D="$T/l3"; mkdir -p "$D"; ORIG="$(mk_repo "$D")"
+  mk_branch "$D" b; SHA="$(git -C "$D/tree" rev-parse HEAD)"
+  mk_trunk_move "$D" b
+  mk_gh "$D/gh" green "$SHA"; mk_ledger "$D/led" ok "$D/tree"; mk_resafe "$D/resafe" changed
+  T_SHA="$SHA"
+  run_land OC_GH="$D/gh" OC_LEDGER_BIN="$D/led" OC_REBASE_SAFETY_BIN="$D/resafe" \
+    OC_FORK_REPO="$D/tree" OC_TOOLS_NOLOG=1 "$SELF" --sha "$SHA" --run 555 --repo "$ORIG"
+  assert_refusal "refuses-on-changed-patch-id" "4" "AUDIT-LOSS"
+  MAIN_TIP="$(git -C "$D/tree" fetch -q origin 2>/dev/null; git -C "$D/tree" rev-parse origin/main)"
+  [ "$MAIN_TIP" != "$SHA" ] && say "refuses-on-changed-patch-id did not push" || fail "refuses-on-changed-patch-id did not push" "main advanced"
+
+  D="$T/l4"; mkdir -p "$D"; ORIG="$(mk_repo "$D")"
+  mk_branch "$D" b; SHA="$(git -C "$D/tree" rev-parse HEAD)"
+  mk_trunk_move "$D" b
+  mk_gh "$D/gh" green "$SHA"; mk_ledger "$D/led" ok "$D/tree"; mk_resafe "$D/resafe" dropped
+  T_SHA="$SHA"
+  run_land OC_GH="$D/gh" OC_LEDGER_BIN="$D/led" OC_REBASE_SAFETY_BIN="$D/resafe" \
+    OC_FORK_REPO="$D/tree" OC_TOOLS_NOLOG=1 "$SELF" --sha "$SHA" --run 555 --repo "$ORIG"
+  assert_refusal "refuses-on-dropped-middle-commit" "4" "AUDIT-LOSS"
+  has "refuses-on-dropped-middle-commit row verbatim" "$T_OUT" "DROPPED	change absent from new tip"
+
+  D="$T/l5"; mkdir -p "$D"; ORIG="$(mk_repo "$D")"
+  mk_branch "$D" b; SHA="$(git -C "$D/tree" rev-parse HEAD)"
+  mk_trunk_move "$D" b
+  mk_gh "$D/gh" green "$SHA"; mk_ledger "$D/led" ok "$D/tree"; mk_resafe "$D/resafe" squash
+  T_SHA="$SHA"
+  run_land OC_GH="$D/gh" OC_LEDGER_BIN="$D/led" OC_REBASE_SAFETY_BIN="$D/resafe" \
+    OC_FORK_REPO="$D/tree" OC_TOOLS_NOLOG=1 "$SELF" --sha "$SHA" --run 555 --repo "$ORIG"
+  assert_refusal "refuses-on-squashed-history" "4" "AUDIT-LOSS"
+  has "refuses-on-squashed-history evidence verbatim" "$T_OUT" "squash shape"
+
+  # --- 6. refuses-on-merge-in-range (real merge in the branch)
+  D="$T/l6"; mkdir -p "$D"; ORIG="$(mk_repo "$D")"
+  mk_branch "$D" b
+  git -C "$D/tree" checkout -qb side
+  printf 's\n' > "$D/tree/s.txt"
+  git -C "$D/tree" add -A
+  git -C "$D/tree" -c user.email=t@t -c user.name=t commit -qm side
+  git -C "$D/tree" checkout -q b
+  git -C "$D/tree" merge -q --no-ff -m "merge side into b" side
+  SHA="$(git -C "$D/tree" rev-parse HEAD)"
+  mk_trunk_move "$D" b
+  mk_gh "$D/gh" green "$SHA"; mk_ledger "$D/led" ok "$D/tree"
+  T_SHA="$SHA"
+  run_land OC_GH="$D/gh" OC_LEDGER_BIN="$D/led" OC_REBASE_SAFETY_BIN="$TOOLS_DIR/git/oc-rebase-safety" \
+    OC_FORK_REPO="$D/tree" OC_TOOLS_NOLOG=1 "$SELF" --sha "$SHA" --run 555 --repo "$ORIG"
+  assert_refusal "refuses-on-merge-in-range" "4" "MERGES-IN-RANGE"
+  has "refuses-on-merge-in-range names the merge" "$T_OUT" "merge side into b"
+
+  # --- 7. refuses-on-nothing-to-land: trunk already carries the identical patch
+  D="$T/l7"; mkdir -p "$D"; ORIG="$(mk_repo "$D")"
+  mk_branch "$D" b; SHA="$(git -C "$D/tree" rev-parse HEAD)"
+  git -C "$D/tree" checkout -q main
+  git -C "$D/tree" cherry-pick -q "$SHA" 2>/dev/null || {
+    printf 'br\n' >> "$D/tree/f.txt"; printf 'x\n' > "$D/tree/g.txt"
+    git -C "$D/tree" add -A; git -C "$D/tree" -c user.email=t@t -c user.name=t commit -qm "same content, other sha"
+  }
+  git -C "$D/tree" push -q origin main 2>/dev/null
+  git -C "$D/tree" checkout -q b 2>/dev/null
+  mk_gh "$D/gh" green "$SHA"; mk_ledger "$D/led" ok "$D/tree"
+  T_SHA="$SHA"
+  run_land OC_GH="$D/gh" OC_LEDGER_BIN="$D/led" OC_REBASE_SAFETY_BIN="$TOOLS_DIR/git/oc-rebase-safety" \
+    OC_FORK_REPO="$D/tree" OC_TOOLS_NOLOG=1 "$SELF" --sha "$SHA" --run 555 --repo "$ORIG"
+  assert_refusal "refuses-on-nothing-to-land" "4" "NOTHING-TO-LAND"
+
+  # --- 8. refuses-on-non-green-run: red / cancelled / in-flight / all-skipped / pin-fail / mixed
+  D="$T/l8"; mkdir -p "$D"; ORIG="$(mk_repo "$D")"
+  mk_branch "$D" b; SHA="$(git -C "$D/tree" rev-parse HEAD)"
+  mk_trunk_move "$D" b
+  mk_ledger "$D/led" ok "$D/tree"
+  T_SHA="$SHA"
+  for m in red cancelled inflight allskip pinfail mixed; do
+    mk_gh "$D/gh" "$m" "$SHA"
+    run_land OC_GH="$D/gh" OC_LEDGER_BIN="$D/led" OC_REBASE_SAFETY_BIN="$TOOLS_DIR/git/oc-rebase-safety" \
+      OC_FORK_REPO="$D/tree" OC_TOOLS_NOLOG=1 "$SELF" --sha "$SHA" --run 555 --repo "$ORIG"
+    chk "refuses-on-non-green-run($m) rc" "$T_RC" "4"
+    has "refuses-on-non-green-run($m) token" "$T_OUT" "REFUSED VERDICT-NOT-GREEN"
+  done
+  # The skipped-PINNING-job arm is separate from the loop: it is the one shape
+  # where `badjob` and `succ` are both satisfied and only the pin test refuses.
+  mk_gh "$D/gh" pinskip "$SHA"
+  run_land OC_GH="$D/gh" OC_LEDGER_BIN="$D/led" OC_REBASE_SAFETY_BIN="$TOOLS_DIR/git/oc-rebase-safety" \
+    OC_FORK_REPO="$D/tree" OC_TOOLS_NOLOG=1 "$SELF" --sha "$SHA" --run 555 --repo "$ORIG"
+  chk "refuses-on-skipped-pinning-job rc" "$T_RC" "4"
+  has "refuses-on-skipped-pinning-job token" "$T_OUT" "did not itself succeed"
+  nhas "refuses-on-skipped-pinning-job did not land" "$T_OUT" "verdict carried"
+
+  mk_gh "$D/gh" notfound "$SHA"
+  run_land OC_GH="$D/gh" OC_LEDGER_BIN="$D/led" OC_REBASE_SAFETY_BIN="$TOOLS_DIR/git/oc-rebase-safety" \
+    OC_FORK_REPO="$D/tree" OC_TOOLS_NOLOG=1 "$SELF" --sha "$SHA" --run 555 --repo "$ORIG"
+  chk "missing-run-is-verdict-refusal rc" "$T_RC" "4"
+  has "missing-run-is-verdict-refusal token" "$T_OUT" "REFUSED VERDICT-NOT-GREEN"
+  has "missing-run-is-verdict-refusal names the dispatch remedy" "$T_OUT" "push a commit the gate will run"
+  mk_gh "$D/gh" transport "$SHA"
+  run_land OC_GH="$D/gh" OC_LEDGER_BIN="$D/led" OC_REBASE_SAFETY_BIN="$TOOLS_DIR/git/oc-rebase-safety" \
+    OC_FORK_REPO="$D/tree" OC_TOOLS_NOLOG=1 "$SELF" --sha "$SHA" --run 555 --repo "$ORIG"
+  chk "gh-fault-is-instrument-rc6 rc" "$T_RC" "6"
+  nhas "gh-fault-is-instrument-rc6 not a verdict" "$T_OUT" "REFUSED"
+
+  # --- 9. refuses-on-run-for-another-sha
+  D="$T/l9"; mkdir -p "$D"; ORIG="$(mk_repo "$D")"
+  mk_branch "$D" b; SHA="$(git -C "$D/tree" rev-parse HEAD)"
+  mk_trunk_move "$D" b
+  mk_gh "$D/gh" othersha "$SHA"; mk_ledger "$D/led" ok "$D/tree"
+  T_SHA="$SHA"
+  run_land OC_GH="$D/gh" OC_LEDGER_BIN="$D/led" OC_REBASE_SAFETY_BIN="$TOOLS_DIR/git/oc-rebase-safety" \
+    OC_FORK_REPO="$D/tree" OC_TOOLS_NOLOG=1 "$SELF" --sha "$SHA" --run 555 --repo "$ORIG"
+  assert_refusal "refuses-on-run-for-another-sha" "4" "RUN-OTHER-SHA"
+
+  # --- 10. refuses-on-rebase-conflict: branch and trunk edit the SAME line
+  D="$T/l10"; mkdir -p "$D"; ORIG="$(mk_repo "$D")"
+  mk_branch "$D" b
+  printf 'BASE-B\nmid\nbr\n' > "$D/tree/f.txt"
+  git -C "$D/tree" add -A
+  git -C "$D/tree" commit -q --amend -m "branch work
+
+Session-Id: 00000000-0000-4000-8000-000000000003"
+  SHA="$(git -C "$D/tree" rev-parse HEAD)"
+  git -C "$D/tree" checkout -q main
+  printf 'BASE-T\nmid\n' > "$D/tree/f.txt"
+  git -C "$D/tree" add -A
+  git -C "$D/tree" -c user.email=t@t -c user.name=t commit -qm "trunk edits line 1"
+  git -C "$D/tree" push -q origin main 2>/dev/null
+  git -C "$D/tree" checkout -q b 2>/dev/null
+  mk_gh "$D/gh" green "$SHA"; mk_ledger "$D/led" ok "$D/tree"
+  T_SHA="$SHA"
+  run_land OC_GH="$D/gh" OC_LEDGER_BIN="$D/led" OC_REBASE_SAFETY_BIN="$TOOLS_DIR/git/oc-rebase-safety" \
+    OC_FORK_REPO="$D/tree" OC_TOOLS_NOLOG=1 "$SELF" --sha "$SHA" --run 555 --repo "$ORIG"
+  assert_refusal "refuses-on-rebase-conflict" "4" "REBASE-CONFLICT"
+
+  # --- 11. refuses-on-trunk-moved-at-push: a rival commit lands between the
+  # rebase and the push (injected by the ledger stub's worker call, which runs
+  # in exactly that window) — the plain push must be REJECTED, never clobber.
+  D="$T/l11"; mkdir -p "$D"; ORIG="$(mk_repo "$D")"
+  mk_branch "$D" b; SHA="$(git -C "$D/tree" rev-parse HEAD)"
+  mk_trunk_move "$D" b
+  mk_gh "$D/gh" green "$SHA"; mk_ledger "$D/led" competitor "$D/tree"
+  T_SHA="$SHA"
+  run_land OC_GH="$D/gh" OC_LEDGER_BIN="$D/led" OC_REBASE_SAFETY_BIN="$TOOLS_DIR/git/oc-rebase-safety" \
+    OC_FORK_REPO="$D/tree" OC_TOOLS_NOLOG=1 "$SELF" --sha "$SHA" --run 555 --repo "$ORIG"
+  assert_refusal "refuses-on-trunk-moved-at-push" "5" "TRUNK-MOVED"
+  RIVAL_ALIVE="$(git -C "$D/tree" fetch -q origin 2>/dev/null; git -C "$D/tree" cat-file -e "origin/main:rival.txt" 2>/dev/null && echo yes || echo no)"
+  chk "refuses-on-trunk-moved-at-push rival survives (no clobber)" "$RIVAL_ALIVE" "yes"
+
+  # --- 12. refuses-on-roster-miss (worker NO-MATCH) and UNSIGNED
+  D="$T/l12"; mkdir -p "$D"; ORIG="$(mk_repo "$D")"
+  mk_branch "$D" b; SHA="$(git -C "$D/tree" rev-parse HEAD)"
+  mk_trunk_move "$D" b
+  mk_gh "$D/gh" green "$SHA"; mk_ledger "$D/led" norole "$D/tree"
+  T_SHA="$SHA"
+  run_land OC_GH="$D/gh" OC_LEDGER_BIN="$D/led" OC_REBASE_SAFETY_BIN="$TOOLS_DIR/git/oc-rebase-safety" \
+    OC_FORK_REPO="$D/tree" OC_TOOLS_NOLOG=1 "$SELF" --sha "$SHA" --run 555 --repo "$ORIG"
+  assert_refusal "refuses-on-roster-miss" "3" "ROSTER-MISS"
+  D="$T/l12b"; mkdir -p "$D"; ORIG="$(mk_repo "$D")"
+  git -C "$D/tree" checkout -qb b
+  printf 'br\n' >> "$D/tree/f.txt"; printf 'x\n' > "$D/tree/g.txt"
+  git -C "$D/tree" add -A
+  git -C "$D/tree" commit -qm "branch work WITHOUT trailer"
+  SHA="$(git -C "$D/tree" rev-parse HEAD)"
+  mk_trunk_move "$D" b
+  mk_gh "$D/gh" green "$SHA"; mk_ledger "$D/led" ok "$D/tree"
+  T_SHA="$SHA"
+  run_land OC_GH="$D/gh" OC_LEDGER_BIN="$D/led" OC_REBASE_SAFETY_BIN="$TOOLS_DIR/git/oc-rebase-safety" \
+    OC_FORK_REPO="$D/tree" OC_TOOLS_NOLOG=1 "$SELF" --sha "$SHA" --run 555 --repo "$ORIG"
+  assert_refusal "refuses-on-unsigned-tip" "3" "UNSIGNED"
+
+  # --- 13. cleans-up-worktree-on-failure: after a P3 refusal the temp worktree
+  # is gone from the fork's worktree list AND from /tmp.
+  D="$T/l3"
+  WT_LEFT="$(git -C "$D/tree" worktree list --porcelain | grep -c '^worktree ' || true)"
+  chk "cleans-up-worktree-on-failure list" "$WT_LEFT" "1"
+  TMP_LEFT="$(ls -d /tmp/oc-land-wt.* 2>/dev/null | wc -l | tr -d ' ')"
+  chk "cleans-up-worktree-on-failure tmp" "$TMP_LEFT" "0"
+
+  # --- 14. P1/usage shape legs
+  run_land OC_GH=/bin/false OC_TOOLS_NOLOG=1 "$SELF" --sha "tooshort" --run 1 --repo x
+  chk "p1-sha-shape rc" "$T_RC" "2"
+  has "p1-sha-shape message" "$T_OUT" "40 lowercase hex"
+  D="$T/l14"; mkdir -p "$D"; ORIG="$(mk_repo "$D")"
+  run_land OC_GH=/nonexistent/gh-absent OC_LEDGER_BIN="$TOOLS_DIR/state/oc-ledger" \
+    OC_REBASE_SAFETY_BIN="$TOOLS_DIR/git/oc-rebase-safety" OC_FORK_REPO="$T/l1/tree" \
+    OC_TOOLS_NOLOG=1 "$SELF" --sha aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --run 1 --repo "$SOK"
+  chk "p1-missing-gh rc" "$T_RC" "6"
+  has "p1-missing-gh names the instrument" "$T_OUT" "gh not resolvable"
+  D="$T/l14b"; mkdir -p "$D"; ORIG="$(mk_repo "$D")"
+  mk_branch "$D" b
+  run_land OC_TOOLS_NOLOG=1 OC_FORK_REPO="$D/tree" "$SELF" --sha "$(git -C "$D/tree" rev-parse HEAD)" --run 1 --repo "leshchenko1979/opencrabs"
+  chk "p1-repo-mismatch rc" "$T_RC" "2"
+  has "p1-repo-mismatch names both" "$T_OUT" "repo mismatch"
+  run_land OC_TOOLS_NOLOG=1 "$SELF" --help
+  chk "help rc" "$T_RC" "0"
+  has "help names the tool" "$T_OUT" "oc-land"
+
+  # --- 15/16/17. NEUTER CONTROLS — each must REDDEN exactly its own leg.
+  # control-neutered-audit-changes-verdict: with OC_LAND_NEUTER_AUDIT=1 the
+  # changed-patch-id fixture LANDS (rc 0) — proof refuses-on-changed-patch-id
+  # is guarded by the audit, not by luck.
+  D="$T/n1"; mkdir -p "$D"; ORIG="$(mk_repo "$D")"
+  mk_branch "$D" b; SHA="$(git -C "$D/tree" rev-parse HEAD)"
+  mk_trunk_move "$D" b
+  mk_gh "$D/gh" green "$SHA"; mk_ledger "$D/led" ok "$D/tree"; mk_resafe "$D/resafe" changed
+  run_land OC_LAND_NEUTER_AUDIT=1 OC_GH="$D/gh" OC_LEDGER_BIN="$D/led" OC_REBASE_SAFETY_BIN="$D/resafe" \
+    OC_FORK_REPO="$D/tree" OC_TOOLS_NOLOG=1 "$SELF" --sha "$SHA" --run 555 --repo "$ORIG"
+  chk "control-neutered-audit rc" "$T_RC" "0"
+  has "control-neutered-audit LANDED despite CHANGED" "$T_OUT" "LANDED"
+  # control-neutered-merges: with OC_LAND_NEUTER_MERGES=1 the merge-range
+  # fixture re-gates… no — the rebase flattens the merge, the real audit sees
+  # identical patches, and the tip LANDS: proof the --merges precondition is
+  # the only thing standing between a merge-carrying branch and trunk.
+  D="$T/n2"; mkdir -p "$D"; ORIG="$(mk_repo "$D")"
+  mk_branch "$D" b
+  git -C "$D/tree" checkout -qb side
+  printf 's\n' > "$D/tree/s.txt"; git -C "$D/tree" add -A
+  # The trailer goes on the SIDE commit, not the merge: flattening the merge
+  # makes `side` the rebased TIP, so P4 reads THAT message. A trailer on the
+  # merge commit alone would die UNSIGNED and the leg would prove nothing.
+  git -C "$D/tree" -c user.email=t@t -c user.name=t commit -qm "side
+
+Session-Id: 00000000-0000-4000-8000-000000000004"
+  git -C "$D/tree" checkout -q b
+  git -C "$D/tree" merge -q --no-ff -m "merge side into b" side
+  SHA="$(git -C "$D/tree" rev-parse HEAD)"
+  mk_trunk_move "$D" b
+  mk_gh "$D/gh" green "$SHA"; mk_ledger "$D/led" ok "$D/tree"
+  run_land OC_LAND_NEUTER_MERGES=1 OC_GH="$D/gh" OC_LEDGER_BIN="$D/led" OC_REBASE_SAFETY_BIN="$TOOLS_DIR/git/oc-rebase-safety" \
+    OC_FORK_REPO="$D/tree" OC_TOOLS_NOLOG=1 "$SELF" --sha "$SHA" --run 555 --repo "$ORIG"
+  chk "control-neutered-merges rc" "$T_RC" "0"
+  has "control-neutered-merges flattened content landed" "$(git -C "$D/tree" fetch -q origin 2>/dev/null; git -C "$D/tree" show origin/main:s.txt 2>/dev/null)" "s"
+  # control-neutered-count: with OC_LAND_NEUTER_COUNT=1 the nothing-to-land
+  # fixture returns rc 0 and a LANDED line over a sha that never moved — the
+  # exact false receipt the count check exists to stop.
+  D="$T/n3"; mkdir -p "$D"; ORIG="$(mk_repo "$D")"
+  mk_branch "$D" b; SHA="$(git -C "$D/tree" rev-parse HEAD)"
+  git -C "$D/tree" checkout -q main
+  git -C "$D/tree" cherry-pick -q "$SHA" 2>/dev/null || {
+    printf 'br\n' >> "$D/tree/f.txt"; printf 'x\n' > "$D/tree/g.txt"
+    git -C "$D/tree" add -A
+    git -C "$D/tree" -c user.email=t@t -c user.name=t commit -qm "same content, other sha
+
+Session-Id: 00000000-0000-4000-8000-000000000001"
+  }
+  git -C "$D/tree" push -q origin main 2>/dev/null
+  git -C "$D/tree" checkout -q b 2>/dev/null
+  mk_gh "$D/gh" green "$SHA"; mk_ledger "$D/led" ok "$D/tree"
+  run_land OC_LAND_NEUTER_COUNT=1 OC_GH="$D/gh" OC_LEDGER_BIN="$D/led" OC_REBASE_SAFETY_BIN="$TOOLS_DIR/git/oc-rebase-safety" \
+    OC_FORK_REPO="$D/tree" OC_TOOLS_NOLOG=1 "$SELF" --sha "$SHA" --run 555 --repo "$ORIG"
+  chk "control-neutered-count rc" "$T_RC" "0"
+  has "control-neutered-count false LANDED" "$T_OUT" "LANDED"
+
+  printf 'selftest: %d passed / %d failed\n' "$PASS" "$FAIL"
+  [ "$FAIL" -eq 0 ] || exit 1
+  exit 0
+}
+
+main "$@"
+
+
