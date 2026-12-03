@@ -2,6 +2,14 @@
 
 # Changelog — opencrabs-dev
 
+## v0.4.370 — permanent code never lives in `/tmp`
+
+**Owner order, verbatim:** *"The toolsmith should have a law to move out every piece of code that will stay permanent, out of /tmp because tmp is cleared out regularly."*
+
+**Change:** `toolsmith.md` §Duty TM1 gains one bullet. `/tmp` is cleared on a schedule, so a file kept there that is meant to outlive a reboot is a file that will vanish without a trace. Scratch, probes and one-shot reproductions stay in `/tmp`; anything meant to be kept — a tool, a fixture, a script a cron calls — is written under the repo and committed in the same turn it stops being disposable. A path in `/tmp` is a claim that its contents are disposable; if they are not, the path is the defect.
+
+**Why it is written here and not restated elsewhere:** the nearest existing rule (`hq.md` §Duty 6, the reviewer brief is a committed artifact, never a `/tmp` file) covers exactly one artifact and belongs to HQ. This one covers every file the toolsmith keeps, and a rule restated in two files drifts.
+
 ## v0.4.369 — `--scope` is named where a lane will look for it
 
 **Change:** `a53fe9e5c` docs(roster): the audit flag `--scope` (added in v0.4.368) was in `RC-CONTRACT.md` but absent from `oc-roster`'s own `usage()` output, from the file header, and from `reference-tools.md`. A flag a lane cannot discover by getting the invocation wrong is documentation that only helps the lane that already knew. No behaviour change: `bash -n` clean, `--selftest` 99/0, `--help` now names it.

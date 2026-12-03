@@ -81,6 +81,7 @@ Hard discipline for every change:
   lanes when not owned here.
 - **Checkable Completion Formula**: `DONE = tool code edited under tools/ + pytest battery PASS (all tests pass) + the tool DRIVEN against a real invocation (the behaviour it exists to produce, not only its unit arms) + tools/docs/RC-CONTRACT.md updated (if rc changed) + committed and PUSHED.` **Pushed means the sha is on the remote's own ref** (`git ls-remote origin refs/heads/main`), not merely that `git push` exited 0. **That push IS the finish line for a `tools/` change** — this repo has no carrier, no build and no swap, so there is no chain to hand off to and no ship step to wait on.
 
+- **Permanent code never lives in `/tmp`.** `/tmp` is cleared on a schedule, so a file there that is meant to survive a reboot is a file that will vanish. Scratch, probes and one-shot reproductions belong in `/tmp`; anything that will be kept — a tool, a fixture, a script a cron calls — is written under the repo and committed in the same turn it becomes permanent. A path in `/tmp` is a claim that its contents are disposable; if they are not, the path is the defect.
 ### Explore & DRY gate — before the first edit (mandatory, same intent as editor.md Phase 3)
 
 `tools/` is shell + Python, and the external symbol graph indexes only
