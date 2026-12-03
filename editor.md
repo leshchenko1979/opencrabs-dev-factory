@@ -285,7 +285,7 @@ The editor's whole shipping instruction is four beats. Nothing else is yours.
 1. **Push** the branch. The gate fires by itself (`pr-checks.yml`, `on: push`, `concurrency: gate-${{ github.ref }}`). There is no dispatch to make.
 2. **Watch** the run to its conclusion (`gh run list --workflow pr-checks.yml --limit 5`, `gh run watch <id>`). The run's job NAME carries the head sha — that name, never `headSha`, is the pin.
 3. **Fix** by pushing again. The push re-fires the gate and the concurrency group cancels the superseded run. A fix is a push, never a dispatch — a manual dispatch onto a live ref CANCELS the run you are about to read.
-4. **Land** on green: `git push origin <sha>:main`, ff-only. Landing is the last act: no submit, no ledger write, no notify.
+4. **Land** on green: `tools/ship/oc-land --sha <sha> --run <gate-run>` — it rebases onto `origin/main` when the tip is behind it, proves the rebase's per-commit patch-identity, and lands on the carried verdict, so a `TRUNK-MOVED` (rc 5) refusal is re-run and an `AUDIT-LOSS` / `REBASE-CONFLICT` / `VERDICT-NOT-GREEN` (rc 4) refusal is fixed and re-gated ONCE. Landing is the last act: no submit, no ledger write, no notify — the `kind=shipchain state=LANDED` row is `oc-land`'s, not yours.
 
 **Then stop.** A commit on trunk that is not yet deployed is the **shipper's** work (`shipper.md`): it discovers the delta against `deployed.sha` and runs `oc-ship --from-main <sha>`. An editor that arms a chain, runs `oc-ship`, or waits on a swap has taken work it does not own.
 
