@@ -1227,6 +1227,19 @@ LIVE_SESSIONS="$(mktemp /tmp/fanout-sessions.XXXXXX)"
 IN_SCOPE_SESSIONS="$(mktemp /tmp/fanout-scope.XXXXXX)"
 SESSION_RECENCY="$(mktemp /tmp/fanout-recency.XXXXXX)"
 ACTIVE_HOLDERS="$(mktemp /tmp/fanout-active.XXXXXX)"
+# TEMP-FILE LIFECYCLE (factory #318, owner report 2026-12-03): the four rosters
+# above are this wave's working set and used to be left behind on every run —
+# measured 172 files from 43 waves in one 32-minute burst. They are not merely
+# clutter: each holds session ids, forum scope, per-session activity epochs and
+# the claim-holder set, so a leak is a small standing disclosure in /tmp as well
+# as an inode leak. The selftest has always swept its own dir (:226-227); the
+# production path never did. Re-arm the EXIT trap to remove them BEFORE
+# oc_log_finish, carrying the status that trap is handed so the wave's rc and
+# its log line stay exactly as they were.
+fanout_tmp_cleanup() {
+  rm -f "$LIVE_SESSIONS" "$IN_SCOPE_SESSIONS" "$SESSION_RECENCY" "$ACTIVE_HOLDERS"
+}
+trap 'rc=$?; fanout_tmp_cleanup; oc_log_finish $rc' EXIT
 # FULL-ID roster from the profile session DB (READ-ONLY, ~0s) — v0.4.129:
 # session list prints only 8-char prefixes and session get costs ~37s/call;
 # the DB is the canonical full-id source (CLI list ≡ archived_at IS NULL AND
