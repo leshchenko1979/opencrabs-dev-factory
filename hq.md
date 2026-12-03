@@ -257,6 +257,21 @@ What STAYS at this factory, because it is process law about US and not about the
   own instant. A read taken inside the window is a T0 receipt, never the intake. A provisional zero
   is never written as the cycle's verdict — an empty read before the poll answers "nobody has
   replied yet", not "nobody had anything to say".
+  **The ROW is the read; a file without a row is not a read** (2026-12-03, owner-reported by the
+  c31 backstop firing a false OWED). Every ledger consumer — the re-arm's `trigger_cmd`, the
+  cadence counter, the backstop, the next cycle's cutoff — reads ROWS, and none of them can see a
+  markdown file. So the read is COMPLETE only when its own row exists; performing the read and
+  writing the file discharges nothing observable, and the cycle is indistinguishable from one
+  where nobody read anything. Measured: c29 stamped `kind=note` (`n=17357`, `by='hq <uuid>'`,
+  `DUTY 4 c29 AUTHORITATIVE INTAKE READ — files=32 ledger_rows=19 proposals=47 at=…`) and its
+  backstop was satisfied; c31 wrote `reviews/20261202-c31/INTAKE-READ.md` (34,632 bytes, mtime
+  2026-12-02T20:50:46Z, self-declared instant 2026-12-02T20:47:40Z — a real, postdating read) and
+  stamped NOTHING, so the backstop correctly reported OWED against a read that had happened. Mint
+  the row in the SAME turn as the file, from the file's own measured figures.
+  **A row of ANOTHER KIND that names the path is not the read's row.** c31's only ledger trace was
+  `n=24088`, `kind=shipchain` `LEG1`, whose text merely cites the file — a carrier that references
+  an artifact is evidence the artifact exists, never evidence the duty ran. Match on the row's own
+  `kind` and subject, not on the presence of the path in any row's text.
 - **The census counts PROPOSALS, not files — and a regex is a FLOOR, never the census**
   (2026-11-19; refined 2026-11-20). Every count over a `proposals/` directory counts proposal
   HEADINGS, never `*.md` files: one lane file routinely carries several proposals, and a file count

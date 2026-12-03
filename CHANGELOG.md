@@ -2,6 +2,20 @@
 
 # Changelog — opencrabs-dev
 
+## v0.4.371 — the ledger ROW is the intake read; a file without a row is not one
+
+**Owner order, verbatim:** *"Now"* — approving the §Duty 4 amendment, after the c31 backstop fired a false `OWED`.
+
+**Change:** `hq.md` §Duty 4 gains two clauses on the intake-read bullet.
+
+**Defect it closes:** c31 performed its authoritative intake read and never stamped a ledger row. The read was real — `reviews/20261202-c31/INTAKE-READ.md`, 34,632 bytes, mtime `2026-12-02T20:50:46Z`, self-declared instant `2026-12-02T20:47:40Z`, postdating the poll announcement by 10m44s. But every consumer of the read — the re-arm's `trigger_cmd`, the cadence counter, the backstop, the next cycle's cutoff — reads **rows**, and none of them can see a markdown file. So the cycle was indistinguishable from one where nobody read anything, and the backstop correctly reported OWED against a read that had happened. The gap is not in the gate; it is that the duty's completion was defined by an artifact no gate can observe.
+
+**Clause 1 — the row is the read.** Mint the row in the SAME turn as the file, from the file's own measured figures. Positive control: c29's `n=17357`, `kind=note`, `by='hq <uuid>'`, `files=32 proposals=47`, which satisfied its own backstop. Negative: c31, a file and no row.
+
+**Clause 2 — a row of another KIND naming the path is not the read's row.** c31's only ledger trace was `n=24088`, `kind=shipchain` `LEG1`, whose text merely cites the file path. A carrier that references an artifact is evidence the artifact exists, never evidence the duty ran. Match on the row's own `kind` and subject, not on the presence of the path in any row's text.
+
+**Operational note, not law:** the c31 row was minted retroactively as `n=24357` and the backstop cron `a7ae6837` disabled — with the row present it would fire a permanent daily no-op. The law is what stops the next cycle from repeating it.
+
 ## v0.4.370 — permanent code never lives in `/tmp`
 
 **Owner order, verbatim:** *"The toolsmith should have a law to move out every piece of code that will stay permanent, out of /tmp because tmp is cleared out regularly."*
