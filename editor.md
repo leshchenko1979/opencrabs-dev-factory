@@ -147,6 +147,7 @@ Canonical descriptions + selftest contracts: `tools/docs/RC-CONTRACT.md` (full i
 | Tool | Invocation | For |
 |------|-----------|-----|
 | `oc-start` | `tools/git/oc-start <issue-N> --branch <branch>` | Milestone 1: atomic issue claim + branch + worktree setup |
+| `oc-land` | `tools/ship/oc-land --sha <full-sha> --run <gate-run>` | **Phase 5 beat 4 — THE landing verb, yours.** Land on green on the carried verdict; the plain ff-push refuses if another lane landed first (`TRUNK-MOVED`, rc 5 = re-run) |
 | `oc-ship` | `tools/ship/oc-ship --from-main <sha>` | **THE SHIPPER's verb, not yours** — listed so you recognise it in a hand-back. You never invoke it |
 | `oc-smoke` | `tools/smoke/oc-smoke <issue-N> [--probe "<cmd>"] [--no-close] [--close-repo <owner/repo>]` | Milestone 3: unified 4-leg smoke verification & verdict logging; **closes the issue on PASS by default** |
 | `oc-commit` | `tools/git/oc-commit -m "<msg>" [--issue N]` | Gated SIGNED commit: Session-Id + Issue-Ref trailers derived from session ID + ledger claim |
