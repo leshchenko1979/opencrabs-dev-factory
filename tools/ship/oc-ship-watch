@@ -91,6 +91,22 @@
 # next tick while nobody was told). It NEVER prints a delta it could not
 # measure: an unreadable marker or checkout keeps this arm silent, and
 # `delta=0` is never printed.
+#
+# --probe ALSO SPEAKS FOR A RED TRUNK (factory #322), because the sessions that
+# AUTHORED the unshipped delta are otherwise never told: `oc-swap`'s red path is
+# `die 4` plus a FAILED_TRUNK_RED ledger stamp and NO notify at all, and the
+# green fan-out only fires after a successful swap — so the one state where work
+# is provably blocked was invisible to the cron. When the trunk gate for the tip
+# is a COMPLETED non-success run and the delta is unshipped, the probe prints
+# ONE line:
+#   red-trunk=<short> gate=<run id> authors=<n> action=notify-authors|notify-shipper
+# A single owning session is woken DIRECTLY (action=notify-authors); every other
+# shape — two or more sessions, an unsigned/unmapped commit, unreadable
+# attribution — goes to the shipper with the attribution table in the body.
+# Rationed on the TIP SHA, not on time: one report per trunk state, and a new
+# (also red) tip re-reports. Silent whenever the verdict was not OBSERVED: an
+# unfinished run, a cancelled one, a gh failure, a non-JSON answer and no run at
+# all each print nothing.
 # =============================================================================
 set -euo pipefail
 
@@ -598,6 +614,303 @@ ship_watch_unarmed_line() { # $1=n_stale $2=n_running
   printf '%s\n' "$_line"
 }
 
+# ---- the RED TRUNK arm (factory #322) --------------------------------------
+# THE DEFECT THIS EXISTS FOR. When the trunk gate goes red, the sessions that
+# AUTHORED the unshipped delta are never told. `oc-swap`'s red path is `die 4`
+# plus a FAILED_TRUNK_RED ledger stamp (oc-swap:412 `trunk_red_terminal`) and
+# ZERO notifies, and the green fan-out only fires after a SUCCESSFUL swap — so
+# the one state where a lane's work is provably blocked produces no message to
+# anybody. The probe had an `unarmed-delta` arm but no red-trunk arm, which
+# meant a fleet whose trunk was red and whose delta was unshipped looked exactly
+# like a fleet with nothing to do.
+#
+# EVERY GATE BELOW IS A SEPARATE FAILURE MODE, and each one errs toward SILENCE:
+#   n_stale > 0        the stale path already speaks; a second line breaks the
+#                      one-line contract the cron substitutes into a message.
+#   marker unreadable / no checkout / tip unresolvable / delta == 0
+#                      nothing unshipped to attribute, so there is no author to
+#                      tell. (A red trunk with a LEVEL delta is a deployed-sha
+#                      problem, not an unshipped-delta one.)
+#   gh rc != 0, non-JSON, no run, status != completed
+#                      NOT AN OBSERVED VERDICT. `oc-swap`'s own doctrine
+#                      (oc-swap:639): "this is an UNFINISHED measurement, not a
+#                      red trunk". A cancelled run is the same class — #292
+#                      measured 14 commits stuck and five chains dead because a
+#                      `cancel-in-progress` cancellation was read as a verdict.
+#   conclusion == success
+#                      the tree is green; nothing to say.
+#   stamp == tip       already reported for this exact tip.
+#
+# RATIONED ON THE TIP SHA, NOT ON TIME. The unarmed arm rations on a clock
+# because a delta can persist for days with nothing changing; a red trunk is
+# reported once per STATE, and a NEW (also red) tip must re-report because the
+# commits behind it are different ones. A clock window would either re-wake the
+# cron every 6 h about a tip it already reported, or (with a long window)
+# swallow the second, different failure.
+#
+# STAMP DISCIPLINE, COPIED FROM ship_watch_unarmed_line (factory #319): notify
+# FIRST, stamp SECOND, and only after the send returned 0. A stamp written
+# before the send is a dispatch that never happened, and the next tick would
+# ration the tip forever. A failed send leaves it DUE — re-reporting is
+# recoverable, swallowing is not.
+#
+# THE BODY NAMES NO UUID. `oc-attrib` resolves Session-Id trailers to lanes, and
+# a lane is named by its FEATURE (there is no topic-name column); a reader who
+# is handed "session 462181e9…" has to go and look it up, and the owner cannot
+# see session ids at all. The uuid is a ROUTING field, never prose.
+
+# ship_watch_attrib_tool -> the oc-attrib binary. Self-relative FIRST, exactly
+# like ship_watch_ledger_tool: the tools tree travels together, and the fork
+# checkout ($HOME/opencrabs) is a RUST tree with no tools/ directory in it
+# (measured 2026-12-04), so `<repo>/tools/state/oc-attrib` alone would resolve
+# to a path that does not exist and every red-trunk report would degrade to the
+# shipper route with no attribution at all.
+ship_watch_attrib_tool() {
+  local here
+  if [ -n "${OC_WATCH_ATTRIB:-}" ]; then printf '%s' "$OC_WATCH_ATTRIB"; return 0; fi
+  here="$(cd "$(dirname "$SELF")" && pwd)"
+  if [ -x "$here/../state/oc-attrib" ]; then printf '%s' "$here/../state/oc-attrib"; return 0; fi
+  printf '%s' "${OC_WATCH_FORK_REPO:-${OC_FORK_REPO:-$HOME/opencrabs}}/tools/state/oc-attrib"
+}
+
+# ship_watch_workers_ledger -> the roster oc-attrib joins against, or empty.
+# WITHOUT IT every row reads `feature: (unmapped)`, which the router treats as
+# unattributable — so a missing roster does not misroute anybody, it just sends
+# the report to the shipper instead of the author. Same state dir as the marker,
+# so the roster and the delta it describes can never come from two different
+# profiles.
+ship_watch_workers_ledger() {
+  local sd
+  if [ -n "${OC_WATCH_WORKERS_LEDGER:-}" ]; then printf '%s' "$OC_WATCH_WORKERS_LEDGER"; return 0; fi
+  sd="$(ship_watch_state_dir)"
+  if [ -r "$sd/workers-ledger.json" ]; then printf '%s' "$sd/workers-ledger.json"; return 0; fi
+  if [ -r "$sd/events.jsonl" ]; then printf '%s' "$sd/events.jsonl"; return 0; fi
+  printf ''
+}
+
+# ship_watch_red_trunk_reported -> 0 when the CURRENT tip is already recorded as
+# red. Cheap (marker + ref + stamp, no network), and it exists for ONE reason:
+# once the red arm has spoken about a tip it is silent on the next tick, and the
+# probe must not then fall through to the unarmed arm. `unarmed-delta=… action=arm`
+# tells the shipper to arm work that the red gate will refuse — a wrong
+# instruction is worse than the silence it replaces, and it would also break the
+# one-line contract on the tick that reported.
+ship_watch_red_trunk_reported() {
+  local dep ref repo tip stamp_file stamp_s
+  dep="$(ship_watch_deployed_sha 2>/dev/null)" || return 1
+  ref="${OC_WATCH_TRUNK_REF:-origin/main}"
+  repo="${OC_WATCH_FORK_REPO:-${OC_FORK_REPO:-$HOME/opencrabs}}"
+  tip="$(git -C "$repo" rev-parse "${ref}^{commit}" 2>/dev/null)" || return 1
+  [ "${#tip}" -eq 40 ] || return 1
+  stamp_file="${OC_WATCH_RED_TRUNK_STAMP:-$(ship_watch_state_dir)/red-trunk.stamp}"
+  [ -r "$stamp_file" ] || return 1
+  stamp_s="$(tr -d ' \n\r\t' < "$stamp_file" 2>/dev/null)" || return 1
+  [ "${stamp_s:-}" = "$tip" ] || return 1
+  # The delta must still be unshipped, or this is a stale stamp about a delta
+  # that has since moved on.
+  local d; d="$(ship_watch_delta "$dep" 2>/dev/null)" || return 1
+  case "${d:-}" in ''|*[!0-9]*) return 1 ;; esac
+  [ "$d" -gt 0 ] || return 1
+  return 0
+}
+
+ship_watch_red_trunk_line() { # $1=n_stale $2=n_running -> ONE line | rc 1
+  local n_stale="${1:-0}" n_running="${2:-0}"
+  [ "$n_stale" -eq 0 ] || return 1
+  local dep ref repo tip delta
+  dep="$(ship_watch_deployed_sha 2>/dev/null)" || return 1
+  ref="${OC_WATCH_TRUNK_REF:-origin/main}"
+  repo="${OC_WATCH_FORK_REPO:-${OC_FORK_REPO:-$HOME/opencrabs}}"
+  tip="$(git -C "$repo" rev-parse "${ref}^{commit}" 2>/dev/null)" || return 1
+  case "${tip:-}" in *[!0-9a-f]*|"") return 1 ;; esac
+  [ "${#tip}" -eq 40 ] || return 1
+  # THE DELTA IS MEASURED BEFORE ANY NETWORK READ: with nothing unshipped there
+  # is no author to notify, and the gh call would only be able to produce a
+  # report about nobody. It also guarantees oc-attrib's range is non-empty
+  # (it exits 4 on an empty range, which would otherwise read as "unreadable").
+  delta="$(ship_watch_delta "$dep" 2>/dev/null)" || return 1
+  case "${delta:-}" in ''|*[!0-9]*) return 1 ;; esac
+  [ "$delta" -gt 0 ] || return 1
+  # RATION CHECK FIRST: a tip already reported is silent whatever the gate now
+  # says, and the cron runs every 15 min — paying a gh round-trip per tick to
+  # re-learn a fact already recorded is the cost this stamp exists to avoid.
+  local stamp_file stamp_s
+  stamp_file="${OC_WATCH_RED_TRUNK_STAMP:-$(ship_watch_state_dir)/red-trunk.stamp}"
+  stamp_s=""
+  if [ -r "$stamp_file" ]; then
+    stamp_s="$(tr -d ' \n\r\t' < "$stamp_file" 2>/dev/null)" || stamp_s=""
+  fi
+  # MISSING OR GARBAGE => DUE (fail open): re-reporting is recoverable,
+  # swallowing is not.
+  [ "${stamp_s:-}" = "$tip" ] && return 1
+
+  # ---- the trunk verdict for THIS tip --------------------------------------
+  # `--commit` filters server-side and the selector below re-checks nothing
+  # else, because --limit 1 with --commit can only return a run naming this sha
+  # (a gh that ignored the flag would return SOME run, so the conclusion is only
+  # trusted together with the sha match asserted here).
+  local gh wf slug out rc=0
+  gh="${OC_WATCH_GH:-gh}"
+  wf="${OC_WATCH_TRUNK_WORKFLOW:-fork-trunk-gate.yml}"
+  slug="${OC_WATCH_FORK_SLUG:-${OC_DEPLOY_FORK:-leshchenko1979/opencrabs}}"
+  out="$("$gh" run list --repo "$slug" --workflow "$wf" --commit "$tip" --limit 1 \
+          --json conclusion,status,databaseId,url,headSha 2>/dev/null)" || rc=$?
+  [ "$rc" -eq 0 ] || return 1
+  printf '%s' "$out" | jq -e 'type == "array"' >/dev/null 2>&1 || return 1
+  local run_status run_concl run_id run_url
+  run_status="$(printf '%s' "$out" | jq -r '.[0].status // empty' 2>/dev/null)" || return 1
+  [ -n "$run_status" ] || return 1          # no run for this tip at all
+  [ "$run_status" = "completed" ] || return 1
+  run_concl="$(printf '%s' "$out" | jq -r '.[0].conclusion // empty' 2>/dev/null)" || return 1
+  case "${run_concl:-}" in
+    success)   return 1 ;;
+    cancelled) return 1 ;;   # #292: a cancelled run measured NOTHING about the tree
+    "")        return 1 ;;   # completed with no conclusion is not an observed verdict
+  esac
+  run_id="$(printf '%s' "$out" | jq -r '.[0].databaseId // empty' 2>/dev/null)" || return 1
+  case "${run_id:-}" in ''|*[!0-9]*) return 1 ;; esac
+  run_url="$(printf '%s' "$out" | jq -r '.[0].url // empty' 2>/dev/null)" || run_url=""
+
+  # ---- attribute the unshipped delta ---------------------------------------
+  # AN UNREADABLE ATTRIBUTION IS NOT SILENCE: it routes to the shipper (the
+  # brief's rule), because the red trunk is still a fact worth reporting even
+  # when nobody can be named for it.
+  local attrib ledger rows="" arc=0
+  attrib="$(ship_watch_attrib_tool)"
+  ledger="$(ship_watch_workers_ledger)"
+  if [ -x "$attrib" ]; then
+    if [ -n "$ledger" ]; then
+      rows="$("$attrib" --repo "$repo" --range "${dep}..${tip}" --ledger "$ledger" --json 2>/dev/null)" || arc=$?
+    else
+      rows="$("$attrib" --repo "$repo" --range "${dep}..${tip}" --json 2>/dev/null)" || arc=$?
+    fi
+  else
+    arc=127
+  fi
+  [ "$arc" -eq 0 ] || rows=""
+  if [ -n "$rows" ] && ! printf '%s' "$rows" | jq -e 'type == "array"' >/dev/null 2>&1; then
+    rows=""; arc=1
+  fi
+  local n_authors unattributable
+  n_authors="$(printf '%s' "${rows:-[]}" | jq -r 'length' 2>/dev/null)" || n_authors=0
+  case "${n_authors:-}" in ''|*[!0-9]*) n_authors=0 ;; esac
+  # `(unsigned)` and `(unmapped)` are oc-attrib's OWN markers and are kept
+  # visible on purpose: a commit whose author cannot be named is exactly the
+  # case where a DIRECT wake would be a guess, so it routes to the shipper.
+  unattributable="$(printf '%s' "${rows:-[]}" | jq -r '
+      [ .[] | select((.session // "") == "(unsigned)"
+                     or (.lane.feature // "") == "(unmapped)"
+                     or (.lane.feature // "") == "(unsigned)") ] | length' 2>/dev/null)" || unattributable=""
+  case "${unattributable:-}" in ''|*[!0-9]*) unattributable=1 ;; esac
+
+  # ---- route ---------------------------------------------------------------
+  # EXACTLY ONE session and NO unattributable commit => wake THAT SESSION.
+  # Everything else => the shipper, with the table in the body.
+  local route="shipper" uuid="" feature="" shas="" _sha7 _subj n_show n_more
+  if [ "$n_authors" -eq 1 ] && [ "$unattributable" -eq 0 ]; then
+    uuid="$(printf '%s' "$rows" | jq -r '.[0].session // empty' 2>/dev/null)" || uuid=""
+    case "${uuid:-}" in ''|"(unsigned)") uuid="" ;; esac
+    if [ -n "$uuid" ]; then
+      route="authors"
+      feature="$(printf '%s' "$rows" | jq -r '.[0].lane.feature // empty' 2>/dev/null)" || feature=""
+      shas="$(printf '%s' "$rows" | jq -r '.[0].shas[]?' 2>/dev/null)" || shas=""
+    fi
+  fi
+
+  local short="${tip:0:12}" _line _body="" _jobs="" jout jrc=0
+  _line="$(printf 'red-trunk=%s gate=%s authors=%s action=%s' \
+    "$short" "$run_id" "$n_authors" \
+    "$([ "$route" = "authors" ] && printf 'notify-authors' || printf 'notify-shipper')")"
+
+  # THE FAILING JOBS ARE READ, NOT INFERRED, and a failed read OMITS the line
+  # rather than failing the report: the run id and url already let the reader
+  # open the run, and a body that cannot name the jobs is still a body that
+  # tells somebody their work is blocked.
+  jout="$("$gh" run view "$run_id" --repo "$slug" --json jobs 2>/dev/null)" || jrc=$?
+  if [ "$jrc" -eq 0 ] && [ -n "${jout:-}" ]; then
+    _jobs="$(printf '%s' "$jout" | jq -r '[.jobs[]? | select((.conclusion // "") != "success") | .name // empty] | join(", ")' 2>/dev/null)" || _jobs=""
+  fi
+
+  local _feat_disp="$feature"
+  case "${_feat_disp:-}" in ''|'-') _feat_disp="" ;; esac
+  if [ "$route" = "authors" ]; then
+    if [ -n "$_feat_disp" ]; then
+      _body="$(printf 'Ship watchdog: trunk is RED on %s and the unshipped delta is entirely yours (feature: %s).\n' "$short" "$_feat_disp")"
+    else
+      _body="$(printf 'Ship watchdog: trunk is RED on %s and the unshipped delta is entirely yours.\n' "$short")"
+    fi
+    _body="${_body}$(printf 'gate: run %s%s\n' "$run_id" "${run_url:+ — $run_url}")"
+    [ -n "$_jobs" ] && _body="${_body}$(printf 'failing: %s\n' "$_jobs")"
+    _body="${_body}$(printf 'your commits in %s..%s:\n' "${dep:0:12}" "$short")"
+    n_show=0; n_more=0
+    while IFS= read -r _sha7; do
+      [ -n "$_sha7" ] || continue
+      n_show=$((n_show + 1))
+      if [ "$n_show" -le 5 ]; then
+        _subj="$(git -C "$repo" log -1 --format='%s' "$_sha7" 2>/dev/null)" || _subj=""
+        [ -n "$_subj" ] || _subj="(subject unreadable)"
+        _body="${_body}$(printf '  %s %s\n' "$_sha7" "$_subj")"
+      else
+        n_more=$((n_more + 1))
+      fi
+    done <<EOF7
+${shas:-}
+EOF7
+    [ "$n_more" -gt 0 ] && _body="${_body}$(printf '  +%s more\n' "$n_more")"
+    _body="${_body}$(printf 'Nothing you authored can reach the host while main is red: repair the failing job(s) on main (or push a follow-up commit that does), let the gate go green, and the swap resumes. deployed.sha has NOT advanced.\n')"
+  else
+    _body="$(printf 'Ship watchdog: trunk is RED on %s and %s unshipped commit(s) cannot land.\n' "$short" "$delta")"
+    _body="${_body}$(printf 'gate: run %s%s\n' "$run_id" "${run_url:+ — $run_url}")"
+    [ -n "$_jobs" ] && _body="${_body}$(printf 'failing: %s\n' "$_jobs")"
+    if [ "$n_authors" -eq 0 ]; then
+      _body="${_body}$(printf 'attribution: unavailable (oc-attrib rc=%s) — the delta is named below only by size\n' "$arc")"
+    else
+      _body="${_body}$(printf 'authors=%s — no single session owns the delta (or a commit carries no usable author), so this goes to the shipper:\n' "$n_authors")"
+      local _tfeat _tshas _tiss _tn=0 _tmore=0 _trows
+      _trows="$(printf '%s' "$rows" | jq -r '.[] | [(.lane.feature // "-"), ((.shas // []) | join(",")), ((.issues // []) | join(","))] | @tsv' 2>/dev/null)" || _trows=""
+      while IFS="$(printf '\t')" read -r _tfeat _tshas _tiss; do
+        [ -n "${_tfeat:-}${_tshas:-}" ] || continue
+        _tn=$((_tn + 1))
+        if [ "$_tn" -le 6 ]; then
+          # NOT `$(_tiss)` — that would EXECUTE the issue refs as a command and
+          # render an empty " | " (measured). The refs are data, printed as data.
+          _body="${_body}$(printf '  %s | %s%s\n' "${_tfeat:-?}" "${_tshas:--}" "${_tiss:+ | $_tiss}")"
+        else
+          _tmore=$((_tmore + 1))
+        fi
+      done <<EOF8
+${_trows:-}
+EOF8
+      [ "$_tmore" -gt 0 ] && _body="${_body}$(printf '  +%s more session(s)\n' "$_tmore")"
+    fi
+    _body="${_body}$(printf 'Action: tell the lane(s) above; the host keeps the last good sha and deployed.sha does NOT advance until the gate is green.\n')"
+  fi
+
+  # ---- notify, then stamp (factory #319 discipline) ------------------------
+  local _sent=0
+  if [ "$APPLY" = "1" ] && [ "$WAKE" = "1" ]; then
+    if [ "$route" = "authors" ]; then
+      if ship_watch_notify_session "$uuid" "$_body"; then _sent=1; fi
+    else
+      if ship_watch_notify "shipper" "$_body"; then _sent=1; fi
+    fi
+    if [ "$_sent" = "1" ]; then
+      if ! printf '%s\n' "$tip" > "$stamp_file" 2>/dev/null; then
+        printf 'oc-ship-watch: red-trunk notify sent but cannot write %s — reporting it UNRATIONED (repeats every tick)\n' "$stamp_file" >&2
+      fi
+    else
+      printf 'oc-ship-watch: notify FAILED for the red trunk — nothing stamped, tip stays DUE\n' >&2
+    fi
+  elif [ "$APPLY" = "1" ]; then
+    # --apply WITHOUT --wake IS A READ, NOT A DISPATCH. The unarmed arm stamps on
+    # --apply alone; this one does not, because the stamp's only purpose here is
+    # to record a WAKE, and a stamp written with no send silences the authors for
+    # the whole of the next red state — the #319 harm in its purest form.
+    printf 'oc-ship-watch: --apply without --wake — red-trunk line printed, nothing sent, nothing stamped\n' >&2
+  fi
+  printf '%s\n' "$_line"
+}
+
 # ship_watch_shipper_body <n_due> <wake rows> -> the shipper notify text.
 #
 # THE WAKE ROWS ARE EMITTED VERBATIM, FIRST, AND ALONE ON THEIR OWN LINES. They
@@ -749,6 +1062,39 @@ ship_watch_notify() {
   fi
   /usr/local/bin/opencrabs -p ops session notify "$target" \
     --text "$text" --title "ship-watch ${tier} wake" --mode turn-end >/dev/null 2>&1
+}
+
+# ship_watch_notify_session <uuid> <text> — the PER-SESSION seam (factory #322).
+#
+# WHY A SECOND SEAM AND NOT A THIRD TIER. `ship_watch_notify`'s tier selects a
+# FIXED lane by name; the red-trunk arm's whole point is that the delta's
+# authors are addressable individually, and their uuids are DATA (they come out
+# of oc-attrib at runtime), not constants. Folding them into a tier lookup would
+# mean a target map keyed by uuid with no other reader — a second bookkeeping
+# file, which is the #540 class this tool already refuses.
+#
+# ONE FAKE DRIVES BOTH SEAMS. The env handoff names are the SAME
+# (OC_WATCH_NOTIFY_TEXT / OC_WATCH_NOTIFY_TIER) plus OC_WATCH_NOTIFY_SESSION for
+# the uuid, so a test stub written for the tier seam works here unchanged, and a
+# fixture cannot tell the two apart by anything except the fields it asserts on.
+# The tier handed over is `author` — the value that says this went to the session
+# that owns the work, not to a lane that will have to go and find it.
+#
+# AN EMPTY UUID IS rc 2, NEVER A SILENT SUCCESS: a wake that was addressed to
+# nobody must not be recorded as sent, or the tip gets rationed and the authors
+# are never told (the #319 defect, one layer down).
+ship_watch_notify_session() { # $1=uuid $2=text
+  local uuid="${1:-}" text="${2:-}"
+  if [ -z "$uuid" ]; then
+    printf 'oc-ship-watch: no session uuid for the red-trunk wake — NOT sent\n' >&2
+    return 2
+  fi
+  if [ -n "${OC_WATCH_NOTIFY_SESSION:-}" ]; then
+    OC_WATCH_NOTIFY_TEXT="$text" OC_WATCH_NOTIFY_TIER="author" OC_WATCH_NOTIFY_SESSION="$uuid" "$OC_WATCH_NOTIFY_SESSION"
+    return $?
+  fi
+  /usr/local/bin/opencrabs -p ops session notify "$uuid" \
+    --text "$text" --title "red-trunk wake" --mode turn-end >/dev/null 2>&1
 }
 
 ship_watch_tick() {
@@ -968,11 +1314,29 @@ EOF3
   # all (see ship_watch_unarmed_line: measured 2026-12-04, 13 commits behind for
   # 12 hours with a silent probe because nothing was armed to go stale).
   if [ "$PROBE" = "1" ]; then
-    local _unarmed=""
+    local _unarmed="" _red=""
     if [ "$n_stale" -eq 0 ]; then
-      # NOTHING STALE, SO ASK THE OTHER QUESTION: is the fleet behind trunk with
-      # nothing in flight to close the gap? One line, rationed, and SILENT when
-      # the delta cannot be measured -- it never prints a zero it did not observe.
+      # THE RED TRUNK IS ASKED FIRST AND OWNS THE LINE WHEN IT SPEAKS (factory
+      # #322). It outranks the unarmed arm because a red trunk is a STRONGER
+      # statement about the same delta: `unarmed-delta=… action=arm` tells the
+      # shipper to arm work that the trunk gate is about to refuse, and the
+      # person who needs to hear it is the author, not the shipper. Exactly one
+      # of the two may print — the cron substitutes this stdout into a message,
+      # so a second line is a broken payload.
+      if _red="$(ship_watch_red_trunk_line "$n_stale" "$n_running")"; then
+        printf '%s\n' "$_red"
+        return 0
+      fi
+      # A TIP ALREADY REPORTED IS SILENT *AND* DOES NOT FALL THROUGH. Without
+      # this, the tick after a red report would print `unarmed-delta=… action=arm`
+      # — an instruction to arm work the red gate is about to refuse.
+      if ship_watch_red_trunk_reported; then
+        return 0
+      fi
+      # NOTHING STALE AND NO RED TRUNK, SO ASK THE OTHER QUESTION: is the fleet
+      # behind trunk with nothing in flight to close the gap? One line, rationed,
+      # and SILENT when the delta cannot be measured -- it never prints a zero it
+      # did not observe.
       if _unarmed="$(ship_watch_unarmed_line "$n_stale" "$n_running")"; then
         printf '%s\n' "$_unarmed"
       fi
@@ -1616,6 +1980,320 @@ EOF
     bash "$SELF" --probe --apply >/dev/null 2>&1 || true
   if [ -s "$T/sd/unarmed-delta.stamp" ]; then ok "watch-unarmed-stamp-follows-marker-dir"
   else bad "watch-unarmed-stamp-follows-marker-dir (stamp not written next to the marker it rations)"; fi
+
+  # ---- 3o. THE RED TRUNK (factory #322) ------------------------------------
+  # THE DEFECT: a red trunk notifies NOBODY. oc-swap's red path is `die 4` + a
+  # FAILED_TRUNK_RED stamp and zero notifies; the green fan-out only fires after
+  # a successful swap. So the sessions that authored the blocked delta learn
+  # nothing, and the probe had no arm for the state.
+  #
+  # A REAL REPO WITH REAL Session-Id TRAILERS, because the routing decision is
+  # a question about oc-attrib's output and a stub that returned a canned table
+  # would prove nothing about the join. The commits are shaped so each leg's
+  # delta is EXACT: rt-single is one commit by A, rt-two adds one by B, and
+  # rt-unsigned adds one commit with NO trailer on top of A's — which is the
+  # one-author-plus-unsigned shape the brief routes to the shipper.
+  local rtrepo="$T/rtrepo"
+  git init -q "$rtrepo" 2>/dev/null
+  local rg="git -C $rtrepo -c user.email=s@t -c user.name=t"
+  local RT_A="aaaaaaaa-1111-2222-3333-444444444444"
+  local RT_B="bbbbbbbb-1111-2222-3333-444444444444"
+  printf '{"workers":[{"uuid":"%s","role":"editor","topic_id":31789,"feature":"plan-tool"},{"uuid":"%s","role":"editor","topic_id":31800,"feature":"gate-tool"}],"meta":{}}\n' \
+    "$RT_A" "$RT_B" > "$T/rt-workers.json"
+  printf 'rt0\n' > "$rtrepo/f.txt"; $rg add f.txt
+  printf 'r0 base\n\nSession-Id: %s\n' "$RT_A" | $rg commit -q -F - 2>/dev/null
+  local RT_BASE; RT_BASE="$($rg rev-parse HEAD)"
+  printf 'rt1\n' > "$rtrepo/f.txt"; $rg add f.txt
+  printf 'r1 single-author work\n\nSession-Id: %s\n' "$RT_A" | $rg commit -q -F - 2>/dev/null
+  local RT_SINGLE; RT_SINGLE="$($rg rev-parse HEAD)"
+  $rg checkout -q -b two "$RT_SINGLE" 2>/dev/null
+  printf 'rt2\n' > "$rtrepo/f.txt"; $rg add f.txt
+  # THE COMMIT CARRIES AN `Issue-Ref:` TRAILER ON PURPOSE. oc-attrib reads that
+  # trailer (not the subject) to fill `issues`, and the table renders the column;
+  # without a non-empty value the rendering could regress to an empty " | " and
+  # every leg here would still pass (measured: a `$(_tiss)` typo did exactly
+  # that, 200/200 green over a table that printed no refs).
+  printf 'r2 second author work\n\nSession-Id: %s\nIssue-Ref: #322\n' "$RT_B" | $rg commit -q -F - 2>/dev/null
+  local RT_TWO; RT_TWO="$($rg rev-parse HEAD)"
+  $rg checkout -q -b unsig "$RT_SINGLE" 2>/dev/null
+  printf 'rt3\n' > "$rtrepo/f.txt"; $rg add f.txt
+  printf 'r3 hotfix with no trailer\n' | $rg commit -q -F - 2>/dev/null
+  local RT_UNSIG; RT_UNSIG="$($rg rev-parse HEAD)"
+  # EXPLICIT BRANCHES FOR EVERY SHAPE. The default branch's name is whatever the
+  # host's git was built with (init.defaultBranch), so naming it would make the
+  # fixture depend on the box; and `single` in particular must be its OWN ref or
+  # the leg would measure whatever HEAD happened to be left on.
+  # HEAD IS DETACHED FIRST: `branch -f` on the branch that is currently checked
+  # out is a fatal error (git refuses, rc 128), and under `set -e` that kills the
+  # battery instead of failing one leg.
+  $rg checkout -q --detach "$RT_UNSIG" 2>/dev/null
+  $rg branch -f single "$RT_SINGLE" 2>/dev/null
+  $rg branch -f two "$RT_TWO" 2>/dev/null
+  $rg branch -f unsig "$RT_UNSIG" 2>/dev/null
+  printf '%s\n' "$RT_BASE" > "$T/rt-deployed.sha"
+
+  # THE gh STUB IS DRIVEN BY MODE, so every silence leg is the SAME fixture with
+  # one field changed — the only difference between "red" and "in_progress" is
+  # the verdict the reader must refuse to read as red.
+  cat > "$T/fake-gh" <<'EOF'
+#!/usr/bin/env bash
+# FAKE_GH_MODE: red | green | in_progress | cancelled | staleverdict | norun | fail | nonjson | jobsfail
+case "${1:-}" in
+  run)
+    case "${2:-}" in
+      list)
+        case "${FAKE_GH_MODE:-red}" in
+          fail)    exit 1 ;;
+          nonjson) printf 'not json at all\n'; exit 0 ;;
+          norun)   printf '[]\n'; exit 0 ;;
+          green)   printf '[{"conclusion":"success","status":"completed","databaseId":111,"url":"https://github.com/f/runs/111","headSha":"%s"}]\n' "${FAKE_GH_SHA:-}"; exit 0 ;;
+          in_progress) printf '[{"conclusion":"","status":"in_progress","databaseId":222,"url":"https://github.com/f/runs/222","headSha":"%s"}]\n' "${FAKE_GH_SHA:-}"; exit 0 ;;
+          cancelled)   printf '[{"conclusion":"cancelled","status":"completed","databaseId":333,"url":"https://github.com/f/runs/333","headSha":"%s"}]\n' "${FAKE_GH_SHA:-}"; exit 0 ;;
+          # A STALE VERDICT ON A RUN THAT IS STILL GOING. `gh run list` can report
+          # the previous attempt's conclusion while the new one is queued/running
+          # (re-run, or a re-queue after a cancel). This shape is the ONLY one
+          # that exercises the status gate on its own: the plain in_progress stub
+          # carries conclusion:"" and is already rejected a line later, so it
+          # would leave the gate untested.
+          staleverdict) printf '[{"conclusion":"failure","status":"in_progress","databaseId":444,"url":"https://github.com/f/runs/444","headSha":"%s"}]\n' "${FAKE_GH_SHA:-}"; exit 0 ;;
+          *) printf '[{"conclusion":"failure","status":"completed","databaseId":47268411837,"url":"https://github.com/f/runs/47268411837","headSha":"%s"}]\n' "${FAKE_GH_SHA:-}"; exit 0 ;;
+        esac ;;
+      view)
+        case "${FAKE_GH_MODE:-red}" in
+          jobsfail) exit 1 ;;
+          *) printf '{"jobs":[{"name":"main is clippy-clean","conclusion":"failure"},{"name":"main passes nextest","conclusion":"success"}]}\n'; exit 0 ;;
+        esac ;;
+    esac ;;
+esac
+exit 0
+EOF
+  chmod +x "$T/fake-gh"
+
+  # ONE FAKE, BOTH SEAMS. The log records `tier<TAB>session`, so a leg can tell
+  # a shipper wake from an author wake without a second stub — and the session
+  # field is EMPTY on the tier seam, which is what makes "did NOT notify the
+  # shipper" a measured fact rather than an inference.
+  cat > "$T/notify-red" <<'EOF'
+#!/usr/bin/env bash
+mkdir -p "${FAKE_NOTIFY_DIR:?}"
+_n=$(( $(ls "${FAKE_NOTIFY_DIR}"/body.* 2>/dev/null | wc -l) + 1 ))
+printf '%s\t%s\n' "${OC_WATCH_NOTIFY_TIER:-?}" "${OC_WATCH_NOTIFY_SESSION:-}" >> "${FAKE_NOTIFY_LOG:?}"
+printf '%s' "${OC_WATCH_NOTIFY_TEXT:-}" > "${FAKE_NOTIFY_DIR}/body.${_n}"
+exit "${FAKE_NOTIFY_RC:-0}"
+EOF
+  chmod +x "$T/notify-red"
+
+  # run_red <ref> [extra args...] -> probe output. STAMP PINNED AT $T and the
+  # attribution ledger pinned to the fixture roster, so no leg can read live
+  # state and no leg can inherit another leg's rationing.
+  run_red() {
+    local _ref="$1"; shift
+    OC_WATCH_SHIP="$T/fake-ship-empty" OC_WATCH_RECONCILE="$T/fake-reconcile" \
+    OC_WATCH_LEDGER="$T/ledger" \
+    OC_WATCH_DEPLOYED="$T/rt-deployed.sha" OC_WATCH_FORK_REPO="$T/rtrepo" \
+    OC_WATCH_TRUNK_REF="refs/heads/$_ref" OC_WATCH_RED_TRUNK_STAMP="$T/red.stamp" \
+    OC_WATCH_UNARMED_STAMP="$T/unarmed-rt.stamp" \
+    OC_WATCH_WORKERS_LEDGER="$T/rt-workers.json" \
+    OC_WATCH_GH="$T/fake-gh" OC_WATCH_FORK_SLUG="fixture/repo" \
+    OC_WATCH_NOTIFY="$T/notify-red" OC_WATCH_NOTIFY_SESSION="$T/notify-red" \
+    FAKE_NOTIFY_LOG="$T/red-notify.log" FAKE_NOTIFY_DIR="$T/rd" \
+      bash "$SELF" --probe "$@"
+  }
+  reset_red() { rm -f "$T/red.stamp"; : > "$T/red-notify.log"; rm -rf "$T/rd"; mkdir -p "$T/rd"; }
+  # Counted facts, never inferred from output.
+  n_red_sends() { wc -l < "$T/red-notify.log" | tr -d ' '; }
+  n_red_author_sends() { awk -F'\t' '$1=="author"' "$T/red-notify.log" 2>/dev/null | wc -l | tr -d ' '; }
+  n_red_shipper_sends() { awk -F'\t' '$1=="shipper"' "$T/red-notify.log" 2>/dev/null | wc -l | tr -d ' '; }
+  red_body() { cat "$T/rd"/body.* 2>/dev/null || true; }
+
+  # --- leg 1: THE CASE THE OWNER ASKED FOR. One session owns the delta, so THAT
+  # SESSION is woken directly and the shipper is not troubled at all.
+  reset_red
+  rc=0; out="$(run_red single --wake --apply)" || rc=$?
+  chk "watch-red-trunk-single-rc" "$rc" 0
+  case "$out" in
+    *"red-trunk=${RT_SINGLE:0:12}"*"gate=47268411837"*"authors=1"*"action=notify-authors"*)
+      ok "watch-red-trunk-single-line" ;;
+    *) bad "watch-red-trunk-single-line: $out" ;;
+  esac
+  chk "watch-red-trunk-single-one-line" "$(printf '%s' "$out" | grep -c . || true)" "1"
+  chk "watch-red-trunk-single-notified-once" "$(n_red_sends)" "1"
+  chk "watch-red-trunk-single-author-tier" "$(n_red_author_sends)" "1"
+  # THE NEGATIVE HALF, MEASURED: the shipper was not woken.
+  chk "watch-red-trunk-single-not-shipper" "$(n_red_shipper_sends)" "0"
+  chk "watch-red-trunk-single-routed-to-uuid" \
+    "$(awk -F'\t' '$1=="author"{print $2}' "$T/red-notify.log")" "$RT_A"
+  # THE BODY MUST BE USABLE BY A READER WITH NO FILESYSTEM: the run, the failing
+  # job, the lane's own commits — and it must NOT lead with the uuid, which the
+  # reader cannot resolve (a lane is named by its feature, not its session id).
+  local _rb; _rb="$(red_body)"
+  case "$_rb" in *"47268411837"*) ok "watch-red-trunk-body-names-run" ;; *) bad "watch-red-trunk-body-names-run: $_rb" ;; esac
+  case "$_rb" in *"main is clippy-clean"*) ok "watch-red-trunk-body-names-failing-job" ;; *) bad "watch-red-trunk-body-names-failing-job: $_rb" ;; esac
+  case "$_rb" in *"plan-tool"*) ok "watch-red-trunk-body-names-feature" ;; *) bad "watch-red-trunk-body-names-feature: $_rb" ;; esac
+  case "$_rb" in *"${RT_SINGLE:0:7} r1 single-author work"*) ok "watch-red-trunk-body-names-own-commit" ;; *) bad "watch-red-trunk-body-names-own-commit: $_rb" ;; esac
+  case "$_rb" in *"$RT_A"*) bad "watch-red-trunk-body-no-uuid (the prose carries the routing uuid)" ;; *) ok "watch-red-trunk-body-no-uuid" ;; esac
+  # The green "nextest" job is NOT listed: the filter is `conclusion != success`.
+  case "$_rb" in *"main passes nextest"*) bad "watch-red-trunk-body-omits-green-job" ;; *) ok "watch-red-trunk-body-omits-green-job" ;; esac
+
+  # --- leg 2: RATIONED ON THE TIP. The stamp now holds this tip, so the next
+  # tick is SILENT and sends nothing — the cron runs every 15 minutes.
+  rc=0; out="$(run_red single --wake --apply)" || rc=$?
+  chk "watch-red-trunk-stamp-silences-next-tick" "${#out}" "0"
+  chk "watch-red-trunk-stamp-no-second-send" "$(n_red_sends)" "1"
+
+  # --- leg 3: A GARBAGE STAMP IS DUE, not "recently reported". A corrupt stamp
+  # that read as fresh would silence the arm on no evidence.
+  printf 'not-a-sha\n' > "$T/red.stamp"; reset_red
+  rc=0; out="$(run_red single --wake --apply)" || rc=$?
+  case "$out" in *"red-trunk="*) ok "watch-red-trunk-garbage-stamp-is-due" ;; *) bad "watch-red-trunk-garbage-stamp-is-due: $out" ;; esac
+
+  # --- leg 4: TWO SESSIONS => THE SHIPPER, and NEITHER AUTHOR. A direct wake
+  # would be a guess about who is responsible, and two lanes cannot both own it.
+  reset_red
+  rc=0; out="$(run_red two --wake --apply)" || rc=$?
+  case "$out" in
+    *"red-trunk=${RT_TWO:0:12}"*"authors=2"*"action=notify-shipper"*) ok "watch-red-trunk-two-sessions-shipper-line" ;;
+    *) bad "watch-red-trunk-two-sessions-shipper-line: $out" ;;
+  esac
+  chk "watch-red-trunk-two-sessions-shipper-tier" "$(n_red_shipper_sends)" "1"
+  chk "watch-red-trunk-two-sessions-no-author" "$(n_red_author_sends)" "0"
+  # ...and the body is a TABLE of feature + shas, not a paragraph of uuids.
+  _rb="$(red_body)"
+  case "$_rb" in *"plan-tool"*) ok "watch-red-trunk-two-body-names-feature-a" ;; *) bad "watch-red-trunk-two-body-names-feature-a: $_rb" ;; esac
+  case "$_rb" in *"gate-tool"*) ok "watch-red-trunk-two-body-names-feature-b" ;; *) bad "watch-red-trunk-two-body-names-feature-b: $_rb" ;; esac
+  # THE ISSUE COLUMN IS RENDERED, not swallowed. `#322` comes from the subject of
+  # B's commit, so this leg fails if the refs are dropped OR executed as a
+  # command (which renders an empty " | " and no ref).
+  case "$_rb" in *"#322"*) ok "watch-red-trunk-two-body-names-issue-ref" ;; *) bad "watch-red-trunk-two-body-names-issue-ref: $_rb" ;; esac
+  case "$_rb" in *"$RT_A"*|*"$RT_B"*) bad "watch-red-trunk-two-body-no-uuids" ;; *) ok "watch-red-trunk-two-body-no-uuids" ;; esac
+
+  # --- leg 5: ONE NAMED SESSION **PLUS** AN UNSIGNED COMMIT => SHIPPER. The
+  # author is not the whole story when part of the delta cannot be attributed,
+  # so the direct wake would tell one lane its work is blocked while another
+  # lane's commit rides along unnamed.
+  reset_red
+  rc=0; out="$(run_red unsig --wake --apply)" || rc=$?
+  case "$out" in *"action=notify-shipper"*) ok "watch-red-trunk-unsigned-shipper" ;; *) bad "watch-red-trunk-unsigned-shipper: $out" ;; esac
+  chk "watch-red-trunk-unsigned-no-author-send" "$(n_red_author_sends)" "0"
+
+  # --- leg 6: NEGATIVE CONTROL — GREEN TRUNK. The red arm must be SILENT and
+  # the unarmed arm must speak, or "the red arm is quiet" could be satisfied by
+  # an arm that never runs at all.
+  reset_red; rm -f "$T/unarmed-rt.stamp"
+  rc=0; out="$(FAKE_GH_MODE=green run_red single)" || rc=$?
+  chk "watch-red-trunk-green-rc" "$rc" 0
+  case "$out" in *"red-trunk="*) bad "watch-red-trunk-green-silent" ;; *) ok "watch-red-trunk-green-silent" ;; esac
+  case "$out" in *"unarmed-delta=1"*) ok "watch-red-trunk-green-unarmed-speaks" ;; *) bad "watch-red-trunk-green-unarmed-speaks: $out" ;; esac
+
+  # --- leg 7: AN UNFINISHED MEASUREMENT IS NOT A RED TRUNK (oc-swap:639). The
+  # gate is still running, so the honest answer is silence — a report here would
+  # page authors about a verdict that has not been reached.
+  reset_red; rm -f "$T/unarmed-rt.stamp"
+  rc=0; out="$(FAKE_GH_MODE=in_progress run_red single)" || rc=$?
+  case "$out" in *"red-trunk="*) bad "watch-red-trunk-in-progress-silent" ;; *) ok "watch-red-trunk-in-progress-silent" ;; esac
+
+  # --- leg 7b: A RUN THAT IS STILL GOING MUST NOT BE JUDGED ON A STALE
+  # CONCLUSION. The plain in_progress stub above carries conclusion:"" and is
+  # rejected by the empty-conclusion gate a line later, so on its own it leaves
+  # the STATUS gate untested (measured: dropping the status gate left the whole
+  # battery green). This shape carries the previous attempt's `failure` while the
+  # run is in_progress, so the status gate is the only thing standing between it
+  # and a red report — which is exactly the #292 hazard of reading a verdict that
+  # has not been reached.
+  reset_red; rm -f "$T/unarmed-rt.stamp"
+  rc=0; out="$(FAKE_GH_MODE=staleverdict run_red single)" || rc=$?
+  case "$out" in *"red-trunk="*) bad "watch-red-trunk-stale-verdict-silent: $out" ;; *) ok "watch-red-trunk-stale-verdict-silent" ;; esac
+
+  # --- leg 8: A CANCELLED RUN MEASURED NOTHING (#292: 14 commits stuck, five
+  # chains dead, because a `cancel-in-progress` cancellation was read as a
+  # verdict). It is a completed run and it is NOT success, so this leg is the
+  # one that stops the arm from re-introducing #292 one layer up.
+  reset_red; rm -f "$T/unarmed-rt.stamp"
+  rc=0; out="$(FAKE_GH_MODE=cancelled run_red single)" || rc=$?
+  case "$out" in *"red-trunk="*) bad "watch-red-trunk-cancelled-silent" ;; *) ok "watch-red-trunk-cancelled-silent" ;; esac
+
+  # --- leg 9: NO RUN FOR THE TIP IS NOT A VERDICT. Never invent one.
+  reset_red; rm -f "$T/unarmed-rt.stamp"
+  rc=0; out="$(FAKE_GH_MODE=norun run_red single)" || rc=$?
+  case "$out" in *"red-trunk="*) bad "watch-red-trunk-no-run-silent" ;; *) ok "watch-red-trunk-no-run-silent" ;; esac
+
+  # --- leg 10: A FAILED gh READ IS NOT A CLEAN ANSWER, and here "clean" means
+  # "green". Silence is the only honest output.
+  reset_red; rm -f "$T/unarmed-rt.stamp"
+  rc=0; out="$(FAKE_GH_MODE=fail run_red single)" || rc=$?
+  case "$out" in *"red-trunk="*) bad "watch-red-trunk-gh-fail-silent" ;; *) ok "watch-red-trunk-gh-fail-silent" ;; esac
+
+  # --- leg 11: NON-JSON OUTPUT IS NOT A VERDICT EITHER.
+  reset_red; rm -f "$T/unarmed-rt.stamp"
+  rc=0; out="$(FAKE_GH_MODE=nonjson run_red single)" || rc=$?
+  case "$out" in *"red-trunk="*) bad "watch-red-trunk-nonjson-silent" ;; *) ok "watch-red-trunk-nonjson-silent" ;; esac
+
+  # --- leg 12: A DRY RUN SPEAKS AND CONSUMES NOTHING. The cron is --apply; a
+  # human is not. A plain probe that stamped would silence the authors for the
+  # whole red state on the first curious reader.
+  reset_red
+  out="$(run_red single)" || true
+  case "$out" in *"red-trunk="*) ok "watch-red-trunk-dryrun-speaks" ;; *) bad "watch-red-trunk-dryrun-speaks: $out" ;; esac
+  if [ -e "$T/red.stamp" ]; then bad "watch-red-trunk-dryrun-writes-nothing"; else ok "watch-red-trunk-dryrun-writes-nothing"; fi
+  chk "watch-red-trunk-dryrun-does-not-notify" "$(n_red_sends)" "0"
+
+  # --- leg 13: --apply WITHOUT --wake IS A READ. The stamp's only job is to
+  # record a WAKE; writing it with no send silences the authors forever, which
+  # is the #319 harm in its purest form.
+  reset_red
+  out="$(run_red single --apply)" || true
+  case "$out" in *"red-trunk="*) ok "watch-red-trunk-apply-only-speaks" ;; *) bad "watch-red-trunk-apply-only-speaks: $out" ;; esac
+  if [ -e "$T/red.stamp" ]; then bad "watch-red-trunk-apply-only-no-stamp"; else ok "watch-red-trunk-apply-only-no-stamp"; fi
+  chk "watch-red-trunk-apply-only-no-send" "$(n_red_sends)" "0"
+
+  # --- leg 14: THE STAMP FOLLOWS A SUCCESSFUL SEND, AND ONLY THAT. Two arms:
+  # the successful send stamps the TIP (not a timestamp — the ration is the
+  # state), and a FAILED send leaves the tip DUE so the next tick retries.
+  reset_red
+  run_red single --wake --apply >/dev/null 2>&1 || true
+  chk "watch-red-trunk-stamp-holds-tip" "$(tr -d ' \n\r' < "$T/red.stamp" 2>/dev/null)" "$RT_SINGLE"
+  reset_red
+  rc=0; out="$(FAKE_NOTIFY_RC=1 run_red single --wake --apply)" || rc=$?
+  chk "watch-red-trunk-notify-fail-rc" "$rc" 0
+  case "$out" in *"red-trunk="*) ok "watch-red-trunk-notify-fail-still-speaks" ;; *) bad "watch-red-trunk-notify-fail-still-speaks: $out" ;; esac
+  if [ -e "$T/red.stamp" ]; then
+    bad "watch-red-trunk-notify-fail-leaves-due (a failed send stamped the tip)"
+  else ok "watch-red-trunk-notify-fail-leaves-due"; fi
+
+  # --- leg 15: THE JOBS READ IS OPTIONAL, THE REPORT IS NOT. A `run view`
+  # failure must OMIT the job list, never swallow the wake: the run id and url
+  # already let the reader open the run.
+  reset_red
+  rc=0; out="$(FAKE_GH_MODE=jobsfail run_red single --wake --apply)" || rc=$?
+  case "$out" in *"red-trunk="*) ok "watch-red-trunk-jobsfail-still-reports" ;; *) bad "watch-red-trunk-jobsfail-still-reports: $out" ;; esac
+  _rb="$(red_body)"
+  case "$_rb" in *"failing:"*) bad "watch-red-trunk-jobsfail-omits-jobs" ;; *) ok "watch-red-trunk-jobsfail-omits-jobs" ;; esac
+
+  # --- leg 16: UNREADABLE ATTRIBUTION STILL REPORTS, TO THE SHIPPER. A red
+  # trunk is a fact worth telling somebody even when nobody can be named for it.
+  reset_red
+  rc=0; out="$(OC_WATCH_ATTRIB=/bin/false run_red single --wake --apply)" || rc=$?
+  case "$out" in *"authors=0"*"action=notify-shipper"*) ok "watch-red-trunk-unattributable-shipper" ;;
+    *) bad "watch-red-trunk-unattributable-shipper: $out" ;; esac
+
+  # --- leg 17: THE RED ARM IS PROBE-ONLY, like the unarmed one. The report path
+  # and a plain --wake tick must be untouched: the line exists for the cron's
+  # trigger, and the documented report contract must not grow a row.
+  reset_red
+  out="$(OC_WATCH_SHIP="$T/fake-ship-empty" OC_WATCH_RECONCILE="$T/fake-reconcile" \
+    OC_WATCH_LEDGER="$T/ledger" OC_WATCH_DEPLOYED="$T/rt-deployed.sha" \
+    OC_WATCH_FORK_REPO="$T/rtrepo" OC_WATCH_TRUNK_REF="refs/heads/single" \
+    OC_WATCH_RED_TRUNK_STAMP="$T/red.stamp" OC_WATCH_WORKERS_LEDGER="$T/rt-workers.json" \
+    OC_WATCH_GH="$T/fake-gh" OC_WATCH_FORK_SLUG="fixture/repo" bash "$SELF")" || true
+  case "$out" in *"red-trunk="*) bad "watch-red-trunk-probe-only" ;; *) ok "watch-red-trunk-probe-only" ;; esac
+  if [ -e "$T/red.stamp" ]; then bad "watch-red-trunk-report-writes-nothing"; else ok "watch-red-trunk-report-writes-nothing"; fi
+
+  # --- leg 18: ONE LINE, NEVER TWO. With a red trunk AND an unarmed delta
+  # present, the red arm owns stdout and the unarmed arm must not append.
+  reset_red; rm -f "$T/unarmed-rt.stamp"
+  out="$(run_red single)" || true
+  chk "watch-red-trunk-one-line-contract" "$(printf '%s' "$out" | grep -c . || true)" "1"
+  case "$out" in *"unarmed-delta="*) bad "watch-red-trunk-does-not-append-unarmed" ;; *) ok "watch-red-trunk-does-not-append-unarmed" ;; esac
 
   # 4. A FAILED READ IS NEVER A CLEAN ANSWER. Both readers are broken in turn;
   # each must exit 2 rather than report "nothing is shipping".

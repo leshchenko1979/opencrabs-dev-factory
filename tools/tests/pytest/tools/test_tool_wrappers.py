@@ -146,7 +146,7 @@ TOOLS = [
     # the end-to-end stamp round trip added with the fix — never ran in the gate.
     # That is the same shape as the defect it fixes: a green battery over a tool
     # nothing was driving. Measured 8.3 s standalone (47 arms); 60 s is ~7x.
-    ("oc-ship-watch",           180),   #  31.2 s 143 legs
+    ("oc-ship-watch",           180),   #  51.0 s 201 legs
 ]
 # DELIBERATELY ABSENT: `oc-questions`. Its selftest does not finish — it ran
 # past a 300 s wall and leaked /tmp/questions-selftest-* dirs (9 orphans, oldest
