@@ -79,6 +79,15 @@
 #     `deployed` counts stale chains whose sha is ALREADY an ancestor of
 #     deployed.sha: suppressed before the age window, so they neither wake nor
 #     escalate. A MEASURED count, not an inference from a short line.
+#
+# --probe ALSO SPEAKS FOR THE UNARMED FLEET (2026-12-04), because a watchdog
+# that only judges chains that already exist is absent exactly when nothing is
+# armed. When no chain is stale, none is running, and trunk is ahead of
+# deployed.sha, the probe prints ONE line:
+#   unarmed-delta=<n> deployed=<short> <trunk-ref>=<short> action=arm
+# It is rationed like a wake (at most once per WAKE_HOURS, stamped only under
+# --apply) and it NEVER prints a delta it could not measure: an unreadable
+# marker or checkout keeps this arm silent, and `delta=0` is never printed.
 # =============================================================================
 set -euo pipefail
 
@@ -268,8 +277,27 @@ ship_watch_ledger_tool() {
 # sha git has never seen (rc 128) -- every one of those KEEPS the wake. A blind
 # watchdog is worse than a noisy one, and silence is indistinguishable from a
 # healthy fleet.
+# ship_watch_state_dir -> the profile directory that holds deployed.sha.
+#
+# ONE RESOLUTION, because the rationing stamp and the marker it describes must
+# never be able to drift apart. OC_WATCH_DEPLOYED names the marker FILE, so its
+# directory IS the state dir; otherwise this is the same expression
+# ship_watch_deployed_sha has always used. A second, hard-coded path would be a
+# second thing to keep in step -- and the day it drifted, a probe would ration
+# against a file nobody reads and re-report every tick.
+ship_watch_state_dir() {
+  if [ -n "${OC_WATCH_DEPLOYED:-}" ]; then
+    case "$OC_WATCH_DEPLOYED" in
+      */*) printf '%s' "${OC_WATCH_DEPLOYED%/*}" ;;
+      *)   printf '.' ;;
+    esac
+    return 0
+  fi
+  printf '%s' "${OC_DEPLOY_STATE_DIR:-$HOME/.opencrabs/profiles/ops/opencrabs-dev}"
+}
+
 ship_watch_deployed_sha() {
-  local dep_file="${OC_WATCH_DEPLOYED:-${OC_DEPLOY_STATE_DIR:-$HOME/.opencrabs/profiles/ops/opencrabs-dev}/deployed.sha}"
+  local dep_file="${OC_WATCH_DEPLOYED:-$(ship_watch_state_dir)/deployed.sha}"
   [ -r "$dep_file" ] || return 2
   local d; d="$(tr -d ' \n\r\t' < "$dep_file" 2>/dev/null)" || return 2
   case "$d" in *[!0-9a-f]*|"") return 2 ;; esac
@@ -441,6 +469,105 @@ ship_watch_action_block() { # $1=n_arm $2=arm_sha $3=owner_lanes $4=check_shas
   printf '%s' "$out"
 }
 
+# ship_watch_delta [dep] -> "<count>" on stdout, rc 1 = CANNOT MEASURE.
+#
+# THE FAILURE IS rc, NOT A ZERO, AND NOT AN EMPTY STRING THAT MEANS "healthy".
+# `delta=0` is a MEASURED zero (trunk is level with the marker); an unreadable
+# marker, a missing checkout, or a git that refuses to answer are all "cannot
+# tell". The two callers need that difference in opposite directions: the wake
+# line prints `?` and still wakes (a blind watchdog is worse than a noisy one),
+# while the probe arm stays SILENT (it has no chain to fall back on, so it must
+# not invent an answer). Collapsing the failure into 0 is how a blind watchdog
+# reads as a healthy one -- the 2026-12-04 defect, one layer down.
+#
+# $1 lets a caller that has already resolved the marker pass it in, so the
+# marker file is read ONCE per line and the count is measured against exactly
+# the sha that line then names.
+ship_watch_delta() { # [$1=dep] -> "<delta>" | rc 1
+  local dep="${1:-}" ref repo d
+  [ -n "$dep" ] || { dep="$(ship_watch_deployed_sha 2>/dev/null)" || return 1; }
+  ref="${OC_WATCH_TRUNK_REF:-origin/main}"
+  repo="${OC_WATCH_FORK_REPO:-${OC_FORK_REPO:-$HOME/opencrabs}}"
+  git -C "$repo" rev-parse --git-dir >/dev/null 2>&1 || return 1
+  d="$(git -C "$repo" rev-list --count "${dep}..${ref}" 2>/dev/null)" || return 1
+  case "${d:-}" in ''|*[!0-9]*) return 1 ;; esac
+  printf '%s' "$d"
+}
+
+# THE FLEET LINE IS THE ONE NUMBER THAT DECIDES A TICK, AND IT RIDES THE WAKE.
+# The action block says what to DO; this says whether the fleet is actually
+# behind trunk, which is the shipper's real question (`deployed.sha` vs
+# origin/main). Without it a reader cannot tell "one chain is stale" from "ten
+# commits are undeployed", and the delta was only ever visible by re-running
+# oc-ship-discover. It is measured HERE, at notify time, never inferred.
+# FAIL OPEN: an unreadable marker or trunk prints `delta=?` and still wakes --
+# a blind watchdog is worse than a noisy one. Delta 0 is a MEASURED zero.
+
+ship_watch_fleet_line() {
+  local dep ref delta
+  dep="$(ship_watch_deployed_sha 2>/dev/null)" || dep=""
+  ref="${OC_WATCH_TRUNK_REF:-origin/main}"
+  delta="$(ship_watch_delta "$dep")" || delta=""
+  case "${delta:-}" in ''|*[!0-9]*) delta="?" ;; esac
+  printf 'fleet: deployed=%s %s delta=%s\n' "${dep:-?}" "$ref" "$delta"
+}
+
+# ship_watch_unarmed_line -> ONE line when trunk is ahead of the marker and
+# NOTHING is armed; rc 1 (silent) in every other case. Probe arm only.
+#
+# WHY THIS EXISTS (measured 2026-12-04). The probe judged only chains that
+# already existed, so an UNARMED delta -- trunk ahead of deployed.sha with zero
+# chains -- was invisible: the fleet sat 13 commits behind for 12 hours while
+# `--probe` printed nothing and `oc-ship --in-flight` showed 12 chains, all
+# ENDED. A watchdog is absent exactly when nothing is armed, which is the state
+# where nobody else will notice either.
+#
+# FOUR GATES, AND EACH ONE IS A SEPARATE FAILURE MODE:
+#   n_stale   > 0  the stale path already speaks; two lines would break the
+#                  one-line contract the cron substitutes into a message.
+#   n_running > 0  a chain is mid-flight and will move the marker itself; a
+#                  "go arm it" line here would race the very work it asks for.
+#   delta unmeasurable  stay SILENT. There is no chain to fall back on, so an
+#                  invented answer here would be the only answer -- and a
+#                  watchdog that guesses is worse than one that says nothing.
+#   delta == 0     SILENT. Trunk is level with the marker: nothing to arm.
+#
+# RATIONED. A delta can persist for days, so an unrationed arm would wake the
+# cron's agent every 15 minutes about the same 13 commits. The stamp is written
+# ONLY under --apply (the cron's `--wake --apply --no-stamp --probe`), so a
+# human running the probe by hand always sees the line and never consumes the
+# window. A missing or garbage stamp means DUE: re-reporting is recoverable,
+# swallowing is not.
+ship_watch_unarmed_line() { # $1=n_stale $2=n_running
+  local n_stale="${1:-0}" n_running="${2:-0}" dep ref delta stamp now stamp_s stamp_file
+  [ "$n_stale" -eq 0 ] || return 1
+  [ "$n_running" -eq 0 ] || return 1
+  dep="$(ship_watch_deployed_sha 2>/dev/null)" || return 1
+  delta="$(ship_watch_delta "$dep")" || return 1
+  case "${delta:-}" in ''|*[!0-9]*) return 1 ;; esac
+  [ "$delta" -gt 0 ] || return 1
+  ref="${OC_WATCH_TRUNK_REF:-origin/main}"
+  stamp_file="${OC_WATCH_UNARMED_STAMP:-$(ship_watch_state_dir)/unarmed-delta.stamp}"
+  now="$(date -u +%s)"
+  stamp_s=""
+  if [ -r "$stamp_file" ]; then
+    stamp_s="$(tr -d ' \n\r\t' < "$stamp_file" 2>/dev/null)" || stamp_s=""
+  fi
+  case "${stamp_s:-}" in
+    ''|*[!0-9]*) : ;;                       # missing/garbage => DUE (fail open)
+    *) if [ $((now - stamp_s)) -lt $((WAKE_HOURS * 3600)) ]; then return 1; fi ;;
+  esac
+  # The stamp is the ONLY write this arm makes, and only --apply may make it --
+  # the same rule the wake note and the repair ceiling follow.
+  if [ "$APPLY" = "1" ]; then
+    if ! printf '%s\n' "$now" > "$stamp_file" 2>/dev/null; then
+      printf 'oc-ship-watch: cannot write %s — reporting unarmed delta UNRATIONED (repeats every tick)\n' "$stamp_file" >&2
+    fi
+  fi
+  printf 'unarmed-delta=%s deployed=%s %s=%s action=arm\n' \
+    "$delta" "${dep:0:12}" "$ref" "$(git -C "${OC_WATCH_FORK_REPO:-${OC_FORK_REPO:-$HOME/opencrabs}}" rev-parse --short=12 "${ref}" 2>/dev/null || printf '?')"
+}
+
 # ship_watch_shipper_body <n_due> <wake rows> -> the shipper notify text.
 #
 # THE WAKE ROWS ARE EMITTED VERBATIM, FIRST, AND ALONE ON THEIR OWN LINES. They
@@ -452,26 +579,6 @@ ship_watch_action_block() { # $1=n_arm $2=arm_sha $3=owner_lanes $4=check_shas
 # STALE and due for a wake" -- a description of the trigger's own work, which
 # read as a brief and was obeyed twice. A reader who wants the verdict now gets
 # it from the action line, which names the ONE thing to do.
-# THE FLEET LINE IS THE ONE NUMBER THAT DECIDES A TICK, AND IT RIDES THE WAKE.
-# The action block says what to DO; this says whether the fleet is actually
-# behind trunk, which is the shipper's real question (`deployed.sha` vs
-# origin/main). Without it a reader cannot tell "one chain is stale" from "ten
-# commits are undeployed", and the delta was only ever visible by re-running
-# oc-ship-discover. It is measured HERE, at notify time, never inferred.
-# FAIL OPEN: an unreadable marker or trunk prints `delta=?` and still wakes --
-# a blind watchdog is worse than a noisy one. Delta 0 is a MEASURED zero.
-ship_watch_fleet_line() {
-  local dep ref delta
-  dep="$(ship_watch_deployed_sha 2>/dev/null)" || dep=""
-  ref="${OC_WATCH_TRUNK_REF:-origin/main}"
-  local repo="${OC_WATCH_FORK_REPO:-${OC_FORK_REPO:-$HOME/opencrabs}}"
-  if [ -n "$dep" ] && git -C "$repo" rev-parse --git-dir >/dev/null 2>&1; then
-    delta="$(git -C "$repo" rev-list --count "${dep}..${ref}" 2>/dev/null)" || delta=""
-  fi
-  case "${delta:-}" in ''|*[!0-9]*) delta="?" ;; esac
-  printf 'fleet: deployed=%s %s delta=%s\n' "${dep:-?}" "$ref" "$delta"
-}
-
 ship_watch_shipper_body() { # $1=n_due $2=rows
   local n="${1:-0}" rows="${2:-}" _row _c _s rc=0
   local arm_sha="" owner_lanes="" check_shas="" n_arm=0
@@ -826,9 +933,19 @@ EOF3
   fi
 
   # --probe is the cron surface: ZERO BYTES on a healthy system. Only a STALE
-  # chain (the one class that needs a human or the shipper) prints anything.
+  # chain (the one class that needs a human or the shipper) prints anything --
+  # or an UNARMED DELTA, which is the class that has no chain to be seen in at
+  # all (see ship_watch_unarmed_line: measured 2026-12-04, 13 commits behind for
+  # 12 hours with a silent probe because nothing was armed to go stale).
   if [ "$PROBE" = "1" ]; then
+    local _unarmed=""
     if [ "$n_stale" -eq 0 ]; then
+      # NOTHING STALE, SO ASK THE OTHER QUESTION: is the fleet behind trunk with
+      # nothing in flight to close the gap? One line, rationed, and SILENT when
+      # the delta cannot be measured -- it never prints a zero it did not observe.
+      if _unarmed="$(ship_watch_unarmed_line "$n_stale" "$n_running")"; then
+        printf '%s\n' "$_unarmed"
+      fi
       return 0
     fi
     # ...AND SILENT WHEN EVERY STALE CHAIN IS ALREADY INSIDE ITS WAKE WINDOW.
@@ -1026,8 +1143,37 @@ EOF
   run_watch() {
     OC_WATCH_SHIP="$T/fake-ship" OC_WATCH_RECONCILE="$T/fake-reconcile" \
     OC_WATCH_LEDGER="${1:-$T/ledger}" FAKE_INFLIGHT_ROWS="$(mk_rows)" \
+    OC_WATCH_DEPLOYED="$T/d-deployed.sha" OC_WATCH_FORK_REPO="$T/drepo" \
+    OC_WATCH_TRUNK_REF="refs/heads/dtrunk" OC_WATCH_UNARMED_STAMP="$T/unarmed.stamp" \
       bash "$SELF" "${@:2}"
   }
+
+  # ---- the DELTA fixture (probe's unarmed arm) ------------------------------
+  # A REAL repo, because the delta is a git question (`rev-list --count`) and a
+  # stub that answered a number would prove nothing about the measurement.
+  # Four commits: the marker at c0 and trunk at c3, so delta=3 is EXACT and a
+  # leg can assert the count rather than "some positive number".
+  #
+  # EVERY RUNNER BELOW PINS OC_WATCH_DEPLOYED AND OC_WATCH_UNARMED_STAMP AT $T.
+  # Before this fixture existed the probe legs read the LIVE marker and the LIVE
+  # stamp, so the new arm's silence legs would have depended on how far behind
+  # the real fleet happened to be -- and a battery run with --apply could have
+  # consumed the live rationing window. A test that reads live state is not a
+  # test of the code.
+  local drepo="$T/drepo"
+  git init -q "$drepo" 2>/dev/null
+  local gd="git -C $drepo -c user.email=s@t -c user.name=t"
+  $gd commit -q --allow-empty -m d0 2>/dev/null
+  local D_MARK; D_MARK="$($gd rev-parse HEAD)"
+  $gd commit -q --allow-empty -m d1 2>/dev/null
+  $gd commit -q --allow-empty -m d2 2>/dev/null
+  $gd commit -q --allow-empty -m d3 2>/dev/null
+  local D_TRUNK; D_TRUNK="$($gd rev-parse HEAD)"
+  $gd update-ref refs/heads/dtrunk "$D_TRUNK" 2>/dev/null
+  printf '%s\n' "$D_MARK" > "$T/d-deployed.sha"
+  # A SECOND marker at trunk itself: the delta==0 negative control, so "silent"
+  # can be shown to be the DELTA and not a probe that never speaks.
+  printf '%s\n' "$D_TRUNK" > "$T/d-deployed-zero.sha"
 
   # A ledger stub that COUNTS its own invocations, so "wrote nothing" is a
   # measured fact rather than an inference from output.
@@ -1136,7 +1282,15 @@ EOF
   # deliberately expected rc 2 read that stale 2 as its own verdict and reported
   # a healthy probe as a failure. Measured 2026-12-01: two legs went red purely
   # from this, on a tool whose output was correct.
-  rc=0; out="$(OC_WATCH_SHIP="$T/fake-ship-healthy" OC_WATCH_RECONCILE="$T/fake-reconcile" bash "$SELF" --probe)" || rc=$?
+  # THE MARKER IS PINNED AT THE FIXTURE REPO'S TRUNK (delta=0). Left to the live
+  # marker, this leg would assert silence about whatever the real fleet's delta
+  # happened to be -- and the probe now SPEAKS on an unarmed delta, so a healthy
+  # chain set over a fleet that is behind would print a line and redden a leg
+  # that has nothing to do with the fleet's state.
+  rc=0; out="$(OC_WATCH_SHIP="$T/fake-ship-healthy" OC_WATCH_RECONCILE="$T/fake-reconcile" \
+    OC_WATCH_DEPLOYED="$T/d-deployed-zero.sha" OC_WATCH_FORK_REPO="$T/drepo" \
+    OC_WATCH_TRUNK_REF="refs/heads/dtrunk" OC_WATCH_UNARMED_STAMP="$T/unarmed.stamp" \
+    bash "$SELF" --probe)" || rc=$?
   chk "watch-probe-healthy-rc" "$rc" 0
   chk "watch-probe-healthy-silent-bytes" "${#out}" "0"
 
@@ -1181,6 +1335,208 @@ EOF
     *"+2more"*) ok "watch-probe-many-discloses-overflow" ;;
     *) bad "watch-probe-many-discloses-overflow: $out" ;;
   esac
+
+  # ---- 3e. THE UNARMED DELTA (2026-12-04) -----------------------------------
+  # THE DEFECT THIS ARM EXISTS FOR. The probe judged only chains that already
+  # existed, so a fleet that was BEHIND TRUNK WITH NOTHING ARMED printed nothing:
+  # measured 2026-12-04, 13 commits behind for 12 hours while --probe was silent
+  # and `oc-ship --in-flight` showed 12 chains, all ENDED. The watchdog was
+  # absent exactly when nothing was armed to go stale.
+  #
+  # A header-only producer is the "zero chains" state; the fixture repo gives an
+  # EXACT delta of 3 (marker at d0, trunk at d3), so the count is asserted, not
+  # merely the prefix.
+  cat > "$T/fake-ship-empty" <<'EOF'
+#!/usr/bin/env bash
+printf 'CHAIN\tISSUE\tSHA\tPID\tLAST\tAT\tVERDICT\n'
+EOF
+  chmod +x "$T/fake-ship-empty"
+  # run_unarmed_keep <marker> [extra args...] -> probe output, stamp PRESERVED.
+  # THE STAMP IS PINNED AT $T, so "due" is the fixture's own state rather than
+  # whatever a previous leg or the live cron left behind.
+  # Split from run_unarmed so a leg can drive the rationing (write the stamp,
+  # then probe again) without a helper that deletes the very state it tests.
+  run_unarmed_keep() {
+    local _m="$1"; shift
+    OC_WATCH_SHIP="$T/fake-ship-empty" OC_WATCH_RECONCILE="$T/fake-reconcile" \
+    OC_WATCH_LEDGER="$T/ledger" \
+    OC_WATCH_DEPLOYED="$_m" OC_WATCH_FORK_REPO="$T/drepo" \
+    OC_WATCH_TRUNK_REF="refs/heads/dtrunk" OC_WATCH_UNARMED_STAMP="$T/unarmed.stamp" \
+      bash "$SELF" --probe "$@"
+  }
+  run_unarmed() { local _m="$1"; shift; rm -f "$T/unarmed.stamp"; run_unarmed_keep "$_m" "$@"; }
+  rc=0; out="$(run_unarmed "$T/d-deployed.sha")" || rc=$?
+  chk "watch-probe-unarmed-delta-rc" "$rc" 0
+  case "$out" in
+    *"unarmed-delta=3"*) ok "watch-probe-unarmed-delta-counted" ;;
+    *) bad "watch-probe-unarmed-delta-counted: $out" ;;
+  esac
+  # ONE LINE, exactly. The cron substitutes this stdout into a message, so a
+  # second line is a broken payload -- the same contract the stale line has.
+  chk "watch-probe-unarmed-delta-one-line" "$(printf '%s' "$out" | grep -c . || true)" "1"
+  # SELF-SUFFICIENT: both ends of the measurement and the action, so the reader
+  # does not have to re-run the tick to learn what to arm.
+  case "$out" in
+    *"deployed=${D_MARK:0:12}"*) ok "watch-probe-unarmed-names-deployed" ;;
+    *) bad "watch-probe-unarmed-names-deployed: $out" ;;
+  esac
+  case "$out" in
+    *"refs/heads/dtrunk=${D_TRUNK:0:12}"*) ok "watch-probe-unarmed-names-trunk" ;;
+    *) bad "watch-probe-unarmed-names-trunk: $out" ;;
+  esac
+  case "$out" in
+    *"action=arm"*) ok "watch-probe-unarmed-names-action" ;;
+    *) bad "watch-probe-unarmed-names-action: $out" ;;
+  esac
+
+  # 3f. RATIONED: the same state with a FRESH stamp prints ZERO BYTES. A delta
+  # can persist for days, and an unrationed arm would wake the cron's agent
+  # every 15 minutes about the same commits.
+  rm -f "$T/unarmed.stamp"
+  run_unarmed "$T/d-deployed.sha" --apply >/dev/null 2>&1 || true
+  if [ -s "$T/unarmed.stamp" ]; then ok "watch-probe-unarmed-stamps-under-apply"
+  else bad "watch-probe-unarmed-stamps-under-apply (no stamp file was written)"; fi
+  rc=0; out="$(run_unarmed_keep "$T/d-deployed.sha")" || rc=$?
+  chk "watch-probe-unarmed-rationed-rc" "$rc" 0
+  chk "watch-probe-unarmed-rationed-silent-bytes" "${#out}" "0"
+
+  # 3f-bis. THE WINDOW REOPENS. A stamp older than WAKE_HOURS must speak again --
+  # otherwise the arm silences itself forever after its first report, which is a
+  # worse defect than the one it fixes. Backdated, never slept.
+  printf '%s\n' "$(( $(date -u +%s) - (${OC_WATCH_WAKE_HOURS:-6} * 3600) - 60 ))" > "$T/unarmed.stamp"
+  rc=0; out="$(OC_WATCH_SHIP="$T/fake-ship-empty" OC_WATCH_RECONCILE="$T/fake-reconcile" \
+    OC_WATCH_LEDGER="$T/ledger" OC_WATCH_DEPLOYED="$T/d-deployed.sha" \
+    OC_WATCH_FORK_REPO="$T/drepo" OC_WATCH_TRUNK_REF="refs/heads/dtrunk" \
+    OC_WATCH_UNARMED_STAMP="$T/unarmed.stamp" bash "$SELF" --probe)" || rc=$?
+  case "$out" in
+    *"unarmed-delta=3"*) ok "watch-probe-unarmed-reopens-after-window" ;;
+    *) bad "watch-probe-unarmed-reopens-after-window: $out" ;;
+  esac
+  # ...and a GARBAGE stamp is DUE, not "recently reported": a corrupt stamp that
+  # read as fresh would silence the arm for a whole window on no evidence.
+  printf 'not-a-timestamp\n' > "$T/unarmed.stamp"
+  rc=0; out="$(OC_WATCH_SHIP="$T/fake-ship-empty" OC_WATCH_RECONCILE="$T/fake-reconcile" \
+    OC_WATCH_LEDGER="$T/ledger" OC_WATCH_DEPLOYED="$T/d-deployed.sha" \
+    OC_WATCH_FORK_REPO="$T/drepo" OC_WATCH_TRUNK_REF="refs/heads/dtrunk" \
+    OC_WATCH_UNARMED_STAMP="$T/unarmed.stamp" bash "$SELF" --probe)" || rc=$?
+  case "$out" in
+    *"unarmed-delta=3"*) ok "watch-probe-unarmed-garbage-stamp-is-due" ;;
+    *) bad "watch-probe-unarmed-garbage-stamp-is-due: $out" ;;
+  esac
+
+  # 3g. NEGATIVE CONTROL: delta == 0 prints ZERO BYTES. Without this leg the
+  # two above could pass on an arm that prints unconditionally -- the count
+  # would still read 3, and "silent when healthy" would never be measured.
+  rc=0; out="$(run_unarmed "$T/d-deployed-zero.sha")" || rc=$?
+  chk "watch-probe-unarmed-zero-rc" "$rc" 0
+  chk "watch-probe-unarmed-zero-silent-bytes" "${#out}" "0"
+  # ...and it must NEVER print `delta=0`: a zero is a measured "nothing to arm",
+  # not a report. This is the shape assertion behind the byte count above.
+  case "$out" in *"delta=0"*) bad "watch-probe-unarmed-never-prints-zero" ;; *) ok "watch-probe-unarmed-never-prints-zero" ;; esac
+
+  # 3h. FAIL OPEN, IN THE DIRECTION THAT MATTERS: an UNMEASURABLE delta is
+  # SILENT, never a bogus zero and never a crash. There is no chain to fall back
+  # on here, so an invented number would be the only answer the cron ever got.
+  # Two ways to fail: no marker, and no checkout.
+  rc=0; out="$(run_unarmed "$T/no-such-marker")" || rc=$?
+  chk "watch-probe-unarmed-missing-marker-rc" "$rc" 0
+  chk "watch-probe-unarmed-missing-marker-silent-bytes" "${#out}" "0"
+  rm -f "$T/unarmed.stamp"
+  rc=0; out="$(OC_WATCH_SHIP="$T/fake-ship-empty" OC_WATCH_RECONCILE="$T/fake-reconcile" \
+    OC_WATCH_LEDGER="$T/ledger" OC_WATCH_DEPLOYED="$T/d-deployed.sha" \
+    OC_WATCH_FORK_REPO="$T/no-such-fork" OC_WATCH_TRUNK_REF="refs/heads/dtrunk" \
+    OC_WATCH_UNARMED_STAMP="$T/unarmed.stamp" bash "$SELF" --probe)" || rc=$?
+  chk "watch-probe-unarmed-no-repo-rc" "$rc" 0
+  chk "watch-probe-unarmed-no-repo-silent-bytes" "${#out}" "0"
+  # A sha git has never seen is the third unmeasurable shape: `rev-list` exits
+  # non-zero, which must NOT be read as "0 commits behind".
+  printf '%s\n' "0123456789abcdef0123456789abcdef01234567" > "$T/d-unknown.sha"
+  rc=0; out="$(run_unarmed "$T/d-unknown.sha")" || rc=$?
+  chk "watch-probe-unarmed-unknown-sha-silent-bytes" "${#out}" "0"
+
+  # 3i. A DRY RUN PRINTS BUT CONSUMES NOTHING. The cron is `--apply`; a human is
+  # not. If a plain probe wrote the stamp, the first curious human would silence
+  # the watchdog for the next WAKE_HOURS -- the exact opposite of the tool's
+  # report-only-by-default promise.
+  rm -f "$T/unarmed.stamp"
+  out="$(run_unarmed "$T/d-deployed.sha")" || true
+  case "$out" in *"unarmed-delta=3"*) ok "watch-probe-unarmed-dryrun-speaks" ;; *) bad "watch-probe-unarmed-dryrun-speaks: $out" ;; esac
+  if [ -e "$T/unarmed.stamp" ]; then
+    bad "watch-probe-unarmed-dryrun-writes-nothing (a plain --probe wrote the rationing stamp)"
+  else ok "watch-probe-unarmed-dryrun-writes-nothing"; fi
+
+  # 3j. A RUNNING CHAIN SUPPRESSES THE ARM. A chain in flight is already closing
+  # the gap, and telling the shipper to arm a second one races the first.
+  # THE FIXTURE IS RUNNING-ONLY ON PURPOSE: with the mixed row set there is a
+  # STALE chain too, so the stale path would return before the arm was ever
+  # consulted and the leg would pass without testing the running gate at all.
+  # CHAIN-run's pid is this shell's, so the row is a real RUNNING one.
+  cat > "$T/fake-ship-running" <<EOF
+#!/usr/bin/env bash
+printf 'CHAIN\tISSUE\tSHA\tPID\tLAST\tAT\tVERDICT\n'
+printf '%s\n' "CHAIN-run${US}42${US}aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa${US}${LIVE}${US}LEG4${US}2026-12-01T10:00:00Z${US}RUNNING"
+EOF
+  chmod +x "$T/fake-ship-running"
+  rm -f "$T/unarmed.stamp"
+  rc=0; out="$(OC_WATCH_SHIP="$T/fake-ship-running" OC_WATCH_RECONCILE="$T/fake-reconcile" \
+    OC_WATCH_LEDGER="$T/ledger" OC_WATCH_DEPLOYED="$T/d-deployed.sha" \
+    OC_WATCH_FORK_REPO="$T/drepo" OC_WATCH_TRUNK_REF="refs/heads/dtrunk" \
+    OC_WATCH_UNARMED_STAMP="$T/unarmed.stamp" bash "$SELF" --probe)" || rc=$?
+  chk "watch-probe-unarmed-running-rc" "$rc" 0
+  chk "watch-probe-unarmed-skipped-when-running" "${#out}" "0"
+
+  # 3k. THE STALE PATH OWNS STDOUT WHEN THERE IS ONE. Two lines would break the
+  # cron's one-line substitution, so an unarmed delta must NOT be appended to a
+  # stale summary.
+  rm -f "$T/unarmed.stamp"
+  rc=0; out="$(run_watch "$T/ledger" --probe)" || rc=$?
+  chk "watch-probe-unarmed-not-appended-to-stale" "$(printf '%s' "$out" | grep -c . || true)" "1"
+  case "$out" in *"unarmed-delta="*) bad "watch-probe-unarmed-stale-line-unchanged (the stale payload gained an unarmed-delta field)" ;; *) ok "watch-probe-unarmed-stale-line-unchanged" ;; esac
+
+  # 3l. THE COMPOSITION THE CRON ACTUALLY RUNS. `--wake --apply --no-stamp
+  # --probe` is the only invocation that matters operationally: the arm must
+  # speak there, and it must be the ONLY thing on stdout (the wake lines, if
+  # any, go to stderr). A leg that only tested a bare `--probe` would leave the
+  # one composition that ships unmeasured.
+  rm -f "$T/unarmed.stamp"
+  rc=0; out="$(run_unarmed "$T/d-deployed.sha" --wake --apply --no-stamp)" || rc=$?
+  chk "watch-probe-unarmed-cron-rc" "$rc" 0
+  chk "watch-probe-unarmed-cron-one-line" "$(printf '%s' "$out" | grep -c . || true)" "1"
+  case "$out" in
+    *"unarmed-delta=3"*"action=arm"*) ok "watch-probe-unarmed-cron-payload" ;;
+    *) bad "watch-probe-unarmed-cron-payload: $out" ;;
+  esac
+  if [ -s "$T/unarmed.stamp" ]; then ok "watch-probe-unarmed-cron-stamps"
+  else bad "watch-probe-unarmed-cron-stamps (the cron's own composition wrote no stamp)"; fi
+  # ...and the NEXT cron tick is silent, which is the whole point of the ration.
+  rc=0; out="$(run_unarmed_keep "$T/d-deployed.sha" --wake --apply --no-stamp)" || rc=$?
+  chk "watch-probe-unarmed-cron-second-tick-silent" "${#out}" "0"
+
+  # 3m. THE ARM IS PROBE-ONLY. The report path, the --json path and a plain
+  # --wake tick must be untouched by this change -- the line exists for the
+  # cron's trigger, and a report that grew an extra row would change the
+  # documented output contract.
+  rm -f "$T/unarmed.stamp"
+  # (run_unarmed always passes --probe, so drive the report path directly)
+  out="$(OC_WATCH_SHIP="$T/fake-ship-empty" OC_WATCH_RECONCILE="$T/fake-reconcile" \
+    OC_WATCH_LEDGER="$T/ledger" OC_WATCH_DEPLOYED="$T/d-deployed.sha" \
+    OC_WATCH_FORK_REPO="$T/drepo" OC_WATCH_TRUNK_REF="refs/heads/dtrunk" \
+    OC_WATCH_UNARMED_STAMP="$T/unarmed.stamp" bash "$SELF")" || true
+  case "$out" in *"unarmed-delta="*) bad "watch-unarmed-probe-only (the report path printed the probe line)" ;; *) ok "watch-unarmed-probe-only" ;; esac
+  if [ -e "$T/unarmed.stamp" ]; then bad "watch-unarmed-report-writes-nothing (a plain report wrote the stamp)"; else ok "watch-unarmed-report-writes-nothing"; fi
+
+  # 3n. THE STAMP LIVES BESIDE THE MARKER. Requirement: ONE resolution of the
+  # profile dir, never a second hard-coded path. With only OC_WATCH_DEPLOYED
+  # set, the stamp must land in THAT file's directory -- so the rationing can
+  # never describe a fleet whose marker it is not reading.
+  mkdir -p "$T/sd"
+  cp "$T/d-deployed.sha" "$T/sd/deployed.sha"
+  OC_WATCH_SHIP="$T/fake-ship-empty" OC_WATCH_RECONCILE="$T/fake-reconcile" \
+  OC_WATCH_LEDGER="$T/ledger" OC_WATCH_DEPLOYED="$T/sd/deployed.sha" \
+  OC_WATCH_FORK_REPO="$T/drepo" OC_WATCH_TRUNK_REF="refs/heads/dtrunk" \
+    bash "$SELF" --probe --apply >/dev/null 2>&1 || true
+  if [ -s "$T/sd/unarmed-delta.stamp" ]; then ok "watch-unarmed-stamp-follows-marker-dir"
+  else bad "watch-unarmed-stamp-follows-marker-dir (stamp not written next to the marker it rations)"; fi
 
   # 4. A FAILED READ IS NEVER A CLEAN ANSWER. Both readers are broken in turn;
   # each must exit 2 rather than report "nothing is shipping".
@@ -1379,6 +1735,7 @@ EOF
     OC_WATCH_LEDGER="$T/ledger-wake" FAKE_NOTE_STATE="$T/notes" \
     OC_WATCH_NOTIFY="$T/notify" FAKE_NOTIFY_LOG="$T/notify.log" \
     FAKE_NOTIFY_DIR="$T/nd" \
+    OC_WATCH_UNARMED_STAMP="$T/unarmed.stamp" \
     FAKE_INFLIGHT_ROWS="$(mk_rows)" \
       bash "$SELF" "$@"
   }
@@ -1571,6 +1928,7 @@ EOF
     OC_WATCH_DEPLOYED="${OC_WATCH_DEPLOYED:-$T/deployed.sha}" \
     OC_WATCH_FORK_REPO="${OC_WATCH_FORK_REPO:-$fork}" \
     OC_WATCH_TRUNK_REF="${OC_WATCH_TRUNK_REF:-refs/heads/trunk}" \
+    OC_WATCH_UNARMED_STAMP="$T/unarmed.stamp" \
     FAKE_INFLIGHT_ROWS="$DEP_ROWS" \
       bash "$SELF" "$@"
   }
