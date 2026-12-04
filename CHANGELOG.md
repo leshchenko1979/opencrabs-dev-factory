@@ -12,6 +12,8 @@
 
 **Battery:** 874 passed / 0 failed at `e52634d98` (run `local-20261203T213521Z-2030718`, `tree_dirty=false`, 318.3 s) — every commit above the graded tree is docs/receipt-only, so the receipt contains this bump.
 
+**Also in the bundled range (C8, named after the sync's WARN):** `98b26d67e` chore(battery): record green full-gate receipt at `e52634d98` — the receipt this bump's battery gate read · `da35e32e2` docs(evidence): commit the landing-pipeline analysis authored by another lane — the untracked `evidence/landing-pipeline-analysis-20261204.md` (mtime `2026-12-04T00:46:08Z`, no ledger row claiming it) stood in the stray-guard's way; committed under its own message rather than swept into the bump commit, so its provenance stays its own.
+
 
 ## v0.4.371 — the ledger ROW is the intake read; a file without a row is not one
 
