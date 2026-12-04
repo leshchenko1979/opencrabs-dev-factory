@@ -2,6 +2,17 @@
 
 # Changelog — opencrabs-dev
 
+## v0.4.372 — `oc-land` is indexed where an editor looks for it
+
+**Bundled commit:** `f11a988d5` docs(ship): index oc-land in the tool register + editor daily table; drop the stale EXPRESS label — `editor.md` (+1), `reference-tools.md` (+1), `tools/docs/RC-CONTRACT.md` (2 ±). Landed 2026-12-03T23:05:32Z with no version bump, so `check-version` read `UNBUMPED-LAW`: both edited law files are in `LAW_FILES`, and the law digest had moved off the 0.4.371 stamp (`17d70f3de…` → `e01707bb…`).
+
+**Why it needed a bump rather than a shrug:** `editor.md` is the editor's daily table and `reference-tools.md` the tool register. `oc-land` (`23b75b5de`) and the law naming it as the landing verb (`13f362743`) shipped in 0.4.371's window, but the two index rows that make the verb *findable* by the lane that must use it arrived after the bump. A tool a lane cannot discover from the table it reads daily is the v0.4.369 defect one layer out — the version fields agreed only because no bump was attempted, which is exactly the state `UNBUMPED-LAW` exists to name.
+
+**Not a half-landed bump:** no ref ever wrote 0.4.372, no `## v0.4.372` heading existed, and the newest tag `v0.4.371` → `15d70c1a8` carries `version: 0.4.371` in its own tree. Nothing to revert and nothing split.
+
+**Battery:** 874 passed / 0 failed at `e52634d98` (run `local-20261203T213521Z-2030718`, `tree_dirty=false`, 318.3 s) — every commit above the graded tree is docs/receipt-only, so the receipt contains this bump.
+
+
 ## v0.4.371 — the ledger ROW is the intake read; a file without a row is not one
 
 **Owner order, verbatim:** *"Now"* — approving the §Duty 4 amendment, after the c31 backstop fired a false `OWED`.
