@@ -85,9 +85,12 @@
 # armed. When no chain is stale, none is running, and trunk is ahead of
 # deployed.sha, the probe prints ONE line:
 #   unarmed-delta=<n> deployed=<short> <trunk-ref>=<short> action=arm
-# It is rationed like a wake (at most once per WAKE_HOURS, stamped only under
-# --apply) and it NEVER prints a delta it could not measure: an unreadable
-# marker or checkout keeps this arm silent, and `delta=0` is never printed.
+# Under `--wake --apply` the line is not the dispatch: the notify seam is.
+# The stamp is written ONLY after that notify returns 0, so a failed send
+# leaves the delta DUE (factory #319 — a stamp before the send silenced the
+# next tick while nobody was told). It NEVER prints a delta it could not
+# measure: an unreadable marker or checkout keeps this arm silent, and
+# `delta=0` is never printed.
 # =============================================================================
 set -euo pipefail
 
@@ -557,15 +560,42 @@ ship_watch_unarmed_line() { # $1=n_stale $2=n_running
     ''|*[!0-9]*) : ;;                       # missing/garbage => DUE (fail open)
     *) if [ $((now - stamp_s)) -lt $((WAKE_HOURS * 3600)) ]; then return 1; fi ;;
   esac
-  # The stamp is the ONLY write this arm makes, and only --apply may make it --
-  # the same rule the wake note and the repair ceiling follow.
-  if [ "$APPLY" = "1" ]; then
+  # THE LINE IS COMPUTED BEFORE ANY WRITE. The stamp is the rationing record,
+  # and a record written before the notify is a dispatch that never happened
+  # (factory #319: the probe spoke, the stamp landed, and the cron session's
+  # prompt says the trigger already notified — so nobody was told).
+  local repo tip short _line
+  repo="${OC_WATCH_FORK_REPO:-${OC_FORK_REPO:-$HOME/opencrabs}}"
+  tip="$(git -C "$repo" rev-parse "${ref}" 2>/dev/null)" || tip=""
+  short="$(git -C "$repo" rev-parse --short=12 "${ref}" 2>/dev/null)" || short="?"
+  _line="$(printf 'unarmed-delta=%s deployed=%s %s=%s action=arm' \
+    "$delta" "${dep:0:12}" "$ref" "$short")"
+  # NOTIFY FIRST, STAMP SECOND, AND ONLY ON THE WAKE PATH. --probe without
+  # --wake still stamps under --apply (a hand probe that opts into the write),
+  # but the cron composition is `--wake --apply --probe`, and THAT path must
+  # call the same seam the stale class uses. A failed send leaves the stamp
+  # unwritten, so the delta stays DUE and the next tick retries.
+  if [ "$APPLY" = "1" ] && [ "$WAKE" = "1" ]; then
+    local _arm_cmd="oc-ship" _arm_flag="--from-main" _body _arm
+    if [ "${#tip}" -eq 40 ]; then
+      _arm="arm: ${_arm_cmd} ${_arm_flag} ${tip}"
+    else
+      _arm="check: ${ref} — cannot resolve the tip to arm"
+    fi
+    _body="$(printf 'Ship watchdog: trunk is ahead of deployed and nothing is armed.\n%s\n%s\n' "$_line" "$_arm")"
+    if ship_watch_notify "shipper" "$_body"; then
+      if ! printf '%s\n' "$now" > "$stamp_file" 2>/dev/null; then
+        printf 'oc-ship-watch: notify sent but cannot write %s — reporting unarmed delta UNRATIONED (repeats every tick)\n' "$stamp_file" >&2
+      fi
+    else
+      printf 'oc-ship-watch: notify FAILED for the unarmed delta — nothing stamped, delta stays DUE\n' >&2
+    fi
+  elif [ "$APPLY" = "1" ]; then
     if ! printf '%s\n' "$now" > "$stamp_file" 2>/dev/null; then
       printf 'oc-ship-watch: cannot write %s — reporting unarmed delta UNRATIONED (repeats every tick)\n' "$stamp_file" >&2
     fi
   fi
-  printf 'unarmed-delta=%s deployed=%s %s=%s action=arm\n' \
-    "$delta" "${dep:0:12}" "$ref" "$(git -C "${OC_WATCH_FORK_REPO:-${OC_FORK_REPO:-$HOME/opencrabs}}" rev-parse --short=12 "${ref}" 2>/dev/null || printf '?')"
+  printf '%s\n' "$_line"
 }
 
 # ship_watch_shipper_body <n_due> <wake rows> -> the shipper notify text.
@@ -1356,12 +1386,27 @@ EOF
   # whatever a previous leg or the live cron left behind.
   # Split from run_unarmed so a leg can drive the rationing (write the stamp,
   # then probe again) without a helper that deletes the very state it tests.
+  # The notify seam, counted. A leg that does not set FAKE_NOTIFY_RC gets a
+  # successful send; the failure leg sets it to 1. Without this stub a
+  # --wake --apply leg would call the REAL shipper target.
+  cat > "$T/notify-unarmed" <<'EOF'
+#!/usr/bin/env bash
+mkdir -p "${FAKE_NOTIFY_DIR:?}"
+_n=$(( $(ls "${FAKE_NOTIFY_DIR}"/body.* 2>/dev/null | wc -l) + 1 ))
+printf '%s\n' "${OC_WATCH_NOTIFY_TIER:-?}" >> "${FAKE_NOTIFY_LOG:?}"
+printf '%s' "${OC_WATCH_NOTIFY_TEXT:-}" > "${FAKE_NOTIFY_DIR}/body.${_n}"
+exit "${FAKE_NOTIFY_RC:-0}"
+EOF
+  chmod +x "$T/notify-unarmed"
+  mkdir -p "$T/und"; : > "$T/unarmed-notify.log"
   run_unarmed_keep() {
     local _m="$1"; shift
     OC_WATCH_SHIP="$T/fake-ship-empty" OC_WATCH_RECONCILE="$T/fake-reconcile" \
     OC_WATCH_LEDGER="$T/ledger" \
     OC_WATCH_DEPLOYED="$_m" OC_WATCH_FORK_REPO="$T/drepo" \
     OC_WATCH_TRUNK_REF="refs/heads/dtrunk" OC_WATCH_UNARMED_STAMP="$T/unarmed.stamp" \
+    OC_WATCH_NOTIFY="$T/notify-unarmed" FAKE_NOTIFY_LOG="$T/unarmed-notify.log" \
+    FAKE_NOTIFY_DIR="$T/und" \
       bash "$SELF" --probe "$@"
   }
   run_unarmed() { local _m="$1"; shift; rm -f "$T/unarmed.stamp"; run_unarmed_keep "$_m" "$@"; }
@@ -1511,6 +1556,40 @@ EOF
   # ...and the NEXT cron tick is silent, which is the whole point of the ration.
   rc=0; out="$(run_unarmed_keep "$T/d-deployed.sha" --wake --apply --no-stamp)" || rc=$?
   chk "watch-probe-unarmed-cron-second-tick-silent" "${#out}" "0"
+  # THE SEAM IS THE DISPATCH (factory #319). A line on stdout wakes a session
+  # whose prompt says the trigger already notified, so a path that never calls
+  # ship_watch_notify detects the delta and dispatches nobody. The body must
+  # name the FULL tip — a short sha cannot be armed — and a failed send must
+  # leave the stamp unwritten.
+  n_u="$(wc -l < "$T/unarmed-notify.log" | tr -d ' ')"
+  chk "watch-probe-unarmed-cron-notified-once" "$n_u" "1"
+  _ub="$(cat "$T/und"/body.* 2>/dev/null || true)"
+  case "$_ub" in
+    *"arm: oc-ship --from-main ${D_TRUNK}"*) ok "watch-probe-unarmed-notify-names-full-tip" ;;
+    *) bad "watch-probe-unarmed-notify-names-full-tip: $_ub" ;;
+  esac
+  case "$_ub" in
+    *"unarmed-delta=3"*) ok "watch-probe-unarmed-notify-carries-line" ;;
+    *) bad "watch-probe-unarmed-notify-carries-line: $_ub" ;;
+  esac
+  # FAILED SEND: the line is still printed (the tick is visible) but the stamp
+  # is NOT written, so the next tick is DUE again instead of silenced.
+  rm -f "$T/unarmed.stamp"; : > "$T/unarmed-notify.log"; rm -rf "$T/und"; mkdir -p "$T/und"
+  rc=0
+  out="$(FAKE_NOTIFY_RC=1 run_unarmed "$T/d-deployed.sha" --wake --apply)" || rc=$?
+  chk "watch-probe-unarmed-notify-fail-rc" "$rc" 0
+  case "$out" in
+    *"unarmed-delta=3"*) ok "watch-probe-unarmed-notify-fail-still-speaks" ;;
+    *) bad "watch-probe-unarmed-notify-fail-still-speaks: $out" ;;
+  esac
+  if [ -e "$T/unarmed.stamp" ]; then
+    bad "watch-probe-unarmed-notify-fail-leaves-due (a failed send wrote the stamp)"
+  else ok "watch-probe-unarmed-notify-fail-leaves-due"; fi
+  # PLAIN --probe (no --wake) must NOT notify. A hand probe is a read.
+  rm -f "$T/unarmed.stamp"; : > "$T/unarmed-notify.log"; rm -rf "$T/und"; mkdir -p "$T/und"
+  run_unarmed "$T/d-deployed.sha" >/dev/null 2>&1 || true
+  n_u="$(wc -l < "$T/unarmed-notify.log" | tr -d ' ')"
+  chk "watch-probe-unarmed-plain-does-not-notify" "$n_u" "0"
 
   # 3m. THE ARM IS PROBE-ONLY. The report path, the --json path and a plain
   # --wake tick must be untouched by this change -- the line exists for the
