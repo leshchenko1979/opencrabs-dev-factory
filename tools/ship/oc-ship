@@ -434,6 +434,14 @@ _chain_wake_arming_lane() { # $1 = exit code
   if [ -n "${SHA:-}" ] && [ -n "$_dep" ] && [ "$_dep" = "$SHA" ]; then
     if [ "${SWAPPED:-0}" = "1" ]; then
       _state="the ship LANDED for this sha IN THIS CHAIN -- its own LEG5 poll confirmed the swap (SWAPPED=1) before the failure, so the failure is in a POST-SWAP step and the host is ALREADY swapped; do NOT re-run the swap"
+    elif [ "${SWAP_DISPATCHED:-0}" = "1" ]; then
+      # #324: the window this whole issue is about. This chain DISPATCHED the
+      # swap and the marker carries the sha, but the poll never got to confirm
+      # it (a signal, or a poll failure, arrived first). The old text below
+      # claimed "an earlier chain deployed it, and THIS chain recorded NO swap"
+      # — false in exactly this case, and the direction that matters: it tells
+      # the lane the deploy is somebody else's work. Say what was measured.
+      _state="THIS CHAIN DISPATCHED THE SWAP and deployed.sha carries this sha (SWAP_DISPATCHED=1) -- the swap LANDED; only the chain's own poll never got to confirm it before the exit, so this is a POST-SWAP failure. The host is ALREADY swapped: do NOT re-run the swap"
     else
       case "$rc" in
         2|3)
@@ -647,18 +655,67 @@ _chain_exit_handler() {
      && [ -n "${CHAIN:-}" ] && [ -n "${JOURNAL_FAILS:-}" ] \
      && command -v journal >/dev/null 2>&1; then
     if [ "${CHAIN_SIGNALLED:-0}" = "1" ]; then
-      journal "CANCELLED rc=$rc signal=${CHAIN_SIGNAL_NAME:-TERM} — terminated by a signal (post-mortem; SIGKILL cannot be trapped)" CANCELLED || true
-      # ABANDONED (ship ontology 2026-12-01): the AUTHOR closing an open
-      # manifest it no longer intends to land. A signalled chain is exactly
-      # that — the lane opened the manifest (OPENED + PENDING above) and then
-      # walked away, so the orders it accepted are abandoned rather than
-      # failed: nothing was REFUSED, the author simply stopped. That is the
-      # distinction the ontology draws (ABANDONED is an author act;
-      # FAILED_* is a gate or deploy verdict), and CANCELLED is the chain's
-      # prose for the same event.
-      manifest_stamp ABANDONED "$SHA" \
-        "manifest ABANDONED for sha=$SHA on branch=$BRANCH: the author closed it (chain cancelled by ${CHAIN_SIGNAL_NAME:-TERM}, rc=$rc) — nothing refused the orders, the author stopped; distinct from FAILED_*, which are gate/deploy verdicts" \
-        "" "oc-ship (author close)"
+      # ---- factory #324: A SIGNAL IS NOT AN OUTCOME -------------------------
+      # The old code decided this chain's manifest state from ONE fact — "a
+      # signal arrived" — and stamped ABANDONED over it. That is not what the
+      # chain knows. `poll --execute` hands the swap to a transient Phase B unit
+      # and returns PRE-bounce BY DESIGN (banner above), so between the dispatch
+      # and the poll's confirmation there is a window in which the swap is
+      # landing and this chain can be killed. Measured TWICE in one night, both
+      # over a REAL deploy: CHAIN-8aa0bad5/sha 9cf9febe read CANCELLED at
+      # 02:47:06Z with the swap completed at 02:47:03Z, and
+      # CHAIN-7d82e63b/sha 7d82e63b read CANCELLED rc=143 at 23:34:04Z with the
+      # swap completed at 23:34:40Z — 36 s after the chain stopped. In both, the
+      # manifest said ABANDONED/CANCELLED while the host ran the new binary.
+      #
+      # So the arm is decided by MEASUREMENT, in this order:
+      #   1. did THIS chain dispatch a swap?      SWAP_DISPATCHED=1
+      #   2. does deployed.sha carry THIS sha?    read from the marker
+      # Both are run-scoped-or-local reads, never an inherited variable, and
+      # both are guarded for the ERR-EXIT contract of this trap (a failing
+      # command substitution here REPLACES the chain's rc — see the `_dep` guard
+      # in _chain_wake_arming_lane, which this mirrors).
+      local _sig_dep=""
+      if [ "${SWAP_DISPATCHED:-0}" = "1" ] && [ -n "${STATE_DIR:-}" ] \
+         && [ -r "${STATE_DIR:-}/deployed.sha" ]; then
+        _sig_dep="$(cat "${STATE_DIR:-}/deployed.sha" 2>/dev/null)" || _sig_dep=""
+      fi
+      _sig_dep="$(printf '%s' "$_sig_dep" | tr -d ' \n\r\t')" || _sig_dep=""
+      if [ -n "$_sig_dep" ] && [ "$_sig_dep" = "${SHA:-}" ]; then
+        # ---- DEPLOYED: the swap landed after the chain stopped --------------
+        # ONE terminal row, and its state is the measured one. The signal is
+        # not lost — it stays in this row's prose and in the cancel_class /
+        # cancel_signal extras written below — but it is no longer the ANSWER to
+        # "what happened to this manifest". Writing CANCELLED here (the old
+        # behaviour) was the record contradicting the host.
+        journal "SWAPPED-THEN-SIGNALLED rc=$rc signal=${CHAIN_SIGNAL_NAME:-TERM} sha=$SHA — the chain was terminated by a signal AFTER it dispatched the swap, and deployed.sha now carries this sha: the swap completed after the chain stopped, so the ship LANDED and this row records that (post-mortem; the signal did not undo the deploy)" DEPLOYED || true
+        manifest_stamp DEPLOYED "$SHA" \
+          "manifest DEPLOYED for sha=$SHA on branch=$BRANCH: the chain was terminated by ${CHAIN_SIGNAL_NAME:-TERM} (rc=$rc) AFTER it dispatched the swap, and the host's deployed.sha now carries this sha — the swap completed after the chain stopped, so this manifest landed. Recorded post-mortem by the chain's EXIT trap; oc-swap stamps its own DEPLOYED terminal on the verified path, and a duplicate terminal is harmless because readers key on the NEWEST row." \
+          "" "oc-ship (swap completed after the chain stopped)"
+        # The chain's terminal row is now written, exactly as the success path
+        # does it: one ending, one row.
+        CHAIN_TERMINAL=1
+      else
+        # ---- ABANDONED: no swap of this sha was measured to have landed -----
+        # CANCELLED is the chain's prose for the event; ABANDONED is the
+        # manifest state (the ontology's "the lane that opened it stopped before
+        # an outcome" — nothing was REFUSED, so this is not FAILED_*).
+        #
+        # WHAT THIS ROW MAY NOT CLAIM (#324): the old prose said "the author
+        # closed it" and stamped `--by "oc-ship (author close)"`. A chain cannot
+        # see who sent its signal — SIGTERM arrives from the kernel with no
+        # sender attached, and this trap reads no such record — so that sentence
+        # was an ATTRIBUTION the tool had not measured, asserted as fact, in the
+        # one row a later reader trusts. An owner reaping a stuck chain, a
+        # supervisor's timeout, and a lane closing its own work are
+        # indistinguishable from in here. The row now states the measurement
+        # (which signal, at which rc, and what the dispatch/marker state was)
+        # and says plainly that the ORIGIN is not recorded.
+        journal "CANCELLED rc=$rc signal=${CHAIN_SIGNAL_NAME:-TERM} — terminated by a signal (post-mortem; SIGKILL cannot be trapped)" CANCELLED || true
+        manifest_stamp ABANDONED "$SHA" \
+          "manifest ABANDONED for sha=$SHA on branch=$BRANCH: the chain was terminated by ${CHAIN_SIGNAL_NAME:-TERM} (rc=$rc) and no swap of this sha was measured to have landed by it (swap_dispatched=${SWAP_DISPATCHED:-0}, deployed.sha=${_sig_dep:-<absent>}). ABANDONED here means the lane that opened the manifest stopped before an outcome was recorded — nothing REFUSED the orders, which is what separates it from FAILED_* (gate/deploy verdicts). WHO sent the signal is NOT recorded: this chain cannot observe its sender, so this row names none, and it must not be read as one." \
+          "" "oc-ship (chain terminated by signal)"
+      fi
     elif [ "$rc" -eq 0 ]; then
       journal "DONE rc=0 — chain exited cleanly" COMPLETED || true
     else
@@ -755,6 +812,14 @@ fi
 # chain that dispatched nothing claim the ship LANDED: the same defect class as
 # reading the global deployed.sha marker as a per-run receipt.
 SWAPPED=0
+# #324: DID THIS CHAIN DISPATCH THE SWAP? Distinct from SWAPPED (did the poll
+# CONFIRM it) and declared here for the same reason: a chain killed between
+# dispatch and confirmation must be able to say "I asked for this swap", and a
+# signal handler must never read an inherited/unset variable as an answer. The
+# two are deliberately separate facts — dispatched-and-not-yet-confirmed is
+# exactly the window a signal lands in, and it is the window in which the old
+# trap stamped ABANDONED over a swap that was still landing.
+SWAP_DISPATCHED=0
 PRCHECKS_BIN="${OC_PRCHECKS_BIN:-$TOOLS_DIR/harvest/oc-gate}"
 # #168 cut 5: the dispatcher is GONE, so LEG4 and LEG5 name their OWN tools.
 # ONE env override (`OC_DEPLOY_BIN`) still drives both, because the fixtures need
@@ -3880,6 +3945,14 @@ leg5_host_state() {
 
 journal "LEG5 swap poll start (oc-status poll --execute)"
 SWAPPED=0
+# #324: from here on this chain HAS asked for the swap. `poll --execute` hands
+# off to a transient Phase B unit and returns PRE-bounce by design (see the
+# banner above), so the swap can still be landing long after this chain is gone
+# — which is exactly what happened on CHAIN-7d82e63b (swap completed 36 s after
+# the chain's rc=143). Set BEFORE the call, not after it: a signal that lands
+# during the handoff must still read "dispatched", and the assignment after the
+# call would be skipped by the very signal it exists to describe.
+SWAP_DISPATCHED=1
 CUR_DEPLOYED=""
 for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
   set +e

@@ -4110,6 +4110,322 @@ DRIVER
   if jq -e 'select(.extra.cancel_signal != null) | .extra.cancel_signal == "TERM"' "$T/tools-sig.log" >/dev/null 2>&1; then
     ok "cancel-signal-on-signaled-row"
   else bad "cancel-signal-on-signaled-row: $(tail -1 "$T/tools-sig.log" 2>/dev/null | cut -c1-200)"; fi
+  # ======================================================================
+  # factory #324 — A SIGNAL IS NOT AN OUTCOME.
+  #
+  # THE DEFECT. `_chain_exit_handler` decided a signalled chain's manifest
+  # state from ONE fact — "a signal arrived" — and stamped ABANDONED over it,
+  # in prose that said "the author closed it" and with `--by "oc-ship (author
+  # close)"`. Measured TWICE in one night, both over a REAL deploy:
+  #   CHAIN-8aa0bad5 / sha 9cf9febe: chain CANCELLED 02:47:06Z, swap completed
+  #     02:47:03Z -> manifest CANCELLED
+  #   CHAIN-7d82e63b / sha 7d82e63b: chain CANCELLED rc=143 23:34:04Z, swap
+  #     completed 23:34:40Z (36 s AFTER the chain stopped) -> manifest ABANDONED
+  # In both the host ran the new binary while the record said the work was
+  # dropped. Two separate defects, and this block pins both:
+  #   (1) STATE: the arm must be chosen by MEASUREMENT (did THIS chain dispatch
+  #       the swap, and does deployed.sha carry THIS sha?), not by the signal.
+  #   (2) PROSE: a chain cannot observe who sent its signal, so it may not name
+  #       one. The old row asserted an attribution it had not measured.
+  #
+  # TWO HARNESSES, deliberately. The arms below drive the REAL handler text,
+  # extracted from $SELF, with journal()/manifest_stamp() stubbed to RECORD
+  # their argv — deterministic, and it can set the two facts independently.
+  # Then `324-real-signal-*` runs an ACTUAL chain and kills it with SIGTERM in
+  # the window, because a probe that never sends a signal cannot prove the trap
+  # wiring still delivers one. Same pairing as the re-arm arms (text) beside the
+  # #79 legs (real kill).
+  sed -n '/^_chain_exit_handler()/,/^}/p' "$SELF" > "$T/ceh.sh"
+  if [ ! -s "$T/ceh.sh" ]; then
+    bad "324-handler-extract: _chain_exit_handler not found in \$SELF"
+  else
+    cat > "$T/ceh-probe.sh" <<'PROBE'
+#!/usr/bin/env bash
+# $1=handler text $2=SWAP_DISPATCHED $3=CHAIN_SIGNALLED $4=rc $5=state dir $6=sha
+set -u
+. "$1"
+# The two writers the handler calls, stubbed to RECORD. The leg asserts on the
+# ARGUMENTS the real handler passes, which no later rewording of its prose can
+# silently satisfy.
+journal()         { printf 'JOURNAL|%s|%s\n' "${2:-}" "$1"; }
+manifest_stamp()  { printf 'MANIFEST|%s|%s|%s|%s\n' "$1" "$2" "${4:-}" "${5:-}"
+                    printf 'WHAT|%s\n' "${3:-}"; }
+# Everything else the trap touches by `command -v`, so the guards no-op.
+release_ship_lock() { :; }; journal_summary() { :; }
+_chain_rearm_supervise() { :; }; _chain_wake_arming_lane() { :; }
+chain_refusal_class() { printf ''; }; chain_cancel_class() { printf ''; }
+oc_log_finish() { :; }; oc_log_extra() { :; }
+CHAIN="CHAIN-324-probe"; JOURNAL_FAILS=0; CHAIN_DIE_MSG=""
+CHAIN_SIGNALLED="$3"; CHAIN_SIGNAL_NAME="TERM"; CHAIN_TERMINAL=0
+SWAP_DISPATCHED="$2"; SWAPPED=0
+SHA="$6"; BRANCH="feat"; STATE_DIR="$5"
+( exit "$4" )          # the handler reads $? on entry — that IS its rc argument
+_chain_exit_handler
+printf 'TERMINAL|%s\n' "${CHAIN_TERMINAL:-0}"
+PROBE
+    _324sha="0123456789abcdef0123456789abcdef01234567"
+    _324other="fedcba9876543210fedcba9876543210fedcba98"
+    # _ceh <arm> <dispatched> <signalled> <rc> <marker sha|"">
+    _ceh() {
+      local arm="$1" sd="$T/324-$1"
+      rm -rf "$sd"; mkdir -p "$sd"
+      [ -n "${5:-}" ] && printf '%s\n' "$5" > "$sd/deployed.sha"
+      bash "$T/ceh-probe.sh" "$T/ceh.sh" "$2" "$3" "$4" "$sd" "$_324sha" \
+        > "$T/324-$arm.out" 2>"$T/324-$arm.err"
+      _ceh_rc=$?
+    }
+    _mstate() { sed -n 's/^MANIFEST|\([A-Z_]*\)|.*/\1/p' "$T/324-$1.out" | tr '\n' ' '; }
+    _mwhat()  { sed -n 's/^WHAT|//p' "$T/324-$1.out"; }
+    _mby()    { sed -n 's/^MANIFEST|[A-Z_]*|[^|]*|[^|]*|//p' "$T/324-$1.out"; }
+    _jstate() { sed -n 's/^JOURNAL|\([A-Z_]*\)|.*/\1/p' "$T/324-$1.out" | tr '\n' ' '; }
+    _jwhat()  { sed -n 's/^JOURNAL|[A-Z_]*|//p' "$T/324-$1.out"; }
+    _nterm()  { sed -n 's/^TERMINAL|//p' "$T/324-$1.out"; }
+
+    # ---- A. THE FIX: dispatched + marker carries THIS sha -> DEPLOYED ------
+    # This is the exact shape of both measured incidents. The row must say the
+    # ship LANDED, must still NAME the signal (the signal is real and the
+    # supervisor needs it), and must leave the chain with ONE terminal row.
+    _ceh swapped-then-signalled 1 1 143 "$_324sha"
+    check_rc "324-swapped-then-signalled-probe-rc" "$_ceh_rc" 0
+    [ "$(_mstate swapped-then-signalled)" = "DEPLOYED " ] \
+      && ok "324-swapped-then-signalled-stamps-DEPLOYED" \
+      || bad "324-swapped-then-signalled-stamps-DEPLOYED (got '$(_mstate swapped-then-signalled)')"
+    [ "$(_nterm swapped-then-signalled)" = "1" ] \
+      && ok "324-swapped-then-signalled-one-terminal-row" \
+      || bad "324-swapped-then-signalled-one-terminal-row (CHAIN_TERMINAL=$(_nterm swapped-then-signalled))"
+    grep -q 'SWAPPED-THEN-SIGNALLED' "$T/324-swapped-then-signalled.out" \
+      && ok "324-swapped-then-signalled-journal-names-the-shape" \
+      || bad "324-swapped-then-signalled-journal-names-the-shape (got: $(_jwhat swapped-then-signalled | cut -c1-120))"
+    [ "$(_jstate swapped-then-signalled)" = "DEPLOYED " ] \
+      && ok "324-swapped-then-signalled-journal-state-DEPLOYED" \
+      || bad "324-swapped-then-signalled-journal-state-DEPLOYED (got '$(_jstate swapped-then-signalled)')"
+    # the signal is PRESERVED, not swallowed: a supervisor refusing to re-arm a
+    # signalled chain still needs to see it.
+    grep -q 'signal=TERM' "$T/324-swapped-then-signalled.out" \
+      && ok "324-swapped-then-signalled-preserves-signal" \
+      || bad "324-swapped-then-signalled-preserves-signal"
+    grep -q "$_324sha" "$T/324-swapped-then-signalled.out" \
+      && ok "324-swapped-then-signalled-names-sha" \
+      || bad "324-swapped-then-signalled-names-sha"
+
+    # ---- B. NEGATIVE CONTROL 1: dispatched, marker carries ANOTHER sha -----
+    # The swap this chain asked for did NOT land (someone else's did). ABANDONED
+    # is the right answer here and the marker must not be read as a receipt.
+    _ceh dispatched-other-sha 1 1 143 "$_324other"
+    [ "$(_mstate dispatched-other-sha)" = "ABANDONED " ] \
+      && ok "324-dispatched-marker-other-sha-ABANDONED" \
+      || bad "324-dispatched-marker-other-sha-ABANDONED (got '$(_mstate dispatched-other-sha)')"
+    grep -q "$_324other" "$T/324-dispatched-other-sha.out" \
+      && ok "324-abandoned-row-reports-the-marker-it-read" \
+      || bad "324-abandoned-row-reports-the-marker-it-read"
+
+    # ---- C. NEGATIVE CONTROL 2: NOT dispatched, marker carries THIS sha ----
+    # The #137/#138 trap, one layer down: deployed.sha is a GLOBAL host marker,
+    # so it equals $SHA for any chain handed a sha an EARLIER chain deployed —
+    # including one killed in pre-flight that swapped nothing. Without the
+    # SWAP_DISPATCHED half of the predicate this arm reads DEPLOYED and the
+    # chain claims credit for someone else's deploy.
+    _ceh not-dispatched-marker-sha 0 1 143 "$_324sha"
+    [ "$(_mstate not-dispatched-marker-sha)" = "ABANDONED " ] \
+      && ok "324-not-dispatched-marker-sha-ABANDONED" \
+      || bad "324-not-dispatched-marker-sha-ABANDONED (got '$(_mstate not-dispatched-marker-sha)'): an earlier chain's deploy was claimed as this run's"
+
+    # ---- D. NEGATIVE CONTROL 3: no marker at all --------------------------
+    # A pre-flight kill leaves no marker. The read must not error under `set -u`
+    # (an unguarded read in an EXIT trap REPLACES the chain's rc — measured 3 ->
+    # 1) and the answer is still ABANDONED.
+    _ceh no-marker 1 1 143 ""
+    [ "$(_mstate no-marker)" = "ABANDONED " ] \
+      && ok "324-no-marker-ABANDONED" \
+      || bad "324-no-marker-ABANDONED (got '$(_mstate no-marker)')"
+    [ ! -s "$T/324-no-marker.err" ] \
+      && ok "324-no-marker-no-error" \
+      || bad "324-no-marker-no-error (stderr: $(tr '\n' ' ' < "$T/324-no-marker.err" | cut -c1-200))"
+
+    # ---- E. THE PROSE MAY NOT NAME A SENDER IT CANNOT SEE -----------------
+    # The old row said "the author closed it" and stamped `--by "oc-ship
+    # (author close)"`. A chain cannot observe who sent its signal: an owner
+    # reaping a stuck chain, a supervisor's timeout and a lane closing its own
+    # work are indistinguishable from inside the trap. Asserted as a MUST-NOT
+    # over every ABANDONED arm above, because the sentence can reappear on any
+    # one of them.
+    _author_claim=""
+    for _a in dispatched-other-sha not-dispatched-marker-sha no-marker; do
+      case "$(_mwhat "$_a")$(_mby "$_a")" in
+        *"the author"*|*"author close"*) _author_claim="$_a" ;;
+      esac
+    done
+    [ -z "$_author_claim" ] \
+      && ok "324-abandoned-prose-names-no-author" \
+      || bad "324-abandoned-prose-names-no-author (arm '$_author_claim' still claims authorship: $(_mwhat "$_author_claim" | cut -c1-160))"
+    # ...and the positive half: it must SAY the origin is not recorded, or a
+    # reader is left to infer one from the silence.
+    grep -qi 'not recorded' <<< "$(_mwhat no-marker)" \
+      && ok "324-abandoned-prose-says-origin-not-recorded" \
+      || bad "324-abandoned-prose-says-origin-not-recorded (got: $(_mwhat no-marker | cut -c1-200))"
+    # the ABANDONED arm keeps its CANCELLED journal prose (a reader greps it).
+    grep -q 'CANCELLED rc=143' "$T/324-no-marker.out" \
+      && ok "324-abandoned-keeps-cancelled-journal" \
+      || bad "324-abandoned-keeps-cancelled-journal (got: $(_jwhat no-marker | cut -c1-120))"
+
+    # ---- F. THE REAL THING: an actual chain, killed by an actual SIGTERM ---
+    # The probe above proves the DECISION; only a live kill proves the trap
+    # wiring still delivers it. The chain is killed while its LEG5 poll loop is
+    # inside `status` — i.e. AFTER the swap wrote deployed.sha and BEFORE the
+    # loop could read it back and set SWAPPED=1. That window is not synthetic:
+    # it is precisely where CHAIN-7d82e63b died, and the stub holds it open
+    # deterministically instead of hoping for a race.
+    #
+    # THIS LEG USES A REAL LEDGER, UNLIKE EVERY OTHER FULL-CHAIN ARM HERE, and
+    # that is the whole point: the claim under test is "a reader selecting
+    # state==DEPLOYED from the manifest finds this ship", and a journal FILE
+    # (OC_SHIPCHAIN_LEDGER) records shipchain prose only — manifest_stamp is
+    # SILENT under it by design (oc-ship:2131). So the leg has to pay the real
+    # ledger's preconditions, and each one is a fixture obligation, not a
+    # weakening: a valid first row (oc-ledger refuses a zero-byte record), and
+    # an ENROLLED lane (LEG3's UNSIGNED guard, rc 3, refuses a commit whose
+    # Session-Id is not on the roster). Both are seeded below.
+    cat > "$T/fake-deploy-swapwin" <<'SWAPWIN'
+#!/usr/bin/env bash
+case "$1" in
+  ship) s=""; shift; while [ $# -gt 0 ]; do case "$1" in --sha) s="$2"; shift 2 ;; *) shift ;; esac; done
+        d="${OC_DEPLOY_STATE_DIR:-/tmp}"; mkdir -p "$d" 2>/dev/null || true
+        printf '%s\n' "$s" > "$d/pending.sha" 2>/dev/null || true
+        rm -f "$d/deployed.sha" "$d/polls" 2>/dev/null || true
+        echo "SHIP-WAIT: run 4242 GREEN (sha=$s) within --wait 5s — swap chain ready: poll --execute (fake)"; exit 0 ;;
+  poll)
+    # The swap "completes": the marker now carries the sha, exactly as a real
+    # Phase B unit leaves it. The chain has NOT yet observed this.
+    d="${OC_DEPLOY_STATE_DIR:-/tmp}"; mkdir -p "$d" 2>/dev/null || true
+    "$(dirname "$0")/write-marker" "$d" || true
+    echo "HANDOFF: Phase B transient unit owns the swap (fake) — poll exits pre-bounce by design"
+    exit 0 ;;
+  status)
+    # ...and here the chain sits, mid-loop, for long enough to be killed in the
+    # window. Real oc-status makes a gh API round trip here; 5 s is conservative.
+    sleep 5
+    d="${OC_DEPLOY_STATE_DIR:-/tmp}"
+    printf '{\n  "deployed": {\n    "sha": "%s"\n  }\n}\n' "$(cat "$d/deployed.sha" 2>/dev/null)" ;;
+  *) exec "$(dirname "$0")/fake-deploy" "$@" ;;
+esac
+SWAPWIN
+    chmod +x "$T/fake-deploy-swapwin"
+    cat > "$T/swapwin-driver.sh" <<'SWDRIVER'
+#!/usr/bin/env bash
+# $1=T $2=SELF $3=SHA $4=THE LEDGER TOOL (an absolute path to oc-ledger)
+T="$1"; SELF="$2"; SHA="$3"; LEDGER_TOOL="$4"
+SD="$T/state-swapwin"
+rm -rf "$SD"; mkdir -p "$SD"
+# A VALID first row: oc-ledger REFUSES a zero-byte or unparseable record
+# (rc 3 "ledger missing or unparseable"), and every journal() in this chain
+# goes through the real tool — this leg reads the REAL manifest back, so the
+# ledger has to be real. Seeding it is the fixture.
+printf '{"n":1,"t":"2026-12-05T00:00:00Z","by":"seed","kind":"note","what":"seed"}\n' > "$SD/events.jsonl"
+# LEG3's UNSIGNED pre-flight refuses a commit whose Session-Id trailer is not
+# on the roster, BEFORE the merge (so nothing lands ungated). Real-ledger mode
+# enforces it; enroll the fixture lane the way an operator would.
+# NOT `|| true`: a silent enroll failure makes LEG3 die UNSIGNED (rc 3) and the
+# leg then reports "the signal did not work" for a reason that has nothing to do
+# with signals. Measured on the first run of this leg — the path was wrong by
+# one segment and the swallow turned it into seven misleading failures. The
+# driver REPORTS the roster state; the assertions below read it.
+OC_LEDGER="$SD/events.jsonl" "$LEDGER_TOOL" enroll \
+  aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee editor >/dev/null 2>&1
+echo "enrolled=$?"
+grep -q 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee' "$SD/workers.json" 2>/dev/null \
+  && echo "roster=ok" || echo "roster=missing"
+env -u OC_LEDGER -u OC_SHIPCHAIN_LEDGER \
+  OC_SHIPCHAIN_IMPL=0 OC_PRCHECKS_BIN="$T/fake-prchecks" \
+  OC_DEPLOY_BIN="$T/fake-deploy-swapwin" OC_ISSUELOG_BIN="$T/fake-issuelog" \
+  OC_FORK_REPO="$T/clone" OC_TOOLS_NOLOG=0 OC_TOOLS_LOG="$T/tools-swapwin.log" \
+  OC_SHIPCHAIN_NO_ISSUE_PROBE=1 OC_SHIPCHAIN_FREEZE_OVERRIDE=1 \
+  OC_DEPLOY_STATE_DIR="$SD" OC_SHIPCHAIN_IN_UNIT_CGROUP=0 \
+  bash "$SELF" --sha "$SHA" --branch swapwin-fixture --wait 5 >"$T/swapwin.out" 2>&1 &
+pid=$!
+# Wait for the WINDOW ITSELF, not for a guess: deployed.sha appearing means the
+# swap completed while the chain is still in its poll loop.
+i=0
+while [ "$i" -lt 3000 ]; do [ -s "$SD/deployed.sha" ] && break; i=$((i+1)); sleep 0.02; done
+kill -TERM "$pid" 2>/dev/null
+wait "$pid" 2>/dev/null
+echo "rc=$?"
+SWDRIVER
+    chmod +x "$T/swapwin-driver.sh"
+    # A FRESH BRANCH CUT AT THE POINT OF USE (the suite's own recipe, see the
+    # detach fixture above): earlier tests force-push onto origin/main, so the
+    # long-lived $FSHA is no longer a descendant of it and LEG3 would die rc 5
+    # NON-FF before LEG5 — which is exactly how this leg first failed (rc 5, no
+    # marker, nothing to read). $FSHA is NOT usable here.
+    git -C "$T/clone" checkout -q main; git -C "$T/clone" reset -q --hard origin/main
+    git -C "$T/clone" checkout -qb swapwin-fixture
+    echo w > "$T/clone/w.txt"
+    git -C "$T/clone" add -A
+    git -C "$T/clone" commit -qm swapwin --trailer "Session-Id: $FIXTURE_SESSION"
+    WINSHA="$(git -C "$T/clone" rev-parse HEAD)"
+    git -C "$T/clone" push -q -f origin swapwin-fixture
+    git -C "$T/clone" checkout -q main; git -C "$T/clone" reset -q --hard origin/main
+    _swall="$(bash "$T/swapwin-driver.sh" "$T" "$SELF" "$WINSHA" "$TOOLS_DIR/state/oc-ledger" 2>/dev/null)"
+    _swline="$(printf '%s\n' "$_swall" | tail -1)"
+    # THE FIXTURE'S OWN PRECONDITION, asserted before anything is concluded from
+    # the chain's rc. Without this a broken roster reads as a broken signal.
+    grep -q '^roster=ok' <<< "$_swall" \
+      && ok "324-real-signal-fixture-lane-enrolled" \
+      || bad "324-real-signal-fixture-lane-enrolled (enroll: $(printf '%s' "$_swall" | grep '^enrolled=' | tail -1); the chain will die UNSIGNED rc 3 before LEG5)"
+    check_rc "324-real-signal-exit-code" "${_swline#rc=}" 143
+    # POSITIVE CONTROL ON THE FIXTURE ITSELF: the chain must have REACHED LEG5.
+    # Without this the leg could pass on a chain killed in pre-flight — and rc
+    # 143 alone cannot tell those apart (the first run of this leg died rc 5 at
+    # LEG3 and would have read as "the signal worked" under a looser assertion).
+    # ...and read it from the LEDGER, not from stdout. With OC_TOOLS_NOLOG=0 the
+    # chain journals through `oc-ledger stamp shipchain` (oc-ship journal(): the
+    # else-branch), which writes the ROW and nothing to stderr — so this line is
+    # absent from swapwin.out BY DESIGN and grepping it there asserts a stream
+    # the tool does not produce. Measured on the run that left this leg red while
+    # the marker, the DEPLOYED row and the signal were all correct: the swap had
+    # plainly happened, only the assertion was reading the wrong artifact.
+    grep -q 'LEG5 swap poll start' "$T/state-swapwin/events.jsonl" 2>/dev/null \
+      && ok "324-real-signal-reached-LEG5" \
+      || bad "324-real-signal-reached-LEG5 (chain never dispatched a swap; shipchain rows: $(grep -o '"what":"[^"]*"' "$T/state-swapwin/events.jsonl" 2>/dev/null | tail -3 | tr '\n' ' ' | cut -c1-260))"
+    # The marker IS this sha — i.e. the kill really landed in the window.
+    [ "$(cat "$T/state-swapwin/deployed.sha" 2>/dev/null)" = "$WINSHA" ] \
+      && ok "324-real-signal-killed-in-the-window" \
+      || bad "324-real-signal-killed-in-the-window (deployed.sha=$(cat "$T/state-swapwin/deployed.sha" 2>/dev/null || echo '<absent>'))"
+    # THE MEASUREMENT THAT MATTERS: the manifest must read DEPLOYED for this
+    # tip. This is the exact assertion the two measured incidents failed — both
+    # shipped a real binary and both read CANCELLED/ABANDONED.
+    _swev="$(OC_LEDGER="$T/state-swapwin/events.jsonl" "$TOOLS_DIR/state/oc-ledger" \
+               events --kind manifest --json 2>/dev/null || echo '[]')"
+    _swdep="$(printf '%s' "$_swev" | jq -r --arg s "$WINSHA" \
+      '[.[] | select(.state=="DEPLOYED" and .tip==$s)] | length' 2>/dev/null || echo 0)"
+    [ "${_swdep:-0}" = "1" ] \
+      && ok "324-real-signal-manifest-reads-DEPLOYED" \
+      || bad "324-real-signal-manifest-reads-DEPLOYED (got ${_swdep:-none} DEPLOYED rows for $WINSHA; manifest: $(printf '%s' "$_swev" | jq -c '[.[]|{state,tip}]' 2>/dev/null | cut -c1-240))"
+    _swaband="$(printf '%s' "$_swev" | jq -r --arg s "$WINSHA" \
+      '[.[] | select(.state=="ABANDONED" and .tip==$s)] | length' 2>/dev/null || echo 0)"
+    [ "${_swaband:-1}" = "0" ] \
+      && ok "324-real-signal-manifest-not-ABANDONED" \
+      || bad "324-real-signal-manifest-not-ABANDONED (got ${_swaband:-?} ABANDONED rows — the record contradicts a host that IS swapped)"
+    # ONE terminal row, not two: the DEPLOYED arm sets CHAIN_TERMINAL=1 exactly
+    # as the success path does, so a reader keying on the NEWEST row and a reader
+    # counting endings agree.
+    _swterm="$(printf '%s' "$_swev" | jq -r --arg s "$WINSHA" \
+      '[.[] | select(.tip==$s and (.state=="DEPLOYED" or .state=="ABANDONED" or .state=="CANCELLED" or .state=="FAILED" or (.state|startswith("FAILED_"))))] | length' 2>/dev/null || echo 0)"
+    [ "${_swterm:-0}" = "1" ] \
+      && ok "324-real-signal-exactly-one-terminal-row" \
+      || bad "324-real-signal-exactly-one-terminal-row (got ${_swterm:-none})"
+    printf '%s' "$_swev" | jq -e --arg s "$WINSHA" \
+      '[.[] | select(.state=="DEPLOYED" and .tip==$s)][0] | (.by | test("oc-ship"))' >/dev/null 2>&1 \
+      && ok "324-real-signal-DEPLOYED-row-names-oc-ship" \
+      || bad "324-real-signal-DEPLOYED-row-names-oc-ship (row: $(printf '%s' "$_swev" | jq -c --arg s "$WINSHA" '[.[]|select(.state=="DEPLOYED" and .tip==$s)][0]' 2>/dev/null | cut -c1-240))"
+    # ...and the row must carry the signal, so a supervisor refusing to re-arm a
+    # signalled chain still sees it: DEPLOYED must not mean "the signal vanished".
+    printf '%s' "$_swev" | jq -e --arg s "$WINSHA" \
+      '[.[] | select(.state=="DEPLOYED" and .tip==$s)][0] | (.what | test("TERM"))' >/dev/null 2>&1 \
+      && ok "324-real-signal-DEPLOYED-row-preserves-signal" \
+      || bad "324-real-signal-DEPLOYED-row-preserves-signal"
+    git -C "$T/clone" checkout -q main; git -C "$T/clone" reset -q --hard origin/main
+  fi
+
 
   # ---- #78: the re-arm classifier.
   #

@@ -2455,6 +2455,36 @@ NSTUB3
   check_has "trunkgate-green-complete" "$TGOUT" "SWAP COMPLETE"
   [ "$(cat "$SDTG/deployed.sha")" = "$TGSHA" ] && pass=$((pass+1)) \
     || { fail=$((fail+1)); echo "SELFTEST FAIL: green trunk did not advance deployed.sha"; }
+  # 17t1b. factory #324 — THE SWAP STAMPS ITS OWN DEPLOYED TERMINAL.
+  #        Until this existed the only writer of a ship's DEPLOYED row was
+  #        oc-ship's LEG5 success path, so a chain killed between dispatch and
+  #        confirmation left the manifest at whatever its EXIT trap chose. Both
+  #        measured incidents (CHAIN-8aa0bad5/9cf9febe -> CANCELLED,
+  #        CHAIN-7d82e63b/7d82e63b -> ABANDONED) ran REAL swaps that this path
+  #        completed. The row is read back through oc-ledger's own view, not
+  #        through a grep of our stdout: the claim is "a reader selecting
+  #        state==DEPLOYED finds exactly one row for this tip", and only the
+  #        ledger can answer that.
+  TG_EV="$(OC_LEDGER="$SDTG/workers-ledger.json" "$OC_TOOLS_DIR/state/oc-ledger" \
+            events --kind manifest --json 2>/dev/null || echo '[]')"
+  _tg_dep_n="$(printf '%s' "$TG_EV" | jq -r --arg s "$TGSHA" \
+    '[.[] | select(.state=="DEPLOYED" and .tip==$s)] | length' 2>/dev/null || echo 0)"
+  [ "${_tg_dep_n:-0}" = "1" ] && pass=$((pass+1)) \
+    || { fail=$((fail+1)); echo "SELFTEST FAIL: the verified-GREEN swap did not stamp exactly one DEPLOYED manifest row for $TGSHA (got ${_tg_dep_n:-none}; manifest: $(printf '%s' "$TG_EV" | jq -c '[.[]|{state,tip}]' 2>/dev/null | cut -c1-240))"; }
+  # The row must be the SWAP's, naming the run and features it actually
+  # performed — an anonymous DEPLOYED row is not evidence of anything.
+  printf '%s' "$TG_EV" | jq -e --arg s "$TGSHA" \
+    '[.[] | select(.state=="DEPLOYED" and .tip==$s)][0]
+     | (.by | test("oc-swap")) and (.what | test("run=886")) and (.what | test("features=telegram"))' >/dev/null 2>&1 \
+    && pass=$((pass+1)) \
+    || { fail=$((fail+1)); echo "SELFTEST FAIL: the DEPLOYED row does not name the swap's own run/features/tool (row: $(printf '%s' "$TG_EV" | jq -c --arg s "$TGSHA" '[.[]|select(.state=="DEPLOYED" and .tip==$s)][0]' 2>/dev/null | cut -c1-300))"; }
+  # The measured facts the row claims must be in it: this is the sentence a
+  # later reader quotes when asked "did the markers get written?".
+  printf '%s' "$TG_EV" | jq -e --arg s "$TGSHA" \
+    '[.[] | select(.state=="DEPLOYED" and .tip==$s)][0]
+     | (.what | test("deployed.sha")) and (.what | test("deployed.meta.json"))' >/dev/null 2>&1 \
+    && pass=$((pass+1)) \
+    || { fail=$((fail+1)); echo "SELFTEST FAIL: the DEPLOYED row does not name the markers that were written"; }
   # 17t2. RED trunk -> rc 4, marker UNMOVED, binary UNREPLACED, and the message
   #       names the verdict, the run, the workflow, the sha and the remedy.
   export OC_TEST_TRUNK_CONCL=failure

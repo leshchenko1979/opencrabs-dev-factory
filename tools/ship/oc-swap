@@ -513,6 +513,52 @@ deploy_lost_terminal() { # $1=sha  $2=repo
   return 0
 }
 
+# --------------------------------------------- DEPLOYED (manifest terminal) --
+# Stamp the manifest terminal DEPLOYED on the ONE path that MEASURES it: the
+# verified-GREEN arm of the swap, i.e. post-verify matched, the markers
+# (deployed.sha + deployed.meta.json) were written, and the receipt went out.
+# Everything above that point in the swap is a refusal; everything below it is
+# bookkeeping on a swap that has already landed.
+#
+# WHY THE SWAP WRITES THIS AND NOT THE CHAIN. Until this existed the ONLY writer
+# of a ship's own DEPLOYED terminal was oc-ship's LEG5 success path. A chain
+# killed by a signal AFTER it dispatched the swap but BEFORE that line landed
+# left the manifest at whatever its EXIT trap decided — and the trap, seeing
+# only "a signal arrived", stamped ABANDONED. Measured twice in one night, both
+# over a REAL deploy:
+#   CHAIN-8aa0bad5 / sha 9cf9febe: chain CANCELLED at 02:47:06Z, swap completed
+#     02:47:03Z -> manifest CANCELLED
+#   CHAIN-7d82e63b / sha 7d82e63b: chain CANCELLED rc=143 at 23:34:04Z, swap
+#     completed 23:34:40Z -> manifest ABANDONED
+# Both swaps were real (deployed.sha carried the sha, the installed binary
+# matched the artifact receipt, the fan-out ran); only the record lied. The
+# process that KNOWS the swap landed is this one, so the process that knows
+# records it — not a chain that may already be dead when the fact becomes true.
+#
+# Never fatal, same contract as deploy_lost_terminal above: the swap outcome is
+# already decided and `exit 0` below is already earned, so a ledger that is
+# locked, missing or slow must not turn a landed deploy into a different rc.
+# Bounded by timeout when available; every failure is reported on stderr only.
+deployed_terminal() { # $1=sha  $2=run id (optional)  $3=features (optional)
+  local sha="$1" run="${2:-}" feats="${3:-}"
+  [ -x "$LEDGER_TOOL" ] || return 0
+  case "$sha" in *[!0-9a-f]*) return 0 ;; esac
+  [ "${#sha}" -ge 7 ] && [ "${#sha}" -le 40 ] || return 0
+  local what rc=0 prov=""
+  [ -n "$run" ] && prov=" run=$run"
+  [ -n "$feats" ] && prov="$prov features=$feats"
+  what="manifest DEPLOYED for sha=$sha$prov: measured by the swap that performed it — post-verify matched (installed disk == proc), the markers (deployed.sha + deployed.meta.json) were written, and the receipt was sent. This row is the ship's own terminal, recorded by the process that knows the swap landed, so it stands whether or not the dispatching chain survived to write it."
+  if command -v timeout >/dev/null 2>&1; then
+    OC_LEDGER="$LEDGER" timeout 20 "$LEDGER_TOOL" stamp manifest \
+      --what "$what" --state DEPLOYED --tip "$sha" --by "oc-swap (verified swap)" >/dev/null 2>&1 || rc=$?
+  else
+    OC_LEDGER="$LEDGER" "$LEDGER_TOOL" stamp manifest \
+      --what "$what" --state DEPLOYED --tip "$sha" --by "oc-swap (verified swap)" >/dev/null 2>&1 || rc=$?
+  fi
+  [ "$rc" -eq 0 ] || echo "$OC_DEPLOY_PROG: WARNING — could not stamp DEPLOYED (rc=$rc); the swap stands and the host runs sha=$sha, but the manifest terminal for it was NOT recorded" >&2
+  return 0
+}
+
 # ------------------------------------------------- SUPERSEDED (order state) --
 # Stamp the ORDER state SUPERSEDED on the manifest this swap replaces. The
 # ontology's definition is "a later manifest deployed a descendant" — and a
@@ -1035,6 +1081,13 @@ swap_execute() {
     # unreadable repo or a 128 from git is a failed measurement and stamps
     # nothing.
     deploy_lost_terminal "$SHA" "${OC_DEPLOY_REPO:-${HOME:-/root}/opencrabs}"
+    # DEPLOYED is the manifest's OWN terminal and this is the ONE path that
+    # measures it. Stamped here, by the swap, and not only by the chain that
+    # dispatched it: a chain killed by a signal after dispatch but before its
+    # LEG5 success line would otherwise leave the manifest at whatever its EXIT
+    # trap chose (factory #324: two real deploys recorded as CANCELLED and
+    # ABANDONED because the chain died while the swap was still landing).
+    deployed_terminal "$SHA" "$RUN_ID" "$FEATURES"
     # #219: close the SWAP-PENDING receipt oc-build leaves when a ship ends
     # BUILT-but-not-deployed. Only this verified-GREEN path clears it — the
     # rollback arm below deliberately leaves it in place, because a failed swap
