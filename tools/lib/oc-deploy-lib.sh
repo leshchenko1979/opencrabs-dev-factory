@@ -615,6 +615,22 @@ a2a_notify() { # $1=text ; exit 0 ONLY on a parsed delivered/queued outcome
   esac
 }
 
+# #315: the receipt races the daemon BOOT the swap itself just triggered, and a
+# retry DURATION is a guess about how long that boot takes. The guess was wrong:
+# measured boot-to-bind is 140s (2026-12-03, swap-5c1d0f6c) and >58s (2026-12-05,
+# swap-3a4b4999) against a 6 x 10s = 60s budget, so the receipt expired BEFORE
+# the port existed — 16 of 16 receipt rows since 2026-12-01 read exit=1, and the
+# owner never heard about a swap that succeeded. This keys on the thing itself:
+# ANY HTTP status means the socket is bound and accepting (a 404 on `/` is a
+# listening gateway). A readiness probe survives the boot getting slower again,
+# which is exactly what just happened; a bigger sleep budget does not.
+a2a_gateway_ready() { # rc 0 = the gateway answered HTTP at all (any status code)
+  [ -n "$A2A_URL" ] || return 1
+  local code
+  code="$("$A2A_CURL" -sS -o /dev/null -w '%{http_code}' --max-time 5 "$A2A_URL" 2>/dev/null)"
+  [ -n "$code" ] && [ "$code" != "000" ]
+}
+
 a2a_notify_retry() { # $1=text — retry up to OC_A2A_TRIES (default 6), sleeping
   # OC_A2A_RETRY_SLEEP (default 10s) between tries; returns a2a_notify's rc.
   # WHY (2026-08-28, journal swap-87d3bcb8-1787916830 seq9 exit=1): the receipt
@@ -625,6 +641,20 @@ a2a_notify_retry() { # $1=text — retry up to OC_A2A_TRIES (default 6), sleepin
   # sleeping on it delays the swap's tail for nothing.
   [ -n "$A2A_URL" ] || return 1
   local n=0 max=${OC_A2A_TRIES:-6} s=${OC_A2A_RETRY_SLEEP:-10}
+  # (#315) Wait for the socket BEFORE spending a single retry on it. The retry
+  # budget stays as it is — it covers a gateway that was up and went down — but
+  # it is the wrong instrument for a boot that has not finished yet. Bounded by
+  # WALL CLOCK, not by a loop counter: each probe may itself take up to its
+  # --max-time, so a counter would multiply the budget by the probe timeout.
+  # OC_A2A_BOOT_WAIT=0 disables the probe for hermetic callers and selftests.
+  local wait="${OC_A2A_BOOT_WAIT:-180}" poll="${OC_A2A_BOOT_POLL:-2}" deadline
+  if [ "$wait" -gt 0 ]; then
+    deadline=$(( $(date +%s) + wait ))
+    while ! a2a_gateway_ready; do
+      [ "$(date +%s)" -ge "$deadline" ] && break
+      [ "$poll" -gt 0 ] && sleep "$poll"
+    done
+  fi
   while :; do
     a2a_notify "$1" && return 0
     case "${A2A_WHY:-}" in no_route*) return 1 ;; esac

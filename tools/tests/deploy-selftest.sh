@@ -56,6 +56,10 @@ fi
   # (#623) hermetic: the fan-out's bounded re-send must never SLEEP inside a
   # selftest. The legs below set their own budget explicitly to exercise it.
   export OC_DEPLOY_NOTIFY_RETRY_BUDGET=0
+  # (#315) hermetic: the a2a boot-readiness probe must never SLEEP inside a
+  # selftest, and it must never add a transport call to an arm that counts them.
+  # The #315 arms below opt back in with explicit OC_A2A_BOOT_WAIT/POLL values.
+  export OC_A2A_BOOT_WAIT=0
   # #766: the fork-release publish tail is OFF for every selftest fixture —
   # publish-leg cases below opt back in with OC_DEPLOY_NOPUBLISH=0. This is
   # a SAFETY floor, not convenience: a fixture that forgot OC_DEPLOY_GH would
@@ -4043,9 +4047,110 @@ STUB
   if [ "$(wc -l < "$stublog")" -eq 2 ]; then pass=$((pass+1)); else fail=$((fail+1)); echo "SELFTEST FAIL: a2a124 transport failure not retried ($(wc -l < "$stublog") calls, want 2)"; fi
   check_has "a2a124-transport-why" "${A2A_WHY:-}" "transport rc=7"
 
+  # 23g. #315 — WAIT FOR THE SOCKET; do not guess a duration. Measured
+  #      boot-to-bind 140s (2026-12-03 swap-5c1d0f6c) against the 60s retry
+  #      budget, so 16 of 16 receipts since 2026-12-01 gave up BEFORE the port
+  #      existed. The probe keys on readiness. Four arms, and the set matters:
+  #      (i) ready-at-once must cost exactly ONE probe and no sleep — otherwise
+  #      every healthy swap pays the probe; (ii) not-ready-then-ready must still
+  #      DELIVER — this is the incident, and pre-fix the POST hit a dead port and
+  #      died; (iii) wait=0 skips the probe entirely, so hermetic callers and the
+  #      arms above are untouched; (iv) never-ready is BOUNDED by wall clock and
+  #      gives up — a probe that can hang the swap's tail is a worse bug than the
+  #      one it fixes. The stub dispatches on `-w`: the probe passes it, the POST
+  #      does not, so one stub serves both roles without conflating them.
+  local pstub="$T/stub-a2a-probe"
+  cat > "$pstub" <<'PROBE'
+#!/usr/bin/env bash
+# One stub, two roles, and the state is SHARED on purpose: the POST must fail
+# exactly while the socket is unbound, or the arms cannot distinguish "waited
+# for the port" from "POSTed into the void and got lucky". PROBE_FAILS is how
+# many probes see a closed port; once the probe count exceeds it, the socket is
+# bound and POSTs are answered. That is the real-world coupling the defect is
+# about: 127.0.0.1:18791 refuses until the daemon binds it.
+if printf '%s' "$*" | grep -q -- '-w'; then
+  n=0; [ -f "$PROBE_LOG" ] && n=$(wc -l < "$PROBE_LOG")
+  printf '%s\n' "$*" >> "$PROBE_LOG"
+  if [ "$n" -lt "${PROBE_FAILS:-0}" ]; then printf '%s' "000"; exit 7; fi
+  printf '%s' "${PROBE_CODE:-404}"; exit 0
+fi
+n=0; [ -f "$PROBE_LOG" ] && n=$(wc -l < "$PROBE_LOG")
+printf '%s\n' "$*" >> "$STUB_LOG"
+if [ "$n" -lt "${PROBE_FAILS:-0}" ]; then
+  printf '%s\n' "curl: (7) Failed to connect to 127.0.0.1 port 18791: Couldn't connect to server"
+  exit 7
+fi
+printf '%s\n' "$STUB_BODY"
+exit "${STUB_RC:-0}"
+PROBE
+  chmod +x "$pstub"
+  export PROBE_LOG="$T/stub-a2a-probe.calls"
+  A2A_CURL="$pstub"
+  OC_DEPLOY_RECEIPT_SESSION="11111111-2222-3333-4444-555555555555"
+  export STUB_LOG="$stublog" STUB_RC=0
+  export STUB_BODY='{"jsonrpc":"2.0","id":1,"result":{"outcome":"delivered"}}'
+
+  # 23g-i. Ready on the first probe: one probe, no sleep, one delivery.
+  : > "$PROBE_LOG"; : > "$stublog"
+  export PROBE_FAILS=0 PROBE_CODE=404
+  OC_A2A_BOOT_WAIT=180 OC_A2A_BOOT_POLL=0 OC_A2A_TRIES=2 OC_A2A_RETRY_SLEEP=0
+  if a2a_notify_retry "selftest #315 ready"; then rc=0; else rc=$?; fi
+  check_rc "a2a315-ready-rc" "$rc" 0
+  if [ "$(wc -l < "$PROBE_LOG")" -eq 1 ]; then pass=$((pass+1)); else fail=$((fail+1)); echo "SELFTEST FAIL: a2a315 a ready gateway cost $(wc -l < "$PROBE_LOG") probes (want 1)"; fi
+
+  # 23g-ii. THE INCIDENT: the port is not bound yet, then binds. Pre-fix the
+  #         receipt POSTed immediately into a closed socket and died; now it
+  #         waits for the socket and DELIVERS. The stub couples the two: while
+  #         unbound, POSTs fail with curl rc 7 exactly as the gateway does.
+  : > "$PROBE_LOG"; : > "$stublog"
+  export PROBE_FAILS=2 PROBE_CODE=404
+  if a2a_notify_retry "selftest #315 boot"; then rc=0; else rc=$?; fi
+  check_rc "a2a315-boot-wait-rc" "$rc" 0
+  if [ "$(wc -l < "$PROBE_LOG")" -eq 3 ]; then pass=$((pass+1)); else fail=$((fail+1)); echo "SELFTEST FAIL: a2a315 boot wait probed $(wc -l < "$PROBE_LOG") times (want 3 = 2 refused + 1 ready)"; fi
+  check_has "a2a315-boot-wait-delivered" "$(cat "$stublog")" "session/notify"
+  # THE DISCRIMINATOR: a socket that was waited for costs exactly ONE POST.
+  # The stub's POST fails while the port is unbound (curl rc 7, the real
+  # incident), so with the probe neutered attempt #1 dies and the retry budget
+  # carries it to a second POST — the old code looked adequate and still lost
+  # the owner's announcement whenever the boot outlasted the budget.
+  # NOTE: assert on the POST COUNT, not on the stub's output. The stub logs its
+  # argv to STUB_LOG and prints the curl error to stdout (which a2a_notify
+  # captures into $body), so grepping STUB_LOG for "Failed to connect" is a
+  # guaranteed zero that would pass on any code at all.
+  if [ "$(wc -l < "$stublog")" -eq 1 ]; then pass=$((pass+1)); else fail=$((fail+1)); echo "SELFTEST FAIL: a2a315 POSTed $(wc -l < "$stublog") times (want 1 — a waited-for socket must not be POSTed into)"; fi
+
+  # 23g-iii. wait=0 disables the probe — the hermetic escape hatch the other
+  #          arms depend on. Zero probes, and the POST still happens.
+  : > "$PROBE_LOG"; : > "$stublog"
+  export PROBE_FAILS=0
+  OC_A2A_BOOT_WAIT=0
+  if a2a_notify_retry "selftest #315 off"; then rc=0; else rc=$?; fi
+  check_rc "a2a315-off-rc" "$rc" 0
+  if [ ! -s "$PROBE_LOG" ]; then pass=$((pass+1)); else fail=$((fail+1)); echo "SELFTEST FAIL: a2a315 probed with OC_A2A_BOOT_WAIT=0 ($(wc -l < "$PROBE_LOG") probes)"; fi
+
+  # 23g-iv. Never ready AND the POST fails: BOUNDED. The swap's tail may not
+  #         hang on a probe. The probe is an optimisation, never a gate — it
+  #         cannot make the receipt succeed or fail on its own — so this arm
+  #         fails the POST too and asserts the whole call gives up inside its
+  #         wall-clock budget rather than hanging.
+  : > "$PROBE_LOG"; : > "$stublog"
+  export PROBE_FAILS=999999 STUB_RC=7 STUB_BODY="curl: (7) Failed to connect"
+  local t0=$SECONDS
+  OC_A2A_BOOT_WAIT=1 OC_A2A_BOOT_POLL=1 OC_A2A_TRIES=2 OC_A2A_RETRY_SLEEP=0
+  if a2a_notify_retry "selftest #315 bounded"; then rc=0; else rc=$?; fi
+  check_rc "a2a315-bounded-rc" "$rc" 1
+  if [ $(( SECONDS - t0 )) -le 6 ]; then pass=$((pass+1)); else fail=$((fail+1)); echo "SELFTEST FAIL: a2a315 never-ready probe ran $(( SECONDS - t0 ))s past a 1s budget"; fi
+  # And the probe must not swallow the retry: the POST is still attempted the
+  # full OC_A2A_TRIES times once the probe gives up.
+  if [ "$(wc -l < "$stublog")" -eq 2 ]; then pass=$((pass+1)); else fail=$((fail+1)); echo "SELFTEST FAIL: a2a315 bounded arm POSTed $(wc -l < "$stublog") times (want 2 retries after the probe)"; fi
+  export STUB_RC=0 STUB_BODY='{"jsonrpc":"2.0","id":1,"result":{"outcome":"delivered"}}'
+
   A2A_URL="$A2A_URL_SAVE"; A2A_CURL="$A2A_CURL_SAVE"
   if [ -n "$SESS_SAVE" ]; then OC_DEPLOY_RECEIPT_SESSION="$SESS_SAVE"; else unset OC_DEPLOY_RECEIPT_SESSION; fi
-  unset OC_RECEIPT_DB STUB_LOG STUB_BODY STUB_RC
+  # Restore the suite-wide hermetic default rather than unsetting it: an unset
+  # OC_A2A_BOOT_WAIT falls back to 180s, and every later arm would then sleep.
+  OC_A2A_BOOT_WAIT=0; export OC_A2A_BOOT_WAIT
+  unset OC_RECEIPT_DB STUB_LOG STUB_BODY STUB_RC PROBE_LOG PROBE_FAILS PROBE_CODE OC_A2A_BOOT_POLL
 
   # --- #142: post_verify has NO coverage, and the harness could not give it any.
   # The `return 0` at oc-swap:503 fires BEFORE `set -uo pipefail`, so every arm
