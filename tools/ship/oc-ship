@@ -4128,9 +4128,49 @@ SWAP_WAIT="${OC_SHIPCHAIN_SWAP_WAIT:-$((WAIT + 600))}"
 case "$SWAP_WAIT" in ''|*[!0-9]*|0) SWAP_WAIT=$((WAIT + 600)) ;; esac
 SWAP_POLL_EVERY=10
 SWAP_WAITED=0
+
+# ---- factory #332: LEG5 POLLS BY IDENTITY, AND REFUSES TO POLL WITHOUT ONE --
+# THIS LEG IS THE ONE THAT INSTALLS. LEG4 verified the build identity of ONE
+# specific run (`oc-verify-job`, which can refuse BUILD-IDENTITY-UNBOUND), and
+# then the old call below handed the swap leg to a DIFFERENT verb with no
+# identity at all:
+#
+#   "$STATUS_BIN" poll --execute
+#
+# With no --sha, `oc-status` skips the identity ranking #331 added
+# (oc-status:534 `poll_select_run "$RUNS_JSON" "${SHA:-}"`) and falls to pass 2
+# — first run in the listing whose JOB NAMES decode to any 40-hex sha. So a peer
+# lane holding a NEWER green build took the swap: B_SHA became the peer's sha and
+# `oc-swap swap-execute --sha "$B_SHA"` installed an artifact cut from a tree
+# this chain never verified, then the chain stamped a receipt naming a sha it did
+# not build. Same defect family as #312 (adoption arm) and #331 (dispatch arm);
+# this is the third and last instance, and the only one that writes a binary.
+#
+# The fix has two halves and this is the caller's half: pass the sha LEG4
+# already proved. The guard below is the OTHER half — belt and braces, because a
+# future edit that drops the flag again would be silent. $SHA is non-empty by
+# :1932 (`[ -n "$SHA" ] || die "--sha required"`) and full-length by the #495
+# normalisation at :2726, so this can only fire on a bug or a bypassed seam —
+# which is exactly when a loud refusal beats a wrong swap.
+case "$SHA" in
+  ''|*[!0-9a-f]*)
+    journal "LEG5 REFUSED: sha is empty or not lowercase hex ('${SHA}') — refusing a --sha-less poll (#332)"
+    die "LEG5 cannot poll without a build identity: \$SHA is '${SHA}' (empty or not lowercase hex). Without --sha the poll falls back to oc-status's RECENCY rule, so the swap leg could arm a swap for a peer lane's run — a build this chain never verified (#332). Refusing to hand the swap leg an identity-less poll." 6 ;;
+esac
+if [ "${#SHA}" -ne 40 ]; then
+  journal "LEG5 REFUSED: sha '${SHA}' is ${#SHA} chars, not 40 — refusing a --sha-less/abbreviated poll (#332)"
+  die "LEG5 cannot poll without a build identity: \$SHA is '${SHA}' — ${#SHA} chars, not the full 40-char commit id oc-status's identity ranking compares against. An abbreviated sha matches NO run exactly, so the poll would fall back to RECENCY and could arm the swap for a peer lane's build (#332)." 6
+fi
+
 while [ "$SWAP_WAITED" -lt "$SWAP_WAIT" ]; do
   set +e
-  POLL_OUT="$(cd "$FORK_REPO" && OC_TOOLS_NOLOG=1 NOTIFY_SESSION= "$STATUS_BIN" poll --execute 2>&1)"
+  # #332: --sha is what makes this a poll about THIS CHAIN's build rather than a
+  # poll about the newest green thing on the trunk. oc-status ranks by identity
+  # when given it (poll_select_run, oc-status:534) and only falls back to the
+  # newest decodable run when no run built $SHA exactly (a genuinely coalesced
+  # carrier run folds our commit into a later tip — refusing that outright would
+  # hang every coalesced ship to its timeout).
+  POLL_OUT="$(cd "$FORK_REPO" && OC_TOOLS_NOLOG=1 NOTIFY_SESSION= "$STATUS_BIN" poll --execute --sha "$SHA" 2>&1)"
   POLL_RC=$?
   set -e
   # #48 defect 3: surface the WRAPPED tool's own diagnosis. The old message

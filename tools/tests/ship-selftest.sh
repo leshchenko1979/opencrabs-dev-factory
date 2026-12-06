@@ -4760,6 +4760,183 @@ EOF
   grep -qF "case \"\$SWAP_WAIT\" in ''|*[!0-9]*|0) SWAP_WAIT=\$((WAIT + 600)) ;; esac" "$SELF" 2>/dev/null \
     && ok "323-budget-malformed-seam-guarded" \
     || bad "323-budget-malformed-seam-guarded: no ''|*[!0-9]*|0 fallback beside the seam"
+
+  # ---- factory #332: LEG5 POLLS BY IDENTITY --------------------------------
+  #
+  # LEG5 is the leg that INSTALLS a binary, and it used to hand the swap leg a
+  # poll with NO identity:
+  #
+  #   "$STATUS_BIN" poll --execute
+  #
+  # With no --sha, `oc-status` skips the identity ranking #331 added
+  # (poll_select_run, oc-status:534) and falls to pass 2 — first run in the
+  # listing whose job names decode to ANY 40-hex sha. So a peer lane holding a
+  # NEWER green build took the swap: B_SHA became the peer's sha,
+  # `oc-swap swap-execute --sha "$B_SHA"` installed an artifact cut from a tree
+  # this chain never verified, and the chain stamped a receipt naming a sha it
+  # did not build. Meanwhile LEG4 had just verified the identity of ONE specific
+  # run — the chain contradicted itself one leg later.
+  #
+  # THE FIXTURE IS A LISTING, NOT AN ASSERTION ABOUT ONE. `$T/fake-deploy-peer`
+  # models the real selection rule against a listing where the peer is newer and
+  # green and built a DIFFERENT sha: given --sha it picks the run that built that
+  # sha (identity), and without --sha it picks the newest decodable one (recency,
+  # the peer). It then writes the marker for whatever it picked, so the sha that
+  # would be INSTALLED is observable as file state — the same marker the chain
+  # itself reads back. A stub that ignored its argv could not tell the two rules
+  # apart, and that is exactly what a stub-only test of a stub would prove.
+  cat > "$T/fake-deploy-peer" <<'EOF'
+#!/usr/bin/env bash
+# #332 fixture: `poll` ranks by IDENTITY when given --sha and by RECENCY when
+# not, against a listing where the peer lane's run is newer, green, and built a
+# different sha. Contract-faithful to poll_select_run (oc-status:534): pass 1
+# takes the run that BUILT the requested sha; pass 2 takes the newest decodable.
+case "$1" in
+  poll)
+    printf '%s\n' "$*" >> "${FAKE_POLL_ARGV_LOG:-/dev/null}"
+    d="${OC_DEPLOY_STATE_DIR:-/tmp}"; mkdir -p "$d" 2>/dev/null || true
+    own="$(cat "$d/pending.sha" 2>/dev/null || true)"
+    want=""
+    shift
+    while [ $# -gt 0 ]; do
+      case "$1" in --sha) want="${2:-}"; shift 2 ;; *) shift ;; esac
+    done
+    if [ -n "$want" ] && [ -n "$own" ] && [ "$want" = "$own" ]; then
+      pick="$own"                        # identity: the run that built OUR sha
+    else
+      pick="${FAKE_PEER_SHA:-}"          # recency: the peer's newer green run
+      echo "poll: no identity given — recency picks the peer run (fake)" >&2
+    fi
+    printf '%s\n' "$pick" > "$d/pending.sha" 2>/dev/null || true
+    "$(dirname "$0")/write-marker" "$d" || true
+    echo "HANDOFF: Phase B transient unit owns the swap (fake) — poll exits pre-bounce by design"
+    exit 0 ;;
+  status)
+    d="${OC_DEPLOY_STATE_DIR:-/tmp}"
+    printf '{\n  "deployed": {\n    "sha": "%s"\n  }\n}\n' "$(cat "$d/deployed.sha" 2>/dev/null)" ;;
+  *) exec "$(dirname "$0")/fake-deploy" "$@" ;;
+esac
+exit 9
+EOF
+  chmod +x "$T/fake-deploy-peer"
+  # A 40-hex PEER sha, deliberately not any fixture commit: nothing in this leg
+  # may be able to resolve it as $SHA, so "the peer won" cannot be confused with
+  # "our sha was swapped".
+  _S332PEER="$(printf 'beef%.0s' 1 2 3 4 5 6 7 8 9 10)"
+  [ "${#_S332PEER}" -eq 40 ] || bad "332-fixture: peer sha is ${#_S332PEER} chars, want 40"
+  # Branch cut AT POINT OF USE (the #20/#177/#323 lesson): earlier arms force-push
+  # onto origin/main, so a branch built on the ORIGINAL main is no longer a
+  # descendant and LEG3 dies rc 5 NON-FF before LEG5 is reached.
+  git -C "$T/clone" checkout -q main
+  git -C "$T/clone" reset -q --hard origin/main
+  git -C "$T/clone" checkout -qb feat-swap332
+  echo swap332 > "$T/clone/swap332.txt"
+  git -C "$T/clone" add -A
+  git -C "$T/clone" commit -qm 'swap332' --trailer "Session-Id: $FIXTURE_SESSION"
+  _S332SHA="$(git -C "$T/clone" rev-parse HEAD)"
+  _S332BR="feat-swap332"
+  printf '%s\n' "$_S332SHA" > "$T/ship-sha"
+  git -C "$T/clone" push -q origin feat-swap332
+  git -C "$T/clone" checkout -q main
+  # One poll iteration (SWAP_WAITED 0 -> 10 crosses 1) and a lister that reports
+  # NOTHING in flight, so the deadline branch is the deterministic "not
+  # confirmed" shape and no real swap state is read.
+  _s332_lister="$( _swap_lister "exit 0" )"
+  _s332_chain() { # $1 = deploy bin, $2 = self to drive
+    OC_SHIPCHAIN_IMPL=0 OC_PRCHECKS_BIN="$T/fake-prchecks" OC_DEPLOY_BIN="$1" \
+    OC_ISSUELOG_BIN="$T/fake-issuelog" OC_FORK_REPO="$T/clone" \
+    OC_TOOLS_NOLOG=1 OC_SHIPCHAIN_NO_ISSUE_PROBE=1 OC_SHIPCHAIN_LEDGER="$T/journal.log" \
+    OC_SHIPCHAIN_FREEZE_OVERRIDE=1 OC_DEPLOY_STATE_DIR="$T/state" \
+    OC_SWAP_TARGET="$T/fake-swapped" OC_SHIPCHAIN_IN_UNIT_CGROUP=0 \
+    OC_SHIPCHAIN_SWAP_WAIT=1 OC_SWAP_INFLIGHT_LISTER="$_s332_lister" \
+    FAKE_POLL_ARGV_LOG="$T/poll-argv.log" FAKE_PEER_SHA="$_S332PEER" \
+      bash "$2" --sha "$_S332SHA" --branch "$_S332BR" --wait 5
+  }
+
+  # (a) POSITIVE: a peer run is NEWER, GREEN, and built a different sha. The
+  #     chain must still swap ITS OWN sha, and it must have said so to the poll.
+  rm -f "$T/state/deployed.sha" "$T/state/pending.sha" "$T/poll-argv.log"
+  git -C "$T/clone" checkout -q main; git -C "$T/clone" reset -q --hard origin/main
+  RC=0; OUT="$(_s332_chain "$T/fake-deploy-peer" "$SELF" 2>&1)" || RC=$?
+  check_rc "332-leg5-polls-its-own-sha-rc0" "$RC" 0
+  case "$OUT" in
+    *"SWAPPED sha=$_S332SHA"*) ok "332-swap-targets-our-sha-not-the-peers" ;;
+    *) bad "332-swap-targets-our-sha-not-the-peers: the chain did not swap $_S332SHA: $(printf '%s' "$OUT" | tail -3)" ;;
+  esac
+  # The INSTALLED sha, read as state rather than as prose: this is the file the
+  # swap leg writes and the chain reads back, so it is what "the swap installed
+  # X" means. The peer's sha here would be a binary cut from another tree.
+  _s332_dep="$(cat "$T/state/deployed.sha" 2>/dev/null || true)"
+  [ "$_s332_dep" = "$_S332SHA" ] && ok "332-marker-carries-our-sha" \
+    || bad "332-marker-carries-our-sha: deployed.sha is '${_s332_dep:-absent}', want $_S332SHA"
+  # ...and the identity was actually PASSED, not merely implied by the fixture:
+  # the recorded argv is the only evidence of what the chain asked for.
+  grep -q "poll --execute --sha $_S332SHA" "$T/poll-argv.log" 2>/dev/null \
+    && ok "332-poll-argv-carries-the-sha" \
+    || bad "332-poll-argv-carries-the-sha: the chain did not pass --sha to the poll ($(cat "$T/poll-argv.log" 2>/dev/null | tr '\n' ';'))"
+
+  # (b) MUTATION CONTROL — the assertion above must be able to RED. Remove
+  #     `--sha "$SHA"` from the call site and the SAME fixture must install the
+  #     PEER's sha: the pre-fix behaviour, and the defect this issue is about.
+  #     `cmp -s` proves the sed matched, so a control that silently neutered
+  #     nothing cannot pass as evidence.
+  _neuter332="$(dirname "$SELF")/.oc-ship-neuter332-$$"
+  sed 's@poll --execute --sha "\$SHA"@poll --execute@' "$SELF" > "$_neuter332" 2>/dev/null || true
+  chmod +x "$_neuter332"
+  if cmp -s "$SELF" "$_neuter332"; then
+    bad "332-neuter-control: the sed matched NOTHING (the control is vacuous)"
+  else
+    rm -f "$T/state/deployed.sha" "$T/state/pending.sha" "$T/poll-argv.log"
+    git -C "$T/clone" checkout -q main; git -C "$T/clone" reset -q --hard origin/main
+    RC=0; OUT="$(_s332_chain "$T/fake-deploy-peer" "$_neuter332" 2>&1)" || RC=$?
+    # The peer's build is green but it is NOT our sha, so the chain never sees
+    # its own sha deployed and reaches the deadline. Either shape reddens the
+    # positive arm above; asserting the failure AND the wrong marker names both
+    # halves of the defect (no swap of our sha; a swap of somebody else's).
+    check_rc "332-neuter-no-longer-swaps-our-sha" "$RC" 6
+    case "$OUT" in
+      *"SWAPPED sha=$_S332SHA"*)
+        bad "332-neuter-still-swaps-our-sha: the NEUTERED copy swapped our sha anyway — the identity flag was not what made (a) pass" ;;
+      *) ok "332-neuter-still-swaps-our-sha" ;;
+    esac
+    _s332_dep="$(cat "$T/state/deployed.sha" 2>/dev/null || true)"
+    [ "$_s332_dep" = "$_S332PEER" ] && ok "332-neuter-installs-the-peers-sha" \
+      || bad "332-neuter-installs-the-peers-sha: deployed.sha is '${_s332_dep:-absent}', want the peer's $_S332PEER (the recency rule was not restored)"
+    grep -q -- "--sha" "$T/poll-argv.log" 2>/dev/null \
+      && bad "332-neuter-poll-still-passes-a-sha: $(cat "$T/poll-argv.log" 2>/dev/null | tr '\n' ';')" \
+      || ok "332-neuter-poll-carries-no-sha"
+    # ANTI-VACUITY for the static seam below: the same grep, on an input known
+    # to lack the flag, must answer NOTHING. That is what makes seam 1 an
+    # instrument rather than a string that happens to be in the file.
+    _s332_seam="$(grep -m1 '^[^#]*"\$STATUS_BIN" poll --execute' "$_neuter332" 2>/dev/null || true)"
+    case "$_s332_seam" in
+      *"--sha"*) bad "332-seam-grep-is-discriminating: the seam grep matched a call site with NO --sha ('$_s332_seam')" ;;
+      *) ok "332-seam-grep-is-discriminating" ;;
+    esac
+  fi
+  rm -f "$_neuter332"
+
+  # (c) THE CALL SITE ITSELF. The behavioural arms above drive a fixture; this
+  #     reads the production line so an edit that reverts the flag reddens even
+  #     if a future fixture learns to tolerate it. Comment lines are excluded by
+  #     the pattern (`^[^#]*`), because the file documents the OLD form in the
+  #     #332 comment block and that prose must not satisfy the check.
+  _s332_seam="$(grep -m1 '^[^#]*"\$STATUS_BIN" poll --execute' "$SELF" 2>/dev/null || true)"
+  case "$_s332_seam" in
+    *'poll --execute --sha "$SHA"'*) ok "332-leg5-call-site-carries-the-identity" ;;
+    '') bad "332-leg5-call-site-carries-the-identity: no non-comment \"\$STATUS_BIN\" poll call site found in \$SELF" ;;
+    *) bad "332-leg5-call-site-carries-the-identity: the poll call site does not pass --sha \"\$SHA\": $_s332_seam" ;;
+  esac
+  # ...and the BELT beside the braces: the guard that refuses to poll without a
+  # full 40-hex identity at all, so a future edit that drops the flag again dies
+  # loudly instead of silently re-arming the recency rule.
+  grep -qF 'LEG5 cannot poll without a build identity' "$SELF" 2>/dev/null \
+    && ok "332-leg5-refuses-an-identity-less-poll" \
+    || bad "332-leg5-refuses-an-identity-less-poll: no #332 guard refusing a --sha-less poll"
+  grep -qF 'LEG5 REFUSED: sha is empty or not lowercase hex' "$SELF" 2>/dev/null \
+    && ok "332-guard-journals-the-refusal" \
+    || bad "332-guard-journals-the-refusal: the refusal is not journalled, so a refusal would leave no evidence"
+
   unset OC_SWAP_INFLIGHT_LISTER 2>/dev/null || true
   CHAIN_DIE_MSG=""
 
