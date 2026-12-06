@@ -420,6 +420,28 @@ case "$*" in
     [ -n "${OC_TEST_TRUNK_FAIL:-}" ] && { echo "HTTP 502: Bad Gateway" >&2; exit 1; }
     [ -n "${OC_TEST_TRUNK_GARBAGE:-}" ] && { echo "not json at all"; exit 0; }
     [ -n "${OC_TEST_TRUNK_EMPTY:-}" ] && { echo '[]'; exit 0; }
+    # #327: A READ THAT FAILS ONCE AND THEN SUCCEEDS — the measured 2026-12-06
+    # shape (the gate was in flight and healthy; ONE re-read hit `net/http: TLS
+    # handshake timeout` and ended a 2700 s wait at 540 s). Two knobs, both
+    # requiring OC_TEST_TRUNK_FAILCOUNTER — a PER-LEG counter, exactly like
+    # FLIP's, because a shared path would let one leg's read index decide
+    # another leg's answer:
+    #   OC_TEST_TRUNK_FAIL_AT=<n>   -> read n, and only read n, fails rc 1
+    #   OC_TEST_TRUNK_FAIL_FROM=<n> -> read n and EVERY later read fails rc 1
+    # They count independently of OC_TEST_TRUNK_FLIP's counter, but both advance
+    # exactly once per read, so index n is the same read in each and the two can
+    # be combined: FLIP=1 + FAIL_AT=2 is "read 1 in flight, read 2 fails, read 3
+    # green" — the production sequence.
+    if [ -n "${OC_TEST_TRUNK_FAIL_AT:-}" ] || [ -n "${OC_TEST_TRUNK_FAIL_FROM:-}" ]; then
+      _ff="${OC_TEST_TRUNK_FAILCOUNTER:?OC_TEST_TRUNK_FAILCOUNTER unset with OC_TEST_TRUNK_FAIL_AT/FAIL_FROM}"
+      _fn=0; [ -f "$_ff" ] && _fn="$(cat "$_ff" 2>/dev/null || echo 0)"
+      case "$_fn" in ''|*[!0-9]*) _fn=0 ;; esac
+      _fn=$((_fn + 1)); echo "$_fn" > "$_ff"
+      _ffail=0
+      [ -n "${OC_TEST_TRUNK_FAIL_AT:-}" ] && [ "$_fn" = "$OC_TEST_TRUNK_FAIL_AT" ] && _ffail=1
+      [ -n "${OC_TEST_TRUNK_FAIL_FROM:-}" ] && [ "$_fn" -ge "$OC_TEST_TRUNK_FAIL_FROM" ] && _ffail=1
+      [ "$_ffail" = 1 ] && { echo "net/http: TLS handshake timeout" >&2; exit 1; }
+    fi
     # the sha the CALLER asked about, taken from --commit
     _tsha=""; _prev=""
     for _w in "$@"; do
@@ -2630,6 +2652,67 @@ NSTUB3
   _tg_exp_n="$(printf '%s' "$TG_EV" | jq -r '[.[] | select(.state=="FAILED_TRUNK_RED")] | length' 2>/dev/null || echo 0)"
   [ "${_tg_exp_n:-1}" = "0" ] && pass=$((pass+1)) \
     || { fail=$((fail+1)); echo "SELFTEST FAIL: #1162 a WAIT EXPIRY stamped FAILED_TRUNK_RED (${_tg_exp_n:-?} rows) — an unfinished measurement was recorded as 'measured red'"; }
+  # 17t4h. #327 — A READ THAT FAILS ONCE, THEN SUCCEEDS (2026-12-06).
+  #        The measured shape: the gate was IN FLIGHT and healthy, ONE re-read
+  #        hit `net/http: TLS handshake timeout`, and the wait ended 2160 s short
+  #        of its own 2700 s budget while `die 4` claimed the verdict was absent.
+  #        Read sequence here: read 1 = in flight (run 997, so the wait engages),
+  #        read 2 = FAILS rc 1, read 3 = success. The leg can only pass if the
+  #        loop RETRIES past the failure: the pre-#327 `[ -n TG_PENDING_ID ] ||
+  #        break` ends the wait at read 2 and refuses. The FAIL counter proves a
+  #        read happened AFTER the failed one, so this cannot pass on a lucky
+  #        single green — and the verdict reached is the gate's REAL one.
+  : > "$T/tg.flaky.counter"; : > "$T/tg.flaky.failcounter"
+  export OC_TEST_TRUNK_FLIP=1 OC_TEST_TRUNK_COUNTER="$T/tg.flaky.counter" \
+         OC_TEST_TRUNK_FAIL_AT=2 OC_TEST_TRUNK_FAILCOUNTER="$T/tg.flaky.failcounter" \
+         OC_SWAP_TRUNK_POLL=1 OC_SWAP_TRUNK_WAIT=30
+  tg_swap
+  unset OC_TEST_TRUNK_FLIP OC_TEST_TRUNK_COUNTER OC_TEST_TRUNK_FAIL_AT \
+        OC_TEST_TRUNK_FAILCOUNTER OC_SWAP_TRUNK_POLL OC_SWAP_TRUNK_WAIT
+  check_rc "trunkgate-readflaky-rc" $TGRC 0
+  check_has "trunkgate-readflaky-complete" "$TGOUT" "SWAP COMPLETE"
+  check_has "trunkgate-readflaky-retried" "$TGERR" "the re-read FAILED"
+  check_has "trunkgate-readflaky-names-cause" "$TGERR" "TLS handshake timeout"
+  [ "$(cat "$SDTG/deployed.sha")" = "$TGSHA" ] && pass=$((pass+1)) \
+    || { fail=$((fail+1)); echo "SELFTEST FAIL: #327 a trunk read that failed once then succeeded did not advance deployed.sha"; }
+  _tg_flaky_n="$(cat "$T/tg.flaky.failcounter" 2>/dev/null || echo 0)"
+  [ "${_tg_flaky_n:-0}" -ge 2 ] && pass=$((pass+1)) \
+    || { fail=$((fail+1)); echo "SELFTEST FAIL: #327 the wait did not RE-READ after the failed read (reads=${_tg_flaky_n:-0}, want >=2) — one transient failure still ends it"; }
+  # 17t4i. #327 — A READ THAT FAILS FOR THE WHOLE BUDGET. The gate is in flight
+  #        (read 1 = 991), then EVERY later read fails. The wait must burn its
+  #        budget and die rc 4 naming the READ FAILURE — not claiming the verdict
+  #        is absent, which is the lie measured on 2026-12-06. It must also NOT
+  #        stamp FAILED_TRUNK_RED: nothing was measured red.
+  : > "$T/tg.readdead.failcounter"
+  export OC_TEST_TRUNK_CONCL=in_progress OC_TEST_TRUNK_FAIL_FROM=2 \
+         OC_TEST_TRUNK_FAILCOUNTER="$T/tg.readdead.failcounter" \
+         OC_SWAP_TRUNK_POLL=1 OC_SWAP_TRUNK_WAIT=2
+  tg_swap
+  unset OC_TEST_TRUNK_CONCL OC_TEST_TRUNK_FAIL_FROM OC_TEST_TRUNK_FAILCOUNTER \
+        OC_SWAP_TRUNK_POLL OC_SWAP_TRUNK_WAIT
+  check_rc "trunkgate-readdead-rc" $TGRC 4
+  check_has "trunkgate-readdead-names-read" "$TGERR" "the trunk-gate READ for $TGSHA FAILED"
+  check_has "trunkgate-readdead-names-cause" "$TGERR" "TLS handshake timeout"
+  check_has "trunkgate-readdead-names-elapsed" "$TGERR" "after waiting 2s"
+  check_has "trunkgate-readdead-names-budget" "$TGERR" "OC_SWAP_TRUNK_WAIT=2"
+  check_has "trunkgate-readdead-names-run" "$TGERR" "run 991"
+  check_has "trunkgate-readdead-token" "$TGERR" "OC_DEPLOY_GATE=red-trunk"
+  # the message must NOT read as a verdict about the tree: no "absent — STILL
+  # NOT DECIDED" (the in-flight wording) and no "is absent —" at all.
+  case "$TGERR" in
+    *"is absent — STILL NOT DECIDED"*)
+      fail=$((fail+1)); echo "SELFTEST FAIL: #327 a read-failure expiry claimed the verdict was ABSENT — that blames the trunk for a network fault";;
+    *) pass=$((pass+1));;
+  esac
+  [ "$(cat "$SDTG/deployed.sha")" = "$TGPREV" ] && pass=$((pass+1)) \
+    || { fail=$((fail+1)); echo "SELFTEST FAIL: #327 a read-failure expiry MOVED deployed.sha"; }
+  grep -q 'trunk-gate-read-failed-wait-expired' "$SDTG/oc-deploy-shadow.log" 2>/dev/null && pass=$((pass+1)) \
+    || { fail=$((fail+1)); echo "SELFTEST FAIL: #327 a read-failure expiry left no shadow row of its own"; }
+  TG_EV="$(OC_LEDGER="$SDTG/workers-ledger.json" "$OC_TOOLS_DIR/state/oc-ledger" \
+            events --kind manifest --json 2>/dev/null || echo '[]')"
+  _tg_rd_n="$(printf '%s' "$TG_EV" | jq -r '[.[] | select(.state=="FAILED_TRUNK_RED")] | length' 2>/dev/null || echo 0)"
+  [ "${_tg_rd_n:-1}" = "0" ] && pass=$((pass+1)) \
+    || { fail=$((fail+1)); echo "SELFTEST FAIL: #327 a READ FAILURE stamped FAILED_TRUNK_RED (${_tg_rd_n:-?} rows) — an unreadable gate was recorded as 'measured red'"; }
   # 17t4g. #292 REGRESSION GUARD — CANCELLED, NOTHING IN FLIGHT. There is no run
   #        left to wait for, so this must refuse IMMEDIATELY: the budget below is
   #        600 s and the poll 30 s, so a wait that wrongly engaged would take at

@@ -255,15 +255,27 @@ post_verify() { # $1=expected_sha  $2=expected_marker_sha  $3=expect_meta(0/1) ;
 # moved: `green`/`red`/`absent` are computed exactly as before, and a cancelled
 # run with NOTHING in flight stays `absent` with an empty TG_PENDING_ID (#292).
 #
+# "I COULD NOT ASK" IS NOT "THE ANSWER IS FINAL" (factory #327, 2026-12-06).
+# Measured: swap unit oc-swap-08c3236e-1796516220 waited correctly to 540/2700 s,
+# then ONE `net/http: TLS handshake timeout` on a re-read ended the wait 2160 s
+# short of its own budget, with `die 4` claiming the verdict was absent — while
+# run 47585843617 was in flight and healthy. The reader already classified the
+# failure in TG_WHY; it now also EXPORTS it as TG_READ_FAILED (1 = the gh call
+# did not complete, 0 = it did), so the caller can tell "could not read" from
+# "read fine, nothing in flight". The VERDICT VOCABULARY does not move: a failed
+# read is still `absent` (never `green`), so the refusal stays exactly as hard.
+# A longer wait performs more reads, so a transient failure is MOST likely on the
+# slow gates — the ones the wait exists for.
+#
 # Test seams (all unset in production): OC_SWAP_TRUNK_TIMEOUT (seconds),
 # OC_SWAP_TRUNK_WORKFLOW (workflow file name), OC_DEPLOY_GH / OC_DEPLOY_FORK
 # (the gh binary and repo slug every other read in this tool already uses).
 # The two bounded-wait seams (OC_SWAP_TRUNK_POLL, OC_SWAP_TRUNK_WAIT) are read
 # by the CALLER — the gate arm in swap_execute — not here.
-trunk_gate_read() { # $1 = sha (40-hex) ; sets TG_VERDICT green|red|absent, TG_RUN_ID, TG_WHY, TG_PENDING_ID
+trunk_gate_read() { # $1 = sha (40-hex) ; sets TG_VERDICT green|red|absent, TG_RUN_ID, TG_WHY, TG_PENDING_ID, TG_READ_FAILED
   local sha="$1" secs="${OC_SWAP_TRUNK_TIMEOUT:-60}" wf="${OC_SWAP_TRUNK_WORKFLOW:-fork-trunk-gate.yml}"
   local out rc n runs
-  TG_VERDICT="absent"; TG_RUN_ID=""; TG_WHY=""; TG_PENDING_ID=""
+  TG_VERDICT="absent"; TG_RUN_ID=""; TG_WHY=""; TG_PENDING_ID=""; TG_READ_FAILED=0
   # The argv is built as an ARRAY so a gh path carrying spaces (a fixture
   # stub under a tmpdir) is not word-split into a different command.
   local -a argv
@@ -296,6 +308,11 @@ trunk_gate_read() { # $1 = sha (40-hex) ; sets TG_VERDICT green|red|absent, TG_R
       *)       TG_WHY="the trunk-gate read FAILED (rc $rc): $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-200)";;
     esac
     TG_VERDICT="absent"
+    # #327: EXPORT the failure class. `absent` stays the verdict (a failed read
+    # is never green and the refusal below is unchanged), but the caller needs
+    # to know this was "could not ask" and not "asked, nothing in flight" —
+    # only the latter is final. TG_PENDING_ID stays empty here, as before.
+    TG_READ_FAILED=1
     return 0
   fi
   if ! printf '%s' "$out" | jq -e 'type == "array"' >/dev/null 2>&1; then
@@ -669,12 +686,37 @@ swap_execute() {
         kill_brake
         trunk_gate_read "$SHA"
         if [ "$TG_VERDICT" = "green" ] || [ "$TG_VERDICT" = "red" ]; then break; fi
-        # Still `absent`. If NOTHING is in flight any more the run concluded
-        # without a verdict about this sha (cancelled, or the sha was
-        # superseded): more polling cannot change that answer, so stop and let
-        # the normal refusal below speak. Waiting on would be dead time.
+        # #327: A FAILED READ IS RETRYABLE. `trunk_gate_read` sets
+        # TG_READ_FAILED=1 when the gh call itself did not complete (rc != 0:
+        # TLS handshake timeout, 502, gh missing). That says NOTHING about the
+        # run — it says the API call did not finish — so the empty pending id
+        # it also leaves behind must not be read as "the answer is final".
+        # Measured: one TLS timeout killed a 2700 s wait at 540 s while the
+        # gate was in flight and healthy. Retry INSIDE the same budget (the
+        # loop condition still bounds it); _tg_rid keeps the run id the wait
+        # started on, so both the progress line and the deadline message can
+        # still name it even though the failed read cleared TG_PENDING_ID.
+        if [ "${TG_READ_FAILED:-0}" = "1" ]; then
+          echo "$OC_DEPLOY_PROG: trunk gate for $SHA — the re-read FAILED (${TG_WHY}); NOT a verdict and NOT final, retrying within the same ${_tg_wait}s budget (${_tg_waited}/${_tg_wait}s waited)" >&2
+          continue
+        fi
+        # Still `absent`, and the read SUCCEEDED. If NOTHING is in flight any
+        # more the run concluded without a verdict about this sha (cancelled,
+        # or the sha was superseded): more polling cannot change that answer,
+        # so stop and let the normal refusal below speak. Waiting on would be
+        # dead time. (A failed read never reaches here — it continued above.)
         [ -n "${TG_PENDING_ID:-}" ] || break
       done
+      if [ "${TG_READ_FAILED:-0}" = "1" ] && [ "$TG_VERDICT" = "absent" ]; then
+        # #327: THE DEADLINE WAS REACHED WITH THE LAST READ FAILED. This is a
+        # refusal about a MEASUREMENT WE COULD NOT TAKE, not about the tree —
+        # so the message must name the READ failure and must NOT claim the
+        # verdict is absent (the shape measured on 2026-12-06, where a healthy
+        # in-flight gate was reported as `red-trunk`/absent). Still rc 4: the
+        # host keeps the last good sha either way.
+        shadow_log swap "$SHA" "$FEATURES" "trunk-gate-read-failed-wait-expired"
+        die 4 "OC_DEPLOY_GATE=red-trunk: trunk gate (ship ontology Phase 4): the trunk-gate READ for $SHA FAILED — this is NOT a verdict about the trunk, and NOT a final absent: the gh call did not complete, so no verdict was ever obtained. Last read error after waiting ${_tg_waited}s (OC_SWAP_TRUNK_WAIT=${_tg_wait}): ${TG_WHY}. Run ${_tg_rid} of ${OC_SWAP_TRUNK_WORKFLOW:-fork-trunk-gate.yml} was in flight when the read last succeeded, and nothing observed since has said otherwise. The host keeps the last good sha; deployed.sha does NOT advance. Re-read it with: gh run list --repo $FORK --workflow ${OC_SWAP_TRUNK_WORKFLOW:-fork-trunk-gate.yml} --commit $SHA, then re-run the swap once that read succeeds and run ${_tg_rid} has concluded green (raise OC_SWAP_TRUNK_WAIT if the gate legitimately takes longer)."
+      fi
       if [ "$TG_VERDICT" = "absent" ] && [ -n "${TG_PENDING_ID:-}" ]; then
         # DEADLINE. The run is STILL in flight after the full budget, so this is
         # a refusal about a measurement that never concluded — the message has
