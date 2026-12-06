@@ -5063,6 +5063,56 @@ EOF
     bad "in-flight-start-row-control: the issue grep matches a row with no issue="
   else ok "in-flight-start-row-control: the issue grep does NOT match a row without it"; fi
 
+  # ---- THE RETIRED LANDING VERB (owner order 2026-12-06) --------------------
+  # `--sha S --branch B` without --dry-run ran the whole landing chain. It is
+  # now REFUSED rc 2, and the refusal must be proven in BOTH directions: the
+  # acting form refuses, and the blessed survivors (the --dry-run rehearsal and
+  # the fixture children this whole suite drives) still run. A leg that only
+  # asserted the refusal would pass on a guard that refused EVERYTHING, which
+  # is how a fence turns into an outage.
+  #
+  # HERMETICITY, AND IT BIT THIS LEG ON ITS FIRST RUN: the guard exempts
+  # OC_SHIPCHAIN_SELFTEST=1 (that is how the suite's 151 fixture children keep
+  # driving the real chain), and the suite EXPORTS it — so a child inherits the
+  # exemption and the "must refuse" arm ran a REAL CHAIN instead, hanging the
+  # suite past its 600s window. The arm therefore clears the marker EXPLICITLY
+  # for this child only, and points OC_FORK_REPO at a path that does not exist:
+  # if the guard ever disappears, the child dies rc 3 at pre-flight instead of
+  # shipping, so the leg reddens without touching production.
+  RC=0; OUT="$(OC_SHIPCHAIN_IMPL=0 OC_SHIPCHAIN_SELFTEST=0 OC_FORK_REPO="$T/no-such-fork" \
+      OC_TOOLS_NOLOG=1 OC_SHIPCHAIN_LEDGER="$T/journal.log" \
+      OC_DEPLOY_STATE_DIR="$T/state" \
+      bash "$SELF" --sha "$FSHA" --branch feat 2>&1)" || RC=$?
+  check_rc "retired-landing-verb-refused" "$RC" 2
+  case "$OUT" in
+    *"THE LANDING VERB IS RETIRED"*) ok "retired-landing-verb-names-the-replacement" ;;
+    *) bad "retired-landing-verb-names-the-replacement: $(printf '%s' "$OUT" | head -1)" ;;
+  esac
+  # The message must name the verb to USE, not only the one that died: a fence
+  # that leaves the caller with no next step converts a defect into a stall.
+  case "$OUT" in
+    *"--from-main"*) ok "retired-landing-verb-points-at-from-main" ;;
+    *) bad "retired-landing-verb-points-at-from-main" ;;
+  esac
+  # NEGATIVE CONTROL: the SAME invocation with --dry-run must PASS THE FENCE.
+  # The assertion is deliberately about the FENCE, not about the rehearsal's
+  # own exit code: the dry path still runs the real pre-flights (fork checkout
+  # on main, branch on the remote, sha resolvable), so its rc depends on
+  # whatever branch state earlier fixture legs left the clone in — asserting a
+  # code there tests the fixture's bookkeeping, not the guard. Measured on the
+  # first run: the arm failed with rc 2/3 for exactly that reason while the
+  # fence was working. What must be true is that the refusal did NOT fire.
+  RC=0; OUT="$(OC_SHIPCHAIN_IMPL=0 OC_SHIPCHAIN_SELFTEST=0 OC_FORK_REPO="$T/clone" \
+      OC_TOOLS_NOLOG=1 OC_SHIPCHAIN_LEDGER="$T/journal.log" \
+      OC_DEPLOY_STATE_DIR="$T/state" OC_SHIPCHAIN_FREEZE_OVERRIDE=1 \
+      OC_SHIPCHAIN_NO_WAKE=1 \
+      bash "$SELF" --sha "$FSHA" --branch feat --dry-run 2>&1)" || RC=$?
+  case "$OUT" in
+    *"THE LANDING VERB IS RETIRED"*)
+      bad "retired-landing-verb-dry-run-exempt: the fence caught the blessed --dry-run rehearsal" ;;
+    *) ok "retired-landing-verb-dry-run-exempt: --dry-run passes the fence (rc=$RC)" ;;
+  esac
+
   # #196 Leg 1: SKIP is a THIRD verdict, never folded into PASS. A host-bound
   # truncation must be visible on the summary line so a reader cannot mistake a
   # skipped arm for an asserted one. The suffix is appended (not inserted), so

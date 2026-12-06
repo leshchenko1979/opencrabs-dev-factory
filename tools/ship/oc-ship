@@ -13,15 +13,19 @@
 # never retries internally.
 #
 # Usage:
-#   oc-ship --sha <sha> --branch <branch> [--issue <n>] [--issue-repo <slug>]
-#                 [--repo <fork-slug>]
-#                 [--gated-sha <sha>] [--gated-run <id>] [--wait <sec>]
-#                 [--gate-wait <sec>] [--full] [--test-threads <N>]
-#                 [--dry-run] [--no-ledger] [--no-rearm] [--selftest] [--help]
-#                 [--priority low|normal] [--resolve-priority]
+#   oc-ship --sha <sha> --branch <branch> --dry-run [--issue <n>]
+#                 [--repo <fork-slug>] [--priority low|normal]
 #   oc-ship --from-main <sha> [--wait <sec>] [--dry-run]
 #   oc-ship --eval-docs-skip [<sha>]
 #   oc-ship --in-flight [--n <rows>]
+#
+#   --sha/--branch   REHEARSAL ONLY (owner order 2026-12-06). The landing chain
+#                    this form used to run — LEG1 gate -> LEG2 issue-log -> LEG3
+#                    ff-merge into fork main -> build/swap/fan-out — is RETIRED:
+#                    the editor lands with `git push origin <sha>:main` (the
+#                    branch gate fires on that push) and the shipper enters at
+#                    LEG4. Without `--dry-run` the form is REFUSED rc 2. Kept
+#                    as the rehearsal `shipper.md` blesses.
 #
 #   --from-main       Ship a commit that is ALREADY on fork main (the
 #                    editor-landed model). Asserts the sha is an ancestor of
@@ -1881,6 +1885,41 @@ fi
 if [ "$FROM_MAIN" != "1" ]; then
   [ -n "$BRANCH" ] || die "--branch required"
 fi
+
+# ---- THE LANDING VERB IS RETIRED (owner order 2026-12-06) -------------------
+# `--sha S --branch B` without `--dry-run` runs the WHOLE landing chain: LEG1
+# gate, LEG2 issue-log, LEG3 ff-merge into fork main, then build/swap/fan-out.
+# That is the pre-split shape. `shipper.md` now states the model plainly: the
+# EDITOR's job ends at `git push origin <sha>:main` (the branch gate already
+# fired on the push, and main is the trunk), and the SHIPPER enters at LEG4
+# with the ONE tick verb `oc-ship --from-main <sha>`. A second chain that
+# re-gates and re-merges a commit already on main is work that cannot apply.
+#
+# WHAT THIS REFUSES, AND WHY THE SHAPE AND NOT THE FLAG: `shipper.md`'s blessed
+# table carries exactly three oc-ship forms — `--in-flight`, `--from-main
+# <sha>`, and the `--dry-run` rehearsal — and the refusal below is the
+# complement of that table. The rehearsal survives (DRY=1 is exempt); the
+# LEG5 recovery path is `oc-status poll --execute` and is untouched by this
+# guard, so no blessed path is closed.
+#
+# MEASURED BEFORE BUILDING IT (tools.log, 2026-08-28..2026-12-06): the acting
+# form ran 240 times, 80 of them exit 0. After `--from-main` landed
+# (82ddd63b7, 2026-12-01) it ran 22 more times, ONE of them a successful
+# landing. The fleet has already stopped using it on its own — this fence
+# removes the remaining way to reach it by accident, which is the actual
+# defect: `oc-start` (the FIRST tool an editor runs) was printing this exact
+# command as the next step, and this file's own NON-ANCESTOR die told a caller
+# to land with it.
+#
+# HERMETICITY: the selftest drives the real chain through fixture children
+# launched as `bash "$SELF" --sha ... --branch feat`, so a guard keyed on argv
+# would redden 100+ legs. It keys on OC_SHIPCHAIN_SELFTEST — the canonical,
+# INHERITED marker (see the wake guard's note above), never on the args.
+if [ "$FROM_MAIN" != "1" ] && [ "$DRY" != "1" ] \
+   && [ "${OC_SHIPCHAIN_SELFTEST:-0}" != "1" ]; then
+  die "THE LANDING VERB IS RETIRED: '--sha S --branch B' no longer runs the landing chain (gate -> issue-log -> ff-merge). Land with 'git push origin <sha>:main' — the branch gate fires on that push — then ship the landed sha with ONE verb: oc-ship --from-main <sha>. To rehearse without acting, add --dry-run. (owner order 2026-12-06; shipper.md §The tick)" 2
+fi
+
 CHAIN_INTENT=1
 
 # ---- FREEZE GUARD (plan step 3, 2026-09-11; owner-scoped to opencrabs-dev) ----
@@ -2756,7 +2795,7 @@ if [ "$FROM_MAIN" = "1" ]; then
   [ -n "$_fm_main" ] || die "--from-main needs origin/main in $FORK_REPO — fetch it first" 3
   if ! git -C "$FORK_REPO" merge-base --is-ancestor "$SHA" origin/main 2>/dev/null; then
     journal "LEG3 SKIPPED (--from-main) NOT-ANCESTOR sha=$(printf '%s' "$SHA" | cut -c1-8) origin-main=$(printf '%s' "$_fm_main" | cut -c1-8)"
-    die "--from-main: $SHA is NOT an ancestor of origin/main ($(printf '%s' "$_fm_main" | cut -c1-8)) — the flag asserts the commit already LANDED, it does not waive the check. Land it first (oc-ship --sha $SHA --branch <branch>), or drop --from-main and ship it as a landing chain." 5
+    die "--from-main: $SHA is NOT an ancestor of origin/main ($(printf '%s' "$_fm_main" | cut -c1-8)) — the flag asserts the commit already LANDED, it does not waive the check. Land it first with 'git push origin $SHA:main', then re-run this verb." 5
   fi
   if [ "$DRY" = "1" ]; then
     echo "DRY-RUN $CHAIN: --from-main $SHA is an ancestor of origin/main — would enter at LEG4 (LEG1/2/3 skipped: no second gate, no ff-merge, no tip pin, no landing lock)"
