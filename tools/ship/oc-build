@@ -698,12 +698,24 @@ case "$MODE" in
       # run needs no dispatch inputs, so a carrier contract that cannot be read
       # must not refuse (die 2) a ship that was never going to dispatch.
       ADOPT_RID=""; ADOPT_WHY=""; ADOPT_LAST_CONCL=""; ADOPT_RC=0
-      # #1167: the run this ship ADOPTED and must poll BY ID (rc 3 only). Empty
-      # for every other arm — dispatch, adoption of a finished run, no-run.
+      # The run this ship ADOPTED and must poll BY ID. Set on BOTH adoption
+      # arms — a completed-success adoption (#312) and an in-flight one
+      # (#1167) alike — because the poll loop below must never re-derive a run
+      # it was already handed.
+      #
+      # #312: this used to be set on the in-flight arm ONLY. The completed arm
+      # set RID and left this empty, so the poll loop's `RID="${ADOPT_WAIT_RID:-}"`
+      # overwrote the verified id with "" and fell through to the
+      # descendant-tolerant candidate scan — which prefers the tip's NEWER run
+      # whenever one exists. `oc-ship --from-main <non-tip sha>` then died
+      # REF-MISMATCH rc 4 on a build of a different commit, deterministically,
+      # for every intermediate ship. Exact-sha adoption outranks
+      # coalesced-descendant guessing, never the reverse.
       ADOPT_WAIT_RID=""
       adoptable_push_run_for_sha "$FORK" "$SHA" || ADOPT_RC=$?
       if [ "$ADOPT_RC" -eq 0 ] && [ -n "$ADOPT_RID" ]; then
         RID="$ADOPT_RID"
+        ADOPT_WAIT_RID="$ADOPT_RID"
         # The id is journaled with the adoption so the swap leg and any later
         # reader can tell WHICH run this ship bound to without re-deriving it.
         echo "$OC_DEPLOY_PROG: ADOPTED push-triggered carrier run $RID for $SHA ($ADOPT_WHY) — no gh workflow run issued"

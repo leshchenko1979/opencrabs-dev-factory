@@ -171,6 +171,37 @@ if [ -n "${OC_TEST_SHIPWAIT_HEAD:-}" ]; then
   esac
   exit 0
 fi
+# factory #312: THE DESCENDANT TEMPTATION, as a PRE-EMPT block in the same shape
+# as the #6b-6e one above. oc-build's ship-wait poll re-derives its run from the
+# WORKFLOW LISTING whenever it holds no adopted id, and that scan ADMITS a run
+# building a DESCENDANT of the shipped sha (a coalesced carrier run). #312 was
+# that scan being reached when an id HAD been adopted, so the tip's newer run
+# won. Two knobs let a leg put a newer, descendant-building run in front of it:
+#   OC_TEST_CAND_ROWS  the id the LISTING answers with, and the run id whose
+#                      metadata/jobs arms answer below. UNSET => this block is
+#                      skipped entirely and the main case answers exactly as it
+#                      always did (the listing stays `[{"id":111}]`), so no
+#                      pre-existing leg can change meaning.
+#   OC_TEST_CAND_SHA   that run's head_sha — a DESCENDANT of the shipped sha, so
+#                      `merge-base --is-ancestor` ADMITS it into the scan.
+# The id is read from the ENV rather than baked into a case pattern, so the arm
+# cannot collide with a specific `actions/runs/<id>` arm below; the pre-empt is
+# what keeps this id from being swallowed by the generic `*actions/runs/777*`.
+if [ -n "${OC_TEST_CAND_ROWS:-}" ]; then
+  case "$*" in
+    *actions/runs/"$OC_TEST_CAND_ROWS"/jobs*)
+      echo "{\"jobs\":[{\"name\":\"ORDER gates\"},{\"name\":\"Linux amd64 ($OC_TEST_CAND_SHA, telegram)\"}]}"; exit 0 ;;
+    *actions/runs/"$OC_TEST_CAND_ROWS"*)
+      echo "{\"status\":\"completed\",\"conclusion\":\"success\",\"head_sha\":\"$OC_TEST_CAND_SHA\"}"; exit 0 ;;
+    *workflows/quick-build-linux.yml/runs*)
+      echo '{"workflow_runs":[{"id":'"$OC_TEST_CAND_ROWS"'}]}'; exit 0 ;;
+  esac
+  # NO catch-all here ON PURPOSE: every URL this block does not own must FALL
+  # THROUGH to the main case below. A `*) echo '{}'; exit 0` would swallow the
+  # ADOPTION PROBE (`actions/runs?head_sha=<sha>`) into an empty answer, and the
+  # leg would then measure "no adoptable run" instead of the adoption it is
+  # about — a fixture that quietly disarms the very arm under test.
+fi
 case "$*" in
   # ---- factory #290 / task 15: THE EXACT-SHA PUSH-RUN PROBE ----------------
   # oc-build's dispatch leg now asks whether the push that just landed the sha
@@ -228,6 +259,16 @@ case "$*" in
       else
         echo '{"status":"completed","conclusion":"success","head_sha":"'"${OC_TEST_PUSH_SHA:-}"'"}'
       fi
+      exit 0
+    else
+      # #312: a COMPLETED-SUCCESS adoption (OC_TEST_PUSH_ROWS=777001 with the
+      # default status/conclusion) is polled BY ID by the ship-wait leg, and
+      # that poll asks this arm for the run's metadata. Without this else the
+      # arm fell through to the generic `*)` -> `{}` -> empty `status` -> "odd
+      # run status '' — keep polling" until the deadline, so a completed
+      # adoption could never be observed GREEN without a flip. The flip path
+      # above stays intact: 6s depends on it to prove a run CONCLUDES.
+      echo '{"status":"completed","conclusion":"success","head_sha":"'"${OC_TEST_PUSH_SHA:-}"'"}'
       exit 0
     fi ;;
   *actions/runs/777005*)
@@ -1125,6 +1166,103 @@ CYML
     *"would: $SD/gh workflow run"*) fail=$((fail+1)); echo "SELFTEST FAIL: 290-red dry-run printed the DISPATCH line for a tree the carrier already rejected" ;;
     *) pass=$((pass+1)) ;;
   esac
+
+  # 6w-6x. factory #312 — A COMPLETED-SUCCESS ADOPTION IS POLLED BY ID, NEVER
+  #     RE-DERIVED. The rc-0 (completed-success) arm set RID but left
+  #     ADOPT_WAIT_RID empty, and the poll loop opens with
+  #     `RID="${ADOPT_WAIT_RID:-}"` — so the id the probe had just VERIFIED was
+  #     overwritten with "" and the code fell through to the descendant-tolerant
+  #     candidate scan, which prefers the tip's NEWER run. `oc-ship --from-main
+  #     <non-tip sha>` then died REF-MISMATCH rc 4 on a build of a DIFFERENT
+  #     commit, deterministically, for every intermediate ship.
+  #
+  #     The fixture TEMPTS the scan rather than merely permitting it: the push
+  #     probe answers a completed-success run (777001) AND the workflow listing
+  #     answers a DIFFERENT, NEWER run (777031) whose head_sha is a real
+  #     DESCENDANT of $SHA2 — exactly the candidate the scan would prefer. With
+  #     the fix the scan never runs and the GREEN names 777001; under 6x's
+  #     neuter control the same fixture names 777031. The gap between those two
+  #     observations is the whole leg.
+  #
+  #     The descendant is a real object in $T/repo, cut with `commit-tree` — an
+  #     unreferenced commit parented on $SHA2. A plain `git commit` would MOVE
+  #     $T/repo's HEAD, which IS $SHA2, and hand every later leg a different
+  #     tip; commit-tree leaves HEAD and the index untouched and still satisfies
+  #     `merge-base --is-ancestor $SHA2 <desc>`, the scan's own admission test.
+  #     OC_DEPLOY_REPO is pointed at $T/repo for the same reason: the scan runs
+  #     that ancestry check in THIS repo, and left to its $HOME/opencrabs default
+  #     no candidate could ever be admitted — 6x would then redden on a TIMEOUT
+  #     instead of on the descendant winning, a fixture fault wearing the
+  #     defect's clothes.
+  local _desc312
+  _desc312="$(git -C "$T/repo" commit-tree "$SHA2^{tree}" -p "$SHA2" -m "fixture: descendant of the shipped sha (a coalesced carrier run)")"
+  if [ -z "$_desc312" ] || ! git -C "$T/repo" merge-base --is-ancestor "$SHA2" "$_desc312" 2>/dev/null; then
+    fail=$((fail+1)); echo "SELFTEST FAIL: 312 the fixture could not cut a DESCENDANT of $SHA2 (got '$_desc312') — the temptation below would be inert"
+  else pass=$((pass+1)); fi
+  : > "$GH_LOG"
+  out="$(cd "$T/repo" && OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_REPO="$T/repo" OC_DEPLOY_REMOTE="$T/remote.git" \
+    OC_DEPLOY_VALIDATE="$SD/tools/val-ok" OC_DEPLOY_GH="$SD/gh" OC_DEPLOY_CARRIER="$SD/tools/carrier" \
+    OC_DEPLOY_POLL_INTERVAL=1 OC_TEST_PUSH_ROWS=777001 OC_TEST_PUSH_SHA="$SHA2" \
+    OC_TEST_CAND_ROWS=777031 OC_TEST_CAND_SHA="$_desc312" \
+    "$BUILD_BIN" ship --sha "$SHA2" --allow-ungated-push "selftest fixture: local temp repo, no live gate exists" --execute --wait 20 2>&1)"; rc=$?
+  check_rc "312-adopt-poll-by-id-rc" "$rc" 0
+  check_has "312-adopt-poll-by-id-adopted" "$out" "ADOPTED push-triggered carrier run 777001"
+  check_has "312-adopt-poll-by-id-green" "$out" "SHIP-WAIT: run 777001 GREEN"
+  # The descendant must NOT be the run that went green: naming it is the #312
+  # regression itself (the ship reports a GREEN for a commit it never shipped).
+  case "$out" in
+    *"SHIP-WAIT: run 777031 GREEN"*|*"SHIP-WAIT: run 777031 "*)
+      fail=$((fail+1)); echo "SELFTEST FAIL: 312 the poll RE-DERIVED candidate run 777031 (descendant $_desc312) instead of the ADOPTED run 777001 — the #312 hole is back" ;;
+    *) pass=$((pass+1)) ;;
+  esac
+  # The listing is the ONLY door a newer run can come through, so an adopted id
+  # must mean it is never opened. This is the assertion that fails FIRST when the
+  # id is blanked — before any GREEN text differs.
+  grep -q "workflows/quick-build-linux.yml/runs" "$GH_LOG" \
+    && { fail=$((fail+1)); echo "SELFTEST FAIL: 312 an ADOPTED completed run still triggered the candidate scan (re-derivation door): $(grep 'workflows/quick-build-linux.yml/runs' "$GH_LOG")"; } \
+    || pass=$((pass+1))
+  grep -q "workflow run" "$GH_LOG" \
+    && { fail=$((fail+1)); echo "SELFTEST FAIL: 312 a completed-success adoption STILL dispatched (duplicate build): $(grep 'workflow run' "$GH_LOG")"; } \
+    || pass=$((pass+1))
+
+  # 6x. NEUTER CONTROL, same style as 6t: the same fixture against a copy with
+  #     the rc-0 arm's assignment removed must hand the GREEN to the DESCENDANT
+  #     (the pre-fix behaviour), proving 6w tests that assignment and not some
+  #     accident of the fixture.
+  #
+  #     `ADOPT_WAIT_RID="$ADOPT_RID"` now appears on BOTH adoption arms, so the
+  #     sed is scoped to the FIRST occurrence (`0,/re/`). An unscoped
+  #     substitution would also neuter the rc-3 arm and 6s/6t would redden
+  #     instead, pointing at a fix that is not the one under test.
+  #
+  #     THE COPY MUST LIVE IN THE REAL TOOLS TREE — 6t's comment gives the full
+  #     reason: a copy under $T resolves its root by walking UP from itself,
+  #     finds nothing, falls back to dirname($0) where tools/lib/oc-deploy-lib.sh
+  #     is absent, and dies 2 BEFORE any ship arm runs. The control would then
+  #     assert against a binary that never started. Dot-prefixed and $$-suffixed
+  #     so it is hidden from the placement sweep and cannot collide with a
+  #     concurrent battery; removed in this leg.
+  _neuter312="$OC_TOOLS_DIR/ship/.oc-build-neuter312-$$"
+  sed '0,/^[[:space:]]*ADOPT_WAIT_RID="\$ADOPT_RID"[[:space:]]*$/s/^[[:space:]]*ADOPT_WAIT_RID="\$ADOPT_RID"[[:space:]]*$/        : # #312 NEUTERED: the rc-0 arm no longer hands the poll loop its id/' \
+    "$BUILD_BIN" > "$_neuter312" 2>/dev/null || true
+  chmod +x "$_neuter312"
+  if cmp -s "$BUILD_BIN" "$_neuter312"; then
+    fail=$((fail+1)); echo "SELFTEST FAIL: 312 the sed matched NOTHING (the neuter control is vacuous)"
+  else
+    : > "$GH_LOG"
+    out="$(cd "$T/repo" && OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_REPO="$T/repo" OC_DEPLOY_REMOTE="$T/remote.git" \
+      OC_DEPLOY_VALIDATE="$SD/tools/val-ok" OC_DEPLOY_GH="$SD/gh" OC_DEPLOY_CARRIER="$SD/tools/carrier" \
+      OC_DEPLOY_POLL_INTERVAL=1 OC_TEST_PUSH_ROWS=777001 OC_TEST_PUSH_SHA="$SHA2" \
+      OC_TEST_CAND_ROWS=777031 OC_TEST_CAND_SHA="$_desc312" \
+      "$_neuter312" ship --sha "$SHA2" --allow-ungated-push "selftest fixture: local temp repo, no live gate exists" --execute --wait 20 2>&1)"; rc=$?
+    check_rc "312-neuter-rc" "$rc" 0
+    check_has "312-neuter-descendant-wins" "$out" "SHIP-WAIT: run 777031 GREEN"
+    case "$out" in
+      *"SHIP-WAIT: run 777001 GREEN"*) fail=$((fail+1)); echo "SELFTEST FAIL: 312 the NEUTERED copy STILL polled the adopted 777001 (the assignment was not removed)" ;;
+      *) pass=$((pass+1)) ;;
+    esac
+  fi
+  rm -f "$_neuter312"
 
   # 6b. F-1 fusion (v0.4.97): ship --execute --wait N bounded-polls the run we
   #     just dispatched. Stub env: OC_TEST_SHIPWAIT_HEAD=the shipped sha (run
