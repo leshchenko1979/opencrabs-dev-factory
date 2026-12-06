@@ -1298,6 +1298,41 @@ shipchain_push_runs_for_sha() { # $1=repo $2=sha
           | "\(.id)\t\(.head_sha)\t\(.path)"' 2>/dev/null || true
 }
 
+# TRANSPORT RETRY FOR THE LEG1 PRE-VERIFY READS (factory #317).
+# The `gh run view` at the top of the --gated-run arm is the ONE read that
+# decides whether this chain attaches to a live gate or refuses. Before this
+# wrapper a single dropped packet there left RUN_INFO empty, fell through to the
+# "could not be read" die, and cost a gate that went on to GREEN — the exact
+# class oc-gate already hardened for its own poll loop (gh_retry, factory #206).
+# This is the same predicate for the reads oc-ship owns.
+# The patterns stay NARROW (exact gh/Go transport wording) so a GENUINE refusal
+# — a 404, a bad run id, an auth failure — still fails fast on the first
+# attempt and is never retried into a misleading success.
+# Delay is env-tunable so the battery can drive the retry without sleeping.
+SHIP_GH_TRANSPORT_RETRIES="${OC_SHIPCHAIN_GH_TRANSPORT_RETRIES:-3}"
+SHIP_GH_TRANSPORT_DELAY="${OC_SHIPCHAIN_GH_RETRY_DELAY:-2}"
+ship_gh_retry() { # "$@" = the gh argv after the binary name; stdout = gh's stdout
+  local t_attempt=0 t_delay="$SHIP_GH_TRANSPORT_DELAY" _rc=0 _out="" _e="" _errf
+  _errf="$(mktemp)" || { "$GH_BIN" "$@"; return $?; }
+  while :; do
+    _out="$("$GH_BIN" "$@" 2>"$_errf")"; _rc=$?
+    if [ "$_rc" -eq 0 ]; then printf '%s' "$_out"; rm -f "$_errf"; return 0; fi
+    _e="$(cat "$_errf" 2>/dev/null)"
+    case "$_e" in
+      *"TLS handshake timeout"*|*"i/o timeout"*|*"connection reset"*|*"Connection reset"*|*"unexpected EOF"*|*"net/http"*|*"dial tcp"*|*"no such host"*|*"502 Bad Gateway"*|*"503 Service"*|*"504 Gateway"*|*"connection refused"*)
+        t_attempt=$((t_attempt+1))
+        if [ "$t_attempt" -gt "$SHIP_GH_TRANSPORT_RETRIES" ]; then
+          cat "$_errf" >&2; rm -f "$_errf"; printf '%s' "$_out"; return "$_rc"
+        fi
+        printf 'oc-ship: gh transport error (attempt %s/%s) — retry in %ss: %s\n' \
+          "$t_attempt" "$SHIP_GH_TRANSPORT_RETRIES" "$t_delay" "$(printf '%s' "$_e" | head -1)" >&2
+        sleep "$t_delay" 2>/dev/null || sleep 1
+        t_delay=$((t_delay*2)); [ "$t_delay" -gt 30 ] && t_delay=30 ;;
+      *) cat "$_errf" >&2; rm -f "$_errf"; printf '%s' "$_out"; return "$_rc" ;;
+    esac
+  done
+}
+
 shipchain_verify_job_binding() { # $1=carrier run id $2=sha about to ship ; 0 = BOUND
   local rid="${1:-}" want="${2:-}" d rc verified embed concl
   SHIP_VERIFY_JOB_WHY=""; SHIP_VERIFY_JOB_EMBED=""; SHIP_VERIFY_JOB_REF=""
@@ -2897,7 +2932,7 @@ elif [ -n "$GATED_RUN" ]; then
   # rc and the stderr so the failure is named for what it is.
   RUN_ERRF="$(mktemp)"
   RUN_RC=0
-  RUN_INFO="$("$GH_BIN" run view "$GATED_RUN" -R "${REPO:-leshchenko1979/opencrabs}" --json status,conclusion,jobs -q '[.status, .conclusion, ([.jobs[]? | select(.name | contains("'"$SHA"'")) | .conclusion] | first // "no-job")] | join(" ")' 2>"$RUN_ERRF")" || RUN_RC=$?
+  RUN_INFO="$(ship_gh_retry run view "$GATED_RUN" -R "${REPO:-leshchenko1979/opencrabs}" --json status,conclusion,jobs -q '[.status, .conclusion, ([.jobs[]? | select(.name | contains("'"$SHA"'")) | .conclusion] | first // "no-job")] | join(" ")' 2>"$RUN_ERRF")" || RUN_RC=$?
   RUN_ERR="$(cat "$RUN_ERRF" 2>/dev/null || true)"
   rm -f "$RUN_ERRF"
   case "$RUN_INFO" in
@@ -2946,7 +2981,7 @@ elif [ -n "$GATED_RUN" ]; then
               [ -n "$js" ] || continue
               if oc_same_patch "$FORK_REPO" "$js" "$SHA"; then
                 REBASED_FROM="$js"
-                RUN_INFO="$("$GH_BIN" run view "$GATED_RUN" -R "${REPO:-leshchenko1979/opencrabs}" --json status,conclusion,jobs -q '[.status, .conclusion, ([.jobs[]? | select(.name | contains("'"$js"'")) | .conclusion] | first // "no-job")] | join(" ")')"
+                RUN_INFO="$(ship_gh_retry run view "$GATED_RUN" -R "${REPO:-leshchenko1979/opencrabs}" --json status,conclusion,jobs -q '[.status, .conclusion, ([.jobs[]? | select(.name | contains("'"$js"'")) | .conclusion] | first // "no-job")] | join(" ")')"
                 break
               fi
             done <<EOF_JOBNAMES

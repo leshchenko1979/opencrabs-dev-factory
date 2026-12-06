@@ -2322,6 +2322,93 @@ EOF
   check_rc "gated-run-inprogress" "$RC" 0
   grep -q "LEG1 gate GREEN (resumed run 11111)" "$T/journal.log" && ok "journal-gated-run-inprogress" || bad "journal-gated-run-inprogress"
 
+  # 6c. TRANSPORT RETRY ON THE LEG1 PRE-VERIFY READ (factory #317).
+  # `oc-gate resume` owns the WAIT and has its own gh_retry; the FIRST read —
+  # the `gh run view` that decides whether to attach at all — was a bare $GH_BIN
+  # call. One `net/http: TLS handshake timeout` therefore reached the *) arm and
+  # died rc 4 with "the run was NEVER inspected", losing a gate that went on to
+  # GREEN (measured 2026-12-03, run 47053883613). The retry belongs on that read.
+  # The shim fails twice on transport wording, then answers a real verdict, so a
+  # green chain here can ONLY come from the retry loop doing its job.
+  cat > "$T/fake-gh-run-tls2" <<'EOF'
+#!/usr/bin/env bash
+_cnt="${FAKE_TLS_COUNT:-$(dirname "$0")/tls.count}"
+_n=0; [ -f "$_cnt" ] && _n="$(cat "$_cnt")"
+_n=$((_n+1)); echo "$_n" > "$_cnt"
+echo "attempt $_n" >> "${FAKE_GH_ATTEMPT_LOG:-/dev/null}"
+if [ "$_n" -le 2 ]; then
+  echo 'failed to get run: Post "https://api.github.com/graphql": net/http: TLS handshake timeout' >&2
+  exit 1
+fi
+echo "completed success success"
+exit 0
+EOF
+  chmod +x "$T/fake-gh-run-tls2"
+  rm -f "$T/journal.log" "$T/tls.count" "$T/tls-attempts.log"
+  git -C "$T/clone" checkout -q main
+  git -C "$T/clone" reset -q --hard origin/main
+  RC=0; OUT="$(OC_GH="$T/fake-gh-run-tls2" OC_SHIPCHAIN_GH_RETRY_DELAY=0 \
+      FAKE_GH_ATTEMPT_LOG="$T/tls-attempts.log" \
+      run_chain --sha "$FSHA" --branch feat --gated-run 11111 2>&1)" || RC=$?
+  check_rc "317-transient-read-retries" "$RC" 0
+  _at="$(grep -c . "$T/tls-attempts.log" 2>/dev/null || true)"
+  [ "${_at:-0}" -ge 3 ] && ok "317-transient-read-three-attempts (got $_at)" \
+    || bad "317-transient-read-three-attempts: the read was not retried (attempts=${_at:-0})"
+  grep -q "LEG1 gate pre-verified GREEN" "$T/journal.log" \
+    && ok "317-transient-read-reaches-verdict" \
+    || bad "317-transient-read-reaches-verdict: retried but never used the answer"
+
+  # 6c-CONTROL. The predicate must stay NARROW: a GENUINE refusal is not a blip.
+  # Same shim shape, a 404 on every attempt — the chain must fail on the FIRST
+  # read and report "could not be read", never retry four times and then pretend
+  # it saw a verdict.
+  cat > "$T/fake-gh-run-404" <<'EOF'
+#!/usr/bin/env bash
+echo "attempt" >> "${FAKE_GH_ATTEMPT_LOG:-/dev/null}"
+echo "HTTP 404: Not Found (https://api.github.com/repos/x/y/actions/runs/11111)" >&2
+exit 1
+EOF
+  chmod +x "$T/fake-gh-run-404"
+  rm -f "$T/journal.log" "$T/tls-attempts.log"
+  git -C "$T/clone" checkout -q main
+  git -C "$T/clone" reset -q --hard origin/main
+  RC=0; OUT="$(OC_GH="$T/fake-gh-run-404" OC_SHIPCHAIN_GH_RETRY_DELAY=0 \
+      FAKE_GH_ATTEMPT_LOG="$T/tls-attempts.log" \
+      run_chain --sha "$FSHA" --branch feat --gated-run 11111 2>&1)" || RC=$?
+  check_rc "317-nontransient-refusal-rc4" "$RC" 4
+  _at="$(grep -c . "$T/tls-attempts.log" 2>/dev/null || true)"
+  [ "${_at:-0}" = 1 ] && ok "317-nontransient-not-retried (1 attempt)" \
+    || bad "317-nontransient-not-retried: a 404 was retried ${_at:-0}x — the predicate widened"
+  case "$OUT" in
+    *"could not be read"*) ok "317-nontransient-names-the-read" ;;
+    *) bad "317-nontransient-names-the-read: $OUT" ;;
+  esac
+
+  # 6c-EXHAUSTED. A transport fault that never clears must still refuse — with
+  # the retry budget spent, so the lane knows a retry is not the remedy.
+  cat > "$T/fake-gh-run-tls-always" <<'EOF'
+#!/usr/bin/env bash
+echo "attempt" >> "${FAKE_GH_ATTEMPT_LOG:-/dev/null}"
+echo 'failed to get run: Post "https://api.github.com/graphql": net/http: TLS handshake timeout' >&2
+exit 1
+EOF
+  chmod +x "$T/fake-gh-run-tls-always"
+  rm -f "$T/journal.log" "$T/tls-attempts.log"
+  git -C "$T/clone" checkout -q main
+  git -C "$T/clone" reset -q --hard origin/main
+  RC=0; OUT="$(OC_GH="$T/fake-gh-run-tls-always" OC_SHIPCHAIN_GH_RETRY_DELAY=0 \
+      OC_SHIPCHAIN_GH_TRANSPORT_RETRIES=2 \
+      FAKE_GH_ATTEMPT_LOG="$T/tls-attempts.log" \
+      run_chain --sha "$FSHA" --branch feat --gated-run 11111 2>&1)" || RC=$?
+  check_rc "317-transient-exhausted-rc4" "$RC" 4
+  _at="$(grep -c . "$T/tls-attempts.log" 2>/dev/null || true)"
+  [ "${_at:-0}" = 3 ] && ok "317-transient-exhausted-budget (1+2 attempts)" \
+    || bad "317-transient-exhausted-budget: expected 3 attempts (1 try + 2 retries), got ${_at:-0}"
+  case "$OUT" in
+    *"could not be read"*) ok "317-transient-exhausted-names-the-read" ;;
+    *) bad "317-transient-exhausted-names-the-read: $OUT" ;;
+  esac
+
   # 7. journaling failure is LOUD and NEVER FATAL (2026-09-11, defect fix lane
   # 4b4463d5). A journal write that could never succeed (stamping a kind absent
   # from oc-ledger's enum -> permanent rc 2) was swallowed by `|| true`, making
