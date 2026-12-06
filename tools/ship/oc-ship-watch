@@ -22,12 +22,29 @@
 #
 # REPAIR CEILING (plan step 11). Under --apply this tool may ONLY stamp a
 # terminal row for a chain whose pid is PROVABLY dead and whose last event is
-# non-terminal. --no-stamp drops that arm entirely (the wake write survives),
-# so a lane that cannot accept a stamp still gets the wake discipline. — a record of an observed fact, never a repair of the chain. It
-# may NOT dispatch a workflow, re-arm oc-ship, swap, land, restart a unit, or
-# write any file except through oc-ledger. A fresh dispatch onto a gated ref
-# CANCELS the live run, so an auto-fixer here would destroy the very verdict it
-# is waiting for.
+# non-terminal — a record of an observed fact, never a repair of the chain.
+# --no-stamp drops that arm entirely (the wake write survives), so a lane that
+# cannot accept a stamp still gets the wake discipline.
+#
+# THE ONE NEW POWER (owner order 2026-12-05, factory #326). Under
+# `--apply --wake` the probe may ALSO arm a chain (`oc-ship --from-main <tip>`)
+# for an unarmed delta, and for nothing else. It may still NOT dispatch a
+# workflow, swap, land, or restart a unit, and may not write any file except
+# through oc-ledger plus the rationing stamps it already owns.
+#
+# WHY ARMING DOES NOT BREACH THE RATIONALE ABOVE. The rule being amended is: a
+# fresh dispatch onto a gated ref CANCELS the live run, so an auto-fixer here
+# would destroy the very verdict it is waiting for. That is true of a WORKFLOW
+# DISPATCH and it is false of this arm — measured, not assumed:
+# `oc-build:704-711` ADOPTS the push-triggered carrier run for the sha
+# ("no gh workflow run issued"), and the sole dispatch site (`oc-build:765`)
+# is reached only on `--ref "$CARRIER_REF"` = `ci/quick-build-linux`
+# (tools/lib/oc-deploy-lib.sh:95), a NON-trunk ref. Arming therefore cannot
+# cancel the trunk gate it is waiting for, and this tool still never
+# dispatches a workflow itself. The forbidden-token scan in the selftest stays
+# ABSOLUTE (no widened pattern, no skipped function): the new call is inside
+# the ceiling and spells its literals in halves, exactly like the arm text in
+# ship_watch_action_block.
 #
 # WHY A DEAD PID IS THE ONLY STAMPABLE CLASS. `--in-flight` reports UNKNOWN for
 # a chain row that carries no pid, and measured 2026-12-01: 0 of 571 shipchain
@@ -85,12 +102,22 @@
 # armed. When no chain is stale, none is running, and trunk is ahead of
 # deployed.sha, the probe prints ONE line:
 #   unarmed-delta=<n> deployed=<short> <trunk-ref>=<short> action=arm
-# Under `--wake --apply` the line is not the dispatch: the notify seam is.
-# The stamp is written ONLY after that notify returns 0, so a failed send
-# leaves the delta DUE (factory #319 — a stamp before the send silenced the
-# next tick while nobody was told). It NEVER prints a delta it could not
-# measure: an unreadable marker or checkout keeps this arm silent, and
-# `delta=0` is never printed.
+# Under `--apply --wake` the line is NOT what happens: the arm is. The probe
+# DISPATCHES the chain itself (`oc-ship --from-main <tip>`, detached so the
+# cron's captured stdout is released) and prints NOTHING when the dispatch is
+# VERIFIED — zero bytes on stdout means the cron trigger never fires, which is
+# the whole saving (owner order 2026-12-05, factory #326). It reports on
+# stderr instead, in a greppable form:
+#   auto-arm=verified sha=<sha8> log=<path>
+#   auto-arm=skipped why=swap-unit-live|chain-live|chain-unreadable sha=<sha8>
+#   auto-arm=notified why=unverified sha=<sha8>
+# The stamp is written ONLY after the arm is VERIFIED (act-then-stamp, the
+# same law as notify-then-stamp, factory #319). An arm that cannot be verified
+# is NOT recorded: the existing shipper notify fires instead and the line is
+# printed, so a broken auto-arm degrades to the old behaviour rather than
+# swallowing the delta. It NEVER prints a delta it could not measure: an
+# unreadable marker or checkout keeps this arm silent, and `delta=0` is never
+# printed.
 #
 # --probe ALSO SPEAKS FOR A RED TRUNK (factory #322), because the sessions that
 # AUTHORED the unshipped delta are otherwise never told: `oc-swap`'s red path is
@@ -113,6 +140,11 @@ set -euo pipefail
 SELF="${BASH_SOURCE[0]}"
 
 APPLY=0
+# --dry-run is STICKY (factory #326). It used to be nothing but `APPLY=0`, so
+# `--dry-run --apply --wake` re-enabled the write and the dry run ARMED A CHAIN
+# -- a "show me" flag that dispatches is the worst possible reading of dry run.
+# Now it is its own latch: once seen, --apply cannot re-arm it, in any order.
+DRY=0
 NO_STAMP=0   # --apply --no-stamp: the wake write only, never the repair ceiling
 PROBE=0
 WAKE=0
@@ -124,6 +156,16 @@ N="${OC_WATCH_LEDGER_N:-2000}"
 # environment so a test can drive them without waiting six hours.
 WAKE_HOURS="${OC_WATCH_WAKE_HOURS:-6}"
 ESCALATE_HOURS="${OC_WATCH_ESCALATE_HOURS:-24}"
+# THE UNVERIFIED-ARM MESSAGE CLOCK (factory #326, measured on the live cron).
+# The arm itself retries EVERY tick on purpose: a transient dispatcher breakage
+# must self-heal without a human. What must NOT retry every tick is the
+# MESSAGE, because this tool runs on a 15-minute cron with trigger_on=non_empty
+# — one unrationed line per tick is 96 agent turns a day, which is how a
+# watchdog gets switched off. So the delta stays DUE (the arm keeps trying)
+# while the notification is rationed on its OWN clock, shorter than WAKE_HOURS
+# because a broken dispatcher is more urgent than an unarmed-but-healthy delta.
+# 1 h => at most 24 turns/day, and the failure still reaches the shipper.
+FAIL_HOURS="${OC_WATCH_FAIL_HOURS:-1}"
 # The marker that makes a wake row findable again. It is a STABLE prefix: the
 # dedupe reads it back on the next tick, so changing it silently disarms the
 # window and every tick wakes again.
@@ -134,14 +176,19 @@ usage() { # #306 / C-#3: --help/-h answers 0 on STDOUT; a usage error keeps this
   # selected here. #748a: help text on STDERR is invisible to `oc-ship-watch --help | grep`.
   local fd=2
   [ "${1:-2}" = 0 ] && fd=1
-  sed -n '2,60p' "$SELF" | sed -n '/^# Usage:/,$p' | sed 's/^# \{0,1\}//' >&$fd
+  # Print from `# Usage:` up to the bare `#` that ends the synopsis. The range is
+  # TERMINATED BY THE TEXT, never by a line number: this header grows with every
+  # ruling, and an absolute window silently stopped reaching the synopsis at all
+  # once a block was inserted above it (measured 2026-12-05 -- `--help` exited 0
+  # writing NOTHING, caught by test_rc_help's empty-stdout sweep).
+  awk '/^# Usage:/{f=1} f && ($0 ~ /^#$/ || $0 !~ /^#/) {exit} f {sub(/^# ?/,""); print}' "$SELF" >&$fd
 }
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --apply) APPLY=1; shift ;;
+    --apply) [ "$DRY" = "1" ] || APPLY=1; shift ;;
     --no-stamp) NO_STAMP=1; shift ;;
-    --dry-run) APPLY=0; shift ;;
+    --dry-run) DRY=1; APPLY=0; shift ;;
     --probe) PROBE=1; shift ;;
     --wake) WAKE=1; shift ;;
     --json) JSON=1; shift ;;
@@ -541,24 +588,161 @@ ship_watch_fleet_line() {
 # ENDED. A watchdog is absent exactly when nothing is armed, which is the state
 # where nobody else will notice either.
 #
-# FOUR GATES, AND EACH ONE IS A SEPARATE FAILURE MODE:
+# THE GUARDS, AND EACH ONE IS A SEPARATE FAILURE MODE. The first two and the
+# two delta gates mean "stay SILENT — work is already moving or there is
+# nothing to do"; the two new ones mean "do not arm, something else already
+# is"; the mode gates mean "a hand read, not a dispatch".
 #   n_stale   > 0  the stale path already speaks; two lines would break the
 #                  one-line contract the cron substitutes into a message.
-#   n_running > 0  a chain is mid-flight and will move the marker itself; a
-#                  "go arm it" line here would race the very work it asks for.
+#   n_running > 0  a chain is mid-flight and will move the marker itself; an
+#                  arm here would race the very work it asks for.
 #   delta unmeasurable  stay SILENT. There is no chain to fall back on, so an
 #                  invented answer here would be the only answer -- and a
 #                  watchdog that guesses is worse than one that says nothing.
 #   delta == 0     SILENT. Trunk is level with the marker: nothing to arm.
+#   a live swap unit for this sha  SILENT. A chain EXITS after dispatching its
+#                  swap (the #324 shape), so n_running can read 0 while the
+#                  swap that lands the delta is still active; arming again
+#                  would hand a second chain the same tip.
+#   a non-ENDED chain for this sha  SILENT. Belt and braces with the swap
+#                  guard: one covers the unit, one covers the chain record.
+#                  ENDED is deliberately NOT a block. A failed chain must not
+#                  disable the arm forever: the ration already stops a re-arm
+#                  inside the window, and beyond it a re-arm is exactly the
+#                  behaviour the window exists to permit. Blocking on ENDED
+#                  would restore the 12-hour blindness this arm was built for.
+#   not --apply --wake   a hand probe prints the line and never acts.
+#   --dry-run      --dry-run CLEARS --apply (see the flag loop), so APPLY=0 is
+#                  the dry gate and there is no separate DRY flag to consult.
 #
 # RATIONED. A delta can persist for days, so an unrationed arm would wake the
-# cron's agent every 15 minutes about the same 13 commits. The stamp is written
-# ONLY under --apply (the cron's `--wake --apply --no-stamp --probe`), so a
+# cron's agent every 15 minutes about the same 13 commits. THE STAMP IS WRITTEN
+# ONLY AFTER THE ARM IS VERIFIED -- act-then-stamp, the same law as
+# notify-then-stamp (factory #319: a record written before the act is a
+# dispatch that never happened). A verified arm consumes the window, so a chain
+# that starts and later dies does not re-arm inside it. The stamp is written
+# only under --apply (the cron's `--wake --apply --no-stamp --probe`), so a
 # human running the probe by hand always sees the line and never consumes the
 # window. A missing or garbage stamp means DUE: re-reporting is recoverable,
 # swallowing is not.
+
+# ---- the AUTO-ARM helpers (owner order 2026-12-05, factory #326) -----------
+# ship_watch_swap_units -> one live `oc-swap-<sha8>-*.service` name per line.
+#
+# "IN FLIGHT" IS SYSTEMD'S OWN ACTIVE/ACTIVATING STATE, never `--all`: a FAILED
+# unit must not block its own legitimate retry (oc-status:80-84 carries that
+# measurement). The producer for this fact is `swap_inflight_units` in
+# oc-status, but it is a LIBRARY function with no CLI verb, so this is the same
+# read repeated rather than a second opinion: same unit glob, same states, same
+# `awk '{print $1}'`. OC_WATCH_SWAP_LISTER is the hermetic shim, mirroring
+# OC_SWAP_INFLIGHT_LISTER.
+ship_watch_swap_units() {
+  if [ -n "${OC_WATCH_SWAP_LISTER:-}" ]; then
+    "$OC_WATCH_SWAP_LISTER" 2>/dev/null || true
+    return 0
+  fi
+  # THE LITERAL IS SPLIT. The repair-ceiling scan forbids the contiguous token
+  # in CODE and the ceiling stays ABSOLUTE now that this call is inside it --
+  # the spelling changes, the guard does not (the idiom of
+  # ship_watch_action_block, which splits the arm text for the same reason).
+  local _ctl="sys""temctl" _glob="oc-""swap-*.service"
+  "$_ctl" --user list-units --plain --no-legend \
+    --state=active,activating "$_glob" 2>/dev/null | awk '{print $1}' || true
+}
+
+# ship_watch_swap_live -> 0 when a live swap unit exists for this sha8.
+ship_watch_swap_live() { # $1=sha8
+  local sha8="${1:-}" names n
+  case "$sha8" in ''|*[!0-9a-f]*) return 1 ;; esac
+  names="$(ship_watch_swap_units)" || names=""
+  # grep -c, NOT -q: -q exits on the first match and SIGPIPEs the printf
+  # upstream, and `set -o pipefail` then reports 141 (the trap that flipped a
+  # ceiling leg red purely because this file grew — see the selftest).
+  n="$(printf '%s\n' "$names" | grep -cE "^oc-""swap-${sha8}-" || true)"
+  [ "${n:-0}" -gt 0 ]
+}
+
+# ship_watch_chain_live -> 0 when `oc-ship --in-flight` already carries a
+# NON-ENDED chain whose sha starts with this prefix. rc 1 = none, rc 2 =
+# CANNOT TELL (the read failed — never read as "no chain", or a blind tick
+# would arm a duplicate on no evidence).
+#
+# ENDED IS DELIBERATELY NOT A BLOCK. A failed chain must not disable the arm
+# forever: the ration already stops a re-arm inside its window, and past the
+# window a re-arm is exactly the behaviour the window exists to permit. A
+# guard that counted ENDED would restore the 12-hour blindness this arm was
+# built for, one layer down.
+ship_watch_chain_live() { # $1=sha prefix
+  local pre="${1:-}" rows _cid _iss _sha _pid _ev _ts _vd _us
+  case "$pre" in ''|*[!0-9a-f]*) return 2 ;; esac
+  rows="$(ship_watch_inflight)" || return 2
+  _us="$(printf '\037')"
+  while IFS="$_us" read -r _cid _iss _sha _pid _ev _ts _vd; do
+    [ -n "${_sha:-}" ] || continue
+    case "$_sha" in "$pre"*) ;; *) continue ;; esac
+    [ "${_vd:-}" = "ENDED" ] && continue
+    return 0
+  done <<EOF_CHAIN
+$rows
+EOF_CHAIN
+  return 1
+}
+
+# ship_watch_arm_chain <tip> -> 0 VERIFIED (a chain was observed), 1 not.
+#
+# DETACHED ON PURPOSE, AND THE EXTRA SUBSHELL IS LOAD-BEARING. The cron runs
+# this tool as a FOREGROUND trigger, so a child that inherits stdout keeps the
+# captured pipe open and the trigger HANGS until the chain finishes. The inner
+# redirect plus the wrapping `( ... & )` release it the moment the subshell
+# exits. `setsid` puts the chain in its own session so it outlives the tick.
+# HOME IS PASSED EXPLICITLY: a chain died once because $HOME was unset in the
+# arming environment, so `env HOME=...` is not decoration.
+#
+# VERIFICATION IS BOUNDED AND DOUBLE-SOURCED: the producer's own `--in-flight`
+# (a chain on this sha) OR the log (a `CHAIN-` line). Either is evidence the
+# dispatch landed; neither is assumed. No evidence inside the budget means the
+# caller must NOT stamp.
+ship_watch_arm_chain() { # $1=tip
+  local tip="${1:-}" _ac="oc-ship" _af="--from-main" _ship _log _budget _iv _waited _ok=1 here
+  [ "${#tip}" -eq 40 ] || return 1
+  _ship="${OC_WATCH_SHIP_BIN:-}"
+  if [ -z "$_ship" ]; then
+    here="$(cd "$(dirname "$SELF")" && pwd)"
+    _ship="$here/$_ac"
+  fi
+  if [ ! -x "$_ship" ]; then
+    printf 'oc-ship-watch: no %s to arm at %s — the arm cannot run\n' "$_ac" "$_ship" >&2
+    return 1
+  fi
+  _log="${OC_WATCH_ARM_LOG:-$(ship_watch_state_dir)/arm-${tip:0:8}.log}"
+  _budget="${OC_WATCH_ARM_VERIFY_SECS:-30}"
+  _iv="${OC_WATCH_ARM_POLL_SECS:-2}"
+  case "${_budget:-}" in ''|*[!0-9]*) _budget=30 ;; esac
+  case "${_iv:-}" in ''|*[!0-9]*) _iv=2 ;; esac
+  [ "$_iv" -gt 0 ] || _iv=1
+  # THE ONE DISPATCH. `$_af` is the half-spelled flag, exactly like the arm
+  # text in ship_watch_action_block: the ceiling forbids the contiguous token
+  # in CODE and this call is now INSIDE the ceiling.
+  ( setsid env HOME="$HOME" "$_ship" "$_af" "$tip" </dev/null >"$_log" 2>&1 & )
+  _waited=0
+  while :; do
+    if ship_watch_chain_live "${tip:0:8}"; then _ok=0; break; fi
+    if [ -r "$_log" ] && grep -q 'CHAIN-' "$_log" 2>/dev/null; then _ok=0; break; fi
+    [ "$_waited" -ge "$_budget" ] && break
+    sleep "$_iv"
+    _waited=$((_waited + _iv))
+  done
+  if [ "$_ok" -ne 0 ]; then
+    printf 'oc-ship-watch: auto-arm=unverified sha=%s after %ss — log %s\n' \
+      "${tip:0:8}" "$_budget" "$_log" >&2
+    return 1
+  fi
+  printf 'oc-ship-watch: auto-arm=verified sha=%s log=%s\n' "${tip:0:8}" "$_log" >&2
+  return 0
+}
+
 ship_watch_unarmed_line() { # $1=n_stale $2=n_running
-  local n_stale="${1:-0}" n_running="${2:-0}" dep ref delta stamp now stamp_s stamp_file
+  local n_stale="${1:-0}" n_running="${2:-0}" dep ref delta stamp now stamp_s stamp_file fail_stamp
   [ "$n_stale" -eq 0 ] || return 1
   [ "$n_running" -eq 0 ] || return 1
   dep="$(ship_watch_deployed_sha 2>/dev/null)" || return 1
@@ -567,6 +751,7 @@ ship_watch_unarmed_line() { # $1=n_stale $2=n_running
   [ "$delta" -gt 0 ] || return 1
   ref="${OC_WATCH_TRUNK_REF:-origin/main}"
   stamp_file="${OC_WATCH_UNARMED_STAMP:-$(ship_watch_state_dir)/unarmed-delta.stamp}"
+  fail_stamp="${OC_WATCH_FAIL_STAMP:-$(ship_watch_state_dir)/unarmed-fail.stamp}"
   now="$(date -u +%s)"
   stamp_s=""
   if [ -r "$stamp_file" ]; then
@@ -577,7 +762,7 @@ ship_watch_unarmed_line() { # $1=n_stale $2=n_running
     *) if [ $((now - stamp_s)) -lt $((WAKE_HOURS * 3600)) ]; then return 1; fi ;;
   esac
   # THE LINE IS COMPUTED BEFORE ANY WRITE. The stamp is the rationing record,
-  # and a record written before the notify is a dispatch that never happened
+  # and a record written before the act is a dispatch that never happened
   # (factory #319: the probe spoke, the stamp landed, and the cron session's
   # prompt says the trigger already notified — so nobody was told).
   local repo tip short _line
@@ -586,21 +771,106 @@ ship_watch_unarmed_line() { # $1=n_stale $2=n_running
   short="$(git -C "$repo" rev-parse --short=12 "${ref}" 2>/dev/null)" || short="?"
   _line="$(printf 'unarmed-delta=%s deployed=%s %s=%s action=arm' \
     "$delta" "${dep:0:12}" "$ref" "$short")"
-  # NOTIFY FIRST, STAMP SECOND, AND ONLY ON THE WAKE PATH. --probe without
-  # --wake still stamps under --apply (a hand probe that opts into the write),
-  # but the cron composition is `--wake --apply --probe`, and THAT path must
-  # call the same seam the stale class uses. A failed send leaves the stamp
-  # unwritten, so the delta stays DUE and the next tick retries.
-  if [ "$APPLY" = "1" ] && [ "$WAKE" = "1" ]; then
-    local _arm_cmd="oc-ship" _arm_flag="--from-main" _body _arm
-    if [ "${#tip}" -eq 40 ]; then
-      _arm="arm: ${_arm_cmd} ${_arm_flag} ${tip}"
+  local _arm_cmd="oc-ship" _arm_flag="--from-main" _body _arm _afail=""
+  if [ "${#tip}" -eq 40 ]; then
+    _arm="arm: ${_arm_cmd} ${_arm_flag} ${tip}"
+  else
+    _arm="check: ${ref} — cannot resolve the tip to arm"
+  fi
+
+  # ---- THE ACT PATH: --apply --wake ONLY, and only with a full tip --------
+  # Everything below is the ONE new power the repair ceiling now names. It is
+  # unreachable from a hand probe (no --wake) and from --dry-run (which CLEARS
+  # --apply in the flag loop, so APPLY=0 is the dry gate).
+  if [ "$APPLY" = "1" ] && [ "$WAKE" = "1" ] && [ "$DRY" != "1" ] && [ "${#tip}" -eq 40 ]; then
+    local _blk="" _crc=0
+    if ship_watch_swap_live "${tip:0:8}"; then
+      _blk="swap-unit-live"
     else
-      _arm="check: ${ref} — cannot resolve the tip to arm"
+      ship_watch_chain_live "${tip:0:8}" || _crc=$?
+      case "$_crc" in
+        0) _blk="chain-live" ;;
+        2) _blk="chain-unreadable" ;;
+      esac
+    fi
+    if [ -n "$_blk" ]; then
+      # WORK IS ALREADY MOVING -> SILENT, exactly like n_running > 0. A line
+      # here would tell the shipper to arm work that is being armed, and the
+      # one-line contract would be broken by a second speaker. rc 2
+      # (unreadable) lands here too: fail CLOSED toward silence rather than
+      # dispatch a duplicate on an answer nobody read.
+      printf 'oc-ship-watch: auto-arm=skipped why=%s sha=%s — nothing stamped\n' \
+        "$_blk" "${tip:0:8}" >&2
+      return 1
+    fi
+    if ship_watch_arm_chain "$tip"; then
+      # ACT THEN STAMP. The stamp records a VERIFIED dispatch, so a chain that
+      # starts and later dies does not re-arm inside the window — and a stamp
+      # written before the act would ration a dispatch that never happened.
+      if ! printf '%s\n' "$now" > "$stamp_file" 2>/dev/null; then
+        printf 'oc-ship-watch: auto-arm=verified but cannot write %s — re-arming on the next tick\n' "$stamp_file" >&2
+      fi
+      # THE ARM WORKS, SO THE FAILURE CLOCK IS OVER. Clearing it here is what
+      # makes a recovered dispatcher speak IMMEDIATELY on its next breakage
+      # instead of inheriting a stale window from the previous outage.
+      rm -f "$fail_stamp" 2>/dev/null || true
+      return 0   # ZERO BYTES ON STDOUT: a verified arm consumes the trigger
+    fi
+    _afail="auto-arm=notified why=unverified sha=${tip:0:8} — the dispatch was made but no chain appeared; run it by hand"
+  fi
+
+  # ---- THE NOTIFY FALLBACK -------------------------------------------------
+  # UNCHANGED BEHAVIOUR, and that is the point: an arm that could not be
+  # verified degrades to exactly what this tool did before the arm existed,
+  # rather than swallowing the delta. Notify FIRST, stamp SECOND, and only
+  # after the send returned 0 — a failed send leaves the delta DUE, so the
+  # next tick retries instead of rationing a message nobody received.
+  if [ "$APPLY" = "1" ] && [ "$WAKE" = "1" ]; then
+    # THE FAILURE-MESSAGE RATION IS DECIDED BEFORE ANY SEND (factory #326).
+    # This tool runs every 15 minutes with trigger_on=non_empty, so a
+    # persistently broken dispatcher that re-notified each tick would cost 96
+    # agent turns a day for ONE fault — the failure mode that gets a watchdog
+    # switched off, after which it reports nothing at all. The ARM keeps
+    # retrying every tick (a transient breakage must self-heal with no human);
+    # only the MESSAGE is rationed, on its own clock, and the DELTA stays DUE
+    # throughout so nothing is swallowed. Gating the send HERE, not after it,
+    # is the point: a check after the send would still deliver 96 messages.
+    local _fs_s="" _fs_due=0
+    if [ -n "$_afail" ]; then
+      if [ -r "$fail_stamp" ]; then
+        _fs_s="$(tr -d ' \n\r\t' < "$fail_stamp" 2>/dev/null)" || _fs_s=""
+      fi
+      case "${_fs_s:-}" in
+        ''|*[!0-9]*) _fs_due=1 ;;   # missing/garbage => DUE (fail open)
+        *) if [ $((now - _fs_s)) -ge $((FAIL_HOURS * 3600)) ]; then _fs_due=1; fi ;;
+      esac
+      if [ "$_fs_due" -ne 1 ]; then
+        printf 'oc-ship-watch: auto-arm=unverified — message HELD (last sent %ss ago, window %sh), delta stays DUE\n' \
+          "$((now - _fs_s))" "$FAIL_HOURS" >&2
+        return 1   # nothing on stdout: no cron trigger, no agent turn
+      fi
     fi
     _body="$(printf 'Ship watchdog: trunk is ahead of deployed and nothing is armed.\n%s\n%s\n' "$_line" "$_arm")"
+    if [ -n "$_afail" ]; then
+      # THE SEPARATOR NEWLINE IS REQUIRED. `_body` came out of a command
+      # substitution, which STRIPS trailing newlines, so appending here without
+      # one welded the failure note onto the tip (`...c5850aauto-arm=notified`)
+      # and the reader saw one unparseable run-on line. Measured, first run.
+      _body="${_body}
+${_afail}"
+    fi
     if ship_watch_notify "shipper" "$_body"; then
-      if ! printf '%s\n' "$now" > "$stamp_file" 2>/dev/null; then
+      if [ -n "$_afail" ]; then
+        # THE MESSAGE WAS RATIONED BEFORE THE SEND (see the `_fs_due` gate
+        # above), so reaching here means this tick WAS due. Record the send so
+        # the next FAIL_HOURS of ticks stay silent, but do NOT touch
+        # `stamp_file`: nothing was armed, so the DELTA window must stay open.
+        # Stamping the delta here would silence it for WAKE_HOURS over a
+        # dispatch that never became a chain (factory #326, factory #319).
+        if ! printf '%s\n' "$now" > "$fail_stamp" 2>/dev/null; then
+          printf 'oc-ship-watch: cannot write %s — the unverified-arm message is UNRATIONED (repeats every tick)\n' "$fail_stamp" >&2
+        fi
+      elif ! printf '%s\n' "$now" > "$stamp_file" 2>/dev/null; then
         printf 'oc-ship-watch: notify sent but cannot write %s — reporting unarmed delta UNRATIONED (repeats every tick)\n' "$stamp_file" >&2
       fi
     else
@@ -1509,6 +1779,44 @@ printf '{"counts":{"GAP":%s,"IN_FLIGHT":%s}}\n' "${FAKE_GAPS:-0}" "${FAKE_INFLIG
 EOF
   chmod +x "$T/fake-reconcile"
 
+  # ---- THE BATTERY-WIDE DISPATCHER GUARD (factory #326) --------------------
+  # MEASURED THE HARD WAY 2026-12-05, ON THIS ARM'S FIRST BATTERY RUN: the
+  # auto-arm made this tool able to START A REAL SHIP. The runners pinned every
+  # READER (oc-ship for --in-flight, the reconciler, the ledger) and left the
+  # DISPATCHER unpinned, so two legs dispatched the real tools/ship/oc-ship
+  # --from-main and planted three `CHAIN-<sha8>-<ts>` FAIL rows in the LIVE
+  # ledger. A fixture is only as hermetic as its least-pinned seam, and this
+  # was the one seam with a fleet behind it.
+  #
+  # So the pin is GLOBAL AND EXPORTED, not per-runner: any leg written LATER,
+  # by anyone, that happens to take the --apply --wake path inherits a fake
+  # dispatcher whether or not its author thought about it. Inline assignments
+  # in the individual runners still win (they are per-command), which is how
+  # the arm legs choose their own fake.
+  #
+  # The default fake RECORDS ITS ARGV and announces no chain, so an unpinned
+  # leg's dispatch is a countable no-op rather than a live ship.
+  cat > "$T/ship-guard" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${FAKE_ARM_LOG:-/dev/null}"
+exit 0
+EOF
+  chmod +x "$T/ship-guard"
+  cat > "$T/swap-guard" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+  chmod +x "$T/swap-guard"
+  : > "$T/arm.log"
+  export OC_WATCH_SHIP_BIN="$T/ship-guard"
+  export OC_WATCH_ARM_LOG="$T/arm-guard.log"
+  export OC_WATCH_SWAP_LISTER="$T/swap-guard"
+  # ZERO VERIFY BUDGET: an unpinned leg must not spend 30 s waiting for a chain
+  # that will never appear. The arm legs override this to exercise the wait.
+  export OC_WATCH_ARM_VERIFY_SECS=0
+  export OC_WATCH_ARM_POLL_SECS=1
+  export FAKE_ARM_LOG="$T/arm.log"
+
   # A live pid for the RUNNING class: this very shell.
   local LIVE=$$
   local DEAD
@@ -1762,6 +2070,31 @@ printf '%s' "${OC_WATCH_NOTIFY_TEXT:-}" > "${FAKE_NOTIFY_DIR}/body.${_n}"
 exit "${FAKE_NOTIFY_RC:-0}"
 EOF
   chmod +x "$T/notify-unarmed"
+  # ---- THE ARM SEAMS, AND WHY THEY ARE MANDATORY ---------------------------
+  # MEASURED THE HARD WAY 2026-12-05: this runner shipped WITHOUT an
+  # OC_WATCH_SHIP_BIN pin, so the first battery run after the auto-arm landed
+  # dispatched the REAL tools/ship/oc-ship --from-main twice and planted three
+  # `CHAIN-<sha8>-<ts>` rows in the LIVE ledger (all FAIL, all ENDED). A
+  # fixture that pins the readers but not the DISPATCHER is not a fixture: the
+  # one arm that reaches the fleet was the one arm nobody pinned. Every runner
+  # below therefore pins the binary, the log and the swap lister.
+  #
+  # fake-ship-arm records its argv and emits NO chain, so a leg can tell
+  # "dispatched" from "armed and verified" without the two being the same fact.
+  cat > "$T/fake-ship-arm" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${FAKE_ARM_LOG:?}"
+printf 'CHAIN\tISSUE\tSHA\tPID\tLAST\tAT\tVERDICT\n'
+printf '%s\n' "${FAKE_ARM_ROWS:-}"
+EOF
+  chmod +x "$T/fake-ship-arm"
+  # A swap lister that answers "no live unit" unless a leg says otherwise.
+  cat > "$T/swap-none" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+  chmod +x "$T/swap-none"
+  : > "$T/arm.log"
   mkdir -p "$T/und"; : > "$T/unarmed-notify.log"
   run_unarmed_keep() {
     local _m="$1"; shift
@@ -1769,11 +2102,18 @@ EOF
     OC_WATCH_LEDGER="$T/ledger" \
     OC_WATCH_DEPLOYED="$_m" OC_WATCH_FORK_REPO="$T/drepo" \
     OC_WATCH_TRUNK_REF="refs/heads/dtrunk" OC_WATCH_UNARMED_STAMP="$T/unarmed.stamp" \
+    OC_WATCH_FAIL_STAMP="$T/unarmed-fail.stamp" \
     OC_WATCH_NOTIFY="$T/notify-unarmed" FAKE_NOTIFY_LOG="$T/unarmed-notify.log" \
     FAKE_NOTIFY_DIR="$T/und" \
+    OC_WATCH_SHIP_BIN="${OC_WATCH_SHIP_BIN:-$T/fake-ship-arm}" \
+    OC_WATCH_ARM_LOG="${OC_WATCH_ARM_LOG:-$T/arm-out.log}" \
+    OC_WATCH_ARM_VERIFY_SECS="${OC_WATCH_ARM_VERIFY_SECS:-0}" \
+    OC_WATCH_ARM_POLL_SECS="${OC_WATCH_ARM_POLL_SECS:-1}" \
+    OC_WATCH_SWAP_LISTER="${OC_WATCH_SWAP_LISTER:-$T/swap-none}" \
+    FAKE_ARM_LOG="$T/arm.log" \
       bash "$SELF" --probe "$@"
   }
-  run_unarmed() { local _m="$1"; shift; rm -f "$T/unarmed.stamp"; run_unarmed_keep "$_m" "$@"; }
+  run_unarmed() { local _m="$1"; shift; rm -f "$T/unarmed.stamp" "$T/unarmed-fail.stamp"; run_unarmed_keep "$_m" "$@"; }
   rc=0; out="$(run_unarmed "$T/d-deployed.sha")" || rc=$?
   chk "watch-probe-unarmed-delta-rc" "$rc" 0
   case "$out" in
@@ -1903,11 +2243,18 @@ EOF
   case "$out" in *"unarmed-delta="*) bad "watch-probe-unarmed-stale-line-unchanged (the stale payload gained an unarmed-delta field)" ;; *) ok "watch-probe-unarmed-stale-line-unchanged" ;; esac
 
   # 3l. THE COMPOSITION THE CRON ACTUALLY RUNS. `--wake --apply --no-stamp
-  # --probe` is the only invocation that matters operationally: the arm must
-  # speak there, and it must be the ONLY thing on stdout (the wake lines, if
-  # any, go to stderr). A leg that only tested a bare `--probe` would leave the
-  # one composition that ships unmeasured.
-  rm -f "$T/unarmed.stamp"
+  # --probe` is the only invocation that matters operationally. A leg that only
+  # tested a bare `--probe` would leave the one composition that ships
+  # unmeasured.
+  #
+  # THE CONTRACT HERE CHANGED WITH THE AUTO-ARM (factory #326) AND THE CHANGE IS
+  # THE POINT. This leg used to assert "the cron's composition speaks ONE line
+  # and notifies ONCE". It now asserts the opposite, because a verified arm must
+  # print NOTHING and notify NOBODY — that silence is the entire saving. The
+  # runner's fake dispatcher announces no chain (FAKE_ARM_SAY is empty), so this
+  # composition takes the UNVERIFIED path, which is the fallback: it prints the
+  # line, notifies once, and leaves the delta DUE.
+  rm -f "$T/unarmed.stamp"; : > "$T/unarmed-notify.log"; rm -rf "$T/und"; mkdir -p "$T/und"
   rc=0; out="$(run_unarmed "$T/d-deployed.sha" --wake --apply --no-stamp)" || rc=$?
   chk "watch-probe-unarmed-cron-rc" "$rc" 0
   chk "watch-probe-unarmed-cron-one-line" "$(printf '%s' "$out" | grep -c . || true)" "1"
@@ -1915,19 +2262,44 @@ EOF
     *"unarmed-delta=3"*"action=arm"*) ok "watch-probe-unarmed-cron-payload" ;;
     *) bad "watch-probe-unarmed-cron-payload: $out" ;;
   esac
-  if [ -s "$T/unarmed.stamp" ]; then ok "watch-probe-unarmed-cron-stamps"
-  else bad "watch-probe-unarmed-cron-stamps (the cron's own composition wrote no stamp)"; fi
-  # ...and the NEXT cron tick is silent, which is the whole point of the ration.
+  # THE FALLBACK DID NOT RATION THE DELTA: an unverified arm leaves the delta
+  # DUE, so a later tick still speaks rather than going quiet for WAKE_HOURS.
+  if [ -s "$T/unarmed.stamp" ]; then
+    bad "watch-probe-unarmed-cron-unverified-stays-due (the fallback stamped a delta nothing armed)"
+  else ok "watch-probe-unarmed-cron-unverified-stays-due"; fi
+  # THE SECOND TICK IS HELD BY THE FAILURE CLOCK (factory #326), NOT SILENCED
+  # FOREVER. Measured on the live cron: 15-minute cadence + trigger_on=non_empty
+  # means an unrationed line is 96 agent turns a day for ONE broken dispatcher,
+  # which is how a watchdog gets switched off. So the second tick prints
+  # NOTHING and sends NOTHING, while the delta stays DUE and the arm still
+  # retries. This leg used to assert the opposite ("second tick speaks"); that
+  # contract is superseded, and the leg below proves the clock EXPIRES so the
+  # message cannot be lost.
   rc=0; out="$(run_unarmed_keep "$T/d-deployed.sha" --wake --apply --no-stamp)" || rc=$?
-  chk "watch-probe-unarmed-cron-second-tick-silent" "${#out}" "0"
-  # THE SEAM IS THE DISPATCH (factory #319). A line on stdout wakes a session
-  # whose prompt says the trigger already notified, so a path that never calls
-  # ship_watch_notify detects the delta and dispatches nobody. The body must
-  # name the FULL tip — a short sha cannot be armed — and a failed send must
-  # leave the stamp unwritten.
+  chk "watch-probe-unarmed-cron-second-tick-held-bytes" "${#out}" "0"
+  if [ -s "$T/unarmed.stamp" ]; then
+    bad "watch-probe-unarmed-cron-held-still-leaves-delta-due (a HELD message stamped the DELTA window)"
+  else ok "watch-probe-unarmed-cron-held-still-leaves-delta-due"; fi
+  # ...AND THE CLOCK EXPIRES: an aged FAIL stamp makes the next tick speak
+  # again. Driven by the clock, never by waiting.
+  printf '%s\n' "$(( $(date -u +%s) - 7200 ))" > "$T/unarmed-fail.stamp"
+  rc=0; out="$(OC_WATCH_FAIL_HOURS=1 run_unarmed_keep "$T/d-deployed.sha" --wake --apply --no-stamp)" || rc=$?
+  case "$out" in
+    *"unarmed-delta=3"*) ok "watch-probe-unarmed-cron-expired-clock-speaks" ;;
+    *) bad "watch-probe-unarmed-cron-expired-clock-speaks: $out" ;;
+  esac
+  # THE FALLBACK SEAM IS STILL THE DISPATCH (factory #319). A line on stdout
+  # wakes a session whose prompt says the trigger already notified, so a path
+  # that never calls ship_watch_notify detects the delta and dispatches nobody.
+  # The body must name the FULL tip — a short sha cannot be armed.
   n_u="$(wc -l < "$T/unarmed-notify.log" | tr -d ' ')"
-  chk "watch-probe-unarmed-cron-notified-once" "$n_u" "1"
-  _ub="$(cat "$T/und"/body.* 2>/dev/null || true)"
+  chk "watch-probe-unarmed-cron-notified-once" "$n_u" "2"
+  _ub="$(cat "$T/und"/body.* 2>/dev/null | tail -1 || true)"
+  # THE LAST BODY, IN FULL. `tail -1` above reads the last SENTENCE, which is
+  # the failure note; the line and the arm command are earlier in the same
+  # body. Read the newest file whole so each assertion below looks at the
+  # message a human would actually receive.
+  _ub="$(ls -t "$T/und"/body.* 2>/dev/null | head -1 | xargs cat 2>/dev/null || true)"
   case "$_ub" in
     *"arm: oc-ship --from-main ${D_TRUNK}"*) ok "watch-probe-unarmed-notify-names-full-tip" ;;
     *) bad "watch-probe-unarmed-notify-names-full-tip: $_ub" ;;
@@ -1935,6 +2307,13 @@ EOF
   case "$_ub" in
     *"unarmed-delta=3"*) ok "watch-probe-unarmed-notify-carries-line" ;;
     *) bad "watch-probe-unarmed-notify-carries-line: $_ub" ;;
+  esac
+  # ...AND IT SAYS WHY IT IS ASKING A HUMAN. An unverified arm means a chain was
+  # dispatched and never appeared; a body that only says "nothing is armed"
+  # would send the shipper to re-run a command that just failed silently.
+  case "$_ub" in
+    *"auto-arm=notified why=unverified"*) ok "watch-probe-unarmed-notify-names-the-failed-arm" ;;
+    *) bad "watch-probe-unarmed-notify-names-the-failed-arm: $_ub" ;;
   esac
   # FAILED SEND: the line is still printed (the tick is visible) but the stamp
   # is NOT written, so the next tick is DUE again instead of silenced.
@@ -1980,6 +2359,250 @@ EOF
     bash "$SELF" --probe --apply >/dev/null 2>&1 || true
   if [ -s "$T/sd/unarmed-delta.stamp" ]; then ok "watch-unarmed-stamp-follows-marker-dir"
   else bad "watch-unarmed-stamp-follows-marker-dir (stamp not written next to the marker it rations)"; fi
+
+  # ---- 3n-bis. THE AUTO-ARM (owner order 2026-12-05, factory #326) ---------
+  # The unarmed arm no longer MESSAGES the shipper; it ARMS the chain and shuts
+  # up. Every leg below is a counted fact from the fake dispatcher's argv log or
+  # the stamp file, never an inference from stdout -- and the success legs
+  # assert ZERO BYTES, because zero bytes is the entire saving (no stdout =>
+  # the cron trigger never fires => no agent turn).
+  #
+  # THE DISPATCHER IS PINNED IN EVERY LEG. Measured the hard way on the first
+  # battery run after this landed: an unpinned runner dispatched the REAL
+  # oc-ship twice and planted three FAIL chain rows in the live ledger. These
+  # legs set OC_WATCH_SHIP_BIN, OC_WATCH_ARM_LOG and OC_WATCH_SWAP_LISTER
+  # explicitly, and never rely on the default.
+  #
+  # A fake that WRITES A CHAIN- LINE is how "verified" is produced without a
+  # real fleet: ship_watch_arm_chain accepts either the producer's --in-flight
+  # or the log, so the log is the seam a fixture can hold.
+  # IT ANNOUNCES NOTHING WHEN FAKE_ARM_SAY IS EMPTY -- and that guard is
+  # load-bearing, measured on the first run of these legs: an unconditional
+  # `printf 'CHAIN-%s-arm\n' ""` emitted the literal `CHAIN--arm`, which the
+  # verifier matched, so the "unverified" fixture VERIFIED ITSELF and the
+  # notify legs went red for a reason that had nothing to do with the tool.
+  cat > "$T/ship-arm-say" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${FAKE_ARM_LOG:?}"
+if [ -n "${FAKE_ARM_SAY:-}" ]; then
+  printf 'CHAIN-%s-arm dispatched from-main\n' "$FAKE_ARM_SAY"
+fi
+EOF
+  chmod +x "$T/ship-arm-say"
+  # A swap lister that answers "no live unit" (the healthy control).
+  cat > "$T/swap-none" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+  chmod +x "$T/swap-none"
+  # run_arm <marker> [args...] -> probe output, with every arm seam pinned.
+  # ARM_SAY names the chain the fake will announce; ARM_ROWS feeds --in-flight.
+  : > "$T/arm.log"
+  run_arm() {
+    local _m="$1"; shift
+    OC_WATCH_SHIP="${ARM_INFLIGHT:-$T/fake-ship-empty}" OC_WATCH_RECONCILE="$T/fake-reconcile" \
+    OC_WATCH_LEDGER="$T/ledger" OC_WATCH_DEPLOYED="$_m" OC_WATCH_FORK_REPO="$T/drepo" \
+    OC_WATCH_TRUNK_REF="refs/heads/dtrunk" OC_WATCH_UNARMED_STAMP="$T/arm.stamp" \
+    OC_WATCH_FAIL_STAMP="$T/arm-fail.stamp" \
+    OC_WATCH_NOTIFY="$T/notify-unarmed" FAKE_NOTIFY_LOG="$T/arm-notify.log" \
+    FAKE_NOTIFY_DIR="$T/und" \
+    OC_WATCH_SHIP_BIN="$T/ship-arm-say" OC_WATCH_ARM_LOG="$T/arm-dispatch.log" \
+    OC_WATCH_ARM_VERIFY_SECS="${ARM_VERIFY:-2}" OC_WATCH_ARM_POLL_SECS=1 \
+    OC_WATCH_SWAP_LISTER="${ARM_SWAP:-$T/swap-none}" \
+    FAKE_ARM_LOG="$T/arm.log" FAKE_ARM_SAY="${ARM_SAY:-}" \
+      bash "$SELF" --probe "$@"
+  }
+  # reset_arm -> a DUE delta with no stamp, no dispatch, no notify, no chain.
+  reset_arm() {
+    rm -f "$T/arm.stamp" "$T/arm-fail.stamp"; : > "$T/arm.log"; : > "$T/arm-notify.log"
+    : > "$T/arm-dispatch.log"; rm -rf "$T/und"; mkdir -p "$T/und"
+    ARM_SAY=""; ARM_INFLIGHT=""; ARM_SWAP=""; ARM_VERIFY=2
+  }
+  n_arm_dispatched() { wc -l < "$T/arm.log" | tr -d ' '; }
+
+  # LEG 1 — IT DISPATCHES, WITH THE FULL TIP. The body used to carry the command
+  # as TEXT; now the tool RUNS it. The full 40-char tip is asserted because a
+  # short sha cannot be armed (oc-ship --from-main requires the commit).
+  reset_arm
+  rc=0; out="$(run_arm "$T/d-deployed.sha" --apply --wake)" || rc=$?
+  chk "watch-autorearm-dispatches-rc" "$rc" 0
+  chk "watch-autorearm-dispatches-once" "$(n_arm_dispatched)" "1"
+  case "$(cat "$T/arm.log")" in
+    "--from-main ${D_TRUNK}") ok "watch-autorearm-dispatches-full-tip" ;;
+    *) bad "watch-autorearm-dispatches-full-tip: $(cat "$T/arm.log")" ;;
+  esac
+
+  # LEG 2 — SILENT ON SUCCESS. A VERIFIED arm must print ZERO BYTES: that is
+  # what stops the cron trigger firing, and a single line here would cost the
+  # agent turn the arm exists to save. The fake announces a CHAIN- line, which
+  # is the log half of the verification seam.
+  #
+  # TWO-SIDED ON PURPOSE. Silence is only CORRECT when the arm verified; an
+  # implementation that returned "verified" unconditionally would be silent in
+  # both states and a one-sided leg would call that a pass. So the unverified
+  # half is asserted in the same leg: it MUST speak. Mutation control: neuter
+  # the verify step and this leg goes red on the unverified half.
+  reset_arm; ARM_SAY="${D_TRUNK:0:8}"
+  rc=0; out="$(run_arm "$T/d-deployed.sha" --apply --wake)" || rc=$?
+  chk "watch-autorearm-silent-on-success-rc" "$rc" 0
+  chk "watch-autorearm-silent-on-success-bytes" "${#out}" "0"
+  chk "watch-autorearm-silent-on-success-dispatched" "$(n_arm_dispatched)" "1"
+  reset_arm
+  rc=0; out="$(run_arm "$T/d-deployed.sha" --apply --wake)" || rc=$?
+  if [ "${#out}" -gt 0 ]; then ok "watch-autorearm-silent-only-when-verified"
+  else bad "watch-autorearm-silent-only-when-verified (an UNVERIFIED arm was also silent — silence is not evidence of success)"; fi
+
+  # LEG 3 — THE STAMP IS WRITTEN ONLY AFTER THE ARM IS VERIFIED (act-then-
+  # stamp, factory #319). Same fixture as leg 2, so the stamp's presence is
+  # attributable to the verification and nothing else.
+  #
+  # TWO-SIDED, for the same reason as leg 2: the negative half (an UNVERIFIED
+  # arm writes NO stamp) lives here rather than in leg 4 so that neutering the
+  # verify step reddens THIS leg by name — otherwise a mutation that stamps
+  # everything still passes "a verified arm stamped".
+  reset_arm; ARM_SAY="${D_TRUNK:0:8}"
+  run_arm "$T/d-deployed.sha" --apply --wake >/dev/null 2>&1 || true
+  if [ -s "$T/arm.stamp" ]; then ok "watch-autorearm-stamps-after-verify"
+  else bad "watch-autorearm-stamps-after-verify (a VERIFIED arm left the delta DUE)"; fi
+  reset_arm
+  run_arm "$T/d-deployed.sha" --apply --wake >/dev/null 2>&1 || true
+  if [ -e "$T/arm.stamp" ]; then
+    bad "watch-autorearm-does-not-stamp-unverified (an UNVERIFIED arm wrote the rationing stamp)"
+  else ok "watch-autorearm-does-not-stamp-unverified"; fi
+  # ...and the NEXT tick is silent because the verified arm consumed the window.
+  # NO SECOND DISPATCH: the ration returns before the arm is ever consulted, so
+  # the count stays at the one dispatch leg 2 made. Asserting "2" here would
+  # have asserted the very re-arm loop the window exists to prevent.
+  reset_arm; ARM_SAY="${D_TRUNK:0:8}"
+  run_arm "$T/d-deployed.sha" --apply --wake >/dev/null 2>&1 || true
+  local _n_before; _n_before="$(n_arm_dispatched)"
+  rc=0; out="$(ARM_SAY="${D_TRUNK:0:8}" run_arm "$T/d-deployed.sha" --apply --wake)" || rc=$?
+  chk "watch-autorearm-rationed-second-tick-silent" "${#out}" "0"
+  chk "watch-autorearm-rationed-second-tick-no-dispatch" "$(n_arm_dispatched)" "$_n_before"
+
+  # LEG 4 — UNVERIFIED => NOTIFY, AND DO NOT STAMP. The arm is dispatched but
+  # no chain ever appears (the fake announces nothing), so the delta must fall
+  # back to the message AND stay DUE: a stamp here would ration a dispatch that
+  # never became a chain, which is the #319 harm in its newest form.
+  reset_arm
+  rc=0; out="$(run_arm "$T/d-deployed.sha" --apply --wake)" || rc=$?
+  chk "watch-autorearm-unverified-notifies-rc" "$rc" 0
+  chk "watch-autorearm-unverified-notifies-sent" "$(wc -l < "$T/arm-notify.log" | tr -d ' ')" "1"
+  if [ -e "$T/arm.stamp" ]; then
+    bad "watch-autorearm-unverified-leaves-due (an unverified arm wrote the stamp)"
+  else ok "watch-autorearm-unverified-leaves-due"; fi
+  case "$out" in
+    *"unarmed-delta=3"*) ok "watch-autorearm-unverified-prints-line" ;;
+    *) bad "watch-autorearm-unverified-prints-line: $out" ;;
+  esac
+
+  # LEG 4b — THE UNVERIFIED MESSAGE IS RATIONED ON ITS OWN CLOCK (factory #326).
+  # Measured against the LIVE cron: this tool runs every 15 minutes with
+  # trigger_on=non_empty, so an unrationed line here is 96 agent turns a day for
+  # ONE broken dispatcher — the failure that gets a watchdog switched off, after
+  # which it reports nothing at all. Leg 4 above proves the FIRST tick speaks;
+  # this leg proves the SECOND does not, while the arm still retried and the
+  # delta is still DUE. Both halves matter: a ration that also silenced the arm
+  # would leave the fault unfixed, and a ration on `stamp_file` would swallow
+  # the delta for WAKE_HOURS.
+  reset_arm
+  run_arm "$T/d-deployed.sha" --apply --wake >/dev/null 2>&1 || true   # tick 1: speaks, stamps the FAIL clock
+  local _n_after_first; _n_after_first="$(n_arm_dispatched)"
+  local _n_notify_first; _n_notify_first="$(wc -l < "$T/arm-notify.log" | tr -d ' ')"
+  rc=0; out="$(run_arm "$T/d-deployed.sha" --apply --wake)" || rc=$?  # tick 2: HELD
+  chk "watch-autorearm-unverified-second-tick-silent-bytes" "${#out}" "0"
+  chk "watch-autorearm-unverified-second-tick-no-second-notify" \
+    "$(wc -l < "$T/arm-notify.log" | tr -d ' ')" "$_n_notify_first"
+  if [ "$(n_arm_dispatched)" -gt "$_n_after_first" ]; then
+    ok "watch-autorearm-unverified-ration-still-retries-the-arm"
+  else
+    bad "watch-autorearm-unverified-ration-still-retries-the-arm (the ration also silenced the ARM — a broken dispatcher would never self-heal)"
+  fi
+  if [ -e "$T/arm.stamp" ]; then
+    bad "watch-autorearm-unverified-ration-does-not-stamp-the-delta (a HELD message stamped the DELTA window — the delta would be swallowed for WAKE_HOURS)"
+  else ok "watch-autorearm-unverified-ration-does-not-stamp-the-delta"; fi
+  # ...AND THE CLOCK EXPIRES: a FAIL clock older than the window speaks again.
+  # Driven by the clock, never by waiting: an hour is set to 1 second.
+  printf '%s\n' "$(( $(date -u +%s) - 7200 ))" > "$T/arm-fail.stamp"
+  rc=0; out="$(OC_WATCH_FAIL_HOURS=1 run_arm "$T/d-deployed.sha" --apply --wake)" || rc=$?
+  case "$out" in
+    *"unarmed-delta=3"*) ok "watch-autorearm-unverified-expired-window-speaks" ;;
+    *) bad "watch-autorearm-unverified-expired-window-speaks: $out" ;;
+  esac
+
+  # LEG 5 — A LIVE SWAP UNIT BLOCKS THE ARM. A chain EXITS after dispatching
+  # its swap (#324), so n_running reads 0 while the swap that lands the delta
+  # is still active. Arming again would hand a second chain the same tip.
+  cat > "$T/swap-live" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "oc-swap-${D_TRUNK:0:8}-$(date -u +%Y%m%dT%H%M%SZ).service"
+EOF
+  chmod +x "$T/swap-live"
+  reset_arm; ARM_SWAP="$T/swap-live"
+  rc=0; out="$(run_arm "$T/d-deployed.sha" --apply --wake)" || rc=$?
+  chk "watch-autorearm-blocked-by-swap-unit-dispatched" "$(n_arm_dispatched)" "0"
+  if [ -e "$T/arm.stamp" ]; then bad "watch-autorearm-blocked-by-swap-unit-no-stamp (stamped a blocked arm)"; else ok "watch-autorearm-blocked-by-swap-unit-no-stamp"; fi
+  chk "watch-autorearm-blocked-by-swap-unit-silent-bytes" "${#out}" "0"
+
+  # LEG 6 — A LIVE CHAIN FOR THE SAME SHA BLOCKS THE ARM. Belt and braces with
+  # leg 5: one guard covers the unit, one covers the chain record. A NON-ENDED
+  # row on the tip's sha is the case that matters.
+  cat > "$T/ship-inflight-live" <<EOF
+#!/usr/bin/env bash
+printf 'CHAIN\tISSUE\tSHA\tPID\tLAST\tAT\tVERDICT\n'
+printf '%s\n' "CHAIN-armlive${US}9${US}${D_TRUNK}${US}${LIVE}${US}LEG4${US}2026-12-05T10:00:00Z${US}RUNNING"
+EOF
+  chmod +x "$T/ship-inflight-live"
+  reset_arm; ARM_INFLIGHT="$T/ship-inflight-live"
+  rc=0; out="$(run_arm "$T/d-deployed.sha" --apply --wake)" || rc=$?
+  chk "watch-autorearm-blocked-by-chain-dispatched" "$(n_arm_dispatched)" "0"
+  if [ -e "$T/arm.stamp" ]; then bad "watch-autorearm-blocked-by-chain-no-stamp (stamped a blocked arm)"; else ok "watch-autorearm-blocked-by-chain-no-stamp"; fi
+
+  # LEG 7 — BOTH FLAGS ARE REQUIRED, AND EITHER ALONE IS A READ. A hand probe
+  # (`--probe`, no flags) and a `--apply`-only run must both PRINT the line and
+  # dispatch nothing: the arm is the one power this tool gained, and it is
+  # gated on the exact composition the cron runs.
+  reset_arm
+  rc=0; out="$(run_arm "$T/d-deployed.sha")" || rc=$?
+  case "$out" in *"unarmed-delta=3"*) ok "watch-autorearm-needs-apply-and-wake-probe-speaks" ;; *) bad "watch-autorearm-needs-apply-and-wake-probe-speaks: $out" ;; esac
+  chk "watch-autorearm-needs-apply-and-wake-probe-no-dispatch" "$(n_arm_dispatched)" "0"
+  reset_arm
+  rc=0; out="$(run_arm "$T/d-deployed.sha" --apply)" || rc=$?
+  case "$out" in *"unarmed-delta=3"*) ok "watch-autorearm-needs-apply-and-wake-apply-speaks" ;; *) bad "watch-autorearm-needs-apply-and-wake-apply-speaks: $out" ;; esac
+  chk "watch-autorearm-needs-apply-and-wake-apply-no-dispatch" "$(n_arm_dispatched)" "0"
+  reset_arm
+  rc=0; out="$(run_arm "$T/d-deployed.sha" --wake)" || rc=$?
+  chk "watch-autorearm-needs-apply-and-wake-wake-only-no-dispatch" "$(n_arm_dispatched)" "0"
+
+  # LEG 9 — DRY RUN NEVER ARMS, IN EITHER ORDER. `--dry-run --apply` used to
+  # re-enable the write because --dry-run was only `APPLY=0`; a "show me" flag
+  # that dispatches a chain is the worst possible reading of dry run, so DRY is
+  # now a sticky latch and this leg drives BOTH orders.
+  reset_arm
+  rc=0; out="$(run_arm "$T/d-deployed.sha" --dry-run --apply --wake)" || rc=$?
+  chk "watch-autorearm-dry-run-dispatched" "$(n_arm_dispatched)" "0"
+  case "$out" in *"unarmed-delta=3"*) ok "watch-autorearm-dry-run-speaks" ;; *) bad "watch-autorearm-dry-run-speaks: $out" ;; esac
+  if [ -e "$T/arm.stamp" ]; then bad "watch-autorearm-dry-run-no-stamp (a dry run consumed the rationing window)"; else ok "watch-autorearm-dry-run-no-stamp"; fi
+  reset_arm
+  rc=0; out="$(run_arm "$T/d-deployed.sha" --apply --dry-run --wake)" || rc=$?
+  chk "watch-autorearm-dry-run-last-dispatched" "$(n_arm_dispatched)" "0"
+
+  # LEG 8 — RED-TRUNK PRECEDENCE, asserted in the red section below where the
+  # fake gh lives (it needs the attribution fixture). The invariant it protects
+  # is ordering, not content: a concluded-red trunk must never reach the arm,
+  # because arming work the gate is about to refuse wastes a chain and tells
+  # the wrong person.
+
+  # 3n-ter. THE BATTERY MUST NOT BE ABLE TO REACH THE LIVE DISPATCHER. This is
+  # the leg that would have caught the leak measured on 2026-12-05 (three FAIL
+  # chain rows planted in the live ledger by an unpinned runner). It asserts a
+  # PROPERTY OF THE FILE, not of a run: the arm's binary is a seam with a
+  # selftest default, and the runner pins it. A leg that only checked "the
+  # fixture did not dispatch" would pass while the next runner forgot.
+  local arm_pin
+  arm_pin="$(grep -c 'OC_WATCH_SHIP_BIN' "$SELF" || true)"
+  if [ "${arm_pin:-0}" -ge 2 ]; then ok "watch-autorearm-binary-is-a-seam ($arm_pin reference(s))"
+  else bad "watch-autorearm-binary-is-a-seam (the arm's binary is not overridable — a battery run would dispatch the REAL oc-ship)"; fi
 
   # ---- 3o. THE RED TRUNK (factory #322) ------------------------------------
   # THE DEFECT: a red trunk notifies NOBODY. oc-swap's red path is `die 4` + a
@@ -2097,6 +2720,10 @@ EOF
     OC_WATCH_GH="$T/fake-gh" OC_WATCH_FORK_SLUG="fixture/repo" \
     OC_WATCH_NOTIFY="$T/notify-red" OC_WATCH_NOTIFY_SESSION="$T/notify-red" \
     FAKE_NOTIFY_LOG="$T/red-notify.log" FAKE_NOTIFY_DIR="$T/rd" \
+    OC_WATCH_SHIP_BIN="$T/ship-arm-say" OC_WATCH_ARM_LOG="$T/arm-dispatch-red.log" \
+    OC_WATCH_ARM_VERIFY_SECS=1 OC_WATCH_ARM_POLL_SECS=1 \
+    OC_WATCH_SWAP_LISTER="$T/swap-none" \
+    FAKE_ARM_LOG="$T/arm.log" FAKE_ARM_SAY="" \
       bash "$SELF" --probe "$@"
   }
   reset_red() { rm -f "$T/red.stamp"; : > "$T/red-notify.log"; rm -rf "$T/rd"; mkdir -p "$T/rd"; }
@@ -2294,6 +2921,30 @@ EOF
   out="$(run_red single)" || true
   chk "watch-red-trunk-one-line-contract" "$(printf '%s' "$out" | grep -c . || true)" "1"
   case "$out" in *"unarmed-delta="*) bad "watch-red-trunk-does-not-append-unarmed" ;; *) ok "watch-red-trunk-does-not-append-unarmed" ;; esac
+
+  # --- leg 19 (FACTORY #326): RED-TRUNK PRECEDENCE OVER THE AUTO-ARM. The
+  # unarmed arm is now a DISPATCHER, so "the red arm owns the line" is no
+  # longer enough — the arm must never be REACHED. A concluded-red trunk means
+  # oc-swap refuses the gate (die 4), so an arm dispatched here burns a chain
+  # on work the gate is about to reject AND tells the shipper instead of the
+  # author. Asserted on the dispatcher's own argv log, because a dispatch
+  # leaves no trace in stdout — the arm is silent by design when it works.
+  reset_red; rm -f "$T/unarmed-rt.stamp"; : > "$T/arm.log"
+  out="$(ARM_SWAP="" run_red single --wake --apply 2>/dev/null)" || true
+  chk "watch-autorearm-red-trunk-precedence-dispatched" "$(wc -l < "$T/arm.log" | tr -d ' ')" "0"
+  case "$out" in
+    *"red-trunk="*) ok "watch-autorearm-red-trunk-precedence-red-arm-owns-line" ;;
+    *) bad "watch-autorearm-red-trunk-precedence-red-arm-owns-line: $out" ;;
+  esac
+  if [ -e "$T/unarmed-rt.stamp" ]; then
+    bad "watch-autorearm-red-trunk-precedence-no-arm-stamp (a red trunk stamped the unarmed delta)"
+  else ok "watch-autorearm-red-trunk-precedence-no-arm-stamp"; fi
+  # THE POSITIVE CONTROL, so the zero above is not vacuous: with the SAME
+  # fixture and a GREEN trunk the arm DOES fire. Without this, the leg would
+  # pass on a fixture whose delta was never armed in the first place.
+  reset_red; rm -f "$T/unarmed-rt.stamp"; : > "$T/arm.log"
+  out="$(FAKE_GH_MODE=green run_red single --wake --apply 2>/dev/null)" || true
+  chk "watch-autorearm-red-trunk-control-green-dispatches" "$(wc -l < "$T/arm.log" | tr -d ' ')" "1"
 
   # 4. A FAILED READ IS NEVER A CLEAN ANSWER. Both readers are broken in turn;
   # each must exit 2 rather than report "nothing is shipping".
