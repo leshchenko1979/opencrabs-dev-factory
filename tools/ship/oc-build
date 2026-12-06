@@ -199,6 +199,111 @@ adoptable_push_run_for_sha() { # $1=repo $2=sha
   return 1
 }
 
+# ----------------------------------------------------------------------------
+# #331 — THE RUN THIS SHIP CREATED IS AN IDENTITY, NOT A RECENCY GUESS
+# ----------------------------------------------------------------------------
+# Measured 2026-12-06: `oc-build ship` dispatched a carrier run for sha S and
+# then handed the POLL an empty id, so the poll re-derived "its" run from
+# `runs?per_page=5` — no branch, no event, no identity — and took the first row
+# that decoded to S or to a descendant of S. A peer lane's run (47654544626,
+# newer, `source_ref=ci/forge-migration`) sat above this ship's own run
+# (47654042689) and won. It had died `GATE SHAPE FAIL: source_ref must be a
+# full 40-hex sha` having built NOTHING, yet the ship reported on it: the GREEN
+# (or the RED) belonged to a build of somebody else's tree.
+#
+# The scan's worst admission test was the `head_sha` fallback at the old :806.
+# A carrier run is `workflow_dispatch` on ci/quick-build-linux, so its head_sha
+# is the CARRIER BRANCH TIP — the SAME value for every run on that branch — and
+# the branch tip contains any landed sha as an ancestor. So `merge-base
+# --is-ancestor $SHA <head_sha>` admitted EVERY carrier run, including ones that
+# never built anything. `head_sha` is not a statement about what a run built;
+# only the job names are (that is what run_built_sha decodes, #72).
+
+# Does a candidate run's created_at put it at or after the instant this ship
+# dispatched? A run that predates the dispatch cannot be the run the dispatch
+# created. Unreadable/absent stamps ADMIT (an unreadable field is not a
+# negative answer — #932 discipline), so a stub or a partial payload cannot
+# turn "cannot tell" into "no run".
+shipwait_run_at_or_after() { # $1=created_at $2=dispatch instant -> rc 0 admit, rc 1 exclude
+  local at="${1:-}" since="${2:-}"
+  [ -n "$since" ] || return 0
+  [ -n "$at" ] || return 0
+  # Compared as STRINGS, never epochs: both stamps are `date -u
+  # +%Y-%m-%dT%H:%M:%SZ` — fixed-width, zero-padded, UTC-only — so
+  # lexicographic order IS chronological order. This avoids `date -d`, a GNU
+  # extension with no BSD/macOS equivalent, and the whole-second truncation a
+  # `%s` round-trip would introduce. Both stamps are shape-gated first: an
+  # off-shape string is UNREADABLE, not old, so it ADMITS and is left to the
+  # sha filter to judge — otherwise a stub or a partial payload would read as
+  # "no run" instead of "cannot tell" (#932 discipline).
+  case "$since" in
+    [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) : ;;
+    *) return 0 ;;
+  esac
+  case "$at" in
+    [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) : ;;
+    *) return 0 ;;
+  esac
+  [ "$at" \< "$since" ] && return 1
+  return 0
+}
+
+# What did this run BUILD? The job names, and nothing else. rc 1 means no job
+# name decodes to a 40-hex sha: the run is a pre-build failure (ORDER gates
+# only, GATE SHAPE FAIL, zero jobs, stale name) and CANNOT be the build of any
+# commit. The removed `head_sha` fallback is the whole of the #331 admission
+# hole — see the block comment above.
+shipwait_candidate_built_sha() { # $1=run id -> echo the built sha; rc 0 decodable, rc 1 not
+  local id="${1:-}" cand=""
+  [ -n "$id" ] || return 1
+  cand="$(run_built_sha "$id" 2>/dev/null || true)"
+  case "$cand" in
+    ''|*[!0-9a-f]*) return 1 ;;
+  esac
+  [ "${#cand}" -eq 40 ] || return 1
+  printf '%s' "$cand"
+  return 0
+}
+
+# Pin the id of the run `gh workflow run` just created, into ADOPT_WAIT_RID.
+# `gh workflow run` prints NOTHING — it returns no id — so the id must be
+# RESOLVED, and the only moment it is unambiguous is right after the dispatch:
+# scoped to THIS workflow, THIS carrier branch and event=workflow_dispatch,
+# created at/after the pre-dispatch instant, and accepted only when the run's
+# job names decode to the sha we asked it to build. Bounded (~5 x 2s): the pin
+# is a convenience for the poll, never a second wait. A failure is NOT fatal —
+# the poll's own scan is scoped and identity-checked too — so the caller WARNS.
+pin_dispatched_carrier_run() { # $1=repo $2=sha $3=dispatch instant -> ADOPT_WAIT_RID; rc 0 pinned / 1 not
+  local repo="${1:-}" sha="${2:-}" since="${3:-}"
+  local tries="${OC_DEPLOY_PIN_TRIES:-5}" gap="${OC_DEPLOY_PIN_GAP:-2}"
+  local n=0 json="" rows="" id at cand=""
+  local TAB; TAB="$(printf '\t')"
+  [ -n "$repo" ] || { echo "pin: no repo to query" >&2; return 1; }
+  case "$sha" in ''|*[!0-9a-f]*) echo "pin: '$sha' is not lowercase 40-hex — cannot pin" >&2; return 1 ;; esac
+  [ "${#sha}" -eq 40 ] || { echo "pin: '$sha' is not 40 hex characters — cannot pin" >&2; return 1; }
+  while [ "$n" -lt "$tries" ]; do
+    n=$((n + 1))
+    json="$("$GH" api "repos/$repo/actions/workflows/$WF/runs?event=workflow_dispatch&branch=$CARRIER_REF&per_page=20" 2>/dev/null || true)"
+    rows="$(printf '%s' "$json" | jq -r '.workflow_runs[]? | "\(.id)\t\(.created_at // "")"' 2>/dev/null || true)"
+    # Here-string, NOT a pipe: ADOPT_WAIT_RID must survive the loop body. A
+    # pipe would run the assignment in a subshell and pin nothing while the
+    # function reported success (the same trap adoptable_push_run_for_sha
+    # documents above).
+    while IFS="$TAB" read -r id at; do
+      [ -n "$id" ] || continue
+      case "$id" in *[!0-9]*) continue ;; esac
+      shipwait_run_at_or_after "$at" "$since" || continue
+      cand="$(shipwait_candidate_built_sha "$id" || true)"
+      [ "$cand" = "$sha" ] || continue
+      ADOPT_WAIT_RID="$id"
+      return 0
+    done <<< "$rows"
+    [ "$n" -lt "$tries" ] && sleep "$gap"
+  done
+  return 1
+}
+
+
 
 # ============================================================================
 # main — everything ABOVE defined functions; everything BELOW runs.
@@ -774,12 +879,39 @@ case "$MODE" in
              # and a silent re-download loop (omitting a declared one). Refuse.
              die 2 "cannot read the carrier contract for $WF@$CARRIER_REF (gh api read failed) — refusing to dispatch blind: an undeclared -f fork_version is a 422 on every ship, and omitting a declared one ships a binary whose version never matches its release name (#72). Re-run once the API is reachable." ;;
         esac
+        # #331: THE DISPATCH INSTANT. Everything below that wants to recognise
+        # the run this ship is about to create is asked against THIS stamp: a
+        # run created before it is somebody else's, whatever the listing's
+        # recency order says. Taken BEFORE the dispatch call so a run GitHub
+        # creates milliseconds later can never read as "older than the ship".
+        _DISPATCH_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
         "$GH" workflow run "$WF" --repo "$FORK" --ref "$CARRIER_REF" \
           -f source_repository="$FORK" -f source_ref="$SHA" -f features="$FEATURES" \
           ${FV_ARGS[@]+"${FV_ARGS[@]}"} \
           || { shadow_log ship "$SHA" "$FEATURES" "dispatch-fail"; die 2 "carrier dispatch failed"; }
         echo "dispatched carrier run for $SHA (features=$FEATURES)"
         shadow_log ship "$SHA" "$FEATURES" "dispatched"
+        # #331: PIN THE RUN WE JUST CREATED. `gh workflow run` prints nothing —
+        # it returns no id — so the id has to be RESOLVED, and it must be
+        # resolved HERE, while "the run this ship created" is still a fact about
+        # one instant, rather than later from a recency scan that cannot tell
+        # our run from a peer lane's. Without this, ADOPT_WAIT_RID stayed empty
+        # on the dispatch arm, the poll fell through to the unscoped scan, and a
+        # newer peer run won: measured 2026-12-06, ship adopted 47654544626 (a
+        # `source_ref=ci/forge-migration` dispatch that died GATE SHAPE FAIL
+        # having built nothing) over its own 47654042689.
+        if pin_dispatched_carrier_run "$FORK" "$SHA" "$_DISPATCH_AT"; then
+          RID="$ADOPT_WAIT_RID"
+          echo "$OC_DEPLOY_PROG: PINNED dispatched carrier run $RID for $SHA (created at/after $_DISPATCH_AT, event=workflow_dispatch on $CARRIER_REF, job names decode to $SHA)"
+          shadow_log ship "$SHA" "$FEATURES" "pinned-dispatched-run:$RID"
+        else
+          # NOT fatal: the poll's own scan is still scoped and filtered, so an
+          # unpinned ship degrades to the old behaviour minus the peer-run
+          # hazard. It must never be silent, though — an unpinned poll is the
+          # state in which #331 happened, and the operator should see it.
+          echo "$OC_DEPLOY_PROG: WARNING — dispatched a carrier run for $SHA but could not resolve its id within ${OC_DEPLOY_PIN_TRIES:-5}×${OC_DEPLOY_PIN_GAP:-2}s; the poll will fall back to a SCOPED scan (event=workflow_dispatch on $CARRIER_REF, created at/after $_DISPATCH_AT, job names must decode to $SHA) (#331)" >&2
+          shadow_log ship "$SHA" "$FEATURES" "dispatch-unpinned"
+        fi
       fi
       # F-1 fusion (v0.4.97): bounded in-process poll of the run we just
       # dispatched — editor.md Phase 6a lens E F-1 promise. GREEN (or any
@@ -798,19 +930,45 @@ case "$MODE" in
           # observing the run's conclusion.
           RID="${ADOPT_WAIT_RID:-}"
           if [ -z "$RID" ]; then
-          for CANDID in $(RUNS_JSON="$("$GH" api "repos/$FORK/actions/workflows/$WF/runs?per_page=5" 2>/dev/null)" \
+          # #331: THE FALLBACK SCAN, SCOPED AND FILTERED. This runs only when
+          # no id was adopted and none was pinned, so it is the one place that
+          # still has to GUESS — and a guess is exactly what picked a peer
+          # lane's run. Three constraints make the guess survivable:
+          #   event=workflow_dispatch & branch=$CARRIER_REF — the only runs this
+          #     ship's dispatch could have created; a `push` run of the carrier
+          #     branch, or a run of any other workflow, is not a candidate.
+          #   created_at >= _DISPATCH_AT — a run older than this ship's own
+          #     dispatch cannot be the run this ship created.
+          #   shipwait_candidate_built_sha — the run's JOB NAMES must decode to a
+          #     40-hex sha. A run that built nothing (the `GATE SHAPE FAIL:
+          #     source_ref must be a full 40-hex sha` peer run of #331) decodes
+          #     to nothing and is refused. There is deliberately NO head_sha
+          #     fallback: on a workflow_dispatch carrier run head_sha is the
+          #     CARRIER BRANCH TIP, identical for every run on that branch, and
+          #     the ancestry test below would then admit any of them.
+          for CANDID in $(RUNS_JSON="$("$GH" api "repos/$FORK/actions/workflows/$WF/runs?event=workflow_dispatch&branch=$CARRIER_REF&per_page=20" 2>/dev/null)" \
             && printf '%s' "$RUNS_JSON" | jq -r '.workflow_runs[].id // empty' 2>/dev/null); do
-            # Carrier runs (workflow_dispatch on ci/quick-build-linux) have head_sha == carrier tip,
-            # so decode target sha from the job names (or fallback to head_sha for test stubs).
-            CAND_SHA="$(run_built_sha "$CANDID" 2>/dev/null || true)"
+            # #331: the instant filter. `created_at` is read per candidate; a
+            # listing that omits it is NOT a rejection (shipwait_run_at_or_after
+            # admits an absent stamp) — "cannot tell" must not read as "no run".
+            CAND_AT="$("$GH" api "repos/$FORK/actions/runs/$CANDID" 2>/dev/null | jq -r '.created_at // empty' 2>/dev/null)"
+            if ! shipwait_run_at_or_after "$CAND_AT" "${_DISPATCH_AT:-}"; then
+              echo "$OC_DEPLOY_PROG ship-wait: candidate run $CANDID was created $CAND_AT, BEFORE this ship dispatched (${_DISPATCH_AT:-unset}) — not the run this ship created" >&2
+              continue
+            fi
+            # The built sha, from the JOB NAMES only (no head_sha fallback — see
+            # shipwait_candidate_built_sha). Empty means the run decoded to no
+            # build at all: it cannot be a build of $SHA.
+            CAND_SHA="$(shipwait_candidate_built_sha "$CANDID" || true)"
             if [ -z "$CAND_SHA" ]; then
-              CAND_SHA="$("$GH" api "repos/$FORK/actions/runs/$CANDID" 2>/dev/null | jq -r '.head_sha // empty' 2>/dev/null)"
+              echo "$OC_DEPLOY_PROG ship-wait: candidate run $CANDID decodes to no built sha (its job names carry none) — a run that built nothing is not the build of $SHA (#331)" >&2
+              continue
             fi
             # Ancestry-aware candidate matching (v0.4.148): accept if the run builds our exact SHA
             # OR a descendant commit containing our SHA (coalesced carrier run).
             if [ "$CAND_SHA" = "$SHA" ]; then
               : # exact match
-            elif [ -n "$CAND_SHA" ] && git -C "${OC_DEPLOY_REPO:-${HOME:-/root}/opencrabs}" merge-base --is-ancestor "$SHA" "$CAND_SHA" 2>/dev/null; then
+            elif git -C "${OC_DEPLOY_REPO:-${HOME:-/root}/opencrabs}" merge-base --is-ancestor "$SHA" "$CAND_SHA" 2>/dev/null; then
               echo "$OC_DEPLOY_PROG ship-wait: candidate run $CANDID built descendant $CAND_SHA (contains our sha $SHA — coalesced run)" >&2
             else
               continue

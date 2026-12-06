@@ -477,6 +477,87 @@ status_run() {
   return "$status_rc"
 }
 
+# ----------------------------------------------------------------------------
+# #331 — IDENTITY BEATS RECENCY WHEN THE POLL KNOWS WHICH SHA IT SHIPPED
+# ----------------------------------------------------------------------------
+# Measured 2026-12-06: `oc-build ship` dispatched a carrier run for sha S and
+# handed this poll no run id, so the poll took the FIRST decodable run off an
+# UNSCOPED `runs?status=success&per_page=3` listing. A peer lane's coalesced run
+# — newer id, `source_ref=ci/forge-migration`, dead with `GATE SHAPE FAIL:
+# source_ref must be a full 40-hex sha` having built NOTHING — sat above this
+# ship's own run. The consequences compound: `B_SHA` became the PEER's sha, the
+# ship-pending test at `[ "$B_SHA" = "$SHA" ]` therefore missed, the poll took
+# the `B_SHA != DEP` break, and the swap leg armed
+# `oc-swap swap-execute --sha "$B_SHA" --run "$RUN_ID"` — installing an artifact
+# cut from somebody else's tree. The receipt named a sha this ship never shipped.
+#
+# The listing itself must NOT be narrowed to the carrier branch: the carrier
+# workflow also fires `on: push: branches: [main]`, and those push runs are
+# exactly the ones oc-build ADOPTS instead of dispatching (#290). Filtering the
+# poll to a single carrier branch would hide every adopted run and
+# break the very path that avoids duplicate builds. So the fix is not a filter
+# but an ORDER: when the poll was given a sha, a run that BUILT that sha
+# outranks a run that merely built a descendant of it.
+
+# What did this run BUILD? The job names, and nothing else — `run_built_sha`
+# decodes the commit the carrier interpolated into its job names, which is the
+# only honest statement about what a run produced (#72). rc 1 means no job name
+# decodes to a 40-hex sha: a pre-build failure (ORDER gates only, GATE SHAPE
+# FAIL, zero jobs, stale name) that cannot be the build of ANY commit.
+#
+# This deliberately has NO `head_sha` fallback. A `workflow_dispatch` carrier
+# run's head_sha is the CARRIER BRANCH TIP — one value shared by every run on
+# that branch — so falling back to it would make every carrier run look like a
+# build of every sha the branch contains.
+shipwait_candidate_built_sha() { # $1=run id -> echo the built sha; rc 0 decodable, rc 1 not
+  local id="${1:-}" cand=""
+  [ -n "$id" ] || return 1
+  cand="$(run_built_sha "$id" 2>/dev/null || true)"
+  case "$cand" in
+    ''|*[!0-9a-f]*) return 1 ;;
+  esac
+  [ "${#cand}" -eq 40 ] || return 1
+  printf '%s' "$cand"
+  return 0
+}
+
+# Pick the run this poll should report, out of one listing. Sets RUN_ID and
+# B_SHA (both empty when nothing decodes).
+#
+# Two passes, and the order is the fix: an EXACT build of $SHA wins over a
+# newer run that merely contains it. Pass 2 is the old first-decoding-run rule
+# and still runs when no run built $SHA exactly — a coalesced carrier run that
+# folded our commit into a later tip IS a legitimate build of our work (the
+# artifact contains it), and refusing it outright would hang every coalesced
+# ship to its timeout. What pass 2 may NOT do is win while an exact build is on
+# offer, which is precisely how the peer run took the swap leg.
+poll_select_run() { # $1=runs json $2=expected sha (may be empty) -> RUN_ID, B_SHA
+  local json="${1:-}" want="${2:-}" rid="" cand="" exact_id="" exact_sha="" first_id="" first_sha=""
+  for rid in $(printf '%s' "$json" | jq -r '.workflow_runs[].id // empty' 2>/dev/null); do
+    cand="$(shipwait_candidate_built_sha "$rid" || true)"
+    if [ -z "$cand" ]; then
+      # Never selected — but say WHY, so a stale/gate-only run is diagnosable
+      # instead of silently skipped.
+      echo "poll: skip run $rid — no decodable build job (stale/non-build name)" >&2
+      continue
+    fi
+    if [ -z "$first_id" ]; then first_id="$rid"; first_sha="$cand"; fi
+    if [ -n "$want" ] && [ "$cand" = "$want" ]; then
+      # First exact match wins: the listing is newest-first, so this is the
+      # newest run that actually built the sha we asked about.
+      exact_id="$rid"; exact_sha="$cand"; break
+    fi
+  done
+  if [ -n "$exact_id" ]; then
+    RUN_ID="$exact_id"; B_SHA="$exact_sha"
+  else
+    RUN_ID="$first_id"; B_SHA="$first_sha"
+    if [ -n "$first_id" ] && [ -n "$want" ]; then
+      echo "poll: no run built $want exactly — reporting newest decodable run $first_id (built $first_sha; a coalesced carrier run contains $want)" >&2
+    fi
+  fi
+}
+
 # ============================================================================
 # main — everything ABOVE defined functions; everything BELOW runs.
 # ============================================================================
@@ -488,7 +569,6 @@ status_run() {
 # invocation never sets the variable, so the test is false and `return` never
 # runs — this line is inert at runtime.
 [ "${OC_DEPLOY_FUNCS_ONLY:-0}" = 1 ] && return 0
-
 set -uo pipefail
 _OC_LIB="$OC_TOOLS_DIR/lib/oc-log.sh"   # unified tools log (D0, 2026-08-28)
 if [ -f "$_OC_LIB" ]; then source "$_OC_LIB"; oc_log_init "oc-status" "$@"; else oc_log_init() { :; }; oc_log_extra() { :; }; oc_log_finish() { :; }; oc_log_scan() { return 4; }; oc_log_rotate() { :; }; oc_log_flood_guard() { :; }; fi
@@ -656,17 +736,22 @@ case "$MODE" in
         shadow_log poll "-" "-" "api-fail"
         die 2 "gh api runs query failed after ${POLL_API_TRY} tries within --wait ${WAIT_SECS}s: ${POLL_API_ERR:-<no stderr>} — $(poll_host_state)"
       fi
-      # #63 fix (v0.4.79) + #72 fix (this change): iterate the latest runs,
+      # #63 fix (v0.4.79) + #72 fix + #331 fix: iterate the latest runs,
       # scanning ALL jobs of each run (gates-first ordering puts the build job
       # at jobs[1]) and accepting BOTH name shapes (embed + bare-sha gates
       # form). Skip a run only when NO job decodes (stale ORDER-gates /
       # pre-rename formats); skips are diagnosed on stderr, never fatal.
+      #
+      # #331: the selection is now IDENTITY-ORDERED when --sha was given. The
+      # old rule was "first run in the listing whose jobs decode", which is a
+      # RECENCY rule: a peer lane's newer coalesced run — including one that
+      # died before building anything — outranked the run this chain shipped.
+      # `poll_select_run` asks for a build of $SHA first and only falls back to
+      # the newest decodable run when no run built $SHA exactly (a genuinely
+      # coalesced carrier run folds our commit into a later tip, and refusing
+      # that outright would hang every coalesced ship to its timeout).
       RUN_ID=""; B_SHA=""
-      for RID in $(printf '%s' "$RUNS_JSON" | jq -r '.workflow_runs[].id // empty' 2>/dev/null); do
-        CAND="$(run_built_sha "$RID")"   # all jobs, both shapes (#72)
-        if [ -n "$CAND" ]; then RUN_ID="$RID"; B_SHA="$CAND"; break; fi
-        echo "poll: skip run $RID — no decodable build job (stale/non-build name)" >&2
-      done
+      poll_select_run "$RUNS_JSON" "${SHA:-}"
       if [ -z "$RUN_ID" ]; then
         [ "$(date +%s)" -lt "$POLL_DEADLINE" ] && { sleep "$POLL_INTERVAL"; continue; }
         if [ -n "$NOTIFY_SESSION" ]; then NS_RC=0; notify_session "$NOTIFY_SESSION" "oc-status poll" "poll --wait ${WAIT_SECS}s timed out: no decodable carrier run found" || NS_RC=$?; [ "$NS_RC" = 0 ] || echo "$OC_DEPLOY_PROG: notify-session rc=$NS_RC (wake FAILED — HQ not woken)" >&2; fi

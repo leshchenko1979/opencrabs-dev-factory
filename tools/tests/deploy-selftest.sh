@@ -203,6 +203,60 @@ if [ -n "${OC_TEST_CAND_ROWS:-}" ]; then
   # leg would then measure "no adoptable run" instead of the adoption it is
   # about — a fixture that quietly disarms the very arm under test.
 fi
+# factory #331: THE DISPATCHED RUN'S OWN IDENTITY, as a PRE-EMPT block in the
+# same shape as #312's above. oc-build's dispatch arm now PINS the id of the
+# run `gh workflow run` just created, and the poll must bind to THAT id rather
+# than re-derive a run from a listing. This block puts a PEER LANE's newer run
+# at the top of every candidate listing, so a poll that re-derives will name it.
+#   OC_TEST_PIN_OWN        the run id this ship "created" (must win)
+#   OC_TEST_PIN_PEER       a NEWER peer run (must lose)
+#   OC_TEST_PIN_SHA        the sha the OWN run's job names decode to
+#   OC_TEST_PIN_PEER_SHA   the sha the PEER run built. Two peer flavours:
+#                            set   -> a coalesced descendant: it decodes to a
+#                                     real sha that CONTAINS ours, so the
+#                                     ancestry test admits it (the tempting
+#                                     peer — only the pin can outrank it)
+#                            unset -> a PRE-BUILD FAILURE: its only job is
+#                                     ORDER gates, no name decodes. This is the
+#                                     measured #331 peer (`GATE SHAPE FAIL:
+#                                     source_ref must be a full 40-hex sha`),
+#                                     admitted ONLY by the removed head_sha
+#                                     fallback, since head_sha is the carrier
+#                                     branch tip and contains every landed sha.
+#   OC_TEST_PIN_TIP        both runs' head_sha = the carrier branch TIP (a
+#                          DESCENDANT of OC_TEST_PIN_SHA, as a real carrier run's
+#                          is). This is what makes the head_sha fallback deadly
+#                          rather than merely useless.
+#   OC_TEST_PIN_STAMP      created_at for both rows (default 2099 — always at or
+#                          after the dispatch instant, so the instant filter is
+#                          never the thing that decides these legs)
+if [ -n "${OC_TEST_PIN_OWN:-}" ]; then
+  case "$*" in
+    *runs?status=success*)
+      # oc-status's poll listing: peer FIRST (newest), own second. A poll that
+      # ranks by RECENCY names the peer; one that ranks by IDENTITY names own.
+      printf '{"workflow_runs":[{"id":%s},{"id":%s}]}\n' \
+        "${OC_TEST_PIN_PEER:?OC_TEST_PIN_PEER unset with OC_TEST_PIN_OWN}" \
+        "$OC_TEST_PIN_OWN"; exit 0 ;;
+    *workflows/quick-build-linux.yml/runs*event=workflow_dispatch*)
+      printf '{"workflow_runs":[{"id":%s,"created_at":"%s"},{"id":%s,"created_at":"%s"}]}\n' \
+        "${OC_TEST_PIN_PEER:?OC_TEST_PIN_PEER unset with OC_TEST_PIN_OWN}" \
+        "${OC_TEST_PIN_STAMP:-2099-01-01T00:00:00Z}" \
+        "$OC_TEST_PIN_OWN" "${OC_TEST_PIN_STAMP:-2099-01-01T00:00:00Z}"; exit 0 ;;
+    *actions/runs/"${OC_TEST_PIN_PEER}"/jobs*)
+      if [ -n "${OC_TEST_PIN_PEER_SHA:-}" ]; then
+        echo '{"jobs":[{"name":"ORDER gates"},{"name":"Linux amd64 ('"$OC_TEST_PIN_PEER_SHA"', telegram)"}]}'
+      else
+        echo '{"jobs":[{"name":"ORDER gates"}]}'
+      fi; exit 0 ;;
+    *actions/runs/"${OC_TEST_PIN_PEER}"*)
+      echo '{"status":"completed","conclusion":"failure","created_at":"'"${OC_TEST_PIN_STAMP:-2099-01-01T00:00:00Z}"'","head_sha":"'"${OC_TEST_PIN_TIP:-}"'"}'; exit 0 ;;
+    *actions/runs/"${OC_TEST_PIN_OWN}"/jobs*)
+      echo '{"jobs":[{"name":"ORDER gates"},{"name":"Linux amd64 ('"$OC_TEST_PIN_SHA"', telegram)"}]}'; exit 0 ;;
+    *actions/runs/"${OC_TEST_PIN_OWN}"*)
+      echo '{"status":"completed","conclusion":"success","created_at":"'"${OC_TEST_PIN_STAMP:-2099-01-01T00:00:00Z}"'","head_sha":"'"${OC_TEST_PIN_TIP:-}"'"}'; exit 0 ;;
+  esac
+fi
 case "$*" in
   # ---- factory #290 / task 15: THE EXACT-SHA PUSH-RUN PROBE ----------------
   # oc-build's dispatch leg now asks whether the push that just landed the sha
@@ -1264,6 +1318,140 @@ CYML
     esac
   fi
   rm -f "$_neuter312"
+
+  # ---- factory #331: THE DISPATCHED RUN'S OWN IDENTITY ---------------------
+  # `gh workflow run` returns NO id, so the id of the run a ship just created
+  # must be RESOLVED at dispatch time. It used to be resolved by not resolving
+  # it at all: the poll re-derived "its" run from `runs?per_page=5` — no branch,
+  # no event, no identity — and took the first row that decoded to $SHA or to a
+  # DESCENDANT of it. Measured 2026-12-06: a peer lane's newer run 47654544626
+  # (source_ref=ci/forge-migration, dead `GATE SHAPE FAIL: source_ref must be a
+  # full 40-hex sha`, having built NOTHING) outranked this ship's own
+  # 47654042689, and the ship reported on a tree it never shipped.
+  #
+  # The fixture puts that peer FIRST in every listing. $SHA2's descendant is a
+  # real object cut with commit-tree (HEAD untouched), and it is also the
+  # CARRIER BRANCH TIP these runs carry as head_sha — which is what made the
+  # old head_sha fallback admit a run that built nothing.
+  local _tip331
+  _tip331="$(git -C "$T/repo" commit-tree "$SHA2^{tree}" -p "$SHA2" -m "fixture: carrier branch tip / coalesced peer (#331)")"
+  if [ -z "$_tip331" ] || ! git -C "$T/repo" merge-base --is-ancestor "$SHA2" "$_tip331" 2>/dev/null; then
+    fail=$((fail+1)); echo "SELFTEST FAIL: 331 the fixture could not cut a carrier tip descendant of $SHA2 — the peer temptation would be inert"
+  else pass=$((pass+1)); fi
+
+  # 331a. THE PIN. A dispatched run is pinned by id; the poll binds to it and
+  #      never opens a listing to re-derive one.
+  : > "$GH_LOG"
+  out="$(cd "$T/repo" && OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_REPO="$T/repo" OC_DEPLOY_REMOTE="$T/remote.git" \
+    OC_DEPLOY_VALIDATE="$SD/tools/val-ok" OC_DEPLOY_GH="$SD/gh" OC_DEPLOY_CARRIER="$SD/tools/carrier" \
+    OC_DEPLOY_POLL_INTERVAL=1 \
+    OC_TEST_PIN_OWN=331002 OC_TEST_PIN_PEER=331001 OC_TEST_PIN_SHA="$SHA2" OC_TEST_PIN_TIP="$_tip331" \
+    "$BUILD_BIN" ship --sha "$SHA2" --allow-ungated-push "selftest fixture: local temp repo, no live gate exists" --execute --wait 20 2>&1)"; rc=$?
+  check_rc "331-pin-rc" "$rc" 0
+  check_has "331-pin-names-own-run" "$out" "PINNED dispatched carrier run 331002"
+  check_has "331-pin-green-names-own" "$out" "SHIP-WAIT: run 331002 GREEN"
+  grep -q "pinned-dispatched-run:331002" "$SD/oc-deploy-shadow.log" && pass=$((pass+1)) \
+    || { fail=$((fail+1)); echo "SELFTEST FAIL: 331 no pinned-dispatched-run shadow row — the pin is not journaled"; }
+  case "$out" in
+    *"SHIP-WAIT: run 331001"*)
+      fail=$((fail+1)); echo "SELFTEST FAIL: 331 the poll RE-DERIVED peer run 331001 instead of the PINNED run 331002 — the #331 hole is back" ;;
+    *) pass=$((pass+1)) ;;
+  esac
+
+  # 331b. THE FALLBACK SCAN, when no pin could be made (OC_DEPLOY_PIN_TRIES=0).
+  #      The scan still has to GUESS, so it must refuse the peer on the only
+  #      honest ground: its job names decode to NO sha. A run that died before
+  #      building anything cannot be the build of $SHA2.
+  : > "$GH_LOG"
+  out="$(cd "$T/repo" && OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_REPO="$T/repo" OC_DEPLOY_REMOTE="$T/remote.git" \
+    OC_DEPLOY_VALIDATE="$SD/tools/val-ok" OC_DEPLOY_GH="$SD/gh" OC_DEPLOY_CARRIER="$SD/tools/carrier" \
+    OC_DEPLOY_POLL_INTERVAL=1 OC_DEPLOY_PIN_TRIES=0 \
+    OC_TEST_PIN_OWN=331002 OC_TEST_PIN_PEER=331001 OC_TEST_PIN_SHA="$SHA2" OC_TEST_PIN_TIP="$_tip331" \
+    "$BUILD_BIN" ship --sha "$SHA2" --allow-ungated-push "selftest fixture: local temp repo, no live gate exists" --execute --wait 20 2>&1)"; rc=$?
+  check_rc "331-scan-rc" "$rc" 0
+  check_has "331-scan-warns-unpinned" "$out" "could not resolve its id"
+  check_has "331-scan-refuses-undecodable-peer" "$out" "candidate run 331001 decodes to no built sha"
+  check_has "331-scan-green-names-own" "$out" "SHIP-WAIT: run 331002 GREEN"
+  case "$out" in
+    *"SHIP-WAIT: run 331001"*)
+      fail=$((fail+1)); echo "SELFTEST FAIL: 331 the SCOPED scan still adopted peer run 331001 — a run that built nothing was taken as the build of $SHA2" ;;
+    *) pass=$((pass+1)) ;;
+  esac
+
+  # 331c. NEUTER CONTROL for 331b: restore the REMOVED head_sha fallback and the
+  #      same fixture must hand the ship to the peer (rc 6, RED, naming 331001)
+  #      — the pre-fix behaviour. That is what proves 331b tests the decode
+  #      filter and not some accident of the fixture. The sed targets the scan's
+  #      ONE call site, so it cannot disturb the pin's copy of the helper.
+  _neuter331="$OC_TOOLS_DIR/ship/.oc-build-neuter331-$$"
+  # `@` is the sed delimiter ON PURPOSE: the pattern and the replacement both
+  # contain `||` and `|` (shell OR, a jq pipe), and a `|` delimiter would split
+  # the script at the first one — the sed would match nothing and the control
+  # would quietly become vacuous (the cmp below catches it, but only after a
+  # confusing red).
+  sed 's@^\( *\)CAND_SHA="$(shipwait_candidate_built_sha "$CANDID" || true)"$@\1CAND_SHA="$(shipwait_candidate_built_sha "$CANDID" || true)"; [ -n "$CAND_SHA" ] || CAND_SHA="$("$GH" api "repos/$FORK/actions/runs/$CANDID" 2>/dev/null | jq -r ".head_sha // empty" 2>/dev/null)"   # NEUTERED 331@' \
+    "$BUILD_BIN" > "$_neuter331" 2>/dev/null || true
+  chmod +x "$_neuter331"
+  if cmp -s "$BUILD_BIN" "$_neuter331"; then
+    fail=$((fail+1)); echo "SELFTEST FAIL: 331c the sed matched NOTHING (the neuter control is vacuous)"
+  else
+    : > "$GH_LOG"
+    out="$(cd "$T/repo" && OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_REPO="$T/repo" OC_DEPLOY_REMOTE="$T/remote.git" \
+      OC_DEPLOY_VALIDATE="$SD/tools/val-ok" OC_DEPLOY_GH="$SD/gh" OC_DEPLOY_CARRIER="$SD/tools/carrier" \
+      OC_DEPLOY_POLL_INTERVAL=1 OC_DEPLOY_PIN_TRIES=0 \
+      OC_TEST_PIN_OWN=331002 OC_TEST_PIN_PEER=331001 OC_TEST_PIN_SHA="$SHA2" OC_TEST_PIN_TIP="$_tip331" \
+      "$_neuter331" ship --sha "$SHA2" --allow-ungated-push "selftest fixture: local temp repo, no live gate exists" --execute --wait 20 2>&1)"; rc=$?
+    check_rc "331-neuter-rc" "$rc" 6
+    check_has "331-neuter-peer-wins" "$out" "SHIP-WAIT: run 331001"
+    case "$out" in
+      *"SHIP-WAIT: run 331002 GREEN"*) fail=$((fail+1)); echo "SELFTEST FAIL: 331 the NEUTERED copy STILL polled the own run 331002 (the fallback was not restored)" ;;
+      *) pass=$((pass+1)) ;;
+    esac
+  fi
+  rm -f "$_neuter331"
+
+  # 331d. oc-status POLL, the same defect one stage later. With --sha the poll
+  #      knows which commit this chain shipped, so a run that BUILT that sha
+  #      must outrank a newer run that merely built a descendant — otherwise
+  #      B_SHA becomes the peer's sha and the swap leg arms
+  #      `swap-execute --sha $B_SHA`, installing an artifact from a tree this
+  #      chain never shipped. The listing answers peer-first, and here the peer
+  #      IS decodable (a coalesced descendant), so RECENCY picks it and only
+  #      IDENTITY can pick right.
+  out="$(OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_GH="$SD/gh" OC_DEPLOY_CARRIER="$SD/tools/carrier" \
+    OC_TEST_PIN_OWN=331002 OC_TEST_PIN_PEER=331001 OC_TEST_PIN_SHA="$SHA2" \
+    OC_TEST_PIN_PEER_SHA="$_tip331" OC_TEST_PIN_TIP="$_tip331" \
+    "$STATUS_BIN" poll --sha "$SHA2" --wait 0 2>&1)"; rc=$?
+  check_rc "331-status-poll-rc" "$rc" 0
+  check_has "331-status-poll-names-own-sha" "$out" "built sha=$SHA2"
+  case "$out" in
+    *"built sha=$_tip331"*)
+      fail=$((fail+1)); echo "SELFTEST FAIL: 331 the poll reported the PEER's built sha $_tip331 instead of the shipped $SHA2 — the swap leg would install the wrong artifact" ;;
+    *) pass=$((pass+1)) ;;
+  esac
+
+  # 331e. NEUTER CONTROL for 331d: drop the expected-sha argument, leaving the
+  #      old pure-recency rule, and the same fixture must report the peer.
+  _neuter331s="$OC_TOOLS_DIR/ship/.oc-status-neuter331-$$"
+  sed 's|^\( *\)poll_select_run "$RUNS_JSON" "${SHA:-}"$|\1poll_select_run "$RUNS_JSON" ""   # #331 NEUTERED: identity dropped, recency only|' \
+    "$STATUS_BIN" > "$_neuter331s" 2>/dev/null || true
+  chmod +x "$_neuter331s"
+  if cmp -s "$STATUS_BIN" "$_neuter331s"; then
+    fail=$((fail+1)); echo "SELFTEST FAIL: 331e the sed matched NOTHING (the neuter control is vacuous)"
+  else
+    out="$(OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_GH="$SD/gh" OC_DEPLOY_CARRIER="$SD/tools/carrier" \
+      OC_TEST_PIN_OWN=331002 OC_TEST_PIN_PEER=331001 OC_TEST_PIN_SHA="$SHA2" \
+      OC_TEST_PIN_PEER_SHA="$_tip331" OC_TEST_PIN_TIP="$_tip331" \
+      "$_neuter331s" poll --sha "$SHA2" --wait 0 2>&1)"; rc=$?
+    check_rc "331-neuter-status-rc" "$rc" 0
+    check_has "331-neuter-status-peer-wins" "$out" "built sha=$_tip331"
+    case "$out" in
+      *"built sha=$SHA2"*) fail=$((fail+1)); echo "SELFTEST FAIL: 331 the NEUTERED status copy STILL preferred the shipped sha (identity was not dropped)" ;;
+      *) pass=$((pass+1)) ;;
+    esac
+  fi
+  rm -f "$_neuter331s"
+
 
   # 6b. F-1 fusion (v0.4.97): ship --execute --wait N bounded-polls the run we
   #     just dispatched. Stub env: OC_TEST_SHIPWAIT_HEAD=the shipped sha (run
