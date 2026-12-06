@@ -80,7 +80,12 @@ if [ -f "$_OC_LIB" ]; then
   source "$_OC_LIB"
   oc_log_init "oc-harvest-census" "$@"
 else
+  oc_log_init() { :; }
+  oc_log_extra() { :; }
   oc_log_finish() { :; }
+  oc_log_scan() { return 4; }
+  oc_log_rotate() { :; }
+  oc_log_flood_guard() { :; }
 fi
 trap 'oc_log_finish $?' EXIT
 

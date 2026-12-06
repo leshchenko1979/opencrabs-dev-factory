@@ -103,7 +103,7 @@ if [ -f "$_OC_LIB" ]; then
     # discover" — and the pid you would guess is NOT the one that wrote it.
     [ -n "${OC_PRCHECKS_LOG:-}" ] && oc_log_extra "detached_log" "$OC_PRCHECKS_LOG"
   fi
-else oc_log_finish() { :; }; fi
+else oc_log_init() { :; }; oc_log_extra() { :; }; oc_log_finish() { :; }; oc_log_scan() { return 4; }; oc_log_rotate() { :; }; oc_log_flood_guard() { :; }; fi
 # #727: the re-exec target and the argv to replay, captured BEFORE the parse loop
 # shifts "$@" away. SELF is read AFTER oc_snap_guard (line above), so it names the
 # IMMUTABLE MIRROR copy when the guard is active — re-execing the mutable original

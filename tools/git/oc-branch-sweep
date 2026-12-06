@@ -45,7 +45,7 @@ if [ "$(basename "$_oc_r")" = "tools" ]; then _oc_d="$_oc_r"; fi
 if [ -f "$_oc_r/lib/oc-root.sh" ] && [ ! -L "$_oc_r/lib" ]; then . "$_oc_r/lib/oc-root.sh"; else OC_TOOLS_DIR="$(cd "$_oc_d" && pwd)"; fi
 _OC_DIR="$OC_TOOLS_DIR"
 _OC_LIB="$_OC_DIR/lib/oc-log.sh"
-if [ -f "$_OC_LIB" ]; then source "$_OC_LIB"; oc_log_init "oc-branch-sweep" "$@"; else oc_log_finish() { :; }; fi
+if [ -f "$_OC_LIB" ]; then source "$_OC_LIB"; oc_log_init "oc-branch-sweep" "$@"; else oc_log_init() { :; }; oc_log_extra() { :; }; oc_log_finish() { :; }; oc_log_scan() { return 4; }; oc_log_rotate() { :; }; oc_log_flood_guard() { :; }; fi
 
 # ---------------------------------------------------------------------------
 # JOURNAL DURABILITY (factory #257) — the deletion record must survive an

@@ -58,7 +58,7 @@ if [ -f "$_oc_r/lib/oc-root.sh" ] && [ ! -L "$_oc_r/lib" ]; then . "$_oc_r/lib/o
 _SELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
 _SELF_DIR="$(cd "$(dirname "$_SELF")" && pwd)"
 _OC_LIB="$OC_TOOLS_DIR/lib/oc-log.sh"
-if [ -f "$_OC_LIB" ]; then source "$_OC_LIB"; oc_log_init "oc-wt" "$@"; else oc_log_finish() { :; }; fi
+if [ -f "$_OC_LIB" ]; then source "$_OC_LIB"; oc_log_init "oc-wt" "$@"; else oc_log_init() { :; }; oc_log_extra() { :; }; oc_log_finish() { :; }; oc_log_scan() { return 4; }; oc_log_rotate() { :; }; oc_log_flood_guard() { :; }; fi
 trap 'oc_log_finish $?' EXIT
 # #429: the shared task -> path predicate. Load-bearing for add/remove/list, so a
 # missing lib is a HARD stop: oc-log may degrade (it is telemetry), this one

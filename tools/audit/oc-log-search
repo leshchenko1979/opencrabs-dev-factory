@@ -32,7 +32,7 @@ if [ "$(basename "$_oc_r")" = "tools" ]; then _oc_d="$_oc_r"; fi
 if [ -f "$_oc_r/lib/oc-root.sh" ] && [ ! -L "$_oc_r/lib" ]; then . "$_oc_r/lib/oc-root.sh"; else OC_TOOLS_DIR="$(cd "$_oc_d" && pwd)"; fi
 SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"   # absolute — $0 unqualified dies under `bash tools/oc-*` (oc-audit-ship lesson, v0.4.77)
 _LOG_LIB="$OC_TOOLS_DIR/lib/oc-log.sh"   # unified tools log (D0, 2026-08-28)
-if [ -f "$_LOG_LIB" ]; then source "$_LOG_LIB"; oc_log_init "$PROG" "$@"; else oc_log_finish() { :; }; fi
+if [ -f "$_LOG_LIB" ]; then source "$_LOG_LIB"; oc_log_init "$PROG" "$@"; else oc_log_init() { :; }; oc_log_extra() { :; }; oc_log_finish() { :; }; oc_log_scan() { return 4; }; oc_log_rotate() { :; }; oc_log_flood_guard() { :; }; fi
 trap 'oc_log_finish $?' EXIT
 
 usage() { echo "usage: $PROG <pattern> [--date YYYY-MM-DD] [--log-dir P] [--session UUID] [--module SUBSTR] [--since HH:MM|ISO] [--tail N] [--all-levels] | --help | --selftest" >&2; exit 2; }
