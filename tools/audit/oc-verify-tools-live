@@ -190,6 +190,48 @@ EOF_UN
   VERIFY_MISSING="$n_missing"
   VERIFY_EXTRA="$n_extra"
   VERIFY_DIFF=$((n_bad + n_missing + n_extra))
+  # #310: name the CAUSE of a drift, not just its existence. A content hash
+  # cannot distinguish the three states that produce byte-identical MISMATCH
+  # lines, and they demand OPPOSITE responses:
+  #   BEHIND   benign landing lag       -> git merge --ff-only origin/main
+  #   DIRTY    a lane edited in place   -> incident; revert the edit
+  #   DIVERGED the live tree has its own unpublished commit -> rebase/reset
+  # Measured 2026-12-02: the guard fired on #304's own merge, and the operator
+  # could only choose ff vs stop-everything by running two probes the guard
+  # does not emit (rev-list --left-right --count, git status --porcelain).
+  # The cron is 20 */6, so an un-ff'd landing left up to 6h of false DRIFTED.
+  VERIFY_CAUSE=""
+  if [ "$VERIFY_DIFF" -gt 0 ]; then
+    local _ahead="" _behind="" _dirty=""
+    # PROVENANCE, read from the checkout's own records. A failed read here must
+    # not invent a cause: an unreadable graph leaves the cause EMPTY, and an
+    # empty cause is honest where a guessed one would misdirect the remedy.
+    _lr="$(git -C "$repo" rev-list --left-right --count "$ref...HEAD" 2>/dev/null)" || _lr=""
+    if [ -n "$_lr" ]; then
+      # `--left-right --count A...B` prints "LEFT RIGHT" where LEFT counts commits
+      # reachable from A only and RIGHT those reachable from B only. With
+      # A=$ref B=HEAD that is "<behind> <ahead>" — read in that order. Swapping
+      # them silently reports every DIVERGED as BEHIND and sends an operator to
+      # `merge --ff-only` a tree that has its own unpublished commits (measured
+      # in this selftest: 310-diverged-cause want DIVERGED got BEHIND).
+      _behind="${_lr%%[[:space:]]*}"
+      _ahead="${_lr##*[[:space:]]}"
+    fi
+    _dirty="$(git -C "$repo" status --porcelain -- "$sub/" 2>/dev/null | grep -c . || true)"
+    case "$_ahead" in ''|*[!0-9]*) _ahead="" ;; esac
+    case "$_behind" in ''|*[!0-9]*) _behind="" ;; esac
+    case "$_dirty" in ''|*[!0-9]*) _dirty="" ;; esac
+    # ORDER MATTERS. DIVERGED first: a live tree with its own unpublished commit
+    # is an incident however clean its worktree looks, and `merge --ff-only`
+    # (the BEHIND remedy) would refuse. Then DIRTY: an in-place edit is the
+    # incident class even when the graph is level, because `status` is the only
+    # read that can see it. BEHIND last: it is the benign case, and naming it
+    # anything else sends an operator to stop the fleet over landing lag.
+    if   [ -n "$_ahead" ]  && [ "$_ahead"  -gt 0 ]; then VERIFY_CAUSE="DIVERGED"
+    elif [ -n "$_dirty" ]  && [ "$_dirty"  -gt 0 ]; then VERIFY_CAUSE="DIRTY"
+    elif [ -n "$_behind" ] && [ "$_behind" -gt 0 ]; then VERIFY_CAUSE="BEHIND"
+    fi
+  fi
   [ "$VERIFY_DIFF" -eq 0 ] && return 0
   return 1
 }
@@ -283,6 +325,61 @@ selftest_impl() {
   chk "untracked-plain-rc0" 0 "$RC"
   rm -f "$T/r/tools/audit/notes.txt"
 
+  # ---- #310: THE CAUSE, not just the existence, of a drift -----------------
+  # Three states produce BYTE-IDENTICAL MISMATCH lines and demand OPPOSITE
+  # responses (ff vs stop-everything). The guard compares CONTENT, so it must
+  # read PROVENANCE separately to name which one it is. Each leg below builds
+  # exactly one of the three states and asserts the classification.
+  #
+  # (a) DIRTY — an uncommitted edit at the ref commit. Leg 3 above already
+  # builds this shape; re-assert the CAUSE here so the three legs sit together.
+  printf '#!/usr/bin/env bash\necho three\n' > "$T/r/tools/audit/oc-two"
+  RC=0; verify "$T/r" origin/main tools "$ROWS" || RC=$?
+  chk "310-dirty-rc1" 1 "$RC"
+  chk "310-dirty-cause" "DIRTY" "$VERIFY_CAUSE"
+  git -C "$T/r" checkout -- tools/audit/oc-two 2>/dev/null
+
+  # (b) DIVERGED — a commit on HEAD that the ref does not have.
+  printf '#!/usr/bin/env bash\necho four\n' > "$T/r/tools/audit/oc-four"
+  git -C "$T/r" add -A >/dev/null 2>&1
+  git -C "$T/r" commit -qm "unpublished" >/dev/null 2>&1
+  RC=0; verify "$T/r" origin/main tools "$ROWS" || RC=$?
+  chk "310-diverged-rc1" 1 "$RC"
+  chk "310-diverged-cause" "DIVERGED" "$VERIFY_CAUSE"
+  # keep the commit as the new ref, so the next leg can build BEHIND off it
+  git -C "$T/r" update-ref refs/remotes/origin/main HEAD
+
+  # (c) BEHIND — the ref advanced and the checkout never fast-forwarded. This is
+  # the benign landing lag that cost up to 6h of false DRIFTED on a `20 */6`
+  # cron, and the ONE case whose remedy is a merge rather than a revert.
+  printf '#!/usr/bin/env bash\necho five\n' > "$T/r/tools/audit/oc-five"
+  git -C "$T/r" add -A >/dev/null 2>&1
+  git -C "$T/r" commit -qm "landed upstream" >/dev/null 2>&1
+  git -C "$T/r" update-ref refs/remotes/origin/main HEAD
+  git -C "$T/r" reset -q --hard HEAD~1
+  RC=0; verify "$T/r" origin/main tools "$ROWS" || RC=$?
+  chk "310-behind-rc1" 1 "$RC"
+  chk "310-behind-cause" "BEHIND" "$VERIFY_CAUSE"
+  # MUTATION SHAPE: the three causes must be DISTINCT, never one label for all
+  # three. If a future edit collapsed them, these two comparisons redden.
+  [ "$VERIFY_CAUSE" != "DIRTY" ] && [ "$VERIFY_CAUSE" != "DIVERGED" ] \
+    && ok || bad "310-causes-are-distinct (BEHIND collapsed into $VERIFY_CAUSE)"
+  git -C "$T/r" reset -q --hard refs/remotes/origin/main
+
+  # (d) CLEAN -> no cause is claimed. A cause on an in-sync tree would be a
+  # verdict about a drift that does not exist.
+  RC=0; verify "$T/r" origin/main tools "$ROWS" || RC=$?
+  chk "310-clean-rc0" 0 "$RC"
+  chk "310-clean-no-cause" "" "$VERIFY_CAUSE"
+
+  # (e) #310 PRE-STATE PROBE PARITY: the classification is exactly the two reads
+  # an operator had to run by hand before this fix. Assert the guard agrees with
+  # them, so the verdict is re-derivable rather than authoritative.
+  _probe_lr="$(git -C "$T/r" rev-list --left-right --count origin/main...HEAD)"
+  _probe_dirty="$(git -C "$T/r" status --porcelain -- tools/ | grep -c . || true)"
+  chk "310-probe-parity-behind" "0" "${_probe_lr%%[[:space:]]*}"
+  chk "310-probe-parity-clean" "0" "$_probe_dirty"
+
   # 7. "Could not check" is NEVER green — three shapes of unjudgeable.
   RC=0; verify "$T/r" origin/nonexistent tools "$ROWS" || RC=$?
   chk "absent-ref-rc3" 3 "$RC"
@@ -325,8 +422,9 @@ case "$RC" in
 esac
 
 if [ "$JSON" = "1" ]; then
-  printf '{"ref":"%s","sha":"%s","verdict":"%s","compared":%d,"counts":{"mismatch":%d,"missing":%d,"extra":%d},"diffs":[' \
+  printf '{"ref":"%s","sha":"%s","verdict":"%s","cause":"%s","compared":%d,"counts":{"mismatch":%d,"missing":%d,"extra":%d},"diffs":[' \
     "$REF" "${VERIFY_SHA:-}" "$([ "$RC" = 0 ] && echo IN_SYNC || echo DRIFTED)" \
+    "${VERIFY_CAUSE:-}" \
     "${VERIFY_CMP:-0}" "${VERIFY_BAD:-0}" "${VERIFY_MISSING:-0}" "${VERIFY_EXTRA:-0}"
   _sep=""
   while IFS=$'\t' read -r v p d; do
@@ -338,9 +436,18 @@ if [ "$JSON" = "1" ]; then
   printf ']}\n'
 elif [ "$RC" = "1" ]; then
   [ "$QUIET" = "1" ] || cat "$ROWS"
-  printf '%s: DRIFTED — %d of %d tracked %s/ file(s) do not match %s (%d mismatch, %d missing, %d extra). The live copy is what every lane EXECUTES; the published tree is what the receipt calls deployed.\n' \
+  # #310: the CAUSE, and the remedy that follows from it. Without this the three
+  # states print byte-identical lines and an operator must run two extra probes
+  # to learn whether to ff or stop the fleet.
+  case "${VERIFY_CAUSE:-}" in
+    BEHIND)   _cause="CAUSE=BEHIND — origin advanced; the live checkout never fast-forwarded. Benign landing lag. Remedy: git -C $REPO merge --ff-only $REF" ;;
+    DIRTY)    _cause="CAUSE=DIRTY — the live tree has uncommitted edits at the ref commit. INCIDENT: a lane edited the executed copy in place. Remedy: revert the edit (git -C $REPO status -- $SUB/)" ;;
+    DIVERGED) _cause="CAUSE=DIVERGED — the live tree holds commits that are not on $REF. INCIDENT: unpublished local work is executing. Remedy: rebase or reset onto $REF" ;;
+    *)        _cause="CAUSE=UNKNOWN — the drift is real but the checkout's provenance could not be read (no ref/HEAD graph). Remedy: inspect git -C $REPO status and rev-list --left-right --count $REF...HEAD" ;;
+  esac
+  printf '%s: DRIFTED — %d of %d tracked %s/ file(s) do not match %s (%d mismatch, %d missing, %d extra). %s\n' \
     "$PROG" "${VERIFY_DIFF:-0}" "${VERIFY_CMP:-0}" "$SUB" "$REF" \
-    "${VERIFY_BAD:-0}" "${VERIFY_MISSING:-0}" "${VERIFY_EXTRA:-0}" >&2
+    "${VERIFY_BAD:-0}" "${VERIFY_MISSING:-0}" "${VERIFY_EXTRA:-0}" "$_cause" >&2
 else
   [ "$QUIET" = "1" ] || printf '%s: IN_SYNC — %d tracked %s/ file(s) match %s (%s)\n' \
     "$PROG" "${VERIFY_CMP:-0}" "$SUB" "$REF" "${VERIFY_SHA:0:12}"
