@@ -691,6 +691,54 @@ PFEOF
   chk "#273 NEG: printf PRESCRIBING 'raw jq' is still flagged" 1 "DIRECT-LEDGER-READ"
   rm -f "$T/tools/state/oc-raw-jq-hint"
 
+  # --- #313: A WRITE TO THE LEDGER IS NOT A READ OF IT ---------------------
+  # `cat > "$rt/state/events.jsonl" <<J304` creates a fixture ledger inside a
+  # selftest temp dir. The rule permits writes by its own contract, but `cat `
+  # also matches the read verb, so the generic `write_re and not read_re` guard
+  # never fired and BOTH live fixture heredocs (oc-ship-watch:3825, :3971) were
+  # reported as direct reads — 2 permanent false positives that blocked adding
+  # reference-ship-traps.md to the lint corpus (measured 2026-12-02, rc 1).
+  #
+  # The suppression is by REDIRECT TARGET, never by fixture PATH: a path-keyed
+  # remedy would exempt a genuine `cat > "$STATE_DIR/events.jsonl"` for looking
+  # like a fixture, and would exempt a fixture-path READ for the same reason.
+  # NEG 1 and NEG 2 below are the pair that holds that line.
+  printf '%s\n' '#!/bin/bash' 'cat > "$T/state/events.jsonl" <<J304' \
+    '{"n":1,"t":"2026-12-01T10:00:00Z","kind":"shipchain","what":"fixture"}' 'J304' \
+    > "$T/tools/state/oc-fixture-write"
+  chmod +x "$T/tools/state/oc-fixture-write"
+  run "$T/clean.md"
+  chk "#313 a heredoc WRITE to a fixture events.jsonl is not a read" 0 "" "DIRECT-LEDGER-READ"
+  rm -f "$T/tools/state/oc-fixture-write"
+
+  # NEG 1: the plain read this rule exists to catch, still fires.
+  printf '%s\n' '#!/bin/bash' 'cat "$STATE_DIR/events.jsonl"' \
+    > "$T/tools/state/oc-live-read"
+  chmod +x "$T/tools/state/oc-live-read"
+  run "$T/clean.md"
+  chk "#313 NEG: reading the LIVE events.jsonl is still flagged" 1 "DIRECT-LEDGER-READ"
+  rm -f "$T/tools/state/oc-live-read"
+
+  # NEG 2: THE PAIR THAT KILLS A PATH-KEYED REMEDY. A READ of the ledger with
+  # its OUTPUT redirected elsewhere carries a `>` too, so a fix keyed on "the
+  # line has a redirect" would exempt it. This is why the guard tests the
+  # redirect's TARGET. It must fire.
+  printf '%s\n' '#!/bin/bash' 'cat "$STATE_DIR/events.jsonl" > /tmp/oc-out' \
+    > "$T/tools/state/oc-live-read-redirected"
+  chmod +x "$T/tools/state/oc-live-read-redirected"
+  run "$T/clean.md"
+  chk "#313 NEG: a READ redirected elsewhere is still flagged (target, not 'has a >')" 1 "DIRECT-LEDGER-READ"
+  rm -f "$T/tools/state/oc-live-read-redirected"
+
+  # NEG 3: a jq SLURP of the live record is the canonical bypass; a redirect on
+  # the same line must not launder it.
+  printf '%s\n' '#!/bin/bash' 'jq -r ".what" "$STATE_DIR/events.jsonl" > /tmp/oc-out' \
+    > "$T/tools/state/oc-live-jq-redirected"
+  chmod +x "$T/tools/state/oc-live-jq-redirected"
+  run "$T/clean.md"
+  chk "#313 NEG: a jq slurp of the live record is still flagged" 1 "DIRECT-LEDGER-READ"
+  rm -f "$T/tools/state/oc-live-jq-redirected"
+
   printf 'selftest: %d passed, %d failed\n' "$pass" "$fail"
   [ "$fail" = 0 ] || return 1
   return 0
@@ -884,6 +932,28 @@ name_re = re.compile(
     r"\$LEDGER\b|\$OC_ROSTER_LEDGER\b|\$OC_FANOUT_LEDGER\b|"
     r"\$\{LEDGER\}|\$\{OC_ROSTER_LEDGER\}|\$\{OC_FANOUT_LEDGER\}"
 )
+# ---- #313: A REDIRECT WHOSE TARGET IS THE LEDGER IS A WRITE, NOT A READ ------
+# `cat > "$rt/state/events.jsonl" <<J304` is a heredoc WRITE creating a fixture
+# ledger inside a selftest temp dir, and the rule PERMITS writes by contract
+# ("Writes, existence checks, --ledger arguments, comments, and oc-ledger
+# itself are allowed"). But `cat ` also matches read_re, so the generic guard
+# `write_re and not read_re` never fired and both fixture heredocs were reported
+# as direct reads of the live ledger — 2 permanent false positives that blocked
+# adding reference-ship-traps.md to the lint corpus (measured 2026-12-02,
+# oc-lint-laws rc 1).
+#
+# The discrimination is by REDIRECT TARGET, never by "the line has a >":
+#   cat > "$rt/state/events.jsonl"      -> write TO the ledger   -> allowed
+#   cat events.jsonl > /tmp/out         -> READ, output elsewhere -> FIRES
+#   jq . "$STATE_DIR/events.jsonl" > x  -> READ, output elsewhere -> FIRES
+# A fixture/write suppression keyed on the PATH (skipping "$T/" or "$rt/")
+# would have been the other obvious remedy and is REJECTED: it suppresses by
+# where the file lives rather than by what the line DOES, so a genuine
+# `cat > "$STATE_DIR/events.jsonl"` bypass would scan clean for looking like a
+# fixture, and a fixture-path READ would scan clean for the same reason.
+write_target_re = re.compile(
+    r">>?\s*[\"']?[^\s\"']*(?:events\.jsonl|workers-ledger\.json)"
+)
 
 # ---- #273: DESCRIBES-NOT-PERFORMS ------------------------------------------
 # A WARNING ABOUT a direct read is not a direct read. oc-ship:1929 prints
@@ -1033,6 +1103,11 @@ for dirpath, dirnames, filenames in os.walk(root):
             if "dirname" in line and "workers-ledger.json" not in line and "events.jsonl" not in line:
                 continue
             if allow_re.search(line):
+                continue
+            # #313: a redirect whose TARGET is the ledger is a WRITE to it, which
+            # the rule permits. Tested BEFORE read_re, because `cat >` also
+            # matches the read verb while doing the opposite.
+            if write_target_re.search(line):
                 continue
             if write_re.search(line) and not read_re.search(line):
                 continue
