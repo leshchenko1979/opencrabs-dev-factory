@@ -120,6 +120,17 @@
 #                    gate runs ~30 min here, and oc-gate' own default is
 #                    600 s, which is SHORTER than the gate — see Exit 5/7).
 #                    Env: OC_SHIPCHAIN_GATE_WAIT.
+# OC_SHIPCHAIN_SWAP_WAIT <sec>
+#                    LEG5 swap-confirmation budget (default WAIT + 600 =
+#                    3300 s, derived from --wait so it carries that budget's
+#                    growth). LEG5 waits on `oc-swap swap-execute`, which first
+#                    waits out its OWN trunk gate for up to OC_SWAP_TRUNK_WAIT
+#                    (default 2700 s) before touching the host — so a fixed
+#                    120 s poll window was structurally shorter than the thing
+#                    it waited on and expired on every healthy swap whose trunk
+#                    gate was not already decided (factory #323). Same law and
+#                    same derivation as OC_SHIPCHAIN_LOCK_WAIT. Poll cadence
+#                    stays 10 s.
 #
 # Background execution:
 #   Runs across Legs 1-3 sequentially. Call with bash tool parameter background: true.
@@ -311,7 +322,9 @@ chain_remedy() { # $1 = exit code
 #   "gate infra rc=6"                    prchecks CANCELLED-superseded
 #   "ship infra rc=..."                  LEG4 build, oc-build touched it
 #   "swap poll failed rc=..."            swap
-#   "swap not confirmed after 12 polls"  swap
+#   "swap STILL IN FLIGHT after <n>s"    swap (unit still running)
+#   "swap not confirmed after <n>s"      swap (nothing in flight)
+#   "swap state UNREADABLE at"           swap (unit list unreadable)
 #
 # Only "gate infra rc=" with prchecks' own pre-dispatch codes is re-armable,
 # and those codes are the whole reason the distinction exists:
@@ -3943,6 +3956,37 @@ leg5_host_state() {
     "${dep:-<absent>}" "$bin" "${hash:-<unreadable>}" "$verdict"
 }
 
+# leg5_swap_inflight: is a swap unit for THIS sha STILL RUNNING? rc 0 = yes
+# (names on stdout), 1 = nothing in flight, 2 = the list could not be read.
+# "In flight" is systemd's OWN active/activating state, never `--all`: a FAILED
+# unit must not block its own legitimate retry, and a finished transient unit is
+# GC'd and never listed (measured live, systemd 255 — the same read and the same
+# reasoning as swap_inflight_units in oc-status:80-84, whose own comment records
+# that the LEG5 poll loop is the caller it was written for).
+# The sha8 prefix is what scopes it: a swap for a DIFFERENT sha is not evidence
+# about this one, and reporting it as if it were would be the false-positive
+# twin of the defect this whole leg is being fixed for.
+# OC_SWAP_INFLIGHT_LISTER is the hermetic selftest shim, mirroring the proven
+# OC_SWAP_INFLIGHT_LISTER idiom oc-status and oc-ship-watch already share.
+leg5_swap_inflight() { # $1 = sha (40-hex)
+  local sha8 list rc=0
+  sha8="$(printf '%s' "${1:-}" | cut -c1-8)"
+  case "$sha8" in ''|*[!0-9a-f]*) return 2 ;; esac
+  if [ -n "${OC_SWAP_INFLIGHT_LISTER:-}" ]; then
+    list="$("$OC_SWAP_INFLIGHT_LISTER" 2>/dev/null)" || rc=$?
+  else
+    list="$(systemctl --user list-units --plain --no-legend \
+      --state=active,activating 'oc-swap-*.service' 2>/dev/null)" || rc=$?
+  fi
+  # A read that FAILED is not "nothing in flight" — that collapse is exactly the
+  # false absence this leg exists to stop. Return 2 and let the caller say so.
+  [ "$rc" -eq 0 ] || return 2
+  list="$(printf '%s\n' "$list" | awk '{print $1}' | grep -E "^oc-swap-${sha8}-" || true)"
+  [ -n "$list" ] || return 1
+  printf '%s\n' "$list"
+  return 0
+}
+
 journal "LEG5 swap poll start (oc-status poll --execute)"
 SWAPPED=0
 # #324: from here on this chain HAS asked for the swap. `poll --execute` hands
@@ -3954,7 +3998,32 @@ SWAPPED=0
 # call would be skipped by the very signal it exists to describe.
 SWAP_DISPATCHED=1
 CUR_DEPLOYED=""
-for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
+# BUDGET, NOT A POLL COUNT (factory #323, 2026-12-06). The old loop was
+# `for _ in 1..12 ... sleep 10`, i.e. 12 polls x 10 s = 120 s, and it died
+# "swap not confirmed" on a swap that was HEALTHY and still running. The swap
+# this leg waits on is `oc-swap swap-execute`, which first passes its own
+# Phase 4 TRUNK GATE: "no green trunk, no swap". That wait is bounded by
+# OC_SWAP_TRUNK_WAIT, DEFAULT 2700 s, polled every 30 s (oc-swap:655-660), so a
+# legitimate swap may not touch the host for 45 minutes. A 120 s budget is
+# STRUCTURALLY SHORTER than the thing it waits on, so every chain landing a sha
+# whose trunk gate is not already decided expired by construction — the same
+# defect class as SHIP_LOCK_WAIT (see the comment at the seam declaration) and
+# as oc-swap's own trunk-gate arm (factory #1162). The fix is the same law: a
+# budget must outlast the hold it waits on, not the average. Default is
+# WAIT + 600 s, mirroring SHIP_LOCK_WAIT exactly.
+#
+# The cadence stays 10 s: it is what the poll cost was measured against, and a
+# marker flip is what this loop is watching for, not a rate-limited API.
+SWAP_WAIT="${OC_SHIPCHAIN_SWAP_WAIT:-$((WAIT + 600))}"
+# A malformed seam must not turn the bound into an unbounded loop — a
+# non-integer makes `-lt` fail, which under `set -e`/`set -u` aborts with a
+# message about the COMPARISON instead of about the swap. Same guard oc-swap
+# uses at its own trunk-gate wait (oc-swap:659-660); `0` is refused too, since a
+# zero budget can never observe a swap and would read as a hard failure.
+case "$SWAP_WAIT" in ''|*[!0-9]*|0) SWAP_WAIT=$((WAIT + 600)) ;; esac
+SWAP_POLL_EVERY=10
+SWAP_WAITED=0
+while [ "$SWAP_WAITED" -lt "$SWAP_WAIT" ]; do
   set +e
   POLL_OUT="$(cd "$FORK_REPO" && OC_TOOLS_NOLOG=1 NOTIFY_SESSION= "$STATUS_BIN" poll --execute 2>&1)"
   POLL_RC=$?
@@ -3997,11 +4066,45 @@ for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
   # sibling sha field cannot satisfy the check by accident.
   CUR_DEPLOYED="$(printf '%s\n' "$ST_OUT" | sed -n '/"deployed"[[:space:]]*:/,/}/s/.*"sha"[[:space:]]*:[[:space:]]*"\([0-9a-f]\{40\}\)".*/\1/p' | head -1)"
   if [ "$CUR_DEPLOYED" = "$SHA" ]; then SWAPPED=1; break; fi
-  sleep 10
+  sleep "$SWAP_POLL_EVERY"
+  SWAP_WAITED=$((SWAP_WAITED + SWAP_POLL_EVERY))
 done
 if [ "$SWAPPED" != "1" ]; then
-  journal "LEG5 swap NOT confirmed after 12 polls (deployed=${CUR_DEPLOYED:-none} expected=$SHA)"
-  die "swap not confirmed after 12 polls — deployed.sha is ${CUR_DEPLOYED:-none}, expected $SHA — $(leg5_host_state) — inspect via: oc-status status" 6
+  # THE LAST READ IS A READ, NOT A SLEEP (the loop exits on a sleep). Re-read
+  # the marker once at the deadline so the verdict describes the host as it is
+  # NOW, not as it was one cadence ago.
+  set +e
+  ST_OUT="$(cd "$FORK_REPO" && OC_TOOLS_NOLOG=1 NOTIFY_SESSION= "$STATUS_BIN" status --json 2>/dev/null)"
+  set -e
+  CUR_DEPLOYED="$(printf '%s\n' "$ST_OUT" | sed -n '/"deployed"[[:space:]]*:/,/}/s/.*"sha"[[:space:]]*:[[:space:]]*"\([0-9a-f]\{40\}\)".*/\1/p' | head -1)"
+  if [ "$CUR_DEPLOYED" = "$SHA" ]; then
+    SWAPPED=1
+  fi
+fi
+if [ "$SWAPPED" != "1" ]; then
+  # AN UNFINISHED MEASUREMENT IS NOT A FINAL ONE (factory #1162's law, applied
+  # here one leg over). A LEG5 deadline has TWO shapes and this leg used to
+  # collapse them into "not confirmed", which asserts a verdict about a swap
+  # that was still working:
+  #   (a) a swap unit for THIS sha is STILL RUNNING -> the measurement has not
+  #       concluded; say so, name the unit, and hand the reader the resume
+  #       command. Do NOT call it a failure.
+  #   (b) nothing is in flight -> the swap is genuinely absent. THAT is a final
+  #       answer and the old message was right for it.
+  # rc stays 6 either way (the rc table documents this leg as 6), because both
+  # shapes mean the same thing to a caller: "this chain cannot tell you the swap
+  # landed". Only the PROSE and the remedy differ, and they differ because the
+  # reader's next move differs — re-running a live swap is a double-swap.
+  SWAP_LIVE=""; SWAP_INFLIGHT_RC=0
+  SWAP_LIVE="$(leg5_swap_inflight "$SHA")" || SWAP_INFLIGHT_RC=$?
+  case "$SWAP_INFLIGHT_RC" in
+    0) journal "LEG5 swap STILL IN FLIGHT after ${SWAP_WAITED}s (unit=$(printf '%s' "$SWAP_LIVE" | head -1) deployed=${CUR_DEPLOYED:-none} expected=$SHA)"
+       die "swap STILL IN FLIGHT after ${SWAP_WAITED}s (OC_SHIPCHAIN_SWAP_WAIT=${SWAP_WAIT}) — this is an UNFINISHED measurement, not a failed swap: unit $(printf '%s' "$SWAP_LIVE" | head -1) still owns sha=$SHA, and deployed.sha is ${CUR_DEPLOYED:-none} only because that unit has not reached its bounce yet. Do NOT re-run the chain (a second arm would race the live swap) and do NOT re-dispatch the gate. Watch it finish with: oc-status poll --execute, or read the unit with: systemctl --user status $(printf '%s' "$SWAP_LIVE" | head -1) — raise OC_SHIPCHAIN_SWAP_WAIT (currently ${SWAP_WAIT}s) if the trunk gate legitimately takes longer. — $(leg5_host_state)" 6 ;;
+    2) journal "LEG5 swap state UNREADABLE at deadline (${SWAP_WAITED}s deployed=${CUR_DEPLOYED:-none} expected=$SHA)"
+       die "swap state UNREADABLE at the ${SWAP_WAITED}s deadline (OC_SHIPCHAIN_SWAP_WAIT=${SWAP_WAIT}) — the swap-unit list could not be read, so this is NEITHER 'still running' NOR 'not confirmed': the chain cannot tell. deployed.sha is ${CUR_DEPLOYED:-none}, expected $SHA. Do NOT re-run the chain on this verdict — check the unit list by hand first: systemctl --user list-units 'oc-swap-*' — $(leg5_host_state)" 6 ;;
+    *) journal "LEG5 swap NOT confirmed after ${SWAP_WAITED}s (nothing in flight, deployed=${CUR_DEPLOYED:-none} expected=$SHA)"
+       die "swap not confirmed after ${SWAP_WAITED}s (OC_SHIPCHAIN_SWAP_WAIT=${SWAP_WAIT}) — NOTHING is in flight for $SHA and deployed.sha is ${CUR_DEPLOYED:-none}, so this is a FINAL answer, not an unfinished one: the swap either never armed or it ended without moving the marker. Resume with: oc-status poll --execute — $(leg5_host_state)" 6 ;;
+  esac
 fi
 
 # ---- leg 5b: BIND THE ARTIFACT (#158) -------------------------------------

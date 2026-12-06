@@ -4476,7 +4476,21 @@ SWDRIVER
   _ra_ck "norearm-gate-rc5-no-run-id" "" "gate rc=5 but no run id on stdout" 6
   # The swap sites: LEG3/LEG4 already touched the world.
   _ra_ck "norearm-swap-poll-failed" "" "swap poll failed rc=1" 6
-  _ra_ck "norearm-swap-not-confirmed" "" "swap not confirmed after 12 polls" 6
+  # factory #323: LEG5's deadline now has THREE message shapes (still-in-flight
+  # / not-confirmed / unreadable), not the single "not confirmed after 12 polls"
+  # literal this arm used to pin. That literal is GONE, so pinning it tested a
+  # string the tool no longer emits. The PROPERTY that must survive is that a
+  # swap-deadline exit is NEVER re-armable in any of its three shapes -- the
+  # classifier only re-arms on `gate infra rc=4|7|8`, so a `swap ...` prefix is
+  # already safe, and these arms ASSERT that rather than trust it. Each shape is
+  # taken from the production `die` line verbatim (a shape reworded without its
+  # arm would silently drop out of coverage, which is the drift this replaces).
+  _ra_ck "norearm-swap-still-in-flight" "" \
+    "swap STILL IN FLIGHT after 120s (OC_SHIPCHAIN_SWAP_WAIT=3300) — this is an UNFINISHED measurement, not a failed swap: unit oc-swap-08c3236e-x.service still owns sha=08c3236e" 6
+  _ra_ck "norearm-swap-not-confirmed" "" \
+    "swap not confirmed after 120s (OC_SHIPCHAIN_SWAP_WAIT=3300) — NOTHING is in flight for 08c3236e, so this is a FINAL answer" 6
+  _ra_ck "norearm-swap-unreadable" "" \
+    "swap state UNREADABLE at the 120s deadline (OC_SHIPCHAIN_SWAP_WAIT=3300) — the swap-unit list could not be read" 6
   # Class B (rc 7 / rc 8) is DROPPED by owner decision 2026-11-18: 0 of 213
   # measured re-arms. These arms pin that boundary so a later "symmetry" edit
   # cannot quietly wire them back in.
@@ -4492,6 +4506,150 @@ SWDRIVER
   # classifier must fall through rather than treat "infra" as sufficient.
   _ra_ck "norearm-rc6-bare-infra" "" "gate infra" 6
   _ra_ck "norearm-rc6-empty-msg" "" "" 6
+  CHAIN_DIE_MSG=""
+
+  # ---- factory #323: LEG5's THREE deadline shapes are DISTINGUISHED ----------
+  #
+  # The three classifier arms above prove a swap-deadline exit is never
+  # re-armable. They do NOT prove the leg EMITS the right one of the three, and
+  # a `case` collapsed to a single branch would keep all three of them green
+  # while reporting a live swap as a failure -- the exact defect #323 is about.
+  # So these arms DRIVE the real LEG5 block end-to-end (not a re-implemented
+  # stub: a stub tests the stub), one arm per shape, and assert BOTH the message
+  # text and the journal row that carries it. The in-flight question is answered
+  # through the PRODUCTION `leg5_swap_inflight` via its own hermetic shim
+  # (OC_SWAP_INFLIGHT_LISTER, the idiom oc-status and oc-ship-watch share), so
+  # the discriminator under test is the tool's, not the fixture's.
+  #
+  # The chain is made to reach the deadline deterministically: OC_SHIPCHAIN_SWAP_WAIT=1
+  # bounds the poll loop to ONE iteration (SWAP_WAITED 0 -> 10 crosses 1), and a
+  # fake-deploy whose `poll` verb never writes the marker leaves the swap
+  # unconfirmed. No real sleep beyond the single 10 s cadence, and no box state
+  # is read (OC_DEPLOY_BIN/OC_DEPLOY_STATE_DIR are fixture-local as everywhere).
+  _swap_lister() { # $1 = body; writes a stub lister at $T/swap-lister and echoes its path
+    printf '%s\n' "$1" > "$T/swap-lister"; chmod +x "$T/swap-lister"; printf '%s' "$T/swap-lister"
+  }
+  _swap_chain() { # $1 = OC_SWAP_INFLIGHT_LISTER path ('' = unset)
+    OC_SHIPCHAIN_IMPL=0 OC_PRCHECKS_BIN="$T/fake-prchecks" OC_DEPLOY_BIN="$T/fake-deploy-nomark" \
+    OC_ISSUELOG_BIN="$T/fake-issuelog" OC_FORK_REPO="$T/clone" \
+    OC_TOOLS_NOLOG=1 OC_SHIPCHAIN_NO_ISSUE_PROBE=1 OC_SHIPCHAIN_LEDGER="$T/journal.log" \
+    OC_SHIPCHAIN_FREEZE_OVERRIDE=1 OC_DEPLOY_STATE_DIR="$T/state" \
+    OC_SWAP_TARGET="$T/fake-swapped" OC_SHIPCHAIN_IN_UNIT_CGROUP=0 \
+    OC_SHIPCHAIN_SWAP_WAIT=1 OC_SWAP_INFLIGHT_LISTER="$1" \
+      bash "$SELF" --sha "$_S323SHA" --branch "$_S323BR" --wait 5
+  }
+  # A poll that always hands off PRE-bounce and never moves the marker: the
+  # swap stays unconfirmed so the leg reaches its deadline branch every time.
+  cat > "$T/fake-deploy-nomark" <<'EOF'
+#!/usr/bin/env bash
+case "$1" in
+  poll)   echo "HANDOFF: Phase B transient unit owns the swap (fake) — poll exits pre-bounce by design"; exit 0 ;;
+  status) printf '{\n  "deployed": {\n    "sha": "%s"\n  }\n}\n' "$(cat "${OC_DEPLOY_STATE_DIR:-/tmp}/deployed.sha" 2>/dev/null)" ;;
+  *)      exec "$(dirname "$0")/fake-deploy" "$@" ;;
+esac
+exit 9
+EOF
+  chmod +x "$T/fake-deploy-nomark"
+  # The branch is CUT AT POINT OF USE from whatever origin/main is NOW: earlier
+  # arms force-push onto origin/main (the diverge/feat legs), so a branch built
+  # on the ORIGINAL main is no longer a descendant and LEG3 dies rc 5 NON-FF
+  # before LEG5 is reached -- the same fixture trap the #20 and #177 blocks
+  # document. Cut, push, and return the checkout to main.
+  git -C "$T/clone" checkout -q main
+  git -C "$T/clone" reset -q --hard origin/main
+  git -C "$T/clone" checkout -qb feat-swap323
+  echo swap323 > "$T/clone/swap323.txt"
+  git -C "$T/clone" add -A
+  git -C "$T/clone" commit -qm 'swap323' --trailer "Session-Id: $FIXTURE_SESSION"
+  _S323SHA="$(git -C "$T/clone" rev-parse HEAD)"
+  _S323BR="feat-swap323"
+  printf '%s\n' "$_S323SHA" > "$T/ship-sha"
+  git -C "$T/clone" push -q origin feat-swap323
+  git -C "$T/clone" checkout -q main
+  _s8="$(printf '%s' "$_S323SHA" | cut -c1-8)"
+  rm -f "$T/state/deployed.sha"
+
+  # (a) STILL IN FLIGHT: a live unit for THIS sha. The unit name must be named
+  #     back to the operator, and the verdict must be "unfinished", never "not
+  #     confirmed" -- the whole point of the fix.
+  _L="$(_swap_lister "echo oc-swap-${_s8}-abcdef.service")"
+  rm -f "$T/journal.log"; rm -f "$T/state/deployed.sha"
+  git -C "$T/clone" checkout -q main; git -C "$T/clone" reset -q --hard origin/main
+  RC=0; OUT="$(_swap_chain "$_L" 2>&1)" || RC=$?
+  check_rc "323-still-in-flight-rc6" "$RC" 6
+  case "$OUT" in *"swap STILL IN FLIGHT after"*) ok "323-still-in-flight-emits-unfinished" ;;
+                 *) bad "323-still-in-flight-emits-unfinished: $OUT" ;; esac
+  case "$OUT" in *"oc-swap-${_s8}-abcdef.service"*) ok "323-still-in-flight-names-unit" ;;
+                 *) bad "323-still-in-flight-names-unit: the live unit was not named: $OUT" ;; esac
+  case "$OUT" in *"not confirmed"*) bad "323-still-in-flight-is-not-a-failure: a live swap was called 'not confirmed'" ;;
+                 *) ok "323-still-in-flight-is-not-a-failure" ;; esac
+  grep -q "LEG5 swap STILL IN FLIGHT after" "$T/journal.log" && ok "323-still-in-flight-journaled" \
+    || bad "323-still-in-flight-journaled"
+
+  # (b) NOTHING IN FLIGHT: the lister returns no unit -> a FINAL answer, and the
+  #     ONLY shape in which "not confirmed" is honest.
+  _L="$(_swap_lister "exit 0")"   # rc 0, empty list => nothing in flight
+  rm -f "$T/journal.log"; rm -f "$T/state/deployed.sha"
+  git -C "$T/clone" checkout -q main; git -C "$T/clone" reset -q --hard origin/main
+  RC=0; OUT="$(_swap_chain "$_L" 2>&1)" || RC=$?
+  check_rc "323-not-confirmed-rc6" "$RC" 6
+  case "$OUT" in *"swap not confirmed after"*) ok "323-not-confirmed-emits-final" ;;
+                 *) bad "323-not-confirmed-emits-final: $OUT" ;; esac
+  case "$OUT" in *"STILL IN FLIGHT"*) bad "323-not-confirmed-mislabels-live: nothing was in flight yet it read as live" ;;
+                 *) ok "323-not-confirmed-mislabels-live" ;; esac
+  grep -q "LEG5 swap NOT confirmed after" "$T/journal.log" && ok "323-not-confirmed-journaled" \
+    || bad "323-not-confirmed-journaled"
+
+  # (c) UNREADABLE: the lister itself fails. That is NEITHER verdict, and
+  #     collapsing it to "nothing in flight" is the false-absence bug this issue
+  #     is about -- so the arm asserts the third shape by name.
+  _L="$(_swap_lister "exit 3")"
+  rm -f "$T/journal.log"; rm -f "$T/state/deployed.sha"
+  git -C "$T/clone" checkout -q main; git -C "$T/clone" reset -q --hard origin/main
+  RC=0; OUT="$(_swap_chain "$_L" 2>&1)" || RC=$?
+  check_rc "323-unreadable-rc6" "$RC" 6
+  case "$OUT" in *"swap state UNREADABLE at the"*) ok "323-unreadable-emits-cannot-tell" ;;
+                 *) bad "323-unreadable-emits-cannot-tell: $OUT" ;; esac
+  case "$OUT" in *"swap not confirmed after"*) bad "323-unreadable-collapsed-to-absence: a failed read was reported as 'not confirmed'" ;;
+                 *) ok "323-unreadable-not-collapsed-to-absence" ;; esac
+  grep -q "LEG5 swap state UNREADABLE at deadline" "$T/journal.log" && ok "323-unreadable-journaled" \
+    || bad "323-unreadable-journaled"
+
+  # (d) SHA-SCOPE CONTROL: a live unit for a DIFFERENT sha is NOT evidence about
+  #     this one. Without this arm, a lister that ignored the sha8 prefix would
+  #     pass all three arms above and misreport every concurrent swap as ours.
+  _L="$(_swap_lister "echo oc-swap-deadbeef-abcdef.service")"
+  rm -f "$T/journal.log"; rm -f "$T/state/deployed.sha"
+  git -C "$T/clone" checkout -q main; git -C "$T/clone" reset -q --hard origin/main
+  RC=0; OUT="$(_swap_chain "$_L" 2>&1)" || RC=$?
+  check_rc "323-sha-scope-rc6" "$RC" 6
+  case "$OUT" in *"swap not confirmed after"*) ok "323-sha-scope-other-sha-is-not-ours" ;;
+                 *) bad "323-sha-scope-other-sha-is-not-ours: a foreign-sha unit was read as ours: $OUT" ;; esac
+
+  # (e) BUDGET, NOT A POLL COUNT: the default seam must OUTLAST the trunk gate it
+  #     serializes (oc-swap's OC_SWAP_TRUNK_WAIT default 2700 s). This is the
+  #     structural assertion the whole issue turns on -- a fixed 120 s window was
+  #     shorter than the hold, so it expired on every healthy swap. It reads the
+  #     seam out of the file under test, so an edit that reverts to a poll count
+  #     reddens here.
+  #     Read the seam LITERALLY out of the file under test: the default is the
+  #     `WAIT + 600` derivation, and the guard below refuses a poll count (there
+  #     is no SWAP_WAIT assignment at all in the old loop). Sourcing is avoided
+  #     on purpose -- an assertion that evaluates production code to test
+  #     production code can be made green by the very edit it is meant to catch.
+  _sw_line="$(grep -m1 '^SWAP_WAIT="\${OC_SHIPCHAIN_SWAP_WAIT:-' "$SELF" 2>/dev/null || true)"
+  case "$_sw_line" in
+    *'$((WAIT + 600))'*) ok "323-budget-derives-from-WAIT (WAIT+600 = 3300s > trunk 2700s)" ;;
+    '')                  bad "323-budget-derives-from-WAIT: no SWAP_WAIT seam in \$SELF -- a poll count was restored, the #323 defect" ;;
+    *)                   bad "323-budget-derives-from-WAIT: seam is not the WAIT+600 derivation: $_sw_line" ;;
+  esac
+  # The malformed-seam guard must be present beside it: a non-integer (or 0)
+  # falls back to the default rather than becoming a broken `-lt`, which under
+  # set -e aborts with a COMPARISON error and reads as a swap failure.
+  grep -qF "case \"\$SWAP_WAIT\" in ''|*[!0-9]*|0) SWAP_WAIT=\$((WAIT + 600)) ;; esac" "$SELF" 2>/dev/null \
+    && ok "323-budget-malformed-seam-guarded" \
+    || bad "323-budget-malformed-seam-guarded: no ''|*[!0-9]*|0 fallback beside the seam"
+  unset OC_SWAP_INFLIGHT_LISTER 2>/dev/null || true
   CHAIN_DIE_MSG=""
 
   # ---- #177: a second state-gc launch is skipped while one is running ----
