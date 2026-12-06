@@ -110,14 +110,23 @@
 # stderr instead, in a greppable form:
 #   auto-arm=verified sha=<sha8> log=<path>
 #   auto-arm=skipped why=swap-unit-live|chain-live|chain-unreadable sha=<sha8>
-#   auto-arm=notified why=unverified sha=<sha8>
-# The stamp is written ONLY after the arm is VERIFIED (act-then-stamp, the
-# same law as notify-then-stamp, factory #319). An arm that cannot be verified
-# is NOT recorded: the existing shipper notify fires instead and the line is
-# printed, so a broken auto-arm degrades to the old behaviour rather than
-# swallowing the delta. It NEVER prints a delta it could not measure: an
-# unreadable marker or checkout keeps this arm silent, and `delta=0` is never
-# printed.
+#   auto-arm=notified why=unverified|undispatched sha=<sha8>
+# THE STAMP RECORDS THE DISPATCH, NOT THE CHAIN (factory #328). A dispatch that
+# landed IS the act this tool performed, and it is the only thing the ration
+# can honestly record: measured in production, verification through the arm log
+# can NEVER succeed (oc-ship re-execs itself into its own detached log), so
+# "stamp only after verification" meant "never stamp" — and the `*/15` cron
+# re-armed the same tip twice in half an hour, two full chains and two PENDING
+# manifest rows for one sha. So the window is consumed when the dispatch is
+# made. Whether a chain became VISIBLE inside the budget is a separate,
+# best-effort fact: it is reported (stderr plus the shipper notify, on the
+# FAIL_HOURS clock) and it can never re-arm. Verification was made REAL at the
+# same time: the verifier follows the `oc-ship: detached log: <path>` line
+# oc-ship prints and greps THAT file for `CHAIN-`, instead of the arm log that
+# never carries one. A dispatch that could NOT be launched stamps nothing, so a
+# transient breakage still self-heals on the next tick. It NEVER prints a delta
+# it could not measure: an unreadable marker or checkout keeps this arm silent,
+# and `delta=0` is never printed.
 #
 # --probe ALSO SPEAKS FOR A RED TRUNK (factory #322), because the sessions that
 # AUTHORED the unshipped delta are otherwise never told: `oc-swap`'s red path is
@@ -688,7 +697,46 @@ EOF_CHAIN
   return 1
 }
 
-# ship_watch_arm_chain <tip> -> 0 VERIFIED (a chain was observed), 1 not.
+# ship_watch_arm_log_chain <arm-log> -> 0 when a `CHAIN-` line is readable from
+# the dispatch's own output, following the DETACHED log path oc-ship names in it.
+#
+# WHY THE INDIRECTION IS THE WHOLE POINT (factory #328). `oc-ship` prints, on
+# stderr, `oc-ship: detached log: /tmp/oc-ship-detached-<pid>.log` and then
+# re-execs itself with its stdio bound to THAT file. So the arm log this tool
+# captured holds the announcement and NOT the chain's own rows: measured in
+# production, arm-08c3236e.log was 3 lines and contained ZERO `CHAIN-` lines,
+# while the chain was running and its id was in the ledger. Reading the path
+# out of the announcement turns a permanently dead leg into a live one without
+# touching oc-ship, which owns the path and already prints it.
+#
+# ANCHORED ON AN ABSOLUTE PATH. A relative or empty token is refused, so a
+# mangled line can never become a grep argument that reads some other file —
+# and the last announcement wins, because a re-exec prints its FINAL log.
+ship_watch_arm_log_chain() { # $1=arm log
+  local _l="${1:-}" _dl=""
+  [ -n "$_l" ] || return 1
+  [ -r "$_l" ] || return 1
+  if grep -q 'CHAIN-' "$_l" 2>/dev/null; then return 0; fi
+  _dl="$(sed -n 's/^oc-ship: detached log: \(.*\)$/\1/p' "$_l" 2>/dev/null | tr -d '\r' | tail -n 1)" || _dl=""
+  case "$_dl" in
+    /*) : ;;
+    *) return 1 ;;
+  esac
+  [ -r "$_dl" ] || return 1
+  if grep -q 'CHAIN-' "$_dl" 2>/dev/null; then return 0; fi
+  return 1
+}
+
+# ship_watch_arm_chain <tip> -> 0 DISPATCHED, 1 NOT DISPATCHED.
+#
+# THE ACT THIS FUNCTION RECORDS IS THE DISPATCH (factory #328). A chain was
+# ASKED to run: the subshell was launched and `$_log` exists. That is the only
+# fact the ration may record, because it is the only fact the caller can rely
+# on. Whether the chain became VISIBLE inside the budget is a SEPARATE,
+# BEST-EFFORT fact, reported through the global SW_ARM_VERDICT
+# ("verified"|"unverified") and NEVER through the return code — gating the
+# stamp on chain visibility is precisely what re-armed one tip every 15 minutes
+# in production (two chains, two PENDING manifest rows, one sha).
 #
 # DETACHED ON PURPOSE, AND THE EXTRA SUBSHELL IS LOAD-BEARING. The cron runs
 # this tool as a FOREGROUND trigger, so a child that inherits stdout keeps the
@@ -698,12 +746,26 @@ EOF_CHAIN
 # HOME IS PASSED EXPLICITLY: a chain died once because $HOME was unset in the
 # arming environment, so `env HOME=...` is not decoration.
 #
-# VERIFICATION IS BOUNDED AND DOUBLE-SOURCED: the producer's own `--in-flight`
-# (a chain on this sha) OR the log (a `CHAIN-` line). Either is evidence the
-# dispatch landed; neither is assumed. No evidence inside the budget means the
-# caller must NOT stamp.
+# VERIFICATION IS BOUNDED AND TRIPLE-SOURCED, and every leg is evidence of the
+# SAME fact (a chain on this sha), not an assumption:
+#   1. the producer's own `--in-flight` (a NON-ENDED chain on the sha);
+#   2. a `CHAIN-` line in `$_log` (a dispatcher that does not re-exec);
+#   3. a `CHAIN-` line in the DETACHED log that oc-ship names in `$_log` as
+#      `oc-ship: detached log: <path>`.
+# Leg 3 is why verification is meaningful at all in production: oc-ship
+# re-execs through `systemd-run --user --scope` and binds its own stdio to
+# /tmp/oc-ship-detached-<pid>.log, so a real chain's `CHAIN-` line NEVER
+# reaches `$_log` — measured 2026-12-06, arm-08c3236e.log was 3 lines with
+# ZERO `CHAIN-` lines. Leg 2 alone was dead there; leg 3 follows the path
+# oc-ship itself prints and greps THAT file.
+#
+# `$_log` IS TRUNCATED BEFORE THE DISPATCH. Without that, a `CHAIN-` line left
+# by the PREVIOUS tick would "verify" an arm that has not started yet — a
+# verifier that reads yesterday's evidence is not a verifier.
+SW_ARM_VERDICT="nodispatch"
 ship_watch_arm_chain() { # $1=tip
   local tip="${1:-}" _ac="oc-ship" _af="--from-main" _ship _log _budget _iv _waited _ok=1 here
+  SW_ARM_VERDICT="nodispatch"
   [ "${#tip}" -eq 40 ] || return 1
   _ship="${OC_WATCH_SHIP_BIN:-}"
   if [ -z "$_ship" ]; then
@@ -720,6 +782,19 @@ ship_watch_arm_chain() { # $1=tip
   case "${_budget:-}" in ''|*[!0-9]*) _budget=30 ;; esac
   case "${_iv:-}" in ''|*[!0-9]*) _iv=2 ;; esac
   [ "$_iv" -gt 0 ] || _iv=1
+  # TRUNCATE BEFORE THE DISPATCH, and let the truncation BE the dispatch
+  # precondition. Two facts ride on this one write:
+  #   * a `CHAIN-` line left by the PREVIOUS tick can no longer verify an arm
+  #     that has not started (a verifier reading yesterday's evidence is not a
+  #     verifier), and a stale `detached log:` announcement cannot point the
+  #     verifier at the previous chain's file;
+  #   * if the log cannot be created the dispatch CANNOT happen, so this is the
+  #     honest place to answer "not dispatched" instead of stamping a window on
+  #     a child that never existed.
+  if ! : >"$_log" 2>/dev/null; then
+    printf 'oc-ship-watch: cannot write arm log %s — the arm cannot run\n' "$_log" >&2
+    return 1
+  fi
   # THE ONE DISPATCH. `$_af` is the half-spelled flag, exactly like the arm
   # text in ship_watch_action_block: the ceiling forbids the contiguous token
   # in CODE and this call is now INSIDE the ceiling.
@@ -727,16 +802,20 @@ ship_watch_arm_chain() { # $1=tip
   _waited=0
   while :; do
     if ship_watch_chain_live "${tip:0:8}"; then _ok=0; break; fi
-    if [ -r "$_log" ] && grep -q 'CHAIN-' "$_log" 2>/dev/null; then _ok=0; break; fi
+    if ship_watch_arm_log_chain "$_log"; then _ok=0; break; fi
     [ "$_waited" -ge "$_budget" ] && break
     sleep "$_iv"
     _waited=$((_waited + _iv))
   done
   if [ "$_ok" -ne 0 ]; then
-    printf 'oc-ship-watch: auto-arm=unverified sha=%s after %ss — log %s\n' \
+    # DISPATCHED, NOT (YET) VISIBLE. rc stays 0: the dispatch is the act, and
+    # the caller must stamp it. This report is the separate, best-effort fact.
+    SW_ARM_VERDICT="unverified"
+    printf 'oc-ship-watch: auto-arm=dispatched sha=%s unverified after %ss — log %s\n' \
       "${tip:0:8}" "$_budget" "$_log" >&2
-    return 1
+    return 0
   fi
+  SW_ARM_VERDICT="verified"
   printf 'oc-ship-watch: auto-arm=verified sha=%s log=%s\n' "${tip:0:8}" "$_log" >&2
   return 0
 }
@@ -804,19 +883,45 @@ ship_watch_unarmed_line() { # $1=n_stale $2=n_running
       return 1
     fi
     if ship_watch_arm_chain "$tip"; then
-      # ACT THEN STAMP. The stamp records a VERIFIED dispatch, so a chain that
-      # starts and later dies does not re-arm inside the window — and a stamp
-      # written before the act would ration a dispatch that never happened.
+      # ACT THEN STAMP, AND THE ACT IS THE DISPATCH (factory #328). The subshell
+      # was launched and its log exists; that is the one fact this tool can
+      # honestly record, and it is the fact the ration exists to bound. Gating
+      # this write on the chain becoming VISIBLE is the production defect:
+      # `oc-ship` re-execs into its own detached log, so visibility through the
+      # arm log could never be observed — "stamp only after verification"
+      # became "never stamp", and the `*/15` cron re-armed the same tip twice in
+      # half an hour (two chains, two swap units, two PENDING manifest rows, one
+      # sha). So the window is consumed HERE, on the dispatch.
       if ! printf '%s\n' "$now" > "$stamp_file" 2>/dev/null; then
-        printf 'oc-ship-watch: auto-arm=verified but cannot write %s — re-arming on the next tick\n' "$stamp_file" >&2
+        printf 'oc-ship-watch: auto-arm=%s but cannot write %s — re-arming on the next tick\n' \
+          "${SW_ARM_VERDICT:-dispatched}" "$stamp_file" >&2
       fi
-      # THE ARM WORKS, SO THE FAILURE CLOCK IS OVER. Clearing it here is what
-      # makes a recovered dispatcher speak IMMEDIATELY on its next breakage
-      # instead of inheriting a stale window from the previous outage.
-      rm -f "$fail_stamp" 2>/dev/null || true
-      return 0   # ZERO BYTES ON STDOUT: a verified arm consumes the trigger
+      if [ "${SW_ARM_VERDICT:-nodispatch}" = "verified" ]; then
+        # THE ARM WORKS, SO THE FAILURE CLOCK IS OVER. Clearing it here is what
+        # makes a recovered dispatcher speak IMMEDIATELY on its next breakage
+        # instead of inheriting a stale window from the previous outage. It is
+        # cleared ONLY on a verified arm: clearing it on an unverified one would
+        # re-open the message window every tick and restore the 96-turns-a-day
+        # fault the FAIL clock exists to prevent (factory #326).
+        rm -f "$fail_stamp" 2>/dev/null || true
+        return 0   # ZERO BYTES ON STDOUT: a verified arm consumes the trigger
+      fi
+      # DISPATCHED BUT NOT VISIBLE. A REAL SIGNAL, KEPT, AND STRUCTURALLY UNABLE
+      # TO RE-ARM: the delta stamp above already closed the arm window for
+      # WAKE_HOURS, so no decision taken below can produce a second dispatch.
+      # What is left is whether a HUMAN is told, and that is the FAIL clock's
+      # job (`_fs_due`), not this branch's — so this FALLS THROUGH to the
+      # notify path rather than returning, and rides the same one-line body
+      # (factory #328).
+      _afail="auto-arm=notified why=unverified sha=${tip:0:8} — the dispatch was made but no chain appeared inside the budget; the arm window is consumed, so it will not re-arm for ${WAKE_HOURS}h"
+    else
+      # THE DISPATCH NEVER HAPPENED (no binary, unwritable log, malformed tip),
+      # so NOTHING is stamped: the delta stays DUE and the next tick retries. A
+      # window written for a child that never existed rations a fault away
+      # instead of reporting it. Only the MESSAGE is rationed, by the same
+      # FAIL clock.
+      _afail="auto-arm=notified why=undispatched sha=${tip:0:8} — the arm could not be launched; the delta stays DUE and the next tick retries"
     fi
-    _afail="auto-arm=notified why=unverified sha=${tip:0:8} — the dispatch was made but no chain appeared; run it by hand"
   fi
 
   # ---- THE NOTIFY FALLBACK -------------------------------------------------
@@ -2247,14 +2352,16 @@ EOF
   # tested a bare `--probe` would leave the one composition that ships
   # unmeasured.
   #
-  # THE CONTRACT HERE CHANGED WITH THE AUTO-ARM (factory #326) AND THE CHANGE IS
-  # THE POINT. This leg used to assert "the cron's composition speaks ONE line
-  # and notifies ONCE". It now asserts the opposite, because a verified arm must
-  # print NOTHING and notify NOBODY — that silence is the entire saving. The
-  # runner's fake dispatcher announces no chain (FAKE_ARM_SAY is empty), so this
-  # composition takes the UNVERIFIED path, which is the fallback: it prints the
-  # line, notifies once, and leaves the delta DUE.
-  rm -f "$T/unarmed.stamp"; : > "$T/unarmed-notify.log"; rm -rf "$T/und"; mkdir -p "$T/und"
+  # THE CONTRACT HERE CHANGED TWICE AND BOTH CHANGES ARE THE POINT.
+  #   factory #326: a VERIFIED arm prints NOTHING and notifies NOBODY — that
+  #     silence is the entire saving (no stdout => no cron trigger => no turn).
+  #   factory #328: an arm that was DISPATCHED but never became VISIBLE prints
+  #     the line ONCE and CONSUMES the delta window, so the next tick neither
+  #     speaks nor re-arms. The fixture's fake dispatcher announces no chain
+  #     (FAKE_ARM_SAY is empty), which is exactly the production state #328
+  #     measured: the dispatch happened, the chain never showed in the arm log.
+  rm -f "$T/unarmed.stamp" "$T/unarmed-fail.stamp"
+  : > "$T/unarmed-notify.log"; rm -rf "$T/und"; mkdir -p "$T/und"; : > "$T/arm.log"
   rc=0; out="$(run_unarmed "$T/d-deployed.sha" --wake --apply --no-stamp)" || rc=$?
   chk "watch-probe-unarmed-cron-rc" "$rc" 0
   chk "watch-probe-unarmed-cron-one-line" "$(printf '%s' "$out" | grep -c . || true)" "1"
@@ -2262,32 +2369,34 @@ EOF
     *"unarmed-delta=3"*"action=arm"*) ok "watch-probe-unarmed-cron-payload" ;;
     *) bad "watch-probe-unarmed-cron-payload: $out" ;;
   esac
-  # THE FALLBACK DID NOT RATION THE DELTA: an unverified arm leaves the delta
-  # DUE, so a later tick still speaks rather than going quiet for WAKE_HOURS.
-  if [ -s "$T/unarmed.stamp" ]; then
-    bad "watch-probe-unarmed-cron-unverified-stays-due (the fallback stamped a delta nothing armed)"
-  else ok "watch-probe-unarmed-cron-unverified-stays-due"; fi
-  # THE SECOND TICK IS HELD BY THE FAILURE CLOCK (factory #326), NOT SILENCED
-  # FOREVER. Measured on the live cron: 15-minute cadence + trigger_on=non_empty
-  # means an unrationed line is 96 agent turns a day for ONE broken dispatcher,
-  # which is how a watchdog gets switched off. So the second tick prints
-  # NOTHING and sends NOTHING, while the delta stays DUE and the arm still
-  # retries. This leg used to assert the opposite ("second tick speaks"); that
-  # contract is superseded, and the leg below proves the clock EXPIRES so the
-  # message cannot be lost.
+  # THE DISPATCH CONSUMED THE DELTA WINDOW (factory #328). The superseded leg
+  # asserted the opposite — "an unverified arm leaves the delta DUE" — and
+  # THAT assertion was the production defect: a delta left DUE by an arm that
+  # could never verify is re-armed by every `*/15` tick, forever.
+  if [ -s "$T/unarmed.stamp" ]; then ok "watch-probe-unarmed-cron-unverified-consumes-the-window"
+  else bad "watch-probe-unarmed-cron-unverified-consumes-the-window (a DISPATCHED arm left the delta DUE — the next tick re-arms the same tip)"; fi
+  local _n_cron_arm; _n_cron_arm="$(wc -l < "$T/arm.log" | tr -d ' ')"
+  # THE SECOND TICK IS SILENT *AND* DOES NOT RE-ARM. Silence alone is not the
+  # contract (a watchdog that never speaks is not a watchdog): the dispatch
+  # count is the half that proves the RATION, and the window stamp is the half
+  # that proves it cannot be dodged by a state change.
   rc=0; out="$(run_unarmed_keep "$T/d-deployed.sha" --wake --apply --no-stamp)" || rc=$?
   chk "watch-probe-unarmed-cron-second-tick-held-bytes" "${#out}" "0"
-  if [ -s "$T/unarmed.stamp" ]; then
-    bad "watch-probe-unarmed-cron-held-still-leaves-delta-due (a HELD message stamped the DELTA window)"
-  else ok "watch-probe-unarmed-cron-held-still-leaves-delta-due"; fi
-  # ...AND THE CLOCK EXPIRES: an aged FAIL stamp makes the next tick speak
-  # again. Driven by the clock, never by waiting.
+  chk "watch-probe-unarmed-cron-second-tick-no-rearm" "$(wc -l < "$T/arm.log" | tr -d ' ')" "$_n_cron_arm"
+  # ...AND THE WINDOW EXPIRES: with BOTH clocks aged past their windows the
+  # next tick arms again and speaks again, so the fault is retried rather than
+  # forgotten. Driven by the clock, never by waiting. BOTH stamps are aged
+  # because the ARM window is what gates the tick now: ageing only the FAIL
+  # clock would assert the very re-arm loop #328 removed.
+  printf '%s\n' "$(( $(date -u +%s) - (${OC_WATCH_WAKE_HOURS:-6} * 3600) - 60 ))" > "$T/unarmed.stamp"
   printf '%s\n' "$(( $(date -u +%s) - 7200 ))" > "$T/unarmed-fail.stamp"
   rc=0; out="$(OC_WATCH_FAIL_HOURS=1 run_unarmed_keep "$T/d-deployed.sha" --wake --apply --no-stamp)" || rc=$?
   case "$out" in
     *"unarmed-delta=3"*) ok "watch-probe-unarmed-cron-expired-clock-speaks" ;;
     *) bad "watch-probe-unarmed-cron-expired-clock-speaks: $out" ;;
   esac
+  chk "watch-probe-unarmed-cron-expired-clock-rearms" \
+    "$(wc -l < "$T/arm.log" | tr -d ' ')" "$((_n_cron_arm + 1))"
   # THE FALLBACK SEAM IS STILL THE DISPATCH (factory #319). A line on stdout
   # wakes a session whose prompt says the trigger already notified, so a path
   # that never calls ship_watch_notify detects the delta and dispatches nobody.
@@ -2315,9 +2424,14 @@ EOF
     *"auto-arm=notified why=unverified"*) ok "watch-probe-unarmed-notify-names-the-failed-arm" ;;
     *) bad "watch-probe-unarmed-notify-names-the-failed-arm: $_ub" ;;
   esac
-  # FAILED SEND: the line is still printed (the tick is visible) but the stamp
-  # is NOT written, so the next tick is DUE again instead of silenced.
-  rm -f "$T/unarmed.stamp"; : > "$T/unarmed-notify.log"; rm -rf "$T/und"; mkdir -p "$T/und"
+  # FAILED SEND: the line is still printed (the tick is visible), and the
+  # DELTA WINDOW IS STILL CONSUMED — because the window records the DISPATCH,
+  # not the message (factory #328). A failed send is a notify fault; re-arming
+  # the same tip because a message bounced is the #328 loop wearing a different
+  # hat. The FAIL clock is NOT advanced on a failed send, so the message itself
+  # is retried on the next tick that finds the delta due.
+  rm -f "$T/unarmed.stamp" "$T/unarmed-fail.stamp"
+  : > "$T/unarmed-notify.log"; rm -rf "$T/und"; mkdir -p "$T/und"
   rc=0
   out="$(FAKE_NOTIFY_RC=1 run_unarmed "$T/d-deployed.sha" --wake --apply)" || rc=$?
   chk "watch-probe-unarmed-notify-fail-rc" "$rc" 0
@@ -2325,9 +2439,11 @@ EOF
     *"unarmed-delta=3"*) ok "watch-probe-unarmed-notify-fail-still-speaks" ;;
     *) bad "watch-probe-unarmed-notify-fail-still-speaks: $out" ;;
   esac
-  if [ -e "$T/unarmed.stamp" ]; then
-    bad "watch-probe-unarmed-notify-fail-leaves-due (a failed send wrote the stamp)"
-  else ok "watch-probe-unarmed-notify-fail-leaves-due"; fi
+  if [ -s "$T/unarmed.stamp" ]; then ok "watch-probe-unarmed-notify-fail-still-stamps-the-dispatch"
+  else bad "watch-probe-unarmed-notify-fail-still-stamps-the-dispatch (the DISPATCH happened, so the window must be consumed even when the message fails)"; fi
+  if [ -e "$T/unarmed-fail.stamp" ]; then
+    bad "watch-probe-unarmed-notify-fail-does-not-advance-the-message-clock (a failed send rationed the next message)"
+  else ok "watch-probe-unarmed-notify-fail-does-not-advance-the-message-clock"; fi
   # PLAIN --probe (no --wake) must NOT notify. A hand probe is a read.
   rm -f "$T/unarmed.stamp"; : > "$T/unarmed-notify.log"; rm -rf "$T/und"; mkdir -p "$T/und"
   run_unarmed "$T/d-deployed.sha" >/dev/null 2>&1 || true
@@ -2406,17 +2522,18 @@ EOF
     OC_WATCH_FAIL_STAMP="$T/arm-fail.stamp" \
     OC_WATCH_NOTIFY="$T/notify-unarmed" FAKE_NOTIFY_LOG="$T/arm-notify.log" \
     FAKE_NOTIFY_DIR="$T/und" \
-    OC_WATCH_SHIP_BIN="$T/ship-arm-say" OC_WATCH_ARM_LOG="$T/arm-dispatch.log" \
+    OC_WATCH_SHIP_BIN="${ARM_SHIP:-$T/ship-arm-say}" OC_WATCH_ARM_LOG="${ARM_ARMLOG:-$T/arm-dispatch.log}" \
     OC_WATCH_ARM_VERIFY_SECS="${ARM_VERIFY:-2}" OC_WATCH_ARM_POLL_SECS=1 \
     OC_WATCH_SWAP_LISTER="${ARM_SWAP:-$T/swap-none}" \
     FAKE_ARM_LOG="$T/arm.log" FAKE_ARM_SAY="${ARM_SAY:-}" \
-      bash "$SELF" --probe "$@"
+      bash "${ARM_SELF:-$SELF}" --probe "$@"
   }
   # reset_arm -> a DUE delta with no stamp, no dispatch, no notify, no chain.
   reset_arm() {
     rm -f "$T/arm.stamp" "$T/arm-fail.stamp"; : > "$T/arm.log"; : > "$T/arm-notify.log"
     : > "$T/arm-dispatch.log"; rm -rf "$T/und"; mkdir -p "$T/und"
     ARM_SAY=""; ARM_INFLIGHT=""; ARM_SWAP=""; ARM_VERIFY=2
+    ARM_SHIP=""; ARM_ARMLOG=""; ARM_DETACH_CHAIN=""; ARM_SELF=""
   }
   n_arm_dispatched() { wc -l < "$T/arm.log" | tr -d ' '; }
 
@@ -2452,23 +2569,28 @@ EOF
   if [ "${#out}" -gt 0 ]; then ok "watch-autorearm-silent-only-when-verified"
   else bad "watch-autorearm-silent-only-when-verified (an UNVERIFIED arm was also silent — silence is not evidence of success)"; fi
 
-  # LEG 3 — THE STAMP IS WRITTEN ONLY AFTER THE ARM IS VERIFIED (act-then-
-  # stamp, factory #319). Same fixture as leg 2, so the stamp's presence is
-  # attributable to the verification and nothing else.
+  # LEG 3 — THE STAMP RECORDS THE DISPATCH, NOT THE CHAIN (factory #328).
   #
-  # TWO-SIDED, for the same reason as leg 2: the negative half (an UNVERIFIED
-  # arm writes NO stamp) lives here rather than in leg 4 so that neutering the
-  # verify step reddens THIS leg by name — otherwise a mutation that stamps
-  # everything still passes "a verified arm stamped".
+  # BOTH HALVES, because they are the two sides of the defect. A VERIFIED arm
+  # still stamps (the #319 behaviour, unchanged). A DISPATCHED-BUT-UNVERIFIED
+  # arm ALSO stamps, because the dispatch IS the act this tool performed — and
+  # the production defect was precisely that the unverified case never stamped,
+  # so the `*/15` cron re-armed the same tip twice in half an hour.
+  #
+  # The negative half used to assert the opposite ("an unverified arm writes NO
+  # stamp"). That assertion encoded the bug; keeping it would have kept the bug.
   reset_arm; ARM_SAY="${D_TRUNK:0:8}"
   run_arm "$T/d-deployed.sha" --apply --wake >/dev/null 2>&1 || true
   if [ -s "$T/arm.stamp" ]; then ok "watch-autorearm-stamps-after-verify"
   else bad "watch-autorearm-stamps-after-verify (a VERIFIED arm left the delta DUE)"; fi
   reset_arm
   run_arm "$T/d-deployed.sha" --apply --wake >/dev/null 2>&1 || true
-  if [ -e "$T/arm.stamp" ]; then
-    bad "watch-autorearm-does-not-stamp-unverified (an UNVERIFIED arm wrote the rationing stamp)"
-  else ok "watch-autorearm-does-not-stamp-unverified"; fi
+  if [ -s "$T/arm.stamp" ]; then ok "watch-autorearm-stamps-unverified-dispatch"
+  else bad "watch-autorearm-stamps-unverified-dispatch (a DISPATCHED arm left the delta DUE — this is the #328 re-arm loop)"; fi
+  # ...AND THE DISPATCH REALLY HAPPENED in that negative half: a stamp with no
+  # dispatch would be the #319 harm (a window rations a dispatch that never
+  # happened), so the count is asserted, not inferred from the stamp.
+  chk "watch-autorearm-stamps-unverified-dispatch-dispatched-once" "$(n_arm_dispatched)" "1"
   # ...and the NEXT tick is silent because the verified arm consumed the window.
   # NO SECOND DISPATCH: the ration returns before the arm is ever consulted, so
   # the count stays at the one dispatch leg 2 made. Asserting "2" here would
@@ -2480,55 +2602,185 @@ EOF
   chk "watch-autorearm-rationed-second-tick-silent" "${#out}" "0"
   chk "watch-autorearm-rationed-second-tick-no-dispatch" "$(n_arm_dispatched)" "$_n_before"
 
-  # LEG 4 — UNVERIFIED => NOTIFY, AND DO NOT STAMP. The arm is dispatched but
-  # no chain ever appears (the fake announces nothing), so the delta must fall
-  # back to the message AND stay DUE: a stamp here would ration a dispatch that
-  # never became a chain, which is the #319 harm in its newest form.
+  # LEG 3b — detached-log-is-parsed (factory #328).
+  #
+  # THE DEAD LEG, MADE LIVE. In production `oc-ship` prints
+  # `oc-ship: detached log: /tmp/oc-ship-detached-<pid>.log` and then re-execs
+  # itself with its stdio bound to THAT file, so `$_log` holds the announcement
+  # and NEVER a `CHAIN-` line (measured: arm-08c3236e.log was 3 lines, 0
+  # `CHAIN-`). The old verifier grepped `$_log` for `CHAIN-`, which is why
+  # verification could never succeed in production while working perfectly in
+  # every fixture — the fixtures never reproduced the re-exec.
+  #
+  # THIS FIXTURE DOES. The dispatcher writes its argv and the announcement to
+  # the arm log, and the chain row ONLY to the detached file. The assertions are
+  # two-sided and they are the ones that matter:
+  #   * the ARM LOG CONTAINS NO `CHAIN-` LINE — asserted, so a leg that
+  #     "passed" by finding one there could not exist;
+  #   * stderr says `auto-arm=verified` — the verdict came from the detached
+  #     file, which is the only place it could have come from;
+  #   * stdout is ZERO BYTES and the window is stamped — a verified arm's
+  #     whole contract.
+  # NEGATIVE CONTROL: the same fixture announcing a detached file that holds no
+  # `CHAIN-` line must report UNVERIFIED and speak. Without that half, a
+  # verifier that returned 0 unconditionally would pass.
+  # THE ANNOUNCEMENT AND THE WRITE TARGET ARE SEPARATE VARIABLES, and that
+  # separation is load-bearing (measured: the first version of this fixture used
+  # the announced string as its redirect target, so the "relative path refused"
+  # leg below wrote `detached-relative.log` into whatever CWD the battery ran
+  # from — two stray files in the repo, and `tree_dirty` on every run). A
+  # fixture that can only announce the path it writes to cannot express "the
+  # announcement is relative" without also littering. FAKE_ARM_DETACHED is where
+  # the bytes GO (always absolute, under $T); FAKE_ARM_DETACH_ANNOUNCE is what
+  # the parser is TOLD (may be anything, including a relative path it must
+  # refuse). It defaults to the write target so the ordinary legs say nothing.
+  cat > "$T/ship-arm-detached" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${FAKE_ARM_LOG:?}"
+_dl="${FAKE_ARM_DETACHED:?}"
+_ann="${FAKE_ARM_DETACH_ANNOUNCE:-$_dl}"
+printf 'oc-ship: re-exec via systemd-run --user --scope\n'
+printf 'oc-ship: detached log: %s\n' "$_ann"
+if [ -n "${FAKE_ARM_SAY:-}" ]; then
+  printf 'CHAIN-%s-detached dispatched from-main\n' "$FAKE_ARM_SAY" >> "$_dl"
+fi
+exit 0
+EOF
+  chmod +x "$T/ship-arm-detached"
+  reset_arm; ARM_SHIP="$T/ship-arm-detached"; ARM_SAY="${D_TRUNK:0:8}"
+  ARM_DETACH_CHAIN="$T/detached.log"; : > "$ARM_DETACH_CHAIN"
+  rc=0
+  out="$(FAKE_ARM_DETACHED="$ARM_DETACH_CHAIN" run_arm "$T/d-deployed.sha" --apply --wake 2>"$T/arm-err.log")" || rc=$?
+  chk "watch-autorearm-detached-log-rc" "$rc" 0
+  if grep -q 'CHAIN-' "$T/arm-dispatch.log" 2>/dev/null; then
+    bad "watch-autorearm-detached-log-fixture-honest (the ARM LOG carried a CHAIN- line, so this leg would pass without parsing the detached path)"
+  else ok "watch-autorearm-detached-log-fixture-honest"; fi
+  if grep -q 'CHAIN-' "$ARM_DETACH_CHAIN" 2>/dev/null; then ok "watch-autorearm-detached-log-fixture-wrote-chain"
+  else bad "watch-autorearm-detached-log-fixture-wrote-chain (the detached fixture file has no chain row — the leg is vacuous)"; fi
+  case "$(cat "$T/arm-err.log" 2>/dev/null)" in
+    *"auto-arm=verified"*) ok "watch-autorearm-detached-log-verified" ;;
+    *) bad "watch-autorearm-detached-log-verified: $(cat "$T/arm-err.log" 2>/dev/null)" ;;
+  esac
+  chk "watch-autorearm-detached-log-silent-bytes" "${#out}" "0"
+  if [ -s "$T/arm.stamp" ]; then ok "watch-autorearm-detached-log-stamps"
+  else bad "watch-autorearm-detached-log-stamps (a VERIFIED arm left the delta DUE)"; fi
+  # NEGATIVE CONTROL: same announcement, an EMPTY detached file.
+  reset_arm; ARM_SHIP="$T/ship-arm-detached"; ARM_SAY=""
+  ARM_DETACH_CHAIN="$T/detached-empty.log"; : > "$ARM_DETACH_CHAIN"
+  rc=0
+  out="$(FAKE_ARM_DETACHED="$ARM_DETACH_CHAIN" run_arm "$T/d-deployed.sha" --apply --wake 2>"$T/arm-err.log")" || rc=$?
+  case "$(cat "$T/arm-err.log" 2>/dev/null)" in
+    *"auto-arm=dispatched"*"unverified"*) ok "watch-autorearm-detached-log-empty-is-unverified" ;;
+    *) bad "watch-autorearm-detached-log-empty-is-unverified: $(cat "$T/arm-err.log" 2>/dev/null)" ;;
+  esac
+  if [ "${#out}" -gt 0 ]; then ok "watch-autorearm-detached-log-empty-speaks"
+  else bad "watch-autorearm-detached-log-empty-speaks (an unverified arm was silent — silence is not evidence of success)"; fi
+  # ...AND A RELATIVE PATH IN THE ANNOUNCEMENT IS REFUSED. The parser must never
+  # turn a mangled line into a grep argument that reads some other file.
+  #
+  # TWO THINGS MAKE THIS LEG REAL, AND BOTH WERE MEASURED THE HARD WAY:
+  #
+  # 1. THE TOOL RUNS WITH ITS CWD AT $T. The first version ran it from the
+  #    battery's CWD, where `detached-relative.log` is simply NOT READABLE — so
+  #    the leg passed because the file was missing, not because the parser
+  #    refused the token, and REMOVING THE GUARD LEFT IT GREEN. A leg that
+  #    cannot redden under the mutation it exists for is decoration. With CWD=$T
+  #    the relative name DOES resolve to a readable file holding `CHAIN-`, so the
+  #    ONLY thing that can keep the verdict at "unverified" is the absolute-path
+  #    guard itself.
+  # 2. THE BYTES GO TO AN ABSOLUTE PATH UNDER $T WHILE ONLY THE ANNOUNCEMENT IS
+  #    RELATIVE (see the fixture's FAKE_ARM_DETACH_ANNOUNCE note), so the leg
+  #    cannot litter: the earlier version used the announced string as its
+  #    redirect target and dropped `detached-relative.log` into the repo root and
+  #    into tools/tests/pytest/, dirtying the tree on every battery run.
+  #
+  # `ARM_SELF` IS ABSOLUTE for the same reason: the tool is re-invoked as
+  # `bash "$SELF"`, and $SELF is whatever path the battery was started with —
+  # relative to the ORIGINAL cwd, which is no longer ours after the cd.
+  reset_arm; ARM_SHIP="$T/ship-arm-detached"; ARM_SAY="${D_TRUNK:0:8}"
+  ARM_DETACH_CHAIN="$T/detached-relative.log"; : > "$ARM_DETACH_CHAIN"
+  local _self_abs; _self_abs="$(cd "$(dirname "$SELF")" && pwd)/$(basename "$SELF")"
+  rc=0
+  out="$( cd "$T" && \
+    FAKE_ARM_DETACHED="$ARM_DETACH_CHAIN" FAKE_ARM_DETACH_ANNOUNCE="detached-relative.log" \
+    ARM_SELF="$_self_abs" \
+    run_arm "$T/d-deployed.sha" --apply --wake 2>"$T/arm-err.log" )" || rc=$?
+  # ...AND THE ROW REALLY IS THERE, so "unverified" cannot be an accident of an
+  # empty file: the relative announcement named a file that DOES hold `CHAIN-`.
+  if grep -q 'CHAIN-' "$ARM_DETACH_CHAIN" 2>/dev/null; then ok "watch-autorearm-detached-log-relative-path-fixture-has-chain"
+  else bad "watch-autorearm-detached-log-relative-path-fixture-has-chain (the detached file is empty, so this leg would pass for the wrong reason)"; fi
+  # ...AND IT IS READABLE FROM $T, which is what makes the guard the only
+  # possible reason for the refusal. Without this the leg is vacuous again.
+  if ( cd "$T" && [ -r "detached-relative.log" ] ); then ok "watch-autorearm-detached-log-relative-path-is-readable-from-cwd"
+  else bad "watch-autorearm-detached-log-relative-path-is-readable-from-cwd (the token does not resolve, so the leg cannot distinguish the guard from a missing file)"; fi
+  case "$(cat "$T/arm-err.log" 2>/dev/null)" in
+    *"unverified"*) ok "watch-autorearm-detached-log-relative-path-refused" ;;
+    *) bad "watch-autorearm-detached-log-relative-path-refused: $(cat "$T/arm-err.log" 2>/dev/null)" ;;
+  esac
+
+  # LEG 4 — DISPATCHED BUT UNVERIFIED => NOTIFY ONCE, AND CONSUME THE WINDOW.
+  # The arm is dispatched and no chain ever appears (the fake announces
+  # nothing), which is the production shape: the message is a REAL signal and
+  # is kept, and the delta window is consumed by the dispatch so the arm cannot
+  # repeat inside WAKE_HOURS (factory #328).
   reset_arm
   rc=0; out="$(run_arm "$T/d-deployed.sha" --apply --wake)" || rc=$?
   chk "watch-autorearm-unverified-notifies-rc" "$rc" 0
   chk "watch-autorearm-unverified-notifies-sent" "$(wc -l < "$T/arm-notify.log" | tr -d ' ')" "1"
-  if [ -e "$T/arm.stamp" ]; then
-    bad "watch-autorearm-unverified-leaves-due (an unverified arm wrote the stamp)"
-  else ok "watch-autorearm-unverified-leaves-due"; fi
+  if [ -s "$T/arm.stamp" ]; then ok "watch-autorearm-unverified-consumes-the-window"
+  else bad "watch-autorearm-unverified-consumes-the-window (a DISPATCHED arm left the delta DUE)"; fi
   case "$out" in
     *"unarmed-delta=3"*) ok "watch-autorearm-unverified-prints-line" ;;
     *) bad "watch-autorearm-unverified-prints-line: $out" ;;
   esac
 
-  # LEG 4b — THE UNVERIFIED MESSAGE IS RATIONED ON ITS OWN CLOCK (factory #326).
-  # Measured against the LIVE cron: this tool runs every 15 minutes with
-  # trigger_on=non_empty, so an unrationed line here is 96 agent turns a day for
-  # ONE broken dispatcher — the failure that gets a watchdog switched off, after
-  # which it reports nothing at all. Leg 4 above proves the FIRST tick speaks;
-  # this leg proves the SECOND does not, while the arm still retried and the
-  # delta is still DUE. Both halves matter: a ration that also silenced the arm
-  # would leave the fault unfixed, and a ration on `stamp_file` would swallow
-  # the delta for WAKE_HOURS.
+  # LEG 4b — arm-twice-when-verification-never-succeeds (factory #328).
+  #
+  # THE PRODUCTION DEFECT, REPRODUCED. Tick 1 dispatches and no chain ever
+  # appears — exactly what the live fleet showed (arm-08c3236e.log: 3 lines,
+  # ZERO `CHAIN-` lines, because oc-ship re-execs into its own detached log).
+  # Before this fix the delta stayed DUE, so the `*/15` cron dispatched the
+  # SAME TIP again 15 minutes later: two chains, two swap units, two PENDING
+  # manifest rows for one sha.
+  #
+  # THE CONTRACT NOW: the SECOND tick must NOT arm. Three assertions, because
+  # each one is a different way to get it wrong:
+  #   * dispatch count unchanged — the ration, which is the defect itself;
+  #   * zero bytes on stdout — the cron trigger stays silent;
+  #   * no second notify — the FAIL clock holds the message.
+  #
+  # The superseded leg asserted the opposite of the first point ("the ration
+  # still retries the arm"). That assertion was written for #326, when a
+  # retrying arm was believed to self-heal a transient breakage; #328 measured
+  # that in production it never verifies, so "retry every tick" was "two full
+  # ships per half hour".
   reset_arm
-  run_arm "$T/d-deployed.sha" --apply --wake >/dev/null 2>&1 || true   # tick 1: speaks, stamps the FAIL clock
+  run_arm "$T/d-deployed.sha" --apply --wake >/dev/null 2>&1 || true   # tick 1: dispatches, speaks
   local _n_after_first; _n_after_first="$(n_arm_dispatched)"
   local _n_notify_first; _n_notify_first="$(wc -l < "$T/arm-notify.log" | tr -d ' ')"
-  rc=0; out="$(run_arm "$T/d-deployed.sha" --apply --wake)" || rc=$?  # tick 2: HELD
-  chk "watch-autorearm-unverified-second-tick-silent-bytes" "${#out}" "0"
-  chk "watch-autorearm-unverified-second-tick-no-second-notify" \
+  chk "watch-autorearm-arm-twice-tick1-dispatched" "$_n_after_first" "1"
+  rc=0; out="$(run_arm "$T/d-deployed.sha" --apply --wake)" || rc=$?  # tick 2: MUST NOT ARM
+  chk "watch-autorearm-arm-twice-second-tick-no-rearm" "$(n_arm_dispatched)" "$_n_after_first"
+  chk "watch-autorearm-arm-twice-second-tick-silent-bytes" "${#out}" "0"
+  chk "watch-autorearm-arm-twice-second-tick-no-second-notify" \
     "$(wc -l < "$T/arm-notify.log" | tr -d ' ')" "$_n_notify_first"
-  if [ "$(n_arm_dispatched)" -gt "$_n_after_first" ]; then
-    ok "watch-autorearm-unverified-ration-still-retries-the-arm"
-  else
-    bad "watch-autorearm-unverified-ration-still-retries-the-arm (the ration also silenced the ARM — a broken dispatcher would never self-heal)"
-  fi
-  if [ -e "$T/arm.stamp" ]; then
-    bad "watch-autorearm-unverified-ration-does-not-stamp-the-delta (a HELD message stamped the DELTA window — the delta would be swallowed for WAKE_HOURS)"
-  else ok "watch-autorearm-unverified-ration-does-not-stamp-the-delta"; fi
-  # ...AND THE CLOCK EXPIRES: a FAIL clock older than the window speaks again.
-  # Driven by the clock, never by waiting: an hour is set to 1 second.
+  # ...AND THE WINDOW IS WHAT DID IT, not an accident of some other guard: the
+  # stamp the first tick wrote is present and fresh.
+  if [ -s "$T/arm.stamp" ]; then ok "watch-autorearm-arm-twice-window-stamp-present"
+  else bad "watch-autorearm-arm-twice-window-stamp-present (the second tick was blocked by something other than the dispatch stamp)"; fi
+  # ...AND THE WINDOW EXPIRES: with BOTH clocks aged, the tick arms and speaks
+  # again — the fault is retried rather than forgotten. Driven by the clock,
+  # never by waiting. Both stamps are aged because the ARM window is what gates
+  # the tick now; ageing only the FAIL clock would re-assert the re-arm loop.
+  printf '%s\n' "$(( $(date -u +%s) - (${OC_WATCH_WAKE_HOURS:-6} * 3600) - 60 ))" > "$T/arm.stamp"
   printf '%s\n' "$(( $(date -u +%s) - 7200 ))" > "$T/arm-fail.stamp"
   rc=0; out="$(OC_WATCH_FAIL_HOURS=1 run_arm "$T/d-deployed.sha" --apply --wake)" || rc=$?
   case "$out" in
     *"unarmed-delta=3"*) ok "watch-autorearm-unverified-expired-window-speaks" ;;
     *) bad "watch-autorearm-unverified-expired-window-speaks: $out" ;;
   esac
+  chk "watch-autorearm-unverified-expired-window-rearms" \
+    "$(n_arm_dispatched)" "$((_n_after_first + 1))"
 
   # LEG 5 — A LIVE SWAP UNIT BLOCKS THE ARM. A chain EXITS after dispatching
   # its swap (#324), so n_running reads 0 while the swap that lands the delta
