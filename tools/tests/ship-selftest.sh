@@ -1854,7 +1854,7 @@ EOF
     # exercising the carry-forward path at all.
     RC=0; OUT="$(FAKE_GH_JOB_SHA="$TWIN" OC_GH="$T/fake-gh" run_chain --sha "$FSHA" --branch feat --gated-sha "$TWIN" 2>&1)" || RC=$?
     check_rc "gated-sha-rebase-carried" "$RC" 0
-    case "$OUT" in *"LEG1 gate carried forward"*) ok "gated-sha-rebase-loud" ;; *) bad "gated-sha-rebase-loud: $OUT" ;; esac
+    case "$OUT" in *"LEG1 gate MATCHED by patch-id"*) ok "gated-sha-rebase-loud" ;; *) bad "gated-sha-rebase-loud: $OUT" ;; esac
   fi
 
   # 5b-rcpt. #158 REVIEWER GAP: the carry-forward and the receipt TOGETHER.
@@ -1882,7 +1882,31 @@ EOF
     RC=0; OUT="$(OC_GH="$T/fake-gh" run_chain --sha "$TWIN_RCPT" --branch feat --gated-sha "$FSHA" 2>&1)" || RC=$?
     check_rc "carried-forward-rebase-refused-no-receipt" "$RC" 4
     case "$OUT" in *"rc 3"*) ok "carried-forward-rebase-refusal-names-its-class" ;; *) bad "carried-forward-rebase-refusal-names-its-class: $OUT" ;; esac
-    case "$OUT" in *"carried forward"*) ok "carried-forward-rebase-reached-the-carry-forward" ;; *) bad "carried-forward-rebase-reached-the-carry-forward (refused before the patch-id comparison): $OUT" ;; esac
+    case "$OUT" in *"MATCHED by patch-id"*) ok "carried-forward-rebase-reached-the-carry-forward" ;; *) bad "carried-forward-rebase-reached-the-carry-forward (refused before the patch-id comparison): $OUT" ;; esac
+    # ---- #325: THE JOURNAL MUST NOT PROMISE A CARRY THE NEXT CHECK REVOKES.
+    # This leg IS the #1190 incident: the receipt names the PRE-rebase sha, so the
+    # unconditional receipt check refuses rc 3 by design. Before #325 the LEG1 line
+    # read "carrying the gate forward", so a lane reading the journal was told the
+    # carry was GRANTED and then got a refusal naming the opposite conclusion --
+    # it cost three re-arms and a misdiagnosis. Two negative asserts (a re-added
+    # promise reddens them) plus the positive one above.
+    case "$OUT" in *"carrying the gate forward"*) bad "325-no-promised-carry: LEG1 still claims a carry the receipt check revokes" ;; *) ok "325-no-promised-carry" ;; esac
+    grep -q "carrying the gate forward" "$T/journal.log" && bad "325-journal-no-promised-carry: the journal still records a granted carry" || ok "325-journal-no-promised-carry"
+    # ...and the refusal must name BOTH remedies: a re-gate, and oc-land, which
+    # exists precisely to land a patch-identical rebase on the gate it earned.
+    case "$OUT" in *"oc-land"*) ok "325-refusal-names-oc-land" ;; *) bad "325-refusal-names-oc-land (the cheaper remedy is not offered): $OUT" ;; esac
+    case "$OUT" in *"--gated-run <new id>"*) ok "325-refusal-names-regate" ;; *) bad "325-refusal-names-regate: $OUT" ;; esac
+    # MUTATION GUARD: the match line must still SAY it is a match, or the leg above
+    # would pass on a chain that never compared patch-ids at all.
+    case "$OUT" in *"the carry is NOT granted here"*) ok "325-match-says-carry-not-granted" ;; *) bad "325-match-says-carry-not-granted: $OUT" ;; esac
+    # CONTROL, MEASURED 2026-12-06: the FIRST version of the negative assert above
+    # grepped $OUT for "carrying the gate forward" -- a string that only ever
+    # appeared in the JOURNAL. The stderr line said "carried forward" instead, so
+    # restoring the old printf left the suite 674/0 GREEN (mutation B, run
+    # 6561744c-f35f-405a-8165-28ac3b20be4e): the assert tested a phrasing the
+    # output could never contain. Both surfaces are now asserted with the string
+    # their own site actually emitted, and mutation B reddens this leg.
+    case "$OUT" in *"carried forward"*) bad "325-no-carried-forward-on-stderr: stderr still claims a granted carry" ;; *) ok "325-no-carried-forward-on-stderr" ;; esac
   fi
   # restore the good receipt: 5c and the sections after it share $T/state.
   gate_receipt 11111 "$FSHA"
@@ -1913,7 +1937,7 @@ EOF
     # documents; re-verified that the sibling arms at oc-ship:2042-2046 and the
     # :2138 gated-sha verification all die 4 before flipping this.
     check_rc "gated-sha-different-content" "$RC" 4
-    case "$OUT" in *"LEG1 gate carried forward"*) bad "gated-sha-different-content-no-carry: carried a gate across DIFFERENT content" ;; *) ok "gated-sha-different-content-no-carry" ;; esac
+    case "$OUT" in *"LEG1 gate MATCHED by patch-id"*) bad "gated-sha-different-content-no-carry: carried a gate across DIFFERENT content" ;; *) ok "gated-sha-different-content-no-carry" ;; esac
   fi
 
   # 5d. #153: IDENTITY IS A TOKEN, NOT A SUBSTRING.
@@ -2224,7 +2248,7 @@ EOF
   git -C "$T/clone" reset -q --hard origin/main
   RC=0; OUT="$(OC_GH="$T/fake-gh-run-rebase" run_chain --sha "$FSHA" --branch feat --gated-run 11111 2>&1)" || RC=$?
   check_rc "gated-run-rebase-carried" "$RC" 0
-  case "$OUT" in *"LEG1 gate carried forward"*) ok "gated-run-rebase-loud" ;; *) bad "gated-run-rebase-loud: $OUT" ;; esac
+  case "$OUT" in *"LEG1 gate MATCHED by patch-id"*) ok "gated-run-rebase-loud" ;; *) bad "gated-run-rebase-loud: $OUT" ;; esac
 
   # 6b-CONTROL: a --gated-run whose job sha is NOT content-identical must still
   # die rc 4. Without this arm the carry could degrade into accepting any run.
@@ -2240,7 +2264,7 @@ EOF
   chmod +x "$T/fake-gh-run-unrelated"
   RC=0; OUT="$(OC_GH="$T/fake-gh-run-unrelated" run_chain --sha "$FSHA" --branch feat --gated-run 11111 2>&1)" || RC=$?
   check_rc "gated-run-unrelated-content" "$RC" 4
-  case "$OUT" in *"LEG1 gate carried forward"*) bad "gated-run-unrelated-no-carry: carried a gate across UNRELATED content" ;; *) ok "gated-run-unrelated-no-carry" ;; esac
+  case "$OUT" in *"LEG1 gate MATCHED by patch-id"*) bad "gated-run-unrelated-no-carry: carried a gate across UNRELATED content" ;; *) ok "gated-run-unrelated-no-carry" ;; esac
 
   # 6b-repo. factory #90: --repo is a gh SLUG, never a checkout path. A path
   # used to reach `gh -R` verbatim, gh refused it, the refusal went to

@@ -965,6 +965,17 @@ INFLIGHT_N=""; INFLIGHT=0
 CHAIN_INTENT=0
 # #672: set when NO leg runs in this chain and the gate is carried forward from an
 # earlier run. The banner must not then claim a mode that never ran.
+#
+# #325: this flag means "no gate leg ran in THIS chain" — it is TRUE for every
+# adopted-gate path, so it must NOT be deleted (that would regress #672 and make
+# the banner claim FAST/FULL over a gate that never ran here). What was WRONG was
+# the PROSE at the three patch-id match sites: they journalled "carrying the gate
+# forward" as though the carry had been GRANTED, then the unconditional receipt
+# check (:33xx) refused the chain rc 3 because a receipt written BEFORE the rebase
+# names the OLD sha BY DESIGN (measured 2026-12-04/05 shipping #1190: journal read
+# CARRIED-FORWARD, chain died rc 3, three re-arms and a misdiagnosis). A patch-id
+# match is a MATCH, not a carry: the carry exists only once the receipt binds the
+# sha this chain ships. The match sites now say exactly that.
 GATE_CARRIED_FORWARD=""
 # #672: the docs-only SKIP is a third no-leg path -- same false banner (`FAST`
 # claims fmt+clippy ran when nothing ran).
@@ -2943,8 +2954,13 @@ $JOB_NAMES
 EOF_JOBNAMES
           fi
           if [ -n "$REBASED_FROM" ]; then
-            journal "LEG1 gated-run $GATED_RUN matched by CONTENT: job sha $REBASED_FROM is a content-identical rebase of $SHA (same patch-id) — carrying the gate forward"
-            printf 'oc-ship: LEG1 gate carried forward — run %s was gated on %s, a content-identical rebase of %s (same patch-id; Duty-4 n=2520).\n' "$GATED_RUN" "$REBASED_FROM" "$SHA" >&2
+            # #325: a patch-id MATCH is not a CARRY. The receipt check that runs
+            # unconditionally after LEG1 binds a tested_sha to the sha this chain
+            # ships; a receipt written BEFORE this rebase names $REBASED_FROM, so
+            # it refuses $SHA BY DESIGN. Journaling "carrying the gate forward"
+            # here promised a carry the very next check revoked.
+            journal "LEG1 gated-run $GATED_RUN MATCHED by patch-id: job sha $REBASED_FROM is a content-identical rebase of $SHA — no leg runs here, and the receipt check that follows must still bind $SHA"
+            printf 'oc-ship: LEG1 gate MATCHED by patch-id — run %s was gated on %s, a content-identical rebase of %s. No gate leg runs in this chain, and the carry is NOT granted here: the receipt check that follows must bind %s. A receipt written before the rebase names %s and refuses by design — re-gate %s, then re-arm with --gated-run <new id>, or land via oc-land (which owns patch identity).\n' "$GATED_RUN" "$REBASED_FROM" "$SHA" "$SHA" "$REBASED_FROM" "$SHA" >&2
             GATE_CARRIED_FORWARD="1"
           fi
           ;;
@@ -2983,8 +2999,9 @@ elif [ -n "$GATED_SHA" ]; then
   # forward over content nobody verified).
   if [ "$GATED_SHA" != "$SHA" ]; then
     if command -v oc_same_patch >/dev/null 2>&1 && oc_same_patch "$FORK_REPO" "$GATED_SHA" "$SHA"; then
-      journal "LEG1 gated-sha $GATED_SHA is a content-identical rebase of $SHA (same patch-id) — carrying the gate forward"
-      printf 'oc-ship: LEG1 gate carried forward — %s was gated, %s is a content-identical rebase (same patch-id; Duty-4 n=2520).\n' "$GATED_SHA" "$SHA" >&2
+      # #325: MATCH, not CARRY — see the GATE_CARRIED_FORWARD declaration.
+      journal "LEG1 gated-sha $GATED_SHA is a content-identical rebase of $SHA (same patch-id) — no leg runs here, and the receipt check that follows must still bind $SHA"
+      printf 'oc-ship: LEG1 gate MATCHED by patch-id — %s was gated, %s is a content-identical rebase. No gate leg runs in this chain, and the carry is NOT granted here: the receipt check that follows must bind %s. A receipt written before the rebase names %s and refuses by design — re-gate %s, then re-arm with --gated-run <new id>, or land via oc-land (which owns patch identity).\n' "$GATED_SHA" "$SHA" "$SHA" "$GATED_SHA" "$SHA" >&2
       GATE_CARRIED_FORWARD="1"
     else
       # #249: die 4, not 2. The four sibling --gated-* pre-verify refusals (the
@@ -3115,7 +3132,8 @@ EOF_PUSHROWS
     # existing run. Without this the banner claimed the FAST dispatch mode.
     GATE_CARRIED_FORWARD="1"
     if [ "${MATCHED_SHA:-$SHA}" != "$SHA" ]; then
-      printf 'oc-ship: LEG1 gate carried forward — run %s was gated on %s, a content-identical rebase of %s (same patch-id; Duty-4 n=2520).\n' "$MATCHED_RUN" "$MATCHED_SHA" "$SHA" >&2
+      # #325: MATCH, not CARRY — see the GATE_CARRIED_FORWARD declaration.
+      printf 'oc-ship: LEG1 gate MATCHED by patch-id — run %s was gated on %s, a content-identical rebase of %s. No gate leg runs in this chain, and the carry is NOT granted here: the receipt check that follows must bind %s (a receipt written before the rebase names %s and refuses by design).\n' "$MATCHED_RUN" "$MATCHED_SHA" "$SHA" "$SHA" "$MATCHED_SHA" >&2
     fi
     if [ "${MATCHED_SHA:-$SHA}" != "$SHA" ]; then
       journal "LEG1 gate pre-verified GREEN (gh run $MATCHED_RUN: completed success on $MATCHED_SHA = content-identical rebase of $SHA)"
@@ -3330,7 +3348,10 @@ else
        # content-identical rebase (patch-id carry-forward) makes the gated sha
        # NOT survive, so the receipt naming the old sha cannot authorize the new
        # one by construction. Re-gate; do not "fix" this by loosening the check.
-       die "gate receipt REFUSES this chain (rc 3): ${GATE_RECEIPT_WHY}. A patch-id carry-forward invalidates the receipt BY DESIGN — re-run the gate on ${GATE_RECEIPT_SHA}, then re-arm with --gated-run <new id>." 4 ;;
+       # #325: TWO remedies, because re-gating costs a full gate cycle and
+       # oc-land exists precisely to land a patch-identical rebase on the
+       # branch gate it already earned (owner-approved Landing v2).
+       die "gate receipt REFUSES this chain (rc 3): ${GATE_RECEIPT_WHY}. A patch-id carry-forward invalidates the receipt BY DESIGN, so this is NOT a carry however the LEG1 line above worded the match. Two remedies: (a) re-run the gate on ${GATE_RECEIPT_SHA}, then re-arm with --gated-run <new id>; or (b) land via oc-land --sha ${GATE_RECEIPT_SHA} --run <its gate run id>, which owns patch identity and reads the verdict live from gh." 4 ;;
     1) die "gate receipt REFUSES this chain (rc 1): ${GATE_RECEIPT_WHY}. The gate run was resolved but nothing on disk says which sha it verified — re-run oc-gate for ${GATE_RECEIPT_SHA} (it writes the receipt), then re-arm with --gated-run <id>." 4 ;;
     8) die "gate receipt REFUSES this chain (rc 8): ${GATE_RECEIPT_WHY}. The verdict is about this sha but was earned on another carrier, so it says nothing about the workflow this chain will run — gate ${GATE_RECEIPT_SHA} on the carrier you are shipping, then re-arm with --gated-run <new id>." 4 ;;
     9) die "gate receipt REFUSES this chain (rc 9): ${GATE_RECEIPT_WHY}. A GREEN verdict over a job that did not succeed is a SELF-CONTRADICTORY receipt, not a green — the writer derives both fields from the same job list, so this one was not written by oc-gate. Re-run the gate so it writes a receipt from the run it actually read, then re-arm with --gated-run <new id>." 4 ;;
@@ -3355,7 +3376,12 @@ if [ "$GATE_SKIPPED_DOCS" = "1" ]; then
   SHIP_GATE_NOTE="the gate did NOT run in THIS chain -- docs-only commit (owner ruling 2026-09-12); this chain is NOT CI-gate evidence"
 elif [ "$GATE_CARRIED_FORWARD" = "1" ]; then
   SHIP_GATE_MODE="CARRIED-FORWARD"
-  SHIP_GATE_NOTE="no gate leg ran in THIS chain; the gate was carried forward from an earlier run (see the LEG1 line above for its id and patch-id)"
+  # #325: this states the FACT (no leg ran here), never a grant. Reaching this
+  # banner means the receipt check above already PASSED, so the carry IS granted
+  # by the time it prints — but the note must not imply the flag alone authorised
+  # anything, because a reader who greps the LEG1 line for "carried forward" would
+  # otherwise conclude the carry was granted at match time.
+  SHIP_GATE_NOTE="no gate leg ran in THIS chain; the gate was adopted from an earlier run and the receipt check above bound it to this sha (see the LEG1 line for its id)"
 fi
 printf 'oc-ship: GATE MODE = %s (%s)\n' "$SHIP_GATE_MODE" "$SHIP_GATE_NOTE" >&2
 journal "GATE MODE $SHIP_GATE_MODE — $SHIP_GATE_NOTE"
