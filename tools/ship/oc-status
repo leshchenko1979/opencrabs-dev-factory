@@ -734,7 +734,7 @@ case "$MODE" in
           # shellcheck disable=SC2086  # $LAUNCH is a command + args by design
           if ! $LAUNCH --scope --collect /bin/true >/dev/null 2>&1; then
             shadow_log swap "$B_SHA" "$FEATURES" "launch-preflight-no-user-bus"
-            die 4 "user bus unreachable — '$LAUNCH' cannot reach the systemd user manager (XDG_RUNTIME_DIR='${XDG_RUNTIME_DIR:-<unset>}', DBUS_SESSION_BUS_ADDRESS='${DBUS_SESSION_BUS_ADDRESS:-<unset>}'), so the swap was NOT armed and nothing was touched. Resume from a shell that has the user bus: oc-status poll --execute (or set OC_SWAP_LAUNCH to a launcher that does not need it)."
+            die 4 "user bus unreachable — '$LAUNCH' cannot reach the systemd user manager (XDG_RUNTIME_DIR='${XDG_RUNTIME_DIR:-<unset>}', DBUS_SESSION_BUS_ADDRESS='${DBUS_SESSION_BUS_ADDRESS:-<unset>}'), so the swap was NOT armed and nothing was touched. The bus is REQUIRED BY THE BOUNCE, not only by this handoff: oc-swap step 8 restarts the daemon with '$RESTART_CMD' (override: OC_SWAP_RESTART_CMD) and each active sidecar with 'systemctl --user restart' (override: OC_SWAP_SIDECAR_RESTART). OC_SWAP_LAUNCH sets ONLY the detach launcher, so pointing it at a busless launcher would hand off, install the binary, write deployed.sha at step 7 and then die at the step-8 bounce with the markers already claiming a sha the daemon is not running — strictly worse than this refusal. Resume from a shell that HAS the user bus: oc-status poll --execute."
           fi
         fi
         UNIT="oc-swap-${B_SHA:0:8}-$(date +%s)"

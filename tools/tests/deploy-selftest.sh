@@ -124,6 +124,7 @@ INSERT INTO sessions VALUES ('e2222222-2222-4222-8222-222222222222','subagent: f
   local SRC_STATUS="$OC_TOOLS_DIR/ship/oc-status" SRC_SEAL="$OC_TOOLS_DIR/ship/oc-seal"
   check_rc() { if [ "$2" = "$3" ]; then pass=$((pass+1)); else fail=$((fail+1)); echo "SELFTEST FAIL: $1 rc=$2 want=$3"; fi; }
   check_has() { case "$2" in *"$3"*) pass=$((pass+1)) ;; *) fail=$((fail+1)); echo "SELFTEST FAIL: $1 missing: $3" ;; esac; }
+  check_lacks() { case "$2" in *"$3"*) fail=$((fail+1)); echo "SELFTEST FAIL: $1 must NOT contain: $3" ;; *) pass=$((pass+1)) ;; esac; }
   # stubs
   printf '#!/usr/bin/env bash\nexit 0\n' > "$SD/tools/val-ok";       chmod +x "$SD/tools/val-ok"
   printf '#!/usr/bin/env bash\nexit 2\n' > "$SD/tools/val-fail";     chmod +x "$SD/tools/val-fail"
@@ -1513,6 +1514,17 @@ CYML
   check_rc "poll-bus-unreachable-rc" $rc 4
   check_has "poll-bus-unreachable-names-bus" "$out" "user bus unreachable"
   check_has "poll-bus-unreachable-says-nothing-touched" "$out" "nothing was touched"
+  # #314: the refusal must name the BOUNCE as the reason the bus is required, and
+  # must NOT offer OC_SWAP_LAUNCH as the remedy. OC_SWAP_LAUNCH sets only the
+  # detach launcher (oc-deploy-lib.sh:134) while the bounce is a separate
+  # `systemctl --user restart` (oc-swap step 8, $RESTART_CMD), so a busless chain
+  # following that advice would hand off, swap the binary, and die at the restart
+  # with deployed.sha already claiming the new sha -- strictly worse than this
+  # refusal. Measured 2026-12-06: the old text ended "(or set OC_SWAP_LAUNCH to a
+  # launcher that does not need it)".
+  check_has "poll-bus-unreachable-names-bounce" "$out" "REQUIRED BY THE BOUNCE"
+  check_has "poll-bus-unreachable-names-restart-override" "$out" "OC_SWAP_RESTART_CMD"
+  check_lacks "poll-bus-unreachable-no-launch-remedy" "$out" "set OC_SWAP_LAUNCH to a launcher that does not need it"
   grep -q -- "--unit=" "$T/bus.log" && { fail=$((fail+1)); echo "SELFTEST FAIL: #48 bus refusal still ARMED a unit"; } || pass=$((pass+1))
   grep -q -- "--scope --collect /bin/true" "$T/bus.log" && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: #48 no probe invocation recorded"; }
   grep -q "launch-preflight-no-user-bus" "$SD/oc-deploy-shadow.log" && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: #48 no bus-preflight shadow row"; }
