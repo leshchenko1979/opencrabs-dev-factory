@@ -417,6 +417,49 @@ _chain_wake_arming_lane() { # $1 = exit code
   if [ "${OC_SHIPCHAIN_SELFTEST:-0}" = "1" ]; then
     [ "${OC_SHIPCHAIN_WAKE_ALLOW_SELFTEST:-0}" = 1 ] || return 0
   fi
+  # #336: HERMETICITY MUST NOT BE OPT-IN. The marker above is a thing a harness
+  # has to REMEMBER, so a harness that runs a real chain against a temp state dir
+  # and forgets it delivers LIVE wakes. Measured 2026-12-07: five fixture chains
+  # under /tmp/mh/t/state-swapwin (placeholder Session-Id
+  # aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee, shas that exist on no branch) woke a
+  # live lane five times, each carrying a remedy that would have ENROLLED a
+  # placeholder uuid and re-run chains for nonexistent shas -- the advice itself
+  # was the damage. A chain whose STATE_DIR is not this profile's own state dir
+  # cannot be shipping the host, so it is a fixture BY DEFINITION and may never
+  # wake a human. That is a property of the state dir, not of a variable someone
+  # remembered to set.
+  #
+  # THE STUB REQUIREMENT is what keeps the opt-in honest: a leg asserting wake
+  # CONTENT supplies a stub binary and logs to it; with no stub the call reaches
+  # /usr/local/bin/opencrabs and writes nothing to the leg's log, so the leg
+  # would pass while the protection was gone. "No stub" and "meant to notify the
+  # host" are the same condition.
+  #
+  # Fail-closed by construction: an unset or unresolvable STATE_DIR is not the
+  # host's own path, so it lands on the fixture side of the comparison.
+  _wake_host_state="${OC_HOST_STATE_DIR:-$HOME/.opencrabs/profiles/ops/opencrabs-dev}"
+  if [ "${STATE_DIR:-}" != "$_wake_host_state" ]; then
+    # A SUPPRESSED wake leaves a trace. Without one, the next lane asking "why
+    # did my chain die silently?" has nothing to read, and the leg that guards
+    # this cannot distinguish suppression from a guard that deleted the wake
+    # outright. journal() is resolved at CALL time, so its definition further
+    # down this file is fine; the `|| true` is ERR-EXIT SAFETY (this runs from
+    # the trap, where a failing command would replace the chain's own rc).
+    _wake_note() {
+      if command -v journal >/dev/null 2>&1; then
+        journal "wake SUPPRESSED for a fixture chain ($1)" 2>/dev/null || true
+      fi
+    }
+    [ "${OC_SHIPCHAIN_WAKE_ALLOW_SELFTEST:-0}" = 1 ] || { _wake_note "not a selftest-opted-in run"; return 0; }
+    # The stub requirement reads the SAME two variables oc_notify_resolve_bin
+    # does (OC_NOTIFY_BIN, then NOTIFY_BIN), so a harness cannot satisfy this
+    # check with one variable while the resolver picks the host binary up from
+    # the other. Refusing the host path itself is what makes "no stub" and
+    # "meant to notify the host" the same condition.
+    case "${OC_NOTIFY_BIN:-${NOTIFY_BIN:-}}" in
+      ''|/usr/local/bin/opencrabs) _wake_note "opted in but no stub binary supplied"; return 0 ;;
+    esac
+  fi
   # #695: the pre-#695 text asserted "(not SWAPPED)" as FACT on any non-zero rc,
   # but rc is not the swap verdict -- the swap poll reads the deployed.sha MARKER,
   # and a post-swap step can fail while the marker stays set. Measured 2026-09-28

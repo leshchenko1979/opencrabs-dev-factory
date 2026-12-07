@@ -2723,6 +2723,93 @@ EOF
   case "$(cat "$T/wake.log" 2>/dev/null)" in *"deployed.sha is ABSENT"*) ok "wake-reads-marker-no-swap" ;;
     *) bad "wake-reads-marker-no-swap: [$(cat "$T/wake.log" 2>/dev/null)]" ;; esac
 
+  # 11d2f. #336: HERMETICITY IS NOT OPT-IN. Every arm above opts in with
+  # OC_SHIPCHAIN_WAKE_ALLOW_SELFTEST=1 AND supplies a stub binary, so all of them
+  # pass whether the guard keys on the marker or on the state dir. These four
+  # arms are the ones that can tell the two apart -- a fix that only remembers to
+  # look at the marker leaves arm 1 firing a live notify.
+  #
+  # A fixture state dir is any state dir that is not this profile's own, which
+  # is exactly the harness shape that leaked 5 live wakes on 2026-12-07.
+  #
+  # TWO HARNESS FACTS these arms must respect, both measured the hard way:
+  #
+  # (a) OC_SHIPCHAIN_SELFTEST=1 is EXPORTED GLOBALLY by this suite (oc-ship:1071
+  #     re-execs itself with it). An arm that leaves it at 1 never reaches the
+  #     state-dir guard at all: the OLDER marker guard returns 0 first. So every
+  #     arm below pins OC_SHIPCHAIN_SELFTEST=0 to model the PRODUCTION shape --
+  #     which is the only shape in which the state-dir guard is the thing under
+  #     test. Without this pin arm (1) passes VACUOUSLY (pre-fix code returns 0
+  #     on the marker too) and arm (4) can never fire.
+  #
+  # (b) journal() is defined at oc-ship:2141, AFTER the selftest dispatch at
+  #     :1072 -- in suite context it DOES NOT EXIST, so _wake_note's
+  #     `command -v journal` fails and no suppression trace is written. The
+  #     arms that assert a trace therefore install a journal stub that records
+  #     the same line journal would have appended.
+  _W_FIXTURE="$T/state-fixture"
+  mkdir -p "$_W_FIXTURE"
+  printf '%s\n' "$FSHA" > "$_W_FIXTURE/deployed.sha"
+
+  # (1) NEGATIVE, the defect itself: fixture state dir, NO opt-in, PRODUCTION
+  # marker state. Pre-fix this calls the notify path; the stub records it and
+  # the arm goes RED by name.
+  rm -f "$T/wake.log"
+  ( SHA="$FSHA" STATE_DIR="$_W_FIXTURE" CHAIN="c-336a" \
+    OPENCRABS_SESSION_ID="$LEG_UUID" OC_SHIPCHAIN_SELFTEST=0 \
+    OC_NOTIFY_BIN="$T/bin/opencrabs" WAKELOG="$T/wake.log" \
+    CHAIN_INTENT=1 _chain_wake_arming_lane 141 ) >/dev/null 2>&1 || true
+  [ -s "$T/wake.log" ] && bad "wake-fixture-state-dir-without-optin-is-silent: [$(cat "$T/wake.log")]" \
+    || ok "wake-fixture-state-dir-without-optin-is-silent"
+
+  # (2) NEGATIVE, the opt-in cannot smuggle the host binary back in: allowed,
+  # but NO notify binary pinned. The discriminator is the SUPPRESSION TRACE, not
+  # a silent log -- "assert the notify log stayed empty" passes on any code,
+  # including code that deleted the wake outright. journal is stubbed because it
+  # does not exist in suite context (fact (b) above).
+  rm -f "$T/wake.log" "$T/wake-journal.log"
+  ( journal() { printf '%s\n' "$*" >> "$T/wake-journal.log"; }
+    SHA="$FSHA" STATE_DIR="$_W_FIXTURE" CHAIN="c-336b" \
+    OPENCRABS_SESSION_ID="$LEG_UUID" OC_SHIPCHAIN_WAKE_ALLOW_SELFTEST=1 \
+    OC_SHIPCHAIN_SELFTEST=0 WAKELOG="$T/wake.log" \
+    CHAIN_INTENT=1 _chain_wake_arming_lane 141 ) >/dev/null 2>&1 || true
+  if [ -s "$T/wake.log" ]; then
+    bad "wake-fixture-optin-without-stub-is-silent: [$(cat "$T/wake.log")]"
+  else
+    case "$(cat "$T/wake-journal.log" 2>/dev/null)" in
+      *"wake SUPPRESSED"*"no stub binary supplied"*) ok "wake-fixture-optin-without-stub-is-silent" ;;
+      *) bad "wake-fixture-optin-without-stub-is-silent: no suppression trace [$(cat "$T/wake-journal.log" 2>/dev/null)]" ;;
+    esac
+  fi
+
+  # (3) POSITIVE CONTROL: the same fixture dir WITH opt-in and stub fires and
+  # carries the real text. Without this a fix that deleted the wake entirely
+  # would pass both negatives above.
+  rm -f "$T/wake.log"
+  ( SHA="$FSHA" STATE_DIR="$_W_FIXTURE" CHAIN="c-336c" \
+    OPENCRABS_SESSION_ID="$LEG_UUID" OC_SHIPCHAIN_WAKE_ALLOW_SELFTEST=1 \
+    OC_SHIPCHAIN_SELFTEST=0 OC_NOTIFY_BIN="$T/bin/opencrabs" WAKELOG="$T/wake.log" \
+    CHAIN_INTENT=1 _chain_wake_arming_lane 141 ) >/dev/null 2>&1 || true
+  case "$(cat "$T/wake.log" 2>/dev/null)" in *"EXITED rc=141"*) ok "wake-fixture-optin-with-stub-fires" ;;
+    *) bad "wake-fixture-optin-with-stub-fires: [$(cat "$T/wake.log" 2>/dev/null)]" ;; esac
+
+  # (4) POSITIVE CONTROL, the host side: the profile's OWN state dir must still
+  # wake with no opt-in at all -- that is production. OC_HOST_STATE_DIR pins it
+  # to a temp path so the arm is hermetic and still exercises the comparison's
+  # equal branch. OC_SHIPCHAIN_SELFTEST=0 is REQUIRED here: the suite exports 1
+  # and the marker guard would otherwise swallow the wake (fact (a) above).
+  rm -f "$T/wake.log"
+  mkdir -p "$T/state-host"
+  printf '%s\n' "$FSHA" > "$T/state-host/deployed.sha"
+  ( SHA="$FSHA" STATE_DIR="$T/state-host" CHAIN="c-336d" \
+    OPENCRABS_SESSION_ID="$LEG_UUID" OC_HOST_STATE_DIR="$T/state-host" \
+    OC_SHIPCHAIN_SELFTEST=0 \
+    OC_NOTIFY_BIN="$T/bin/opencrabs" WAKELOG="$T/wake.log" \
+    CHAIN_INTENT=1 _chain_wake_arming_lane 141 ) >/dev/null 2>&1 || true
+  case "$(cat "$T/wake.log" 2>/dev/null)" in *"EXITED rc=141"*) ok "wake-host-state-dir-needs-no-optin" ;;
+    *) bad "wake-host-state-dir-needs-no-optin: [$(cat "$T/wake.log" 2>/dev/null)]" ;; esac
+  rm -rf "$_W_FIXTURE" "$T/state-host"
+
   # 11d3. #48 defect 1: the wake's REMEDY is derived from rc, not hardcoded.
   # Both real stops of one chain falsified the old single sentence: rc=3 was a
   # checkout precondition no gate name can satisfy, rc=6 a dead user bus on a
