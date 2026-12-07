@@ -153,14 +153,17 @@ TOOLS = [
     # standalone over 259 legs (`time ./tools/ship/oc-ship-watch --selftest`
     # -> real 2m25.3s, user 24.3s, sys 31.0s, rc 0, selftest 259/259 OK).
     #
-    # HEADROOM DEBT, not a defect yet: 180 s against 145.3 s is 1.24x, where this
-    # module's policy is >=2x on the LOADED figure. It is NOT raised here because
-    # the number has not settled — the battery's own receipt measured this same
-    # leg at 113.8 s under -n 4 load, FASTER than the standalone probe, so the
-    # loaded cost is not simply the standalone one. Raising the bound needs its
-    # own measurement pass; until then a loaded box within 24% of the standalone
-    # cost will red this leg spuriously.
-    ("oc-ship-watch",           180),   # 145.3 s 259 legs
+    # The measurement pass this note used to defer is done, and it settles the
+    # direction: the LOADED figure is the larger one, so 180 s was already a
+    # flake, not headroom debt. Measured 2026-12-07 on this 4-core box:
+    #   112 s   idle, direct                (rc 0, 259/259 OK)
+    #   189 s   under the battery's own -n 4  -> KILLED at the old 180 s bound
+    #   222 s   4 concurrent selftest runs, load 12.66 (all rc 0, 259/259 OK)
+    # The old note's 113.8 s "loaded, FASTER than standalone" reading was taken
+    # before the 259th arm existed and against a different tree; it is withdrawn.
+    # 300 s is 1.35x the worst measured case, and the wall this leg contributes
+    # is unchanged by the bound — a bound only costs time when it FIRES.
+    ("oc-ship-watch",           300),   # 112 s idle / 222 s at 4x concurrency
 ]
 # DELIBERATELY ABSENT: `oc-questions`. Its selftest does not finish — it ran
 # past a 300 s wall and leaked /tmp/questions-selftest-* dirs (9 orphans, oldest
