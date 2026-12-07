@@ -79,9 +79,15 @@ CONTRACT = {
     },
     "TrunkVerdict": {
         "kind": "object",
-        "defined_by": ("fork:.github/workflows/fork-trunk-gate.yml", r"branches:\s*\[?\s*main"),
+        # The CARRIER workflow is the anchor (owner order 2026-12-07): its run-level
+        # conclusion IS the post-merge verdict now, because it builds AND tests the
+        # landed sha. The retired fork-trunk-gate.yml was the second read this term
+        # used to key on. The regex is a block sequence (`branches:` then `- main`),
+        # not the flow form `branches: [main]` the retired gate declared.
+        "defined_by": ("fork:.github/workflows/quick-build-linux.yml",
+                       r"branches:\s*\n\s*-\s*main"),
         # oc-swap's trunk_gate_read() sets TG_VERDICT=green|red|absent from a completed
-        # run of the trunk workflow. Anchored rather than None so the term flips the
+        # run of the carrier workflow. Anchored rather than None so the term flips the
         # moment that producer lands, instead of the checker asserting "no producer by
         # design" about a producer that exists (it read None while Phase 4 was writing it).
         "emitted_by": ("tools/ship/oc-swap", r'TG_VERDICT="(green|red|absent)"'),
@@ -164,7 +170,7 @@ CONTRACT = {
 # tools: oc-ship takes exactly ONE --sha and lands it; there is no `accept <sha>`
 # verb, no order list and no multi-manifest queue anywhere in the ship path.
 SCHEDULED = {
-    "TrunkVerdict": "Phase 2 (oc-status reads the trunk run)",
+    "TrunkVerdict": "landed — see emitted_by",
     "ACCUMULATING": "Phase 2 — BLOCKED on the `accept <sha>` verb (author side, does not "
                     "exist). The diagram earns ACCUMULATING on accept(sha); oc-ship takes a "
                     "single already-gated --sha and lands it, so nothing accumulates. LEG1's "
@@ -214,7 +220,9 @@ def read(path: str) -> str:
     """Read a file. A `fork:` anchor is read from the fork's origin/main BLOB, not from
     the working tree: /root/opencrabs is normally checked out on an unrelated branch, so
     a path read there reports a FALSE absence for anything that lives on main (measured:
-    fork-trunk-gate.yml exists on origin/main and nowhere in that checkout)."""
+    .github/workflows/quick-build-linux.yml exists on origin/main and nowhere in that
+    checkout, which sits on an unrelated branch — measured, and the reason every fork
+    anchor here is read through `git show`)."""
     if path.startswith("fork:"):
         rel = path[5:]
         try:

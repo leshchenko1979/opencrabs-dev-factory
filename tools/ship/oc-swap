@@ -195,13 +195,25 @@ post_verify() { # $1=expected_sha  $2=expected_marker_sha  $3=expect_meta(0/1) ;
 # ------------------------------------------------ trunk gate (Phase 4) -----
 # "No green trunk, no swap" (ship ontology Phase 4, 2026-11-30).
 #
-# THE DEFECT THIS CLOSES. The post-merge gate `.github/workflows/fork-trunk-gate.yml`
-# ("Fork trunk gate", push: branches: [main], jobs "main is clippy-clean" and
-# "main passes nextest") proves the TREE THAT JUST LANDED. Until this check
-# existed nothing read its verdict: `oc-swap` deployed whatever sha the carrier
-# built, so a commit that lands red on main (or that the trunk gate never even
-# ran on) could reach the host and stay there. Red or absent now means the host
-# KEEPS THE LAST GOOD SHA — deployed.sha does not advance.
+# THE VERDICT THIS READS IS THE CARRIER'S (owner order, 2026-12-07). Until then
+# it read a second workflow, `.github/workflows/fork-trunk-gate.yml` ("Fork trunk
+# gate", push: branches: [main], jobs "main is clippy-clean" / "main passes
+# nextest"). That gate was RETIRED: the carrier `.github/workflows/
+# quick-build-linux.yml` already BUILDS AND TESTS the landed sha in its
+# `linux-amd64` job, so its run-level conclusion is a strictly STRONGER verdict
+# than the trunk gate's — the trunk gate was a second read of a tree the carrier
+# had just built, and nothing could land without that build. Red or absent still
+# means the host KEEPS THE LAST GOOD SHA — deployed.sha does not advance.
+#
+# Main's clippy/fmt coverage is NOT lost with it. Every landing arrives via
+# `oc-land`, which carries the PR-lane gate verdict across a content-neutral
+# rebase (a per-commit patch-id RANGE audit), so the merged content is exactly
+# the linted content: there is no un-gated tree for a post-merge lint to catch.
+#
+# THE DEFECT THIS CLOSES. Until this check existed nothing read the verdict:
+# `oc-swap` deployed whatever sha the carrier built, so a commit that lands red
+# on main (or that the carrier never even ran on) could reach the host and stay
+# there.
 #
 # MATCHED BY HEAD SHA, NEVER BY BRANCH. A push-triggered run sets headSha to the
 # pushed commit, and the fork's main is shared with every other lane, so "the
@@ -222,9 +234,10 @@ post_verify() { # $1=expected_sha  $2=expected_marker_sha  $3=expect_meta(0/1) ;
 # itself is broken and an operator has decided to ship anyway, on the record.
 #
 # A CANCELLED RUN IS NOT A VERDICT (factory #292, 2026-12-01). The workflow
-# declares `concurrency: {group: fork-trunk-gate-${{ github.ref }},
-# cancel-in-progress: true}`, so EVERY push to main cancels the in-flight run
-# for the previous tip. That cancelled run is `status=completed,
+# declares `concurrency: {group: quick-build-linux-${{ github.event_name ==
+# 'push' && 'push' || github.run_id }}, cancel-in-progress: ${{ github.event_name
+# == 'push' }}}`, so EVERY push to main cancels the in-flight run for the
+# previous tip. That cancelled run is `status=completed,
 # conclusion=cancelled` — a statement about the concurrency group, never about
 # the tree — and the pre-#292 selector (`select(.status == "completed")`) took
 # it as the verdict and returned `red`. Measured consequence: deployed.sha stuck
@@ -238,19 +251,26 @@ post_verify() { # $1=expected_sha  $2=expected_marker_sha  $3=expect_meta(0/1) ;
 # blanket "any non-success is absent" would hang the swap in the other direction
 # and is explicitly NOT what this does.
 #
+# THE DISPATCH ARM IS NEVER CANCELLED. The group is keyed on `github.run_id` for
+# a `workflow_dispatch` (only a push takes the constant 'push' key), and
+# cancel-in-progress is false for a dispatch — so a build a chain DISPATCHED for
+# an immutable sha keeps its verdict no matter how many pushes follow it. Only a
+# push-triggered run of an EARLIER tip can be cancelled out from under this read,
+# and that is exactly the case #292 excludes.
+#
 # DRILL is skipped, exactly as the features-compat gate above is: a drill
 # installs a byte-copy of the running binary and never touches a real verdict.
 #
 # AN UNFINISHED MEASUREMENT IS NOT A FINAL ONE (factory #1162, 2026-12-02).
 # Measured: a ship chain died 2026-12-02T01:22:25Z after 12 swap polls all
-# refusing `trunk-gate-absent`, while `fork-trunk-gate.yml` run 46784506389 for
-# that very sha concluded SUCCESS at 01:48:55Z. The gate was never red and never
-# absent — it was still RUNNING (~42 min) when the poll window closed, and this
-# reader was already honest about that (`absent` + a TG_WHY naming the in-flight
-# run). The defect was the CALLER: the gate arm below treated `absent` as a hard
-# refusal whether or not a run was still in flight, so it killed the chain on an
-# unfinished measurement. The reader therefore now ALSO exports the in-flight run
-# id (TG_PENDING_ID, empty when nothing is in flight) so the caller can WAIT for
+# refusing `trunk-gate-absent`, while a carrier run for that very sha concluded
+# SUCCESS at 01:48:55Z. The gate was never red and never absent — it was still
+# RUNNING (~42 min) when the poll window closed, and this reader was already
+# honest about that (`absent` + a TG_WHY naming the in-flight run). The defect
+# was the CALLER: the gate arm below treated `absent` as a hard refusal whether
+# or not a run was still in flight, so it killed the chain on an unfinished
+# measurement. The reader therefore now ALSO exports the in-flight run id
+# (TG_PENDING_ID, empty when nothing is in flight) so the caller can WAIT for
 # the verdict it is about to be refused on. NOTHING about the verdict rules
 # moved: `green`/`red`/`absent` are computed exactly as before, and a cancelled
 # run with NOTHING in flight stays `absent` with an empty TG_PENDING_ID (#292).
@@ -273,7 +293,7 @@ post_verify() { # $1=expected_sha  $2=expected_marker_sha  $3=expect_meta(0/1) ;
 # The two bounded-wait seams (OC_SWAP_TRUNK_POLL, OC_SWAP_TRUNK_WAIT) are read
 # by the CALLER — the gate arm in swap_execute — not here.
 trunk_gate_read() { # $1 = sha (40-hex) ; sets TG_VERDICT green|red|absent, TG_RUN_ID, TG_WHY, TG_PENDING_ID, TG_READ_FAILED
-  local sha="$1" secs="${OC_SWAP_TRUNK_TIMEOUT:-60}" wf="${OC_SWAP_TRUNK_WORKFLOW:-fork-trunk-gate.yml}"
+  local sha="$1" secs="${OC_SWAP_TRUNK_TIMEOUT:-60}" wf="${OC_SWAP_TRUNK_WORKFLOW:-quick-build-linux.yml}"
   local out rc n runs
   TG_VERDICT="absent"; TG_RUN_ID=""; TG_WHY=""; TG_PENDING_ID=""; TG_READ_FAILED=0
   # The argv is built as an ARRAY so a gh path carrying spaces (a fixture
@@ -387,11 +407,11 @@ trunk_gate_read() { # $1 = sha (40-hex) ; sets TG_VERDICT green|red|absent, TG_R
     if [ -n "$pending" ]; then
       # Case (2): the only completed runs were cancelled AND a newer run for the
       # same sha is in flight — the normal shape while a tip is being re-gated.
-      TG_WHY="the only completed run(s) of '$wf' naming head sha $sha were CANCELLED by the workflow's concurrency rule (group fork-trunk-gate-\${ref}, cancel-in-progress: true), which cancels the previous tip's run on every push to main — cancelled run(s) ${cancelled_ids}; cancelled is NOT a verdict on the tree. Run ${pending} is in flight for the same sha (not green yet)"
+      TG_WHY="the only completed run(s) of '$wf' naming head sha $sha were CANCELLED by the workflow's concurrency rule (group quick-build-linux-<push|run_id>, cancel-in-progress for a push), which cancels the previous tip's run on every push to main — cancelled run(s) ${cancelled_ids}; cancelled is NOT a verdict on the tree. Run ${pending} is in flight for the same sha (not green yet)"
     else
       # Case (3): the only completed runs were cancelled and NOTHING is in
       # flight for this sha. DECIDED DELIBERATELY: `absent`, not `red`.
-      # `fork-trunk-gate.yml` triggers on `push: branches: [main]` AND
+      # `quick-build-linux.yml` triggers on `push: branches: [main]` AND
       # `workflow_dispatch`, so this state is recoverable by a human — the sha
       # can be re-gated (`gh run rerun <cancelled id>`, or a fresh push to main
       # whose gate finishes) and the swap retried. `red` here would be a lie: no
@@ -401,7 +421,7 @@ trunk_gate_read() { # $1 = sha (40-hex) ; sets TG_VERDICT green|red|absent, TG_R
       # deployed.sha does not advance), so the host is not exposed either way;
       # the difference is only that the record tells the truth and the message
       # names the cancelled ids so a human can see the cause.
-      TG_WHY="the only completed run(s) of '$wf' naming head sha $sha were CANCELLED by the workflow's concurrency rule (group fork-trunk-gate-\${ref}, cancel-in-progress: true) — cancelled run(s) ${cancelled_ids} — and NO run for this sha is in flight. A cancelled run measured nothing, so this is absent, not red. Re-gate this sha (gh run rerun ${cancelled_ids%%,*}) or push a newer tip and let its gate finish green, then re-run the swap"
+      TG_WHY="the only completed run(s) of '$wf' naming head sha $sha were CANCELLED by the workflow's concurrency rule (group quick-build-linux-<push|run_id>, cancel-in-progress for a push) — cancelled run(s) ${cancelled_ids} — and NO run for this sha is in flight. A cancelled run measured nothing, so this is absent, not red. Re-gate this sha (gh run rerun ${cancelled_ids%%,*}) or push a newer tip and let its gate finish green, then re-run the swap"
     fi
     return 0
   fi
@@ -715,7 +735,7 @@ swap_execute() {
         # in-flight gate was reported as `red-trunk`/absent). Still rc 4: the
         # host keeps the last good sha either way.
         shadow_log swap "$SHA" "$FEATURES" "trunk-gate-read-failed-wait-expired"
-        die 4 "OC_DEPLOY_GATE=red-trunk: trunk gate (ship ontology Phase 4): the trunk-gate READ for $SHA FAILED — this is NOT a verdict about the trunk, and NOT a final absent: the gh call did not complete, so no verdict was ever obtained. Last read error after waiting ${_tg_waited}s (OC_SWAP_TRUNK_WAIT=${_tg_wait}): ${TG_WHY}. Run ${_tg_rid} of ${OC_SWAP_TRUNK_WORKFLOW:-fork-trunk-gate.yml} was in flight when the read last succeeded, and nothing observed since has said otherwise. The host keeps the last good sha; deployed.sha does NOT advance. Re-read it with: gh run list --repo $FORK --workflow ${OC_SWAP_TRUNK_WORKFLOW:-fork-trunk-gate.yml} --commit $SHA, then re-run the swap once that read succeeds and run ${_tg_rid} has concluded green (raise OC_SWAP_TRUNK_WAIT if the gate legitimately takes longer)."
+        die 4 "OC_DEPLOY_GATE=red-trunk: trunk gate (ship ontology Phase 4): the trunk-gate READ for $SHA FAILED — this is NOT a verdict about the trunk, and NOT a final absent: the gh call did not complete, so no verdict was ever obtained. Last read error after waiting ${_tg_waited}s (OC_SWAP_TRUNK_WAIT=${_tg_wait}): ${TG_WHY}. Run ${_tg_rid} of ${OC_SWAP_TRUNK_WORKFLOW:-quick-build-linux.yml} was in flight when the read last succeeded, and nothing observed since has said otherwise. The host keeps the last good sha; deployed.sha does NOT advance. Re-read it with: gh run list --repo $FORK --workflow ${OC_SWAP_TRUNK_WORKFLOW:-quick-build-linux.yml} --commit $SHA, then re-run the swap once that read succeeds and run ${_tg_rid} has concluded green (raise OC_SWAP_TRUNK_WAIT if the gate legitimately takes longer)."
       fi
       if [ "$TG_VERDICT" = "absent" ] && [ -n "${TG_PENDING_ID:-}" ]; then
         # DEADLINE. The run is STILL in flight after the full budget, so this is
@@ -724,7 +744,7 @@ swap_execute() {
         # that answers the question later. Still rc 4: the host keeps the last
         # good sha either way.
         shadow_log swap "$SHA" "$FEATURES" "trunk-gate-absent-wait-expired"
-        die 4 "OC_DEPLOY_GATE=red-trunk: trunk gate (ship ontology Phase 4): the post-merge verdict for $SHA is absent — STILL NOT DECIDED. Run ${TG_PENDING_ID} of ${OC_SWAP_TRUNK_WORKFLOW:-fork-trunk-gate.yml} is still in flight after waiting ${_tg_waited}s (OC_SWAP_TRUNK_WAIT=${_tg_wait}), so this is an UNFINISHED measurement, not a red trunk and not a final absent. ${TG_WHY}. The host keeps the last good sha; deployed.sha does NOT advance. Re-read it with: gh run list --repo $FORK --workflow ${OC_SWAP_TRUNK_WORKFLOW:-fork-trunk-gate.yml} --commit $SHA, then re-run the swap once run ${TG_PENDING_ID} has concluded green (raise OC_SWAP_TRUNK_WAIT if the gate legitimately takes longer)."
+        die 4 "OC_DEPLOY_GATE=red-trunk: trunk gate (ship ontology Phase 4): the post-merge verdict for $SHA is absent — STILL NOT DECIDED. Run ${TG_PENDING_ID} of ${OC_SWAP_TRUNK_WORKFLOW:-quick-build-linux.yml} is still in flight after waiting ${_tg_waited}s (OC_SWAP_TRUNK_WAIT=${_tg_wait}), so this is an UNFINISHED measurement, not a red trunk and not a final absent. ${TG_WHY}. The host keeps the last good sha; deployed.sha does NOT advance. Re-read it with: gh run list --repo $FORK --workflow ${OC_SWAP_TRUNK_WORKFLOW:-quick-build-linux.yml} --commit $SHA, then re-run the swap once run ${TG_PENDING_ID} has concluded green (raise OC_SWAP_TRUNK_WAIT if the gate legitimately takes longer)."
       fi
       # green/red now fall through to the ordinary paths below, UNCHANGED: the
       # green verdict continues the swap, the red verdict stamps
@@ -753,7 +773,7 @@ swap_execute() {
         # the same die below and stamps nothing, because "never measured" is
         # not "measured red".
         [ "$TG_VERDICT" = "red" ] && trunk_red_terminal "$SHA" "${TG_RUN_ID:-none}" "${TG_WHY:-}"
-        die 4 "OC_DEPLOY_GATE=red-trunk: trunk gate (ship ontology Phase 4): the post-merge verdict for $SHA is ${TG_VERDICT} — $TG_WHY. Read it with: gh run list --repo $FORK --workflow ${OC_SWAP_TRUNK_WORKFLOW:-fork-trunk-gate.yml} --commit $SHA. The host keeps the last good sha; deployed.sha does NOT advance. Wait for the trunk gate to finish green (or repair main and let the gate re-run), then re-run the swap. If the GATE ITSELF is broken and you mean to ship anyway, say so on the record: --allow-red-trunk \"<justification>\"."
+        die 4 "OC_DEPLOY_GATE=red-trunk: trunk gate (ship ontology Phase 4): the post-merge verdict for $SHA is ${TG_VERDICT} — $TG_WHY. Read it with: gh run list --repo $FORK --workflow ${OC_SWAP_TRUNK_WORKFLOW:-quick-build-linux.yml} --commit $SHA. The host keeps the last good sha; deployed.sha does NOT advance. Wait for the trunk gate to finish green (or repair main and let the gate re-run), then re-run the swap. If the GATE ITSELF is broken and you mean to ship anyway, say so on the record: --allow-red-trunk \"<justification>\"."
       fi
     fi
   fi

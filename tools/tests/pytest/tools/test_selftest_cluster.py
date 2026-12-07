@@ -1,137 +1,102 @@
-"""Ported: the ``run_selftest`` halves of the usage/rc cluster — run.sh §15, §20,
-§21, §28, §31, §36, §37, §38, §39, §40, §41, §42, §54.
+"""The RC-cluster CROSS-CHECK — the one leg left of the former selftest cluster.
 
-``test_usage_rc.py`` owns the ARGV half of these sections (every ``ok``/``bad``
-leg beside the ``run_selftest`` line). This module owns the other half: the
-``run_selftest <tool>`` line itself. Splitting them this way is deliberate — the
-argv legs are a table of cheap rc assertions, while a selftest is a real
-subprocess that can take minutes, so they carry different bounds and the slow
-ones are marked so ``-m "not slow"`` still gives a fast gate.
+WHAT THIS MODULE USED TO BE, AND WHY THE PER-TOOL DRIVES ARE GONE
+-----------------------------------------------------------------
+Until 2026-12-07 this module also drove thirteen ``run_selftest <tool>`` legs
+(§15, §20, §21, §28, §31, §36–§42, §54 of the retired ``run.sh``) as two
+parametrised tests, a fast half and a ``slow``-marked half. Its docstring
+justified the duplication by claiming the README was FALSE when it said those
+selftests were "covered by the parametrized ``run_selftest`` legs in
+``test_tool_contracts.py``", and that thirteen selftests were therefore "ported
+NOWHERE".
 
-Why this module exists at all: the README's first draft claimed these selftests
-were "covered by the parametrized ``run_selftest`` legs in
-``test_tool_contracts.py``". That was FALSE. ``test_tool_contracts.py`` covers
-§29 and §48–56 only; none of §15/§20/§21/§28/§31/§36–§42/§54 appeared in it, so
-thirteen selftests were ported NOWHERE while the README said they were covered.
-The claim is now asserted instead of described: ``test_every_listed_section_has
-_a_selftest_leg`` cross-checks this table against ``test_usage_rc.RC_CASES``, so
-a section that has argv legs but no selftest leg reddens here.
+That justification did not survive the tree it was written against. All thirteen
+tools it listed are driven, by name, from ``test_tool_wrappers.py``'s ``TOOLS``
+table — the blanket, which runs each tool's ``--selftest`` and asserts rc 0.
+Checked tool-by-tool on 2026-12-07: every one of the thirteen appears in
+``TOOLS``, so every one was being run TWICE per battery — once by the blanket
+and once here, at the same or a looser bound. The section numbers in the old
+docstring (``run.sh`` §15, §20, …) are archaeology: ``run.sh`` no longer exists,
+and ``pytest.ini`` states the shell harness is retired.
 
-Bounds are measured, not guessed (2026-11-27, this box under load ~15):
+So the per-tool drives were deleted as duplicate subprocess cost. Measured
+2026-12-07: this module's fast half alone took 31.6 s serial, ``oc-wt`` being
+22 s of it, and the blanket already pays for the same thirteen selftests.
 
-    oc-pr-atomicity    2.9 s      oc-issue-log        7.5 s
-    oc-features        3.7 s      oc-commit          86.9 s
-    oc-issue-sweep    12.1 s      oc-audit-ship       3.5 s
-    oc-wt             18.7 s      oc-tg-audit         1.4 s
-    oc-pr-fault-scope  5.9 s      oc-rebase-safety    8.2 s
-    oc-roster         12.0 s      oc-ship           >150 s (long; see below)
-    oc-log-search      3.1 s
+WHAT REMAINS, AND WHY IT IS NOT VACUOUS
+---------------------------------------
+One leg: ``test_every_listed_section_has_a_selftest_leg``. It is the CROSS-CHECK
+— the one thing the blanket cannot do for itself. ``test_usage_rc.py`` owns the
+ARGV half of the RC cluster: one cheap ``<tool> <bad argv> -> rc N`` assertion
+per section, in ``RC_CASES``. The blanket owns the ``--selftest`` half. Neither
+module can see the other's table, so a section can keep its argv leg while
+silently losing its selftest leg (or the reverse) and both files stay green.
 
-``oc-ship --selftest`` is the outlier: it exceeded a 150 s probe and gets the
-full ``OC_SELFTEST_TIMEOUT`` bound (1800 s, run.sh's own default) plus the
-``slow`` marker. Every other bound is the measured figure with ~3x headroom, so
-a genuine hang still trips well inside the battery's own budget.
+This leg closes that gap: every section named in ``RC_CASES`` must resolve to a
+``--selftest`` owner, and the owner is checked to actually drive that tool.
+Today all sixteen sections resolve to the blanket (``test_tool_wrappers.py``);
+``SELFTEST_OWNER`` is the place to record a section that legitimately lives
+somewhere else, so "covered elsewhere" keeps an address instead of becoming the
+hand-wave this module was written to kill.
+
+It is a table-to-table assertion, not a re-run: it costs milliseconds and cannot
+fail for load reasons, which is why it is the part that survives.
 """
 
 from __future__ import annotations
 
-import pytest
+import pathlib
 
-# (section, tool path relative to tools/, bound seconds, slow?)
-SELFTESTS = [
-    ("15", "harvest/oc-pr-atomicity", 60, False),
-    ("20", "ship/oc-features", 60, False),
-    ("21", "issue/oc-issue-sweep", 120, False),
-    ("28", "git/oc-wt", 120, False),
-    ("31", "harvest/oc-pr-fault-scope", 60, False),
-    ("36", "issue/oc-issue-log", 90, False),
-    ("37", "git/oc-commit", 300, True),
-    ("38", "ship/oc-audit-ship", 60, False),
-    ("39", "audit/oc-tg-audit", 60, False),
-    ("40", "git/oc-rebase-safety", 90, False),
-    ("41", "state/oc-roster", 120, False),
-    ("42", "ship/oc-ship", 1800, True),
-    ("54", "audit/oc-log-search", 60, False),
-]
+# The module whose ``TOOLS`` table drives every RC-cluster tool's ``--selftest``.
+BLANKET_OWNER = "test_tool_wrappers.py"
 
-IDS = ["s%s-%s" % (s, p.split("/")[1]) for s, p, _, _ in SELFTESTS]
+# Sections in ``RC_CASES`` whose ``--selftest`` leg is NOT in the blanket. EMPTY
+# today — all sixteen are blanket-driven. A section that moves to a bespoke
+# module belongs here with that module's filename, or the cross-check below
+# reports it as uncovered (which is the point: silence is not coverage).
+SELFTEST_OWNER = {}
 
 
-@pytest.mark.parametrize("section,rel,bound,slow", SELFTESTS, ids=IDS)
-def test_selftest_passes(section, rel, bound, slow, run_tool, state_dir):
-    """run.sh §<section>: ``run_selftest <tool>`` exits 0.
-
-    Invoked directly (not via ``bash``) so the shebang decides the interpreter —
-    the same trap ``test_tool_contracts.py`` documents: a bash-invoked Python
-    tool dies at the first ``import`` with rc 2, which reads as a usage error.
-
-    ``OC_DEPLOY_STATE_DIR`` points at a per-test throwaway dir, mirroring
-    run.sh's M2-22 /tmp-leak fix, so no selftest can write the live state dir.
-    """
-    if slow:
-        pytest.skip("slow: covered by -m slow (see module docstring for the bound)")
-    sd = state_dir / ("st-" + rel.split("/")[1])
-    sd.mkdir(parents=True, exist_ok=True)
-    res = run_tool([str(_tools() / rel), "--selftest"], timeout=bound,
-                   env={"OC_DEPLOY_STATE_DIR": str(sd)})
-    assert res.rc == 0, "§%s %s --selftest rc=%s\n%s" % (
-        section, rel, res.rc, res.combined[-1200:])
-
-
-@pytest.mark.slow
-@pytest.mark.parametrize("section,rel,bound,slow", SELFTESTS, ids=IDS)
-def test_selftest_passes_slow(section, rel, bound, slow, run_tool, state_dir):
-    """The same legs under ``-m slow``, including the two long ones (§37, §42).
-
-    Kept separate rather than conditionally skipping inside one test: a skip and
-    a pass are different verdicts, and a leg that silently skips under the
-    default gate should be visible as a skip in the count, not hidden inside a
-    passing test.
-    """
-    if not slow:
-        pytest.skip("fast: covered by test_selftest_passes")
-    sd = state_dir / ("st-" + rel.split("/")[1])
-    sd.mkdir(parents=True, exist_ok=True)
-    res = run_tool([str(_tools() / rel), "--selftest"], timeout=bound,
-                   env={"OC_DEPLOY_STATE_DIR": str(sd)})
-    assert res.rc == 0, "§%s %s --selftest rc=%s\n%s" % (
-        section, rel, res.rc, res.combined[-1200:])
-
-
-def _tools():
-    import conftest as cf
-    return cf.TOOLS_DIR
-
-
-# Sections whose argv legs live in RC_CASES but whose selftest leg is owned by
-# ANOTHER module. Named explicitly so "covered elsewhere" is a fact with an
-# address, not a hand-wave — the exact failure this module was written to fix.
-SELFTEST_OWNER = {
-    "8": "test_verify_trio.py",
-    "29": "test_tool_contracts.py",
-    "51": "test_issue_dispatch.py",
-}
+def _module_exists(name):
+    return (pathlib.Path(__file__).resolve().parent / name).is_file()
 
 
 def test_every_listed_section_has_a_selftest_leg():
-    """The cross-check that makes the README's claim true instead of asserted.
+    """Every ``RC_CASES`` section's tool has a ``--selftest`` leg somewhere named.
 
-    Every section in this table must ALSO have argv legs in ``RC_CASES`` (that
-    is what makes it a selftest+argv section rather than a bespoke one), and
-    every section in ``RC_CASES`` must have its selftest leg either here or in
-    a named owner module. A section that drifts out of one table but not the
-    other is a port that quietly lost half its section.
+    Both directions of the drift are caught: a section that keeps its argv legs
+    but loses its selftest leg, and a ``SELFTEST_OWNER`` entry that names a
+    section no longer in ``RC_CASES`` or a module that is not in the tree.
     """
     from test_usage_rc import RC_CASES
+    from test_tool_wrappers import TOOLS
 
-    mine = {s for s, _, _, _ in SELFTESTS}
-    argv = {c[0] for c in RC_CASES}
-    assert mine <= argv, (
-        "selftest sections with no argv legs in RC_CASES: %s" % (mine - argv))
-    uncovered = argv - mine - set(SELFTEST_OWNER)
+    blanket = {t for t, _ in TOOLS}
+    # A section may carry several argv rows (§40, §41); the tool is the same in
+    # each, so the first row's tool is the section's tool.
+    tool_of = {}
+    for row in RC_CASES:
+        tool_of.setdefault(row[0], row[1])
+
+    assert tool_of, "RC_CASES is empty — this cross-check would pass vacuously"
+    assert blanket, (
+        "%s.TOOLS is empty — nothing in the gate drives a --selftest, so every "
+        "section would be uncovered and this assertion would be meaningless"
+        % BLANKET_OWNER)
+
+    uncovered = [
+        "§%s (%s)" % (sec, tool_of[sec])
+        for sec in sorted(tool_of)
+        if sec not in SELFTEST_OWNER and tool_of[sec] not in blanket
+    ]
     assert not uncovered, (
-        "RC_CASES sections with no selftest leg anywhere: %s" % uncovered)
+        "RC_CASES sections whose tool has no --selftest leg in %s and no "
+        "SELFTEST_OWNER entry: %s" % (BLANKET_OWNER, ", ".join(uncovered)))
+
     for sec, owner in SELFTEST_OWNER.items():
-        assert sec in argv, (
+        assert sec in tool_of, (
             "SELFTEST_OWNER names §%s -> %s but §%s has no RC_CASES row"
             % (sec, owner, sec))
+        assert _module_exists(owner), (
+            "SELFTEST_OWNER names §%s -> %s but no such module sits beside "
+            "this one" % (sec, owner))

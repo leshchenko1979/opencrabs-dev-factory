@@ -94,16 +94,13 @@ REMOTE="${OC_DEPLOY_REMOTE:-https://github.com/leshchenko1979/opencrabs.git}"
 FORK="${OC_DEPLOY_FORK:-leshchenko1979/opencrabs}"
 CARRIER_REF="ci/quick-build-linux"
 WF="quick-build-linux.yml"
-# TRUNK_WF: the fork's TRUNK GATE workflow (fork main push -> clippy + nextest).
-# It is deliberately NOT a second entry in $WF and MUST NOT become one: the
-# carrier list feeds oc-status's SUCCESS query, and a trunk run reaching
-# `fanout_run`'s success arm would die 3 "no job name decodes a built sha" —
-# the trunk jobs embed no sha (there is nothing to embed: they build nothing).
-# So it is scanned by its OWN red-only block in oc-status poll, where failures
-# route to `red_leg` (branch-agnostic: head_sha + blame, no PR, no base/head
-# pair) and the bsha path is never touched. Env-overridable for the same reason
-# as every other seam here: a battery leg points it at a fixture workflow.
-TRUNK_WF="${OC_DEPLOY_TRUNK_WF:-fork-trunk-gate.yml}"
+# NO SEPARATE TRUNK WORKFLOW (owner order 2026-12-07). The post-merge verdict is
+# now the CARRIER's own run of $WF — it builds AND tests the landed sha — so
+# there is no second workflow to name. The retired trunk gate needed its own
+# red-only block precisely because its jobs embedded NO sha (there was nothing to
+# embed: it built nothing), which is exactly what would break `fanout_run`'s
+# success arm with die 3 "no job name decodes a built sha". With one workflow
+# there is one scan, and it is the carrier block.
 GH="${OC_DEPLOY_GH:-gh}"
 SELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
 

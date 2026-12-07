@@ -1119,14 +1119,18 @@ ship_watch_red_trunk_line() { # $1=n_stale $2=n_running -> ONE line | rc 1
   # swallowing is not.
   [ "${stamp_s:-}" = "$tip" ] && return 1
 
-  # ---- the trunk verdict for THIS tip --------------------------------------
+  # ---- the post-merge verdict for THIS tip --------------------------------
+  # This reads the CARRIER's verdict for the tip (owner order 2026-12-07): the
+  # run that actually BUILDS AND TESTS the landed sha, so its run-level
+  # conclusion is the authoritative post-merge measurement. The retired
+  # `fork-trunk-gate.yml` was a second read of the same tree.
   # `--commit` filters server-side and the selector below re-checks nothing
   # else, because --limit 1 with --commit can only return a run naming this sha
   # (a gh that ignored the flag would return SOME run, so the conclusion is only
   # trusted together with the sha match asserted here).
   local gh wf slug out rc=0
   gh="${OC_WATCH_GH:-gh}"
-  wf="${OC_WATCH_TRUNK_WORKFLOW:-fork-trunk-gate.yml}"
+  wf="${OC_WATCH_TRUNK_WORKFLOW:-quick-build-linux.yml}"
   slug="${OC_WATCH_FORK_SLUG:-${OC_DEPLOY_FORK:-leshchenko1979/opencrabs}}"
   out="$("$gh" run list --repo "$slug" --workflow "$wf" --commit "$tip" --limit 1 \
           --json conclusion,status,databaseId,url,headSha 2>/dev/null)" || rc=$?

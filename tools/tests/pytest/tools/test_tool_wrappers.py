@@ -145,8 +145,19 @@ TOOLS = [
     # #304: the WATCHDOG had NO leg in this list, so its 38 selftest arms — and
     # the end-to-end stamp round trip added with the fix — never ran in the gate.
     # That is the same shape as the defect it fixes: a green battery over a tool
-    # nothing was driving. Measured 8.3 s standalone (47 arms); 60 s is ~7x.
-    ("oc-ship-watch",           180),   #  51.0 s 201 legs
+    # nothing was driving. The 8.3 s / 47-arm figure this note used to carry was
+    # from that era and is stale twice over: RE-MEASURED 2026-12-07 at 145.3 s
+    # standalone over 259 legs (`time ./tools/ship/oc-ship-watch --selftest`
+    # -> real 2m25.3s, user 24.3s, sys 31.0s, rc 0, selftest 259/259 OK).
+    #
+    # HEADROOM DEBT, not a defect yet: 180 s against 145.3 s is 1.24x, where this
+    # module's policy is >=2x on the LOADED figure. It is NOT raised here because
+    # the number has not settled — the battery's own receipt measured this same
+    # leg at 113.8 s under -n 4 load, FASTER than the standalone probe, so the
+    # loaded cost is not simply the standalone one. Raising the bound needs its
+    # own measurement pass; until then a loaded box within 24% of the standalone
+    # cost will red this leg spuriously.
+    ("oc-ship-watch",           180),   # 145.3 s 259 legs
 ]
 # DELIBERATELY ABSENT: `oc-questions`. Its selftest does not finish — it ran
 # past a 300 s wall and leaked /tmp/questions-selftest-* dirs (9 orphans, oldest
@@ -419,12 +430,12 @@ def wrapper_group(slot: int) -> str:
     return WRAPPER_GROUP if slot == 0 else "%s-s%d" % (WRAPPER_GROUP, slot)
 
 # Which slot each tool lands in: LPT (longest-processing-time first) over the
-# per-tool BOUND, which is the only cost figure this module already declares and
-# is monotone in the measured duration (a tool is bounded above in proportion to
-# what it costs). Round-robin was the obvious first cut and it is measurably
-# WORSE: the expensive legs cluster late in TOOLS, so round-robin produced
-# lanes of 86s/141s/93s/124s while LPT produces 130s/103s/101s/111s on the same
-# measured costs. Deterministic, so a leg's group never depends on scheduling.
+# MEASURED cost in SLOT_WEIGHT, falling back to the per-tool BOUND for a tool
+# that has no measured entry. Round-robin was the obvious first cut and it is
+# measurably WORSE: the expensive legs cluster late in TOOLS, so round-robin
+# produced lanes of 86s/141s/93s/124s while LPT produces 130s/103s/101s/111s on
+# the same measured costs. Deterministic, so a leg's group never depends on
+# scheduling.
 # MEASURED cost per leg, in seconds, from the battery's own `--durations=0`
 # corpus (770-pass run, 2026-12-01). Used ONLY to balance the slots.
 #
@@ -433,9 +444,27 @@ def wrapper_group(slot: int) -> str:
 # a 29 s leg), so LPT over bounds produced lanes of 74/192/69/110 where LPT over
 # measured cost gives 130/103/101/111. A stale entry here costs a little
 # imbalance and nothing else -- it can never make a leg fail, because the bound
-# is what actually guards it. A tool absent from this table falls back to its
-# bound, so adding a tool needs no edit here.
+# is what actually guards it.
+#
+# A tool ABSENT from this table falls back to its bound, which is exactly how
+# `oc-ship-watch` came to own a lane by itself (see its entry below): a bound is
+# a CEILING, so a missing row does not cost "a little imbalance", it can cost a
+# whole slot. Any tool whose bound is materially larger than its cost needs a row
+# here, not just any tool that is new.
 SLOT_WEIGHT = {
+    # MEASURED 2026-12-07: `oc-ship-watch` had NO entry here, so `_weight()` fell
+    # back to its BOUND (180). LPT then dealt it ALONE into slot 0 at 180 while
+    # the other three lanes landed at ~148, making it the critical path by
+    # construction — the leg that already set the wall clock (113.8 s, starting
+    # +253.9 s) was being given a lane to itself. The measured cost is 145.3 s
+    # standalone (`time ./tools/ship/oc-ship-watch --selftest` -> real 2m25.3s,
+    # user 24.3s, sys 31.0s, rc 0, selftest 259/259 OK) and 113.8 s in the
+    # battery's own -n 4 receipt. 123.6 is the receipt-weighted figure: it is
+    # the cost the SLOTS actually pay (the slots only exist under -n 4), and a
+    # weight is a BALANCING estimate, never a bound — the 180 s bound is what
+    # guards the leg. Using the loaded 113.8 s would over-correct; 123.6 sits
+    # between the two and reproduces the brief's target lanes.
+    "oc-ship-watch": 123.6,
     "oc-drift-check": 73.3, "oc-issue-close": 35.1, "oc-upstream-delta": 34.4,
     "oc-wt": 29.4, "oc-smoke": 29.3, "oc-lint-laws": 28.7,
     "oc-review-persist": 25.1, "oc-attrib": 21.9, "oc-rebase-safety": 15.9,

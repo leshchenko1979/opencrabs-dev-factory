@@ -675,32 +675,12 @@ case "$MODE" in
         echo "RED scan: run=$RED_ID fanout rc=$FO_RC $(printf '%s' "$FO_OUT" | tail -1)"
       done   # v0.4.79: iterate (idempotence makes repeats no-ops) — stale newest failure no longer masks older real ones
     fi
-    # --- RED scan, TRUNK GATE (Phase 2 of the ship ontology): latest FAILED
-    #     fork-trunk-gate.yml run -> fanout -> red_leg -> the responsible editor.
-    #
-    #     WHY THIS IS A SEPARATE BLOCK, AND WHY IT MUST STAY ONE — do not
-    #     "helpfully" fold it into the carrier loop above, and never append
-    #     $TRUNK_WF to $WF. The carrier scan feeds the SAME `fanout_run`, and
-    #     that function's SUCCESS arm (oc-fanout:675-689) decodes a built sha out
-    #     of a JOB NAME and requires it to equal `deployed`. The trunk gate's jobs
-    #     are "main is clippy-clean" / "main passes nextest" — they embed NO sha,
-    #     because they build nothing — so a trunk SUCCESS entering that arm would
-    #     die 3 "no job name decodes a built sha". $WF also drives the SUCCESS
-    #     query a few lines below, so putting the trunk workflow in it would break
-    #     that query for everyone. This block asks for status=failure ONLY:
-    #     failures route to `red_leg` (branch-agnostic — head_sha + blame +
-    #     Session-Id trailer; no PR, no base/head pair needed) and a success run is
-    #     never even queried, so the bsha path is unreachable by construction.
-    #     Same guard, same subshell discipline as the carrier block: fanout_run's
-    #     own exits must not kill the poll.
-    if [ "${OC_DEPLOY_NOFANOUT:-0}" != "1" ]; then
-      TRUNK_JSON="$("$GH" api "repos/$FORK/actions/workflows/$TRUNK_WF/runs?status=failure&per_page=3" 2>/dev/null || true)"
-      for RED_ID in $(printf '%s' "$TRUNK_JSON" | jq -r '.workflow_runs[].id // empty' 2>/dev/null || true); do
-        FO_RC=0; FO_OUT=""
-        FO_OUT="$( ( fanout_run "$RED_ID" 0 ) 2>&1 )" || FO_RC=$?
-        echo "RED scan (trunk): run=$RED_ID fanout rc=$FO_RC $(printf '%s' "$FO_OUT" | tail -1)"
-      done   # same iterate-not-first-only rationale as the carrier block
-    fi
+    # --- NO TRUNK SCAN (owner order 2026-12-07). The post-merge verdict moved to
+    #     the CARRIER workflow, so the separate RED-scan block that used to query
+    #     the retired `fork-trunk-gate.yml` here was deleted rather than repointed:
+    #     it would scan the same workflow as the carrier block above and fan out
+    #     the same run ids twice. The carrier block above is the ONLY red scan,
+    #     because the carrier run is the only run that BUILDS AND TESTS a sha.
     # C-#2 (v0.4.78): --wait N blocks until a NEW green run (built sha !=
     # deployed) appears or N seconds elapse (rc 5, optional --notify-session
     # wake) — absorbs the hand-rolled fetch+poll loops (lens C, 2026-08-31).

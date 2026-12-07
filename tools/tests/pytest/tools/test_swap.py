@@ -325,10 +325,13 @@ def swap_box(scratch, git_repo):
             p.chmod(0o755)
 
         # `gh` stub — Phase 4 (ship ontology) made oc-swap read the post-merge
-        # trunk verdict BEFORE it touches anything, so a box whose gh is
+        # verdict BEFORE it touches anything, so a box whose gh is
         # /bin/false now refuses EVERY leg rc 4 "verdict absent". That is the
         # gate working, not a fixture bug, but it means the sandbox must answer
-        # the read. Everything that is NOT the trunk-gate query still fails
+        # the read. The workflow answered here is the CARRIER (owner order
+        # 2026-12-07): the post-merge verdict is its run for the landed sha, not
+        # a separate trunk-gate workflow's. Everything that is NOT that query
+        # still fails
         # fast (rc 1) so no leg can silently reach the network — the property
         # /bin/false was there to guarantee.
         #
@@ -341,7 +344,7 @@ def swap_box(scratch, git_repo):
         gh.write_text(
             "#!/bin/sh\n"
             "case \"$*\" in\n"
-            "  *\"run list\"*fork-trunk-gate.yml*)\n"
+            "  *\"run list\"*quick-build-linux.yml*)\n"
             "    sha=\"\"; prev=\"\"\n"
             "    for a in \"$@\"; do [ \"$prev\" = \"--commit\" ] && sha=\"$a\"; prev=\"$a\"; done\n"
             "    case \"${GH_STUB_TRUNK:-success}\" in\n"
