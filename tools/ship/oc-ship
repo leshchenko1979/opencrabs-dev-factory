@@ -435,10 +435,28 @@ _chain_wake_arming_lane() { # $1 = exit code
   # would pass while the protection was gone. "No stub" and "meant to notify the
   # host" are the same condition.
   #
-  # Fail-closed by construction: an unset or unresolvable STATE_DIR is not the
-  # host's own path, so it lands on the fixture side of the comparison.
+  # Fail-closed by construction: an unset or unresolvable chain state dir is not
+  # the host's own path, so it lands on the fixture side of the comparison.
+  #
+  # #336 REGRESSION (caught by Toolsmith, 2026-12-07): the first version compared
+  # `${STATE_DIR:-}` directly. STATE_DIR is not assigned until oc-ship:2458, and
+  # this function is called from the EXIT trap at :790-791, so for EVERY exit in
+  # 2017..2458 (CHAIN_INTENT set, STATE_DIR not yet) the left side was empty, the
+  # comparison was TRUE, and a REAL chain's pre-flight death -- :2038 FREEZE rc 3,
+  # :2424 STALE-TOOLS rc 3, both "come fix the tree" wakes -- was suppressed
+  # silently. Quiet direction, so no test reddened.
+  #
+  # THE TWO SIDES ARE DELIBERATELY ASYMMETRIC, and that asymmetry IS the guard:
+  #   * LEFT resolves the SAME precedence chain oc-deploy-lib.sh:47 and :2458 use
+  #     (OC_DEPLOY_STATE_DIR, then OC_DEV_STATE), so a fixture that sets EITHER
+  #     env var is still caught even though STATE_DIR is still unset.
+  #   * RIGHT stays a HOST CONSTANT. Resolving the same chain on both sides makes
+  #     the comparison a tautology -- both sides move together, every fixture
+  #     compares EQUAL to itself, and the wake fires live. That is precisely the
+  #     #336 defect restored behind a fix that looks symmetric.
   _wake_host_state="${OC_HOST_STATE_DIR:-$HOME/.opencrabs/profiles/ops/opencrabs-dev}"
-  if [ "${STATE_DIR:-}" != "$_wake_host_state" ]; then
+  _wake_chain_state="${STATE_DIR:-${OC_DEPLOY_STATE_DIR:-${OC_DEV_STATE:-$HOME/.opencrabs/profiles/ops/opencrabs-dev}}}"
+  if [ "$_wake_chain_state" != "$_wake_host_state" ]; then
     # A SUPPRESSED wake leaves a trace. Without one, the next lane asking "why
     # did my chain die silently?" has nothing to read, and the leg that guards
     # this cannot distinguish suppression from a guard that deleted the wake

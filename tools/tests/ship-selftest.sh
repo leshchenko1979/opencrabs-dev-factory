@@ -2748,6 +2748,9 @@ EOF
   #     arms that assert a trace therefore install a journal stub that records
   #     the same line journal would have appended.
   _W_FIXTURE="$T/state-fixture"
+  # Declared HERE (not at its use site below): `set -u` makes the 11d2f cleanup
+  # reference it before arm (6) would assign it.
+  _W_FIXTURE2="$T/state-fixture-env"
   mkdir -p "$_W_FIXTURE"
   printf '%s\n' "$FSHA" > "$_W_FIXTURE/deployed.sha"
 
@@ -2808,7 +2811,55 @@ EOF
     CHAIN_INTENT=1 _chain_wake_arming_lane 141 ) >/dev/null 2>&1 || true
   case "$(cat "$T/wake.log" 2>/dev/null)" in *"EXITED rc=141"*) ok "wake-host-state-dir-needs-no-optin" ;;
     *) bad "wake-host-state-dir-needs-no-optin: [$(cat "$T/wake.log" 2>/dev/null)]" ;; esac
-  rm -rf "$_W_FIXTURE" "$T/state-host"
+  rm -rf "$_W_FIXTURE" "$_W_FIXTURE2" "$T/state-host"
+
+  # 11d2g. #336 REGRESSION ARMS (Toolsmith, 2026-12-07). The first version of
+  # this guard compared `${STATE_DIR:-}` directly. STATE_DIR is not assigned
+  # until oc-ship:2458 while this function is called from the EXIT trap at
+  # :790-791, so EVERY real chain exiting in 2017..2458 -- the pre-flight window
+  # where :2038 FREEZE rc 3 and :2424 STALE-TOOLS rc 3 live -- compared an EMPTY
+  # left side, took the fixture branch, and suppressed a wake the lane needed.
+  # The direction is QUIET, so no arm above reddens and no lane complains: these
+  # two are the only surface that can see it.
+  #
+  # The fix resolves the chain's precedence (OC_DEPLOY_STATE_DIR then
+  # OC_DEV_STATE) on the LEFT and keeps a HOST CONSTANT on the right. BOTH arms
+  # are required, because either one alone passes a broken fix:
+  #   * (5) fails a fix that keeps reading bare STATE_DIR   -> the silent death
+  #   * (6) fails a fix that resolves the SAME chain on BOTH -> tautology, the
+  #         comparison is always equal and every fixture wakes live (#336 again)
+  #
+  # (5) POSITIVE CONTROL for the early-exit window: STATE_DIR unset and NO env
+  # override -- the real production shape for the first 441 lines. Must wake.
+  # NOTE: the unset must happen INSIDE the subshell. `env -u X func` cannot
+  # invoke a shell function at all -- env execs a BINARY, so the call would be
+  # a no-op and the arm would read an empty log as "suppressed". Measured here:
+  # the first draft of this arm failed for exactly that reason, not for the
+  # guard's.
+  rm -f "$T/wake.log"
+  ( unset STATE_DIR OC_DEPLOY_STATE_DIR OC_DEV_STATE
+    SHA="$FSHA" CHAIN="c-336e" \
+    OPENCRABS_SESSION_ID="$LEG_UUID" OC_SHIPCHAIN_SELFTEST=0 \
+    OC_NOTIFY_BIN="$T/bin/opencrabs" WAKELOG="$T/wake.log" \
+    CHAIN_INTENT=1 _chain_wake_arming_lane 3 ) >/dev/null 2>&1 || true
+  case "$(cat "$T/wake.log" 2>/dev/null)" in *"EXITED rc=3"*) ok "wake-early-exit-pre-2458-still-wakes" ;;
+    *) bad "wake-early-exit-pre-2458-still-wakes: a real chain dying in the pre-flight window was suppressed [$(cat "$T/wake.log" 2>/dev/null)]" ;; esac
+
+  # (6) NEGATIVE, the tautology kill: a fixture that exports ONLY
+  # OC_DEPLOY_STATE_DIR, leaving STATE_DIR unset exactly as it is pre-2458.
+  # A fix whose two sides both resolve this chain compares the temp dir to
+  # ITSELF, returns equal, and fires -- so this arm goes RED on it.
+  mkdir -p "$_W_FIXTURE2"
+  printf '%s\n' "$FSHA" > "$_W_FIXTURE2/deployed.sha"
+  rm -f "$T/wake.log"
+  ( unset STATE_DIR OC_DEV_STATE
+    OC_DEPLOY_STATE_DIR="$_W_FIXTURE2" \
+    SHA="$FSHA" CHAIN="c-336f" \
+    OPENCRABS_SESSION_ID="$LEG_UUID" OC_SHIPCHAIN_SELFTEST=0 \
+    OC_NOTIFY_BIN="$T/bin/opencrabs" WAKELOG="$T/wake.log" \
+    CHAIN_INTENT=1 _chain_wake_arming_lane 3 ) >/dev/null 2>&1 || true
+  [ -s "$T/wake.log" ] && bad "wake-fixture-via-env-only-is-silent: [$(cat "$T/wake.log")]" \
+    || ok "wake-fixture-via-env-only-is-silent"
 
   # 11d3. #48 defect 1: the wake's REMEDY is derived from rc, not hardcoded.
   # Both real stops of one chain falsified the old single sentence: rc=3 was a
