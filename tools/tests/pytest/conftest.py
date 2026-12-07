@@ -229,6 +229,49 @@ def _root_dirs(base: Path) -> list[Path]:
             continue
     return found
 
+def _reap_snap_mirrors(base: Path) -> int:
+    """Remove dead ``oc-snap-*`` tool mirrors under ``base``; return the count.
+
+    WHY THIS IS HERE AT ALL (third recurrence, 2026-12-07)
+    -----------------------------------------------------
+    Every ``oc-ship``/``oc-gate``/``oc-build`` invocation runs its tools from an
+    immutable mirror at ``/tmp/oc-snap-<tool>-<pid>``, copied from ``tools/``.
+    Those mirrors are ~7 MB each and NOTHING on the battery path removed them:
+    the shell harness did it from an EXIT trap, and that trap died with
+    ``tools/tests/run.sh`` when the gate moved to pytest (#53, #52, and the
+    v0.4.255 entry before them). Measured on this box before this hook existed:
+    **397-414 mirrors holding ~3 GB, on a root filesystem at 90%.**
+
+    ``oc_snap_reap`` already implements the two conditions correctly and
+    conservatively — the mirror's name-pid is gone AND no live process names the
+    path in its argv — so this is a CALL, not a reimplementation. Re-deriving the
+    predicate here would be a second copy that drifts, which is the defect class
+    this file has already been burned by twice.
+
+    Age is deliberately not a criterion and must not become one: a live chain
+    legitimately holds its mirror for 30+ minutes.
+
+    FAIL-SOFT: a missing lib, a non-zero rc, or an unparseable count returns 0
+    and removes nothing. Cleanup must never be able to red a battery run.
+    """
+    lib = Path(__file__).resolve().parents[2] / "lib" / "oc-snap.sh"
+    if not lib.is_file():
+        return 0
+    try:
+        r = subprocess.run(
+            ["bash", "-c", '. "$1"; oc_snap_reap "$2"', "oc-snap-reap",
+             str(lib), str(base)],
+            capture_output=True, text=True, timeout=120,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return 0
+    if r.returncode != 0:
+        return 0
+    try:
+        return int((r.stdout or "0").strip() or 0)
+    except ValueError:
+        return 0
+
 def _reap_dead_roots(base: Path) -> list[Path]:
     """Remove roots whose ``.oc-battery-owner`` pid is dead.
 
@@ -1436,6 +1479,7 @@ def pytest_configure(config):
     # the controller, so this costs one bounded walk per run.
     for _base in {Path(os.environ.get("TMPDIR") or "/tmp"), Path(tempfile.gettempdir())}:
         _reap_dead_roots(_base)
+        _reap_snap_mirrors(_base)
 
 
 def pytest_collection_modifyitems(session, config, items):
