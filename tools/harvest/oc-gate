@@ -565,6 +565,16 @@ YEOF
       cancelled_self)    printf '["The run was canceled by @leshchenko1979."]\n' ;;
       cancelled_bot)     printf '["The run was canceled by @github-actions[bot]."]\n' ;;
       cancelled_annfail) exit 1 ;;
+      # LIVE TIMEOUT shape: GitHub names the wall in the message itself. Note the
+      # job's own elapsed window in the matching job fixture is only 60s - so a
+      # class derived from elapsed time cannot produce this and would fail.
+      cancelled_timeout) printf '["The job has exceeded the maximum execution time of 45m0s."]\n' ;;
+      # The residual: every cancel carries this generic companion line, and it
+      # names no cause. 195 of 698 measured lines were this string.
+      cancelled_short)   printf '["The operation was canceled."]\n' ;;
+      # LIVE SUPERSEDE shape: names the resolved concurrency GROUP, which
+      # `run list` cannot expose.
+      cancelled_group)   printf '["Canceling since a higher priority waiting request for prchecks-4bad9585d8e29edf42409f4336cbf5d70429a406 exists"]\n' ;;
       cancelled)
         # POSITIVE CONTROL for the NOT-ESTABLISHED gate: this scenario PROVES a
         # same-group superseder, so the class is already SUPERSEDED. The
@@ -672,7 +682,7 @@ YEOF
         # otherwise both sides of the comparison read the same pin and the
         # discriminator is untestable. 900001/900002 pin aaaa; 900003 pins bbbb.
         case "\$*" in
-          *900001*) printf '{"jobs":[{"id":135742000001,"name":"gate / PR-lane gates (aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)","conclusion":"cancelled","steps":[]}]}\n' ;;
+          *900001*) printf '{"jobs":[{"databaseId":135742000001,"name":"gate / PR-lane gates (aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)","conclusion":"cancelled","steps":[]}]}\n' ;;
           *900002*) printf '{"jobs":[{"name":"gate / PR-lane gates (aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)","conclusion":"success","steps":[]}]}\n' ;;
           *900003*) printf '{"jobs":[{"name":"gate / PR-lane gates (bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb)","conclusion":"success","steps":[]}]}\n' ;;
           *)        printf '{"jobs":[{"name":"gate / PR-lane gates (aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)","conclusion":"success","steps":[]}]}\n' ;;
@@ -682,8 +692,16 @@ YEOF
         # annotation probe CAN run, with a 60s window so TIMEOUT cannot produce
         # the class. Only the NOT-ESTABLISHED gate keeps this run SUPERSEDED.
         case "\$*" in
-          *222*)    printf '{"jobs":[{"id":135742000099,"name":"gate / PR-lane gates (aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)","conclusion":"cancelled","startedAt":"2026-11-19T17:17:31Z","completedAt":"2026-11-19T17:18:31Z"}]}\n' ;;
-          *)        printf '{"jobs":[{"id":135742000098,"name":"gate / PR-lane gates (aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)","conclusion":"cancelled","startedAt":"2026-11-19T17:17:31Z","completedAt":"2026-11-19T17:18:31Z"}]}\n' ;;
+          *222*)    printf '{"jobs":[{"databaseId":135742000099,"name":"gate / PR-lane gates (aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)","conclusion":"cancelled","startedAt":"2026-11-19T17:17:31Z","completedAt":"2026-11-19T17:18:31Z"}]}\n' ;;
+          *)        printf '{"jobs":[{"databaseId":135742000098,"name":"gate / PR-lane gates (aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)","conclusion":"cancelled","startedAt":"2026-11-19T17:17:31Z","completedAt":"2026-11-19T17:18:31Z"}]}\n' ;;
+        esac ;;
+      cancelled_group)
+        # SUPERSEDE by annotation: one cancelled job, and every other run id
+        # answers a DIFFERENT sha pin, so the sha-pin fallback finds no peer and
+        # the class can only come from the annotation naming the GROUP.
+        case "\$*" in
+          *900007*) printf '{"jobs":[{"databaseId":135742029736,"name":"gate / PR-lane gates (aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)","conclusion":"cancelled","startedAt":"2026-11-19T17:17:31Z","completedAt":"2026-11-19T17:18:31Z"}]}\n' ;;
+          *)        printf '{"jobs":[{"name":"gate / PR-lane gates (bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb)","conclusion":"success","steps":[]}]}\n' ;;
         esac ;;
       cancelled_self|cancelled_bot|cancelled_annfail)
         # #93 fixtures: ONE cancelled job carrying an \`id\` (the annotation probe
@@ -692,18 +710,21 @@ YEOF
         # supersede probe finds no same-group peer and SUP stays empty — the
         # class must come from the annotation alone.
         case "\$*" in
-          *900006*) printf '{"jobs":[{"id":135742026736,"name":"gate / PR-lane gates (aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)","conclusion":"cancelled","startedAt":"2026-11-19T17:17:31Z","completedAt":"2026-11-19T17:18:31Z"}]}\n' ;;
+          *900006*) printf '{"jobs":[{"databaseId":135742026736,"name":"gate / PR-lane gates (aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)","conclusion":"cancelled","startedAt":"2026-11-19T17:17:31Z","completedAt":"2026-11-19T17:18:31Z"}]}\n' ;;
           *)        printf '{"jobs":[{"name":"gate / PR-lane gates (bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb)","conclusion":"success","steps":[]}]}\n' ;;
         esac ;;
       cancelled_timeout|cancelled_short)
-        # issue #5 fixtures. The cancelled job's own window IS the discriminator:
-        # 2720s against a 45m budget (TIMEOUT) vs 60s (NOT a timeout). Every
-        # other run id answers with a DIFFERENT sha pin, so the supersede probe
-        # finds no same-group peer and SUP stays empty — the class must come from
-        # the elapsed time, never from a stray candidate.
+        # ANNOTATION-vs-ELAPSED control pair, deliberately CROSSED so that any
+        # rule consulting elapsed time flips both arms at once:
+        #   900004 (cancelled_timeout) elapsed 60s, annotation SAYS timeout
+        #                              -> must classify TIMEOUT
+        #   900005 (cancelled_short)   elapsed 2720s, annotation names nothing
+        #                              -> must NOT classify TIMEOUT
+        # An `elapsed >= wall` rule gets both backwards, which is exactly what
+        # the deleted flat-max code did on live data (55m elapsed, 45m wall).
         case "\$*" in
-          *900004*) printf '{"jobs":[{"name":"gate / PR-lane gates (aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)","conclusion":"cancelled","startedAt":"2026-10-03T22:45:48Z","completedAt":"2026-10-03T23:31:08Z"}]}\n' ;;
-          *900005*) printf '{"jobs":[{"name":"gate / PR-lane gates (aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)","conclusion":"cancelled","startedAt":"2026-10-03T22:45:48Z","completedAt":"2026-10-03T22:46:48Z"}]}\n' ;;
+          *900004*) printf '{"jobs":[{"databaseId":135742027736,"name":"gate / PR-lane gates (aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)","conclusion":"cancelled","startedAt":"2026-10-03T22:45:48Z","completedAt":"2026-10-03T22:46:48Z"}]}\n' ;;
+          *900005*) printf '{"jobs":[{"databaseId":135742028736,"name":"gate / PR-lane gates (aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)","conclusion":"cancelled","startedAt":"2026-10-03T22:45:48Z","completedAt":"2026-10-03T23:31:08Z"}]}\n' ;;
           *)        printf '{"jobs":[{"name":"gate / PR-lane gates (bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb)","conclusion":"success","steps":[]}]}\n' ;;
         esac ;;
       *)           printf '{"jobs":[{"name":"gate / PR-lane gates (aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)","conclusion":"success","steps":[]},{"name":"lint","conclusion":"success","steps":[{"name":"cargo fmt","conclusion":"success"}]},{"name":"test","conclusion":"success","steps":[]}]}\n' ;;   # #631: real job names carry the tested sha
@@ -724,7 +745,7 @@ YEOF
     esac
     case "\$S" in
       inflight)       printf '{"status":"in_progress","conclusion":null,"headBranch":"ci/quick-build-linux","event":"workflow_dispatch","headSha":"ffffffffffffffffffffffffffffffffffffffff"}\n' && exit 0 ;;
-      cancelled|cancelled_timeout|cancelled_short|cancelled_self|cancelled_bot|cancelled_annfail) printf '{"status":"completed","conclusion":"cancelled","headBranch":"ci/quick-build-linux","event":"workflow_dispatch","createdAt":"%s","headSha":"ffffffffffffffffffffffffffffffffffffffff"}\n' "\$(date -u -d '-60 seconds' +%Y-%m-%dT%H:%M:%SZ)" ;;
+      cancelled|cancelled_timeout|cancelled_short|cancelled_self|cancelled_bot|cancelled_annfail|cancelled_group) printf '{"status":"completed","conclusion":"cancelled","headBranch":"ci/quick-build-linux","event":"workflow_dispatch","createdAt":"%s","headSha":"ffffffffffffffffffffffffffffffffffffffff"}\n' "\$(date -u -d '-60 seconds' +%Y-%m-%dT%H:%M:%SZ)" ;;
       supersede_*)    printf '{"status":"completed","conclusion":"cancelled","headBranch":"ci/quick-build-linux","event":"workflow_dispatch","createdAt":"%s","headSha":"ffffffffffffffffffffffffffffffffffffffff"}\n' "\$(date -u -d '-60 seconds' +%Y-%m-%dT%H:%M:%SZ)" ;;
       run_failed|receipt_red) printf '{"status":"completed","conclusion":"failure","headBranch":"ci/quick-build-linux","event":"workflow_dispatch","headSha":"ffffffffffffffffffffffffffffffffffffffff"}\n' ;;
       red_logged)     printf '{"status":"completed","conclusion":"failure","headBranch":"ci/quick-build-linux","event":"workflow_dispatch","headSha":"ffffffffffffffffffffffffffffffffffffffff"}\n' ;;
@@ -1016,25 +1037,37 @@ do_selftest() {
   if [ "$T_RC" -eq 6 ] && case "$T_OUT" in *"superseding run: none found"*) true ;; *) false ;; esac; then
     t_ok "#703/#5: no same-group candidate -> 'none found', rc 6 preserved"
   else t_bad "#703/#5: no-superseder wording (rc=$T_RC out=$T_OUT)"; fi
-  # issue #5: a cancelled run is NOT automatically a supersede. The cancelled
-  # JOB's own elapsed window against the workflow's OWN timeout-minutes is the
-  # discriminator; the fixture runs 2720s against a 45m budget and no candidate
-  # shares the group, so ONLY the elapsed leg can produce this class.
+  # issue #5: a cancelled run is NOT automatically a supersede. GitHub STATES the
+  # cause in the check-run annotation, and that is the discriminator: no candidate
+  # shares the group here, so ONLY the annotation can produce this class.
   run_t cancelled_timeout resume 900004
   if [ "$T_RC" -eq 6 ] && case "$T_OUT" in *"JOB TIMEOUT"*"superseding run: none found"*) true ;; *) false ;; esac; then
-    t_ok "#5: job-timeout cancel named as a TIMEOUT, not 'concurrency-cancelled'"
+    t_ok "#5: annotation-declared job timeout named as a TIMEOUT, not 'concurrency-cancelled'"
   else t_bad "#5: job-timeout cancel mislabelled (rc=$T_RC out=$T_OUT)"; fi
   case "$T_OUT" in
     *"concurrency-cancelled"*) t_bad "#5: a TIMEOUT cancel still claims a concurrency supersede" ;;
     *) t_ok "#5: the concurrency claim is absent for a TIMEOUT cancel" ;;
   esac
-  # the elapsed window is the discriminator: the SAME workflow with a 60s job is
-  # NOT a timeout, so a class derived from the label alone would pass this leg
-  # only by accident.
+  # The wall is QUOTED from GitHub's own message, not parsed out of a yml.
+  case "$T_OUT" in
+    *"a 45m wall"*) t_ok "#5: the TIMEOUT wall (45m) is taken from the annotation itself" ;;
+    *) t_bad "#5: the TIMEOUT wall is missing/wrong: $T_OUT" ;;
+  esac
+  # CROSSED CONTROL — this is the leg that kills an elapsed-based rule. The job
+  # fixture for 900005 ran 2720s, far past any plausible wall, and its annotation
+  # carries only the generic "The operation was canceled." companion. A rule
+  # comparing elapsed against a budget MUST call this a timeout; the annotation
+  # rule must not. The pair is inverted on purpose so neither can pass by luck.
   run_t cancelled_short resume 900005
   if [ "$T_RC" -eq 6 ] && case "$T_OUT" in *"JOB TIMEOUT"*) false ;; *) true ;; esac; then
-    t_ok "#5: a 60s cancelled job is NOT called a timeout (elapsed discriminates)"
-  else t_bad "#5: elapsed not discriminating (rc=$T_RC out=$T_OUT)"; fi
+    t_ok "#5: a 2720s job with no cause in its annotation is NOT called a timeout (elapsed is not the discriminator)"
+  else t_bad "#5: elapsed-based misclassification returned (rc=$T_RC out=$T_OUT)"; fi
+  # and elapsed is still REPORTED as context on that non-timeout cancel, so the
+  # receipt keeps the figure a reader would otherwise have to fetch.
+  case "$T_OUT" in
+    *"after 2720s"*) t_ok "#5: elapsed is still REPORTED as context on a non-timeout cancel" ;;
+    *) t_bad "#5: elapsed context missing from the residual receipt: $T_OUT" ;;
+  esac
   # #93: a DELIBERATE caller cancel used to read "cause NOT ESTABLISHED" — a
   # receipt naming a mystery where there was none. GitHub records the canceller
   # in the check-run ANNOTATION, the ONLY witness: the run API carries no
@@ -1060,6 +1093,13 @@ do_selftest() {
   if [ "$T_RC" -eq 6 ] && case "$T_OUT" in *"self-cancel"*) false ;; *) true ;; esac; then
     t_ok "#93: a bot-attributed cancel is NOT read as a human self-cancel"
   else t_bad "#93: bot attribution mislabelled as self-cancel (rc=$T_RC out=$T_OUT)"; fi
+  # SUPERSEDE named by the ANNOTATION's group, with NO same-group sha peer: the
+  # annotation is the only surface that states the group, so this leg fails if
+  # the classifier falls back to the sha-pin proxy alone.
+  run_t cancelled_group resume 900007
+  if [ "$T_RC" -eq 6 ] && case "$T_OUT" in *"concurrency-cancelled"*"group: prchecks-"*) true ;; *) false ;; esac; then
+    t_ok "#5: a supersede named only by the annotation's GROUP is classified SUPERSEDED"
+  else t_bad "#5: annotation group ignored (rc=$T_RC out=$T_OUT)"; fi
   # FAIL-SAFE: an annotation fetch that fails leaves the class alone. A guessed
   # cause is worse than an honest gap, which is the existing house law here.
   run_t cancelled_annfail resume 900006
@@ -3220,55 +3260,76 @@ case "$CONCLUSION" in
     # forward GREEN on a stranger's tests is the false-GREEN hole this handler
     # exists to keep closed. Where the pin cannot be resolved we name NOTHING -
     # an unnamed superseder is honest, a misnamed one is a false lead.
-    # --- cancel-class discrimination (issue #5, 2026-10-04) ------------------
-    # A `cancelled` run conclusion has TWO causes and this handler used to assert
-    # only one. (a) a same-group superseder cancelled us (P4 below); (b) the job
-    # burned its OWN `timeout-minutes` and GitHub cancelled it at that wall.
-    # Reporting (b) as (a) is a claim of CAUSE, not a cosmetic label: it sent a
-    # lane hunting a concurrency collision that did not exist (editor report,
-    # run 37159527456 — cancelled job ran 2720s against ci-lane-impl.yml's
-    # `timeout-minutes: 45`, and NO same-group peer existed in the window).
-    CANCEL_CLASS="NOT-ESTABLISHED"; CANCEL_ELAPSED=""; CANCEL_BUDGET=""
-    _c_job="$(printf '%s' "$JOBS" | jq -r '[.jobs[] | select(.conclusion=="cancelled")][0] | if . == null then "" else "\(.startedAt // "")|\(.completedAt // "")" end' 2>/dev/null || true)"
-    # #93: the check-run ANNOTATION is the only witness GitHub exposes for WHO
-    # cancelled a run — the run API carries `triggering_actor` but NO canceller
-    # field, and the job logs are byte-identical for every cause
-    # (`##[error]The operation was canceled.`), which is why a deliberate caller
-    # cancel read as `cause NOT ESTABLISHED`. Read as its OWN call rather than a
-    # third field of the join above: `_c_job`'s date parse uses `${_c_job#*|}`,
-    # and a widened join would silently hand it "completedAt|id".
-    _c_job_id="$(printf '%s' "$JOBS" | jq -r '[.jobs[] | select(.conclusion=="cancelled")][0].id // ""' 2>/dev/null || true)"
-    case "$_c_job" in
+    # --- cancel-class discrimination (issue #5) ------------------------------
+    # A `cancelled` conclusion has several causes, and reporting the wrong one is
+    # a claim of CAUSE, not a cosmetic label: it once sent a lane hunting a
+    # concurrency collision that did not exist (run 37159527456 — the job burned
+    # its own 45m wall and NO same-group peer existed in the window).
+    #
+    # GitHub STATES the cause in the check-run annotation stream, so that stream
+    # is the classifier. Measured 2026-12-07 over 241 cancelled jobs / 698
+    # annotation lines: the three forms below classified 100% of the annotated
+    # population with ZERO co-occurrence, so first-match is sound.
+    #
+    #   TIMEOUT     "The job has exceeded the maximum execution time of 45m0s"
+    #               -> the wall is IN the message; no yml fetch or parse needed
+    #   SUPERSEDED  "Canceling since a higher priority waiting request for X exists"
+    #               -> the real concurrency GROUP, which `run list` cannot see
+    #   SELF_CANCEL "The run was canceled by @actor"
+    #   (residual)  "The operation was canceled." is a generic COMPANION on 195 of
+    #               the 698 lines and names no class.
+    #
+    # What this REPLACED, and why it was wrong: a flat `timeout-minutes` maximum
+    # over the whole workflow file (it cannot pair a wall to the job that
+    # cancelled — a 45m job was compared against another job's 90m) and an
+    # `elapsed >= budget` test on a quantity that both overshoots and undershoots
+    # the wall (measured: 55m elapsed against a 45m wall; 45m elapsed for both a
+    # TIMEOUT and a SUPERSEDED). Both are deleted, with the yml fetch, the
+    # reusable-callee follow and the `sort -n | tail -1` that fed them.
+    CANCEL_CLASS="NOT-ESTABLISHED"; CANCEL_ELAPSED=""; CANCEL_BUDGET=""; CANCEL_GROUP=""; CANCEL_ACTOR=""
+    # `gh run view --json jobs` exposes `databaseId`, NEVER `id`. Reading `.id`
+    # left this empty on every real run — which is exactly what kept #93's probe
+    # dead code while its selftest arm passed against a fixture that emitted `id`.
+    _c_job_id="$(printf '%s' "$JOBS" | jq -r '[.jobs[] | select(.conclusion=="cancelled")][0].databaseId // ""' 2>/dev/null || true)"
+    # Elapsed is CONTEXT for the reader, never a discriminator (see above).
+    _c_span="$(printf '%s' "$JOBS" | jq -r '[.jobs[] | select(.conclusion=="cancelled")][0] | if . == null then "" else "\(.startedAt // "")|\(.completedAt // "")" end' 2>/dev/null || true)"
+    case "$_c_span" in
       ""|"|") : ;;
       *)
-        _c_s="$(date -u -d "${_c_job%%|*}" +%s 2>/dev/null || true)"
-        _c_e="$(date -u -d "${_c_job#*|}" +%s 2>/dev/null || true)"
-        [ -n "$_c_s" ] && [ -n "$_c_e" ] && CANCEL_ELAPSED=$((_c_e - _c_s)) ;;
+        _c_s="$(date -u -d "${_c_span%%|*}" +%s 2>/dev/null || true)"
+        _c_e="$(date -u -d "${_c_span#*|}" +%s 2>/dev/null || true)"
+        if [ -n "$_c_s" ] && [ -n "$_c_e" ]; then CANCEL_ELAPSED=$((_c_e - _c_s)); fi ;;
     esac
-    # The budget is read from the RUN's OWN workflow file, never assumed: the
-    # timeout is per-job and per-workflow, so a hardcoded 45 would be a second
-    # copy of the yml. A local reusable callee (`uses: ./.github/workflows/X`)
-    # is followed because the gate body lives there (pr-checks.yml is a thin
-    # caller). ANY fetch failure leaves the budget UNKNOWN, and an unknown
-    # budget never yields a TIMEOUT claim — fail-safe, because a wrong TIMEOUT
-    # misleads exactly as the wrong "superseded" this fix removes.
-    _wf_path="$("$GH_BIN" api "repos/$REPO/actions/runs/$RUN_ID" --jq '.path' 2>/dev/null || true)"
-    _wf_sha="$("$GH_BIN" api "repos/$REPO/actions/runs/$RUN_ID" --jq '.head_sha' 2>/dev/null || true)"
-    if [ -n "$_wf_path" ] && [ -n "$_wf_sha" ]; then
-      _wf_raw="$("$GH_BIN" api "repos/$REPO/contents/$_wf_path?ref=$_wf_sha" -H "Accept: application/vnd.github.raw" 2>/dev/null || true)"
-      _wf_callee="$(printf '%s' "$_wf_raw" | sed -n 's|^[[:space:]]*uses:[[:space:]]*\./\(\.github/workflows/[^[:space:]]*\).*|\1|p' | head -1)"
-      if [ -n "$_wf_callee" ]; then
-        _wf_raw2="$("$GH_BIN" api "repos/$REPO/contents/$_wf_callee?ref=$_wf_sha" -H "Accept: application/vnd.github.raw" 2>/dev/null || true)"
-        [ -n "$_wf_raw2" ] && _wf_raw="$_wf_raw
-$_wf_raw2"
-      fi
-      CANCEL_BUDGET="$(printf '%s' "$_wf_raw" | sed -n 's/^[[:space:]]*timeout-minutes:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | sort -n | tail -1)"
+    # ONE fetch, and a failure or empty answer leaves the class untouched: a
+    # guessed cause is worse than an honest gap, and the residual prose says so.
+    _c_ann=""
+    if [ -n "$_c_job_id" ]; then
+      _c_ann="$("$GH_BIN" api "repos/$REPO/check-runs/$_c_job_id/annotations" --jq '[.[].message]|join("\n")' 2>/dev/null || true)"
     fi
-    if [ -n "$CANCEL_ELAPSED" ] && [ -n "$CANCEL_BUDGET" ] && [ "$CANCEL_ELAPSED" -ge "$((CANCEL_BUDGET * 60))" ]; then
-      CANCEL_CLASS="TIMEOUT"
-    fi
+    # Class order, and the reason for it:
+    #   1. TIMEOUT is the one class the annotation states ALONE and the only one
+    #      that needs no probe — GitHub names the wall in the message itself.
+    #   2. A same-group superseder PROVEN by the pin probe outranks a human
+    #      annotation: GitHub credits a concurrency cancel to the actor who
+    #      TRIGGERED the superseding run, so an actor line cannot distinguish a
+    #      deliberate cancel from a supersede. The probe can.
+    #   3. Only where neither named a class does the annotation's own group or
+    #      actor line decide.
+    case "$_c_ann" in
+      *"exceeded the maximum execution time of "*)
+        CANCEL_CLASS="TIMEOUT"
+        # The message states the wall ("… of 45m0s") — read it, never guess it.
+        CANCEL_BUDGET="$(printf '%s' "$_c_ann" | sed -n 's/.*exceeded the maximum execution time of \([0-9][0-9]*\)m[0-9][0-9]*s.*/\1/p' | head -1)" ;;
+    esac
+    # Same-group superseder probe. A later run on the carrier branch pinning MY
+    # sha is the same concurrency group and is the observable proxy (run list
+    # exposes no group). A run pinning a DIFFERENT sha sits in a different group
+    # and cannot have cancelled this one, so naming it is actionable in the WRONG
+    # direction — a carried forward GREEN on a stranger's tests is the false-GREEN
+    # hole this handler exists to keep closed. Where the pin cannot be resolved we
+    # name NOTHING.
     SUP=""
-    if command -v oc_job_sha >/dev/null 2>&1; then
+    if [ "$CANCEL_CLASS" = "NOT-ESTABLISHED" ] && command -v oc_job_sha >/dev/null 2>&1; then
       _sup_mine="$(oc_job_sha "$("$GH_BIN" run view "$RUN_ID" --repo "$REPO" --json jobs --jq '[.jobs[].name]|join(" ")' 2>/dev/null || true)" || true)"
       if [ -n "$_sup_mine" ]; then
         _sup_cands="$("$GH_BIN" run list --workflow pr-checks.yml --repo "$REPO" --branch "$CARRIER" --limit 10 \
@@ -3279,23 +3340,24 @@ $_wf_raw2"
           if [ -n "$_sup_pin" ] && [ "$_sup_pin" = "$_sup_mine" ]; then SUP="$_sup_cid"; break; fi
         done
       fi
+      if [ -n "$SUP" ]; then CANCEL_CLASS="SUPERSEDED"; fi
     fi
-    if [ "$CANCEL_CLASS" != "TIMEOUT" ] && [ -n "$SUP" ]; then CANCEL_CLASS="SUPERSEDED"; fi
-    # #93: caller-initiated cancel. Gated on NOT-ESTABLISHED so it can only fill
-    # the RESIDUAL hole — a mechanically-proven TIMEOUT (elapsed vs the run's own
-    # budget) or SUPERSEDED (a later same-group run pinning MY sha) outranks an
-    # annotation, so this probe can never downgrade a proven class. Two refusals
-    # keep it from inventing a cause: a failed/empty probe leaves the class
-    # untouched (fail-safe), and a BOT attribution is rejected because GitHub
-    # credits concurrency cancels to the bot — reading that as a human's
-    # deliberate cancel would be the same wrong-cause claim this issue removes.
-    if [ "$CANCEL_CLASS" = "NOT-ESTABLISHED" ] && [ -n "$_c_job_id" ]; then
-      _c_ann="$("$GH_BIN" api "repos/$REPO/check-runs/$_c_job_id/annotations" --jq '[.[].message]|join(" ")' 2>/dev/null || true)"
+    # Residual classes, from the annotation's own words, only where nothing above
+    # named one. A fetch FAILURE leaves all of them empty: a guessed cause is
+    # worse than an honest gap, and the residual prose says so.
+    if [ "$CANCEL_CLASS" = "NOT-ESTABLISHED" ]; then
       case "$_c_ann" in
+        *"Canceling since a higher priority waiting request for "*)
+          CANCEL_CLASS="SUPERSEDED"
+          CANCEL_GROUP="$(printf '%s' "$_c_ann" | sed -n 's/.*Canceling since a higher priority waiting request for \([^ ]*\) exists.*/\1/p' | head -1)" ;;
         *"was canceled by @"*)
+          # GitHub credits a CONCURRENCY cancel to the bot; reading that as a
+          # human's deliberate cancel would be the very wrong-cause claim this
+          # replaces, so a bot attribution names no class.
           case "$_c_ann" in
-            *"github-actions"*) : ;;
-            *) CANCEL_CLASS="SELF_CANCEL" ;;
+            *"@github-actions"*) : ;;
+            *) CANCEL_CLASS="SELF_CANCEL"
+               CANCEL_ACTOR="$(printf '%s' "$_c_ann" | sed -n 's/.*was canceled by \(@[A-Za-z0-9_.-]*\).*/\1/p' | head -1)" ;;
           esac ;;
       esac
     fi
@@ -3307,20 +3369,21 @@ $_wf_raw2"
     # event (measured in #161). The key carries the SAME value the prose
     # names — an invariant, not a second vocabulary — and prose stays.
     oc_log_extra "cancel_class" "$CANCEL_CLASS"
-    oc_log_extra "verdict_reason" "cancel-class=$CANCEL_CLASS${CANCEL_ELAPSED:+; elapsed=${CANCEL_ELAPSED}s}${CANCEL_BUDGET:+; budget=${CANCEL_BUDGET}m}${SUP:+; superseding=$SUP}"
+    oc_log_extra "verdict_reason" "cancel-class=$CANCEL_CLASS${CANCEL_ELAPSED:+; elapsed=${CANCEL_ELAPSED}s}${CANCEL_BUDGET:+; wall=${CANCEL_BUDGET}m}${CANCEL_GROUP:+; group=$CANCEL_GROUP}${SUP:+; superseding=$SUP}"
     case "$CANCEL_CLASS" in
       TIMEOUT)
-        echo "VERDICT CANCELLED (run $RUN_ID hit its JOB TIMEOUT — cancelled job ran ${CANCEL_ELAPSED}s against a ${CANCEL_BUDGET}m budget; the gate did NOT complete, this is NOT a supersede)" ;;
+        # The wall comes from GitHub's own message ("…maximum execution time of
+        # 45m0s"), so the figure is quoted, never inferred from a yml parse.
+        echo "VERDICT CANCELLED (run $RUN_ID hit its JOB TIMEOUT — GitHub reports the job exceeded ${CANCEL_BUDGET:+a ${CANCEL_BUDGET}m wall}${CANCEL_BUDGET:-its wall}${CANCEL_ELAPSED:+ after ${CANCEL_ELAPSED}s}; the gate did NOT complete, this is NOT a supersede)" ;;
       SUPERSEDED)
-        echo "VERDICT CANCELLED (run $RUN_ID was concurrency-cancelled — superseded, not failed)" ;;
+        echo "VERDICT CANCELLED (run $RUN_ID was concurrency-cancelled — superseded, not failed${CANCEL_GROUP:+ (group: $CANCEL_GROUP)})" ;;
       SELF_CANCEL)
         # #93: name the actor. The annotation is the only place GitHub states it,
         # so a receipt that says "a caller cancelled this" without the handle
         # would still send a lane asking who.
-        _c_who="$(printf '%s' "$_c_ann" | sed -n 's/.*was canceled by \(@[A-Za-z0-9_.-]*\).*/\1/p' | head -1)"
-        echo "VERDICT CANCELLED (run $RUN_ID was cancelled deliberately by a caller${_c_who:+ ${_c_who}}${CANCEL_ELAPSED:+ after ${CANCEL_ELAPSED}s} — self-cancel, not a supersede and not a gate failure; the gate did NOT run to a verdict, so re-dispatch if this sha still needs one)" ;;
+        echo "VERDICT CANCELLED (run $RUN_ID was cancelled deliberately by a caller${CANCEL_ACTOR:+ ${CANCEL_ACTOR}}${CANCEL_ELAPSED:+ after ${CANCEL_ELAPSED}s} — self-cancel, not a supersede and not a gate failure; the gate did NOT run to a verdict, so re-dispatch if this sha still needs one)" ;;
       *)
-        echo "VERDICT CANCELLED (run $RUN_ID was cancelled${CANCEL_ELAPSED:+ after ${CANCEL_ELAPSED}s} — no same-group superseder found and no job timeout matched; cause NOT ESTABLISHED)" ;;
+        echo "VERDICT CANCELLED (run $RUN_ID was cancelled${CANCEL_ELAPSED:+ after ${CANCEL_ELAPSED}s} — no annotation named a cause and no same-group superseder was found; cause NOT ESTABLISHED)" ;;
     esac
     # #333: never interpolate a possibly-unset sha into the hint — on the resume
     # path SHA is unset by construction, and the bare `$SHA` aborted the handler
@@ -3336,7 +3399,9 @@ $_wf_raw2"
     fi
     # issue #5: `unknown` left the reader to prove a negative. Where the probe
     # found no same-group peer, say so — and print the cancelled job's elapsed
-    # time, which is the discriminator the class rests on.
+    # time as CONTEXT for the reader. It is deliberately NOT the discriminator:
+    # measured, elapsed both overshoots the wall (55m against a 45m wall) and
+    # undershoots it, so it cannot decide the class. The annotation does.
     if [ -n "$SUP" ]; then
       echo "  superseding run: $SUP — https://github.com/$REPO/actions/runs/$SUP${REARM_HINT}"
     else
