@@ -39,6 +39,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -195,6 +196,39 @@ def _pid_alive(pid: int) -> bool:
     return True
 
 
+# The xdist layout nests a worker's root TWO levels deeper than the flat
+# ``-n 0`` layout: ``<base>/pytest-NNNN/popen-gwN/oc-batteryN`` against
+# ``<base>/oc-batteryN``. A reaper that globs ``oc-battery*`` directly under
+# ``base`` sees the flat case and nothing else, so under ``-n 4`` it finds no
+# roots and reports a confident zero. Measured 2026-12-07: 18 oc-snap mirrors
+# / 154 MiB owned by a dead pid (2079003) sat in
+# ``pytest-13452/popen-gw3/oc-battery0`` across five later runs.
+#
+# Descend ONLY into names this layout actually produces. An unbounded walk is
+# not an option here: the box has measured ``/proc/pressure/io avg10=70.74``,
+# where a bare ``find /tmp`` did not finish in 178 s.
+_ROOT_DESCENT = ("pytest-", "popen-gw")
+_ROOT_MAX_DEPTH = 4
+
+def _root_dirs(base: Path) -> list[Path]:
+    """Every ``oc-battery*`` directory under ``base``, bounded to 4 levels."""
+    found: list[Path] = []
+    stack: list[tuple[Path, int]] = [(base, 0)]
+    while stack:
+        d, depth = stack.pop()
+        try:
+            with os.scandir(d) as it:
+                for e in it:
+                    if not e.is_dir(follow_symlinks=False):
+                        continue
+                    if e.name.startswith("oc-battery"):
+                        found.append(Path(e.path))
+                    elif depth < _ROOT_MAX_DEPTH and e.name.startswith(_ROOT_DESCENT):
+                        stack.append((Path(e.path), depth + 1))
+        except OSError:
+            continue
+    return found
+
 def _reap_dead_roots(base: Path) -> list[Path]:
     """Remove roots whose ``.oc-battery-owner`` pid is dead.
 
@@ -207,7 +241,7 @@ def _reap_dead_roots(base: Path) -> list[Path]:
     if not base.is_dir():
         return removed
     try:
-        entries = list(base.glob("oc-battery*"))
+        entries = _root_dirs(base)
     except OSError:
         return removed
     for d in entries:
@@ -313,13 +347,25 @@ def scratch(request, tmp_path_factory):
     to a live process? Only the process whose pid is IN the marker removes it.
     """
     config = request.config
-    is_controller = not hasattr(config, "workerinput")
 
-    # Only the CONTROLLER sweeps stale roots: N workers each walking /tmp would
-    # be N concurrent rm -rf walks of the same directory.
-    if is_controller:
-        _reap_dead_roots(tmp_path_factory.getbasetemp().parent)
-        _reap_dead_roots(Path(os.environ.get("TMPDIR") or "/tmp"))
+    # BOTH ROLES SWEEP, and the reason is measured. A controller-only sweep
+    # NEVER RUNS in the gate: under ``-n 4`` the controller executes no test, so
+    # it never instantiates a session fixture — verified 2026-12-07, ``SETUP
+    # scratch`` fires for gw0..gw3 and never for the controller. The original
+    # ``if is_controller`` guard therefore disabled the sweep in exactly the
+    # configuration the gate uses, and the roots it was written to reclaim
+    # accumulated untouched (18 mirrors / 154 MiB, dead pid 2079003).
+    #
+    # The hook-level sweep in ``pytest_configure`` is the one that covers the
+    # gate; this one covers ``-n 0`` and re-checks after workers have started.
+    #
+    # The cost is bounded and the DECISION is not the caller's: the walk descends
+    # only into ``pytest-*``/``popen-gw*`` (see ``_root_dirs``), and a root is
+    # removed only when the pid IN ITS MARKER is dead. N workers scanning the
+    # same directory is safe — a live root is spared by every one of them, and a
+    # dead one is removed idempotently (``ignore_errors=True``).
+    _reap_dead_roots(tmp_path_factory.getbasetemp().parent)
+    _reap_dead_roots(Path(os.environ.get("TMPDIR") or "/tmp"))
 
     root = Path(tmp_path_factory.mktemp("oc-battery"))
     (root / "oc-snap").mkdir(parents=True, exist_ok=True)
@@ -1370,6 +1416,26 @@ def pytest_configure(config):
     # reported 492 passed while ``battery-last.json`` still held the previous
     # run's numbers. ``pytest_configure`` runs once, on the controller.
     _receipt.pytest_configure(config)
+
+    # SWEEP DEAD SCRATCH ROOTS HERE, because this hook is the ONLY place that
+    # runs in the gate. Under ``-n 4`` the controller executes no test, so it
+    # never instantiates the session-scoped ``scratch`` fixture and the sweep
+    # inside it NEVER RUNS — verified 2026-12-07: ``SETUP scratch`` fires for
+    # gw0..gw3 and never for the controller. The sweep was therefore disabled in
+    # exactly the configuration the gate uses, and the roots it exists to
+    # reclaim accumulated untouched: 18 oc-snap mirrors / 154 MiB owned by a
+    # dead pid (2079003) survived five later runs.
+    #
+    # The shell harness reaped these from an EXIT trap (972e2bf7, factory #53).
+    # That trap died with ``tools/tests/run.sh`` when the gate moved to pytest,
+    # and nothing replaced it — so this is the migration's lost leg, restored at
+    # the one boundary every run crosses.
+    #
+    # Only DEAD owners are removed (pid read from the marker); a concurrent
+    # lane's live root is spared. ``pytest_configure`` runs once per session on
+    # the controller, so this costs one bounded walk per run.
+    for _base in {Path(os.environ.get("TMPDIR") or "/tmp"), Path(tempfile.gettempdir())}:
+        _reap_dead_roots(_base)
 
 
 def pytest_collection_modifyitems(session, config, items):

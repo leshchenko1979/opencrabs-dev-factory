@@ -199,6 +199,68 @@ def test_nonexistent_root_is_refused(reap_lib, run_tool):
         ("reap reported success on a nonexistent root — a false zero\n%s"
          % res.combined[-400:])
 
+def test_the_reaper_finds_a_root_in_the_xdist_layout(tmp_path):
+    """The reaper must descend into ``pytest-NNNN/popen-gwN/``, not only the flat case.
+
+    THE MEASURED FAILURE (2026-12-07): the reaper globbed ``oc-battery*``
+    directly under the base. Under ``-n 0`` that is where roots live; under
+    ``-n 4`` xdist nests them two levels deeper, so the glob matched NOTHING and
+    the reaper reported a confident zero — 18 oc-snap mirrors / 154 MiB owned by
+    a dead pid (2079003) sat in ``pytest-13452/popen-gw3/oc-battery0`` across
+    five subsequent runs.
+
+    The positive arm is the whole point: a reaper that walks nothing scores a
+    clean zero on every other leg here, because every other leg uses the FLAT
+    layout it already handled.
+    """
+    base = tmp_path
+    nested = base / "pytest-13452" / "popen-gw3" / "oc-battery0"
+    nested.mkdir(parents=True)
+    (nested / cf.OWNER_MARKER).write_text("999999997\n")   # a pid no process holds
+    (nested / "oc-snap" / "oc-snap-oc-swap-999999997").mkdir(parents=True)
+
+    removed = cf._reap_dead_roots(base)
+    assert nested in removed, (
+        "the reaper did not find a root in the xdist layout "
+        "(pytest-NNNN/popen-gwN/oc-batteryN) — under -n 4 it reclaims nothing "
+        "and reports a confident zero (#53)")
+    assert not nested.exists()
+
+def test_the_reaper_spares_a_live_root_in_the_xdist_layout(tmp_path):
+    """The nested descent must not turn into a blind delete.
+
+    Without this half, a reaper that removed every ``oc-battery*`` it found
+    would score green on the leg above while destroying a CONCURRENT lane's
+    live scratch tree.
+    """
+    base = tmp_path
+    nested = base / "pytest-13452" / "popen-gw2" / "oc-battery1"
+    nested.mkdir(parents=True)
+    (nested / cf.OWNER_MARKER).write_text("1\n")           # pid 1 is always alive
+
+    removed = cf._reap_dead_roots(base)
+    assert removed == [], "the reaper deleted a nested root owned by a LIVE process"
+    assert nested.exists()
+
+def test_the_reaper_does_not_descend_forever(tmp_path):
+    """The walk is bounded: only ``pytest-*``/``popen-gw*`` are entered, to depth 4.
+
+    An unbounded walk is not affordable on this host — ``/proc/pressure/io`` has
+    measured ``avg10=70.74`` and a bare ``find /tmp`` did not finish in 178 s.
+    A reaper that walked arbitrary trees would stall every run it is meant to
+    protect.
+    """
+    base = tmp_path
+    deep = base / "a" / "b" / "c" / "d" / "e" / "oc-battery-deep"
+    deep.mkdir(parents=True)
+    (deep / cf.OWNER_MARKER).write_text("999999996\n")
+
+    removed = cf._reap_dead_roots(base)
+    assert removed == [], (
+        "the reaper descended into an arbitrary tree — the walk is not bounded "
+        "to the pytest layout, and this host cannot afford an unbounded walk")
+    assert deep.exists()
+
 def test_the_gate_wires_the_reap_onto_its_scratch_fixture():
     """SOURCE assertion, labelled as one.
 
@@ -220,6 +282,22 @@ def test_the_gate_wires_the_reap_onto_its_scratch_fixture():
         "SIGKILLed run left there are never reclaimed (#53)")
     assert "def _reap_dead_roots(" in text, (
         "the scratch fixture calls a reaper the gate does not define")
+    # THE HOOK LEG, and it is the one that covers the GATE. A controller-only
+    # sweep inside the session fixture never runs under ``-n 4`` — the
+    # controller executes no test, so no session fixture is instantiated there
+    # (verified 2026-12-07: SETUP scratch fires for gw0..gw3 only). Measured
+    # consequence: 18 oc-snap mirrors / 154 MiB owned by a dead pid survived
+    # five later runs. Mutant: delete the sweep from ``pytest_configure`` —
+    # this reddens while the fixture assertions above stay green, which is
+    # exactly the blind spot this leg exists to close.
+    hook_body = text.split("def pytest_configure(config):", 1)[-1]
+    assert "_reap_dead_roots(" in hook_body.split("def pytest_collection_modifyitems")[0], (
+        "pytest_configure no longer sweeps dead scratch roots — under xdist the "
+        "controller runs no test, so the fixture-level sweep never fires and "
+        "kill -9'd roots accumulate (#53)")
+    assert "_root_dirs(" in text, (
+        "the reaper no longer descends into the xdist layout "
+        "(pytest-NNNN/popen-gwN/oc-batteryN) — it would find no roots under -n 4")
 
 def test_stage_dir_arm_fires_and_spares_a_live_pid(reap_lib, run_tool):
     """#131: THE STAGE-DIR ARM MUST BE ABLE TO FIRE, and must spare a live pid.
