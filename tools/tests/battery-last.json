@@ -1,7 +1,7 @@
 {
   "path": "/root/.opencrabs/profiles/ops/skills/opencrabs-dev/tools/tests/battery-last.json",
-  "ts": "2026-12-07T07:51:56Z",
-  "pass": 873,
+  "ts": "2026-12-07T10:13:22Z",
+  "pass": 874,
   "fail": 0,
   "verdict": "PASS",
   "mode": "pytest parallel jobs=4",
@@ -11,88 +11,88 @@
   "fail_rows": [],
   "fail_rows_truncated": false,
   "tree_changed": false,
-  "cgroup": "/user.slice/user-0.slice/user@0.service/app.slice/run-r63b76a2079ac407295dc9a6d49295c46.scope",
-  "cgroup_isolated": true,
-  "nice": "0",
-  "ioprio": "none: prio 0",
-  "wall_ms": 250423,
-  "head_sha": "89cdc0d5f889b2a350162d0abff54a1441dd9819",
-  "run_id": "local-20261207T074746Z-1662908",
+  "cgroup": "/user.slice/user-0.slice/user@0.service/oc.slice/oc-tasks.slice/run-r0b90b8e9581e4b51b948a46d7ce1344c.scope",
+  "cgroup_isolated": false,
+  "nice": "19",
+  "ioprio": "idle",
+  "wall_ms": 423872,
+  "head_sha": "8d24501df65178c745f77f65e772617bf2e00bc7",
+  "run_id": "local-20261207T100618Z-3742512",
   "tree_dirty": false,
   "timing": {
     "max_concurrency": 4,
-    "section_count": 873,
-    "sum_ms": 896341,
+    "section_count": 874,
+    "sum_ms": 1175969,
     "slowest": [
       {
-        "n": 572,
-        "title": "tools/test_tool_wrappers.py::test_tool_selftest[oc-ship-watch]@tool-selftests",
-        "ms": 127143,
-        "start_ms": 1796629697229,
-        "end_ms": 1796629824372
+        "n": 872,
+        "title": "tools/test_tool_wrappers.py::test_tool_selftest[oc-ship-watch]",
+        "ms": 141080,
+        "start_ms": 1796638240947,
+        "end_ms": 1796638382027
       },
       {
-        "n": 737,
+        "n": 690,
         "title": "tools/test_health.py::test_selftest_passes",
-        "ms": 74392,
-        "start_ms": 1796629808182,
-        "end_ms": 1796629882574
+        "ms": 63036,
+        "start_ms": 1796638066699,
+        "end_ms": 1796638129735
       },
       {
-        "n": 40,
-        "title": "tools/test_tool_wrappers.py::test_tool_selftest[oc-drift-check]@tool-selftests-s1",
-        "ms": 24196,
-        "start_ms": 1796629683767,
-        "end_ms": 1796629707963
+        "n": 869,
+        "title": "tools/test_tool_wrappers.py::test_tool_selftest[oc-smoke]",
+        "ms": 60707,
+        "start_ms": 1796638230861,
+        "end_ms": 1796638291568
       },
       {
-        "n": 489,
+        "n": 785,
+        "title": "tools/test_tool_wrappers.py::test_tool_selftest[oc-drift-check]",
+        "ms": 39135,
+        "start_ms": 1796638191096,
+        "end_ms": 1796638230231
+      },
+      {
+        "n": 789,
+        "title": "tools/test_tool_wrappers.py::test_tool_selftest[oc-db-vacuum]",
+        "ms": 34587,
+        "start_ms": 1796638204272,
+        "end_ms": 1796638238859
+      },
+      {
+        "n": 784,
+        "title": "tools/test_tool_wrappers.py::test_tool_selftest[oc-lint-laws]",
+        "ms": 32994,
+        "start_ms": 1796638195800,
+        "end_ms": 1796638228794
+      },
+      {
+        "n": 504,
         "title": "tools/test_branch_sweep.py::test_sigterm_mid_loop_keeps_the_deletions_already_made",
-        "ms": 15164,
-        "start_ms": 1796629758498,
-        "end_ms": 1796629773662
+        "ms": 30928,
+        "start_ms": 1796638034281,
+        "end_ms": 1796638065209
       },
       {
-        "n": 508,
-        "title": "tools/test_branch_sweep.py::test_sigterm_still_records_the_signal",
-        "ms": 14643,
-        "start_ms": 1796629773682,
-        "end_ms": 1796629788325
-      },
-      {
-        "n": 39,
-        "title": "tools/test_tool_wrappers.py::test_tool_selftest[oc-smoke]@tool-selftests-s2",
-        "ms": 13816,
-        "start_ms": 1796629693612,
-        "end_ms": 1796629707428
+        "n": 777,
+        "title": "tools/test_tool_wrappers.py::test_tool_selftest[oc-wt]",
+        "ms": 29218,
+        "start_ms": 1796638161855,
+        "end_ms": 1796638191073
       },
       {
         "n": 550,
-        "title": "tools/test_gate_identity.py::test_green_run_for_this_sha_still_lands",
-        "ms": 13265,
-        "start_ms": 1796629801114,
-        "end_ms": 1796629814379
+        "title": "tools/test_branch_sweep.py::test_sigterm_still_records_the_signal",
+        "ms": 25212,
+        "start_ms": 1796638065243,
+        "end_ms": 1796638090455
       },
       {
-        "n": 30,
-        "title": "tools/test_tool_wrappers.py::test_tool_selftest[oc-wt]@tool-selftests-s3",
-        "ms": 11870,
-        "start_ms": 1796629677313,
-        "end_ms": 1796629689183
-      },
-      {
-        "n": 116,
-        "title": "tools/test_tool_wrappers.py::test_tool_selftest[oc-db-vacuum]@tool-selftests-s3",
-        "ms": 11675,
-        "start_ms": 1796629711786,
-        "end_ms": 1796629723461
-      },
-      {
-        "n": 38,
-        "title": "tools/test_tool_wrappers.py::test_tool_selftest[oc-lint-laws]@tool-selftests-s3",
-        "ms": 11144,
-        "start_ms": 1796629694550,
-        "end_ms": 1796629705694
+        "n": 786,
+        "title": "tools/test_tool_wrappers.py::test_tool_selftest[oc-roster]",
+        "ms": 24892,
+        "start_ms": 1796638205957,
+        "end_ms": 1796638230849
       }
     ]
   },
