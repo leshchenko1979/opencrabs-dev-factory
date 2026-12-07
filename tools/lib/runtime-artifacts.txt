@@ -1,0 +1,16 @@
+# Runtime artifacts — tracked paths that are REWRITTEN BY A RUN, not edited by a lane.
+#
+# The one home for this list. Two readers:
+#   tools/audit/oc-verify-tools-live   — skips these in its byte comparison (#334)
+#   tools/state/oc-ledger              — RUNTIME_ARTIFACTS, the stray-guard and
+#                                        the commit-pending --bundle sweep
+#
+# A path belongs here when a GATE RUN writes it as a normal part of working, so
+# that byte-identity to origin/main is the wrong predicate: the file is expected
+# to differ from origin for hours at a time on a perfectly healthy tree. Listing
+# it here is not a blind spot — the tool that CONSUMES it owns its validity
+# checks (for battery-last.json that is oc-ledger's battery gate: verdict PASS,
+# fail 0, ts < 6h, head_sha + run_id present, and #302 containment of the bump).
+#
+# One path per line, repo-relative. '#' starts a comment. Blank lines ignored.
+tools/tests/battery-last.json

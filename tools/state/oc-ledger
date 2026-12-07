@@ -3357,7 +3357,22 @@ cmd_retire() { # retire <uuid> [--topic N] [--role R] [--why TEXT] — REMOVE on
 # 2026-08-31 06:03Z) — skill repo keeps only the battery receipt; the moved
 # set joined the state sweep below (git-tracked in the state repo, where the
 # ledger already lives).
-RUNTIME_ARTIFACTS="tools/tests/battery-last.json"
+# #334: the list now has ONE home — tools/lib/runtime-artifacts.txt — shared with
+# oc-verify-tools-live, which excludes these paths from its byte comparison. A
+# second literal here would be the drift the shared file exists to prevent; the
+# literal stays only as the fallback for a tree that carries no declaration.
+_runtime_artifacts() {
+  local f="$SKILL_DIR/tools/lib/runtime-artifacts.txt" p="" out=""
+  if [ -f "$f" ]; then
+    while IFS= read -r p || [ -n "$p" ]; do
+      p="${p%%#*}"; p="$(printf '%s' "$p" | tr -d '[:space:]')"
+      [ -n "$p" ] && out="$out $p"
+    done < "$f"
+    [ -n "$out" ] && { printf '%s\n' "${out# }"; return 0; }
+  fi
+  printf '%s\n' "tools/tests/battery-last.json"
+}
+RUNTIME_ARTIFACTS="$(_runtime_artifacts)"
 cmd_commit_pending() {
   case "${1:-}" in -h|--help) echo "usage: oc-ledger commit-pending [--bundle]   (--bundle also sweeps the TRACKED state paths and commits the skill runtime artifacts; both mirrors are pushed either way)"; exit 0 ;; esac
   local bundle=0; [ "${1:-}" = "--bundle" ] && bundle=1

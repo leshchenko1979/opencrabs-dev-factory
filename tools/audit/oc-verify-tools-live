@@ -39,6 +39,17 @@
 #   3 is NEVER green: "could not check" and "clean" must not share a verdict
 #   (the oc-vendor-drift rc-3 lesson, #700).
 #
+# RUNTIME ARTIFACTS ARE EXCLUDED (#334)
+#   A path declared in tools/lib/runtime-artifacts.txt is REWRITTEN BY A GATE RUN
+#   as a normal part of working — the battery receipt is the live case — so
+#   byte-identity to the ref is the wrong predicate for it: it is EXPECTED to
+#   differ for hours on a perfectly healthy tree. Before this existed the cron
+#   fired twice in 48h on that one file and printed "INCIDENT: a lane edited the
+#   executed copy in place", whose remedy (revert the edit) would have destroyed
+#   a genuine PASS receipt. The declaration is ONE file shared with oc-ledger
+#   (RUNTIME_ARTIFACTS), and the summary always prints how many paths it skipped:
+#   an invisible skip would be indistinguishable from a clean tree.
+#
 # Deps: git, sha256sum, awk, sed.
 # =============================================================================
 set -u
@@ -67,7 +78,7 @@ usage() {
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --help) sed -n '2,48p' "$SELF" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --help) awk 'NR>1 && /^set -u/{exit} NR>1{print}' "$SELF" | sed '$d' | sed 's/^# \{0,1\}//'; exit 0 ;;
     --selftest) SELFTEST=1; shift ;;
     --repo) [ $# -ge 2 ] || usage; REPO="$2"; shift 2 ;;
     --ref) [ $# -ge 2 ] || usage; REF="$2"; shift 2 ;;
@@ -77,6 +88,36 @@ while [ $# -gt 0 ]; do
     *) usage ;;
   esac
 done
+
+# --- runtime-artifact exclusions (#334) --------------------------------------
+# A path listed in tools/lib/runtime-artifacts.txt is REWRITTEN BY A GATE RUN as
+# a normal part of working, so byte-identity to the ref is the wrong predicate:
+# the file is EXPECTED to differ for hours on a healthy tree. Measured twice in
+# 48h before this existed — the cron fired on the battery receipt and printed
+# "INCIDENT: a lane edited the executed copy in place", which was false.
+#
+# ONE declaration, not a second copy: the file is the home, and oc-ledger reads
+# the same one (tools/state/oc-ledger RUNTIME_ARTIFACTS). Repo-under-test first,
+# then the tool's own tree, so a selftest fixture can declare its own.
+#
+# The exclusion is PRINTED in the summary, never silent: an invisible skip is
+# indistinguishable from a clean tree, which is the failure this whole tool
+# exists to prevent one level up.
+declare -A EXCL=()
+load_exclusions() {
+  local repo="$1" sub="$2" f="" p=""
+  for f in "$repo/$sub/lib/runtime-artifacts.txt" \
+           "$OC_TOOLS_DIR/lib/runtime-artifacts.txt"; do
+    [ -f "$f" ] || continue
+    while IFS= read -r p || [ -n "$p" ]; do
+      p="${p%%#*}"                       # strip comments
+      p="$(printf '%s' "$p" | tr -d '[:space:]')"
+      [ -n "$p" ] || continue
+      EXCL["$p"]=1
+    done < "$f"
+    break                                # ONE source: the first that exists
+  done
+}
 
 # --- the comparison ----------------------------------------------------------
 # verify <repo> <ref> <subdir> <rows-file>
@@ -92,6 +133,8 @@ verify() {
   : > "$rows"
   VERIFY_SHA=""; VERIFY_CMP=0; VERIFY_DIFF=0
   VERIFY_BAD=0; VERIFY_MISSING=0; VERIFY_EXTRA=0
+  VERIFY_EXCL=0
+  load_exclusions "$repo" "$sub"
 
   git -C "$repo" rev-parse --git-dir >/dev/null 2>&1 || return 3
   sha="$(git -C "$repo" rev-parse --verify --quiet "$ref^{commit}" 2>/dev/null)" || sha=""
@@ -120,6 +163,14 @@ EOF_UP
   # they are printed, so the two lists pair up positionally.
   local -a present=() present_paths=()
   for p in "${!up[@]}"; do
+    # An excluded runtime artifact is COUNTED and SKIPPED, never silently
+    # dropped: the summary prints how many paths were excluded, so "IN_SYNC"
+    # over a tree where one file was skipped cannot read as "one file was
+    # compared".
+    if [ -n "${EXCL[$p]:-}" ]; then
+      VERIFY_EXCL=$((VERIFY_EXCL + 1))
+      continue
+    fi
     n_cmp=$((n_cmp + 1))
     if [ ! -e "$repo/$p" ]; then
       printf 'MISSING\t%s\ton %s, absent from the live tree\n' "$p" "${sha:0:12}" >> "$rows"
@@ -163,6 +214,7 @@ EOF_BLOB
     while IFS= read -r p; do
       [ -n "$p" ] || continue
       [ -n "${up[$p]:-}" ] && continue
+      [ -n "${EXCL[$p]:-}" ] && continue     # runtime artifact: never a drift
       printf 'EXTRA\t%s\ttracked at the live HEAD, NOT on %s (local commits never published)\n' "$p" "$ref" >> "$rows"
       n_extra=$((n_extra + 1))
     done <<EOF_LT
@@ -217,7 +269,20 @@ EOF_UN
       _behind="${_lr%%[[:space:]]*}"
       _ahead="${_lr##*[[:space:]]}"
     fi
-    _dirty="$(git -C "$repo" status --porcelain -- "$sub/" 2>/dev/null | grep -c . || true)"
+    # The DIRTY probe excludes the same runtime artifacts: an artifact rewritten
+    # by a gate run is not "a lane edited the executed copy in place", and the
+    # remedy it prints (revert the edit) would DESTROY a genuine receipt.
+    # Matched EXACTLY (associative lookup, no regex) so a dot in a path cannot
+    # act as a wildcard and quietly exempt a neighbour.
+    local _p=""
+    _dirty=0
+    while IFS= read -r _p; do
+      [ -n "$_p" ] || continue
+      [ -n "${EXCL[$_p]:-}" ] && continue
+      _dirty=$((_dirty + 1))
+    done <<EOF_DIRTY
+$(git -C "$repo" status --porcelain -- "$sub/" 2>/dev/null | sed 's/^...//')
+EOF_DIRTY
     case "$_ahead" in ''|*[!0-9]*) _ahead="" ;; esac
     case "$_behind" in ''|*[!0-9]*) _behind="" ;; esac
     case "$_dirty" in ''|*[!0-9]*) _dirty="" ;; esac
@@ -398,6 +463,49 @@ selftest_impl() {
   RC=0; verify "$T/r" origin/main no-such-dir "$ROWS" || RC=$?
   chk "absent-subdir-rc3" 3 "$RC"
 
+  # 9. #334: a DECLARED runtime artifact is excluded — its bytes may differ and
+  #    it may even be absent, without the guard calling it drift. This is the
+  #    class that fired twice in 48h on a healthy tree: the battery receipt is
+  #    rewritten by every gate run, so byte-identity is the wrong predicate.
+  #
+  #    The declaration lives in the compared tree (tools/lib/runtime-artifacts.txt),
+  #    which is also how a real repo carries it — the fixture declares its own so
+  #    the leg exercises the shipped loader, not a test-only path.
+  git -C "$T/r" reset -q --hard refs/remotes/origin/main
+  mkdir -p "$T/r/tools/lib"
+  printf '# fixture declaration\ntools/audit/oc-two\n' > "$T/r/tools/lib/runtime-artifacts.txt"
+  git -C "$T/r" add -A >/dev/null 2>&1
+  git -C "$T/r" commit -qm "declare runtime artifact" >/dev/null 2>&1
+  git -C "$T/r" update-ref refs/remotes/origin/main HEAD
+
+  # 9a. excluded path EDITED -> still IN_SYNC, and the skip is COUNTED.
+  printf '#!/usr/bin/env bash\necho REWRITTEN-BY-A-RUN\n' > "$T/r/tools/audit/oc-two"
+  RC=0; verify "$T/r" origin/main tools "$ROWS" || RC=$?
+  chk "excluded-edit-rc0" 0 "$RC"
+  chk "excluded-edit-diff0" 0 "$VERIFY_DIFF"
+  chk "excluded-edit-counted" 1 "$VERIFY_EXCL"
+  # The CAUSE must not fire either: "a lane edited the executed copy in place"
+  # is a false incident for a file a gate run rewrites, and its printed remedy
+  # (revert the edit) would destroy a genuine receipt.
+  chk "excluded-edit-no-cause" "" "$VERIFY_CAUSE"
+
+  # 9b. excluded path DELETED -> IN_SYNC (the MISSING arm honours it too).
+  rm -f "$T/r/tools/audit/oc-two"
+  RC=0; verify "$T/r" origin/main tools "$ROWS" || RC=$?
+  chk "excluded-missing-rc0" 0 "$RC"
+  chk "excluded-missing-diff0" 0 "$VERIFY_DIFF"
+  git -C "$T/r" checkout -- tools/audit/oc-two 2>/dev/null
+
+  # 9c. NARROWNESS CONTROL — the exclusion must be a narrow list, never a
+  #     blanket. A NON-excluded path edited in the SAME tree still MISMATCHes,
+  #     or the leg above would pass on a guard that compares nothing.
+  printf '#!/usr/bin/env bash\necho tampered\n' > "$T/r/tools/audit/oc-one"
+  RC=0; verify "$T/r" origin/main tools "$ROWS" || RC=$?
+  chk "non-excluded-still-rc1" 1 "$RC"
+  case "$(cat "$ROWS")" in *"MISMATCH"*"tools/audit/oc-one"*) ok ;; *) bad "non-excluded-still-named: $(cat "$ROWS")" ;; esac
+  case "$(cat "$ROWS")" in *"oc-two"*) bad "excluded-leaked-into-rows" ;; *) ok ;; esac
+  git -C "$T/r" checkout -- tools/audit/oc-one 2>/dev/null
+
   echo "$PROG selftest: $P passed, $F failed"
   [ "$F" -eq 0 ] || exit 1
   exit 0
@@ -422,10 +530,10 @@ case "$RC" in
 esac
 
 if [ "$JSON" = "1" ]; then
-  printf '{"ref":"%s","sha":"%s","verdict":"%s","cause":"%s","compared":%d,"counts":{"mismatch":%d,"missing":%d,"extra":%d},"diffs":[' \
+  printf '{"ref":"%s","sha":"%s","verdict":"%s","cause":"%s","compared":%d,"excluded":%d,"counts":{"mismatch":%d,"missing":%d,"extra":%d},"diffs":[' \
     "$REF" "${VERIFY_SHA:-}" "$([ "$RC" = 0 ] && echo IN_SYNC || echo DRIFTED)" \
     "${VERIFY_CAUSE:-}" \
-    "${VERIFY_CMP:-0}" "${VERIFY_BAD:-0}" "${VERIFY_MISSING:-0}" "${VERIFY_EXTRA:-0}"
+    "${VERIFY_CMP:-0}" "${VERIFY_EXCL:-0}" "${VERIFY_BAD:-0}" "${VERIFY_MISSING:-0}" "${VERIFY_EXTRA:-0}"
   _sep=""
   while IFS=$'\t' read -r v p d; do
     [ -n "${v:-}" ] || continue
@@ -445,12 +553,15 @@ elif [ "$RC" = "1" ]; then
     DIVERGED) _cause="CAUSE=DIVERGED — the live tree holds commits that are not on $REF. INCIDENT: unpublished local work is executing. Remedy: rebase or reset onto $REF" ;;
     *)        _cause="CAUSE=UNKNOWN — the drift is real but the checkout's provenance could not be read (no ref/HEAD graph). Remedy: inspect git -C $REPO status and rev-list --left-right --count $REF...HEAD" ;;
   esac
-  printf '%s: DRIFTED — %d of %d tracked %s/ file(s) do not match %s (%d mismatch, %d missing, %d extra). %s\n' \
+  printf '%s: DRIFTED — %d of %d tracked %s/ file(s) do not match %s (%d mismatch, %d missing, %d extra%s). %s\n' \
     "$PROG" "${VERIFY_DIFF:-0}" "${VERIFY_CMP:-0}" "$SUB" "$REF" \
-    "${VERIFY_BAD:-0}" "${VERIFY_MISSING:-0}" "${VERIFY_EXTRA:-0}" "$_cause" >&2
+    "${VERIFY_BAD:-0}" "${VERIFY_MISSING:-0}" "${VERIFY_EXTRA:-0}" \
+    "$([ "${VERIFY_EXCL:-0}" -gt 0 ] && printf ', %d runtime artifact(s) excluded' "$VERIFY_EXCL")" \
+    "$_cause" >&2
 else
-  [ "$QUIET" = "1" ] || printf '%s: IN_SYNC — %d tracked %s/ file(s) match %s (%s)\n' \
-    "$PROG" "${VERIFY_CMP:-0}" "$SUB" "$REF" "${VERIFY_SHA:0:12}"
+  [ "$QUIET" = "1" ] || printf '%s: IN_SYNC — %d tracked %s/ file(s) match %s (%s%s)\n' \
+    "$PROG" "${VERIFY_CMP:-0}" "$SUB" "$REF" "${VERIFY_SHA:0:12}" \
+    "$([ "${VERIFY_EXCL:-0}" -gt 0 ] && printf '; %d runtime artifact(s) excluded: %s' "$VERIFY_EXCL" "$(printf '%s ' "${!EXCL[@]}" | sed 's/ $//')")"
 fi
 
 [ "$RC" = "0" ] && exit 0
