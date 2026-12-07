@@ -66,14 +66,16 @@ CANONICAL_GROUPS = (
     "battery-sigkill",
     "cache",
     "path-restore",
+    # `tool-selftests` survives, but ONLY as the group of one slow leg:
+    # `tools/test_notify_fanout.py::test_selftest_never_aborts_silently` carries
+    # it to stay off the wrapper legs' tree budget. The wrapper module itself no
+    # longer marks its legs at all — its bound is a flock semaphore over the live
+    # pids cap, not a scheduler group — so `tool-selftests-s1/s2/s3` are GONE.
+    # They were declared here so an LPT-dealt lane name could not be a typo;
+    # with the lanes deleted, keeping the names would let a stale marker pass
+    # this detector while scheduling nothing, which is the failure mode this
+    # tuple exists to prevent.
     "tool-selftests",
-    # The wrapper module's SEMAPHORE slots (``OC_WRAPPER_SLOTS``, default 1).
-    # At the default only ``tool-selftests`` exists; the per-slot names are
-    # declared here so raising the slot count is a deliberate edit and a typo
-    # in a slot name is a hard red rather than a silent second group.
-    "tool-selftests-s1",
-    "tool-selftests-s2",
-    "tool-selftests-s3",
 )
 
 # =============================================================================

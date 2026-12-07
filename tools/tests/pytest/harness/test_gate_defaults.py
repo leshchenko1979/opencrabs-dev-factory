@@ -144,54 +144,61 @@ def test_gate_runs_at_four_workers_and_the_cap_allows_it():
         "so -n 4 IS the EAGAIN trap again and the docstring above is now wrong"
         % (tasks, C.PER_WORKER["TasksMax"] * 4))
 
-def test_gate_schedules_the_wrapper_slots_it_declares():
-    """The wrapper module's slot count must be >= the worker count, or a split
-    group serialises back onto the same worker.
+def test_gate_bounds_the_wrapper_selftests_by_the_live_cap():
+    """The tool-selftest semaphore must resolve to a width the box can take.
 
-    The slot split is the #288 win: at ``-n 2`` it took the 42 wrapper legs from
-    162.5 s to 91.2 s (1.78x) in a full battery, all 42 passing. The legs are ONE
-    ``xdist_group`` today, so without a split they all land on one worker and the
-    second worker idles through the entire tool lane — which is why the gate's
-    wall time is ``max(lane)`` rather than ``sum(legs)/workers``.
+    THE OLD CLAIM HERE IS GONE. This leg used to assert "slot count >= worker
+    count", because the wrapper legs were pinned one lane per worker by
+    ``xdist_group`` and a lane split narrower than ``-n`` would serialise the
+    whole tool lane back onto fewer workers (measured: ``-n 4`` slots=1 = 171 s
+    vs slots=4 = 65.7 s). Those lanes are deleted: the wrapper legs are plain
+    parametrized tests with no group marker, xdist dispatches them, and their
+    only bound is a flock semaphore. A "slots >= workers" claim is now
+    meaningless — nothing pins a leg to a worker — so asserting it would be
+    pinning arithmetic that no longer describes the gate.
 
-    HERMETIC BY CONSTRUCTION: the leg compares the gate's DECLARED worker count
-    against the slot count the SAME declared run would resolve, so it injects
-    that run's cap instead of reading the live one.
+    WHAT SURVIVES, AND IS THE ACTUAL SAFETY PROPERTY: the semaphore's WIDTH is
+    derived from the LIVE cgroup pids cap and can only ever be REDUCED by it.
+    Two halves, both checked here because both are load-bearing:
+
+      1. the clamp resolves to at least ONE slot on every launch path (the
+         fail-open task scope at ``pids.max = 64`` must still admit exactly one
+         tree, never zero — a zero-width semaphore would deadlock the run);
+      2. ``OC_WRAPPER_SLOTS`` is still the request, and still cannot widen the
+         run past ``cap // 128``.
+
+    HERMETIC: the cap is INJECTED into the module's own clamp rather than read
+    live, so this leg's verdict does not depend on which scope pytest happened
+    to be launched from.
     """
     import importlib
     import sys
 
-    opts = addopts()
-    n = int(opts[opts.index("-n") + 1])
     sys.path.insert(0, str(cf.PYTEST_DIR))
     try:
         W = importlib.import_module("tools.test_tool_wrappers")
     finally:
         sys.path.pop(0)
-    # HERMETIC, and this is the whole point: the leg compares the gate's DECLARED
-    # worker count against the slot count the SAME declared run would resolve, so
-    # it must inject that run's cap rather than read the live one. An earlier cut
-    # read `_wrapper_slots()` with no env override and compared it to `-n 4` from
-    # the ini — so the leg reddened on a `-n 2` run (cap 256 -> 2 slots) while the
-    # gate it was guarding was fine. That is the "guard whose verdict depends on
-    # the invocation" defect this file's docstring warns about, reproduced in the
-    # guard itself. The cap a `-n 4` gate runs under is `PER_WORKER["TasksMax"]*4`.
-    from lib import cgroup as C
-    gate_cap = C.PER_WORKER["TasksMax"] * n
-    saved = os.environ.pop("OC_WRAPPER_SLOTS", None)
-    try:
-        # The module's own clamp, with the gate's cap injected instead of read.
-        slots = W._clamp(4, gate_cap)
-    finally:
-        if saved is not None:
-            os.environ["OC_WRAPPER_SLOTS"] = saved
-    assert slots >= n, (
-        "the gate runs -n %d under a %d-pid scope, where the wrapper module "
-        "resolves to %d slot(s): the tool-selftest legs will pack into %d "
-        "group(s) and serialise on %d worker(s), so the extra workers buy nothing "
-        "(measured: -n 4 slots=1 = 171 s vs -n 4 slots=4 = 65.7 s)"
-        % (n, gate_cap, slots, slots, slots))
 
+    from lib import cgroup as C
+    gate_cap = C.PER_WORKER["TasksMax"] * int(
+        addopts()[addopts().index("-n") + 1])
+
+    # 1. never zero, on any path, whatever the ask.
+    for cap in (64, 128, 256, 512, 4096, "max"):
+        assert W._clamp(4, cap) >= 1, (
+            "the wrapper semaphore resolved to ZERO slots under pids.max=%r — "
+            "a zero-width semaphore deadlocks every tool-selftest leg" % (cap,))
+
+    # 2. the ask is honoured, and the cap still wins when it is smaller.
+    assert W._clamp(4, gate_cap) == min(4, gate_cap // W.PIDS_PER_SLOT), (
+        "the gate runs under a %d-pid scope; the wrapper semaphore must resolve "
+        "to min(4, %d//%d) there" % (gate_cap, gate_cap, W.PIDS_PER_SLOT))
+    assert W._clamp(4, 64) == 1, (
+        "a 64-pid fail-open task scope must collapse the semaphore to the "
+        "historical mutex (1 tree), not admit 4")
+    assert W._clamp(1, gate_cap) == 1, (
+        "OC_WRAPPER_SLOTS=1 must stay exact on the gate's own scope")
 
 def test_gate_deselects_the_slow_legs():
     """``slow`` legs are minutes each; a gate that includes them is unusable."""
@@ -203,20 +210,48 @@ def test_gate_deselects_the_slow_legs():
         "selftests and would make every gate run a half-hour" % expr)
 
 
-def test_gate_keeps_loadgroup_scheduling():
-    """``--dist loadgroup`` is what makes ``xdist_group`` mean anything.
+def test_gate_keeps_a_group_honouring_scheduler():
+    """``--dist`` must be a scheduler that HONOURS ``xdist_group``.
 
-    xdist's default scheduler is ``load``, which IGNORES ``xdist_group``
-    entirely: every ``serial`` marker in this suite would be inert, and two
-    same-group legs could hold at once. A marker that schedules nothing is worse
-    than no marker — it reads as a guarantee.
+    The property this guards is not "the string is loadgroup" for its own sake:
+    it is that a ``serial`` + ``xdist_group`` leg cannot be scattered across
+    workers. xdist's default scheduler is ``load``, which ignores groups
+    entirely, so every serial leg in this suite would be inert — two same-group
+    legs could hold at once, and the witness in
+    ``test_harness_serialisation.py`` would red the run.
+
+    WHY ``loadgroup`` AND NOT ``worksteal`` (measured 2026-12-07). worksteal was
+    the intended successor: it lets a fast worker steal the tail rather than
+    idle behind one long leg, which is strictly better balancing. It cannot be
+    used while the suite carries group markers — xdist 3.8.0's
+    ``xdist/scheduler/worksteal.py`` has ZERO references to ``xdist_group``
+    (only ``loadgroup.py`` reads the mark), so the marks go inert and the
+    witness reds. Measured, not assumed::
+
+        harness/test_harness_serialisation.py -n 4 --dist worksteal
+            -> Overlap('battery-pool'), 5 passed 1 error in 3.27 s
+        harness/test_harness_lock.py harness/test_harness_sigkill.py \
+            test_foundation.py -n 4 --dist worksteal
+            -> Overlap('battery-sigkill') + 3 more, 19 passed 4 errors in 3.66 s
+
+    A marker that schedules nothing is worse than no marker — it reads as a
+    guarantee — so the gate keeps the scheduler that makes the remaining
+    markers real. The wrapper module's 42 legs stopped carrying markers
+    altogether (their bound is a flock semaphore), which is why loadgroup no
+    longer has wrapper lanes pinning all four workers.
     """
     opts = addopts()
-    assert "--dist" in opts, "addopts lost --dist: xdist_group is now inert"
-    assert opts[opts.index("--dist") + 1] == "loadgroup", (
-        "--dist is %r, not loadgroup — every serial/xdist_group leg can now "
-        "overlap" % opts[opts.index("--dist") + 1])
-
+    assert "--dist" in opts, (
+        "addopts lost --dist: xdist falls back to `load`, which ignores "
+        "xdist_group, so every serial leg in this suite can now overlap")
+    mode = opts[opts.index("--dist") + 1]
+    assert mode == "loadgroup", (
+        "--dist is %r. The suite's serial legs carry xdist_group markers and "
+        "only `loadgroup` honours them (worksteal has no group support in "
+        "xdist 3.8.0; measured red in the docstring). If this is a deliberate "
+        "move to worksteal, every group marker must be converted to a flock "
+        "first — see tools/test_tool_wrappers.py:serial_box for the shape."
+        % (mode,))
 
 def test_gate_blocks_the_foreign_pytest_plugin():
     """The gate must not depend on a plugin this tree never imports.

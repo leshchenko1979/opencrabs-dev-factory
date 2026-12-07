@@ -57,12 +57,15 @@ harness documented.
 The tools that take minutes carry ``@pytest.mark.slow`` so ``-m "not slow"``
 deselects them rather than stalling a quick gate.
 
-EVERY LEG IS `serial` IN ONE `xdist_group` -- see the note beside
-``WRAPPER_GROUP``. A ``--selftest`` is a process TREE, this box's cgroup caps
-``pids`` at 64, and two concurrent legs already peak at 41, so overlapping legs
-fork-fail rather than run faster. ``-n N`` therefore runs them in order on one
-worker; ``-n 0`` is unchanged. The bound is a property of the box, not of the
-tools, so the marker is the honest statement of it.
+EVERY LEG IS BOUNDED BY A COUNTING SEMAPHORE, NOT SCHEDULED BY A TABLE
+-------------------------------------------------------------------------
+A ``--selftest`` is a process TREE (78-85 pids peak for one, measured), so the
+safety property is "at most N trees at once". ``serial_box`` is that bound: N
+lock files derived from the LIVE pids cap, and a leg takes any one of them.
+The legs carry NO ``serial`` and NO ``xdist_group`` marker -- they are plain
+parametrized tests that xdist dispatches like any other. See the semaphore
+block below for the cost table this replaced and what it cost.
+``-n 0`` is unchanged: one lock file, uncontended.
 """
 from __future__ import annotations
 
@@ -242,81 +245,50 @@ TIMEOUTS = dict(TOOLS)
 LOAD_SENSITIVE = frozenset({"oc-ledger", "oc-attrib", "oc-features"})
 
 # ---------------------------------------------------------------------------
-# WHY EVERY LEG IS `serial` + ONE xdist_group: the pids cap
+# THE ONE SAFETY BOUND: a counting semaphore over the live pids cap
 # ---------------------------------------------------------------------------
 # A `--selftest` is not one process. Every tool here forks git, mktemp, grep,
 # jq and often its own sub-selftests, so ONE leg is a process TREE, and the
-# trees of two legs overlap the instant they run concurrently.
+# trees of two legs overlap the instant they run concurrently. The property
+# that must hold is therefore "at most N trees at once" -- NOT "which worker
+# runs which tool". Only the first is safety; the second was decoration.
 #
-# This box runs under a cgroup with `pids.max = 64` (`ulimit -u` is 15532, so
-# the LIMIT THAT BITES is the cgroup, not the login limit -- read the former,
-# never the latter). Sampling `pids.current` while running JUST TWO legs
-# (`oc-ledger` and `oc-wt`, `-n 2`) peaks at 41 of 64. Two legs already sit at
-# 64% of the cap, so any third concurrent leg is over it and `fork()` returns
-# EAGAIN:
-#     error: cannot fork() for maintenance: Resource temporarily unavailable
-# (git's own message; `rev-list`, `gc`, `pack-objects`, `symbolic-ref` the
-# same). That reads as N broken tools and is ONE stated cap, which is the
-# defect test_cgroup.py::test_caps_scale_with_worker_count already names for
-# the shell harness ("read as EIGHT broken tools rather than one stated cap").
+# The width comes from the LIVE cap (`_wrapper_slots()` below): one tree per
+# 128 pids of this run's own cgroup `pids.max`, never more than
+# `OC_WRAPPER_SLOTS` asks for, never fewer than one. Measured: one selftest
+# alone peaks at 78-85 pids, four concurrent at 103 (all four exited 0),
+# against the 512 cap a `-n 4` run gets from `caps_for(4)`.
 #
-# THE REMEDY THAT ACTUALLY WORKS IS THE `serial_box` FLOCK FIXTURE, NOT THE
-# `xdist_group` MARKER -- and the difference is the whole point, because the
-# marker LOOKS sufficient and is not.
+# `serial_box` is that bound, and it is a plain COUNTING SEMAPHORE: N lock
+# files in TMPDIR, and a leg takes whichever one is free (it starts its scan at
+# its own position in `TOOLS`, so the choice is deterministic and reproducible
+# but never a pin). There is no cost table and no per-tool weight, because the
+# WIDTH of the semaphore is the only thing safety depends on -- which file a
+# leg takes is irrelevant to it.
 #
-# pytest.ini documents `serial` + `xdist_group` as the mechanism, and that is
-# correct ONLY under `--dist loadgroup`. xdist's DEFAULT is `--dist load`,
-# which IGNORES groups entirely, and nothing in this directory sets `--dist`.
-# So the group marker is inert: every worker picks up a selftest and runs them
-# all at once, which is the same cap hit again -- fork errors under `-n auto`,
-# and under `-n 2` zero fork errors but `oc-ledger` still flaking its own
-# `race-max-n` case (want rc=919, got rc=916), because two overlapping tool
-# trees are already enough contention to red a case.
+# WHAT USED TO BE HERE, AND WHY IT IS GONE (measured 2026-12-07)
+#   A hand-maintained `SLOT_WEIGHT` table (36 rows of measured seconds), an LPT
+#   bin-packer (`_assign_slots`) that dealt those weights into N lanes, and one
+#   `xdist_group` per lane so `--dist loadgroup` would pin each lane to one
+#   worker. That was a SCHEDULER bolted on top of a SAFETY device, and it cost
+#   more wall clock than it bought:
+#     * a tool with no table row fell back to its BOUND -- a safety ceiling with
+#       ~3x headroom -- so `oc-ship-watch` (no row) was dealt ALONE into slot 0
+#       at its 180 s bound while the other three lanes landed at ~148 s. It
+#       became the critical path by construction.
+#     * four `xdist_group`s are pinned one-per-worker under `--dist loadgroup`,
+#       so the wrapper lanes occupied ALL FOUR workers and left nothing free
+#       for the other ~1232 s of ungrouped work.
+#     * measured shard imbalance: `tool-selftests-s3` 680.7 s against
+#       `tool-selftests-s1` 246.3 s, where the ideal is 444.5 s each.
+#     * the table drifted silently: a row's comment claimed 51.0 s / 201 legs
+#       where the re-measured figure was 123.6 s / 259 legs.
+#     * it overloaded `serial`, which should mean "must not overlap another
+#       serial leg" (the claim the witness machinery reasons about) and instead
+#       meant "is in this group" for 42 legs.
 #
-# `serial_box` therefore takes an exclusive `flock` for the duration of each
-# leg. A lock is used INSTEAD OF relying on `--dist loadgroup` because it is
-# correct under any dist mode and cannot be disarmed by a later ini edit or by
-# a caller passing `--dist load` explicitly. The marker is kept as the stated
-# claim -- pytest.ini:57 sets `--dist loadgroup` today, so the marker is real
-# under the gate, but the lock is what enforces it under any other dist mode.
-# Under `-n 0` the lock is uncontended and the group inert, so the serial
-# fallback needs no changes: the acceptance bar pytest.ini sets.
-#
-# ...BUT THE CAP THAT JUSTIFIED ONE SLOT IS NO LONGER 64 (measured 2026-12-01)
-# ---------------------------------------------------------------------------
-# The paragraph above is the ORIGINAL reasoning and it was correct against a
-# box-wide `pids.max = 64`. It no longer describes this box, and the difference
-# is measured rather than assumed:
-#
-#   * `pytest-cgroup` (#720) re-execs every run into its OWN transient scope
-#     with a TasksMax scaled per worker (`lib/cgroup.py:PER_WORKER["TasksMax"]`
-#     = 128 x n). This run's own stderr says so:
-#         TasksMax=256 (tree-wide, scaled for -n 2)
-#         TasksMax=512 (tree-wide, scaled for -n 4)
-#     so the budget the legs contend for is no longer a shared box-wide 64.
-#   * `pids.current` sampled DURING a real selftest, on this box, 2026-12-01:
-#         one selftest alone ......... peak  78-85
-#         four concurrent selftests .. peak 103   (all four exited 0)
-#     103 is 20% of the 512 cap at `-n 4`. The old "two legs already sit at 64%
-#     of the cap" figure was against 64; against the scope's real budget there
-#     is headroom for several trees at once.
-#
-# So the mutex becomes a SEMAPHORE of ``WRAPPER_SLOTS`` slots. The default is 1,
-# which is byte-for-byte today's behaviour -- one group name, one lock file, the
-# same wall time -- and that is the CONTROL the change is judged against. At N>1
-# the legs are dealt across N xdist groups and N lock files, so at most N trees
-# run at once. The bound is still enforced, it is just no longer 1.
-#
-# WHY THE GROUP NAMES CHANGE WITH N AND WHY THAT IS SAFE: `--dist loadgroup`
-# pins every leg of ONE group to ONE worker, so splitting the work requires
-# splitting the group. The names are declared in
-# `harness/test_harness_serialisation.py:CANONICAL_GROUPS`, which is the typo
-# detector -- a mistyped slot name there is a hard red, not a silent extra group.
-#
-# WHY THE FLOCK SURVIVES AT ALL: the marker is a claim about the SCHEDULER and
-# is inert under `--dist load`. The per-slot flock is what actually bounds the
-# trees under any dist mode, exactly as before -- it now bounds to N instead of 1.
-WRAPPER_GROUP = "tool-selftests"
+#   The legs are now PLAIN PARAMETRIZED TESTS. xdist schedules them; the
+#   semaphore bounds them. No leg's cost is an input to anything.
 
 # Slots. Read from the environment so the gate's value is visible and a lane can
 # pin it for a control run.
@@ -419,105 +391,65 @@ def _wrapper_slots() -> int:
 
 WRAPPER_SLOTS = _wrapper_slots()
 
-def wrapper_group(slot: int) -> str:
-    """The xdist_group for slot ``slot``.
 
-    Slot 0 keeps the HISTORICAL name so a slots=1 run is identical to today and
-    so the census in ``test_harness_serialisation`` still sees the group it has
-    always seen. Slots 1.. keep their own names, which is what lets loadgroup
-    schedule them onto different workers.
-    """
-    return WRAPPER_GROUP if slot == 0 else "%s-s%d" % (WRAPPER_GROUP, slot)
-
-# Which slot each tool lands in: LPT (longest-processing-time first) over the
-# MEASURED cost in SLOT_WEIGHT, falling back to the per-tool BOUND for a tool
-# that has no measured entry. Round-robin was the obvious first cut and it is
-# measurably WORSE: the expensive legs cluster late in TOOLS, so round-robin
-# produced lanes of 86s/141s/93s/124s while LPT produces 130s/103s/101s/111s on
-# the same measured costs. Deterministic, so a leg's group never depends on
-# scheduling.
-# MEASURED cost per leg, in seconds, from the battery's own `--durations=0`
-# corpus (770-pass run, 2026-12-01). Used ONLY to balance the slots.
-#
-# Why not the BOUND: the bound is a safety ceiling with ~3x headroom, and its
-# headroom is not uniform (oc-upstream-delta 300 for a 34 s leg vs oc-wt 400 for
-# a 29 s leg), so LPT over bounds produced lanes of 74/192/69/110 where LPT over
-# measured cost gives 130/103/101/111. A stale entry here costs a little
-# imbalance and nothing else -- it can never make a leg fail, because the bound
-# is what actually guards it.
-#
-# A tool ABSENT from this table falls back to its bound, which is exactly how
-# `oc-ship-watch` came to own a lane by itself (see its entry below): a bound is
-# a CEILING, so a missing row does not cost "a little imbalance", it can cost a
-# whole slot. Any tool whose bound is materially larger than its cost needs a row
-# here, not just any tool that is new.
-SLOT_WEIGHT = {
-    # MEASURED 2026-12-07: `oc-ship-watch` had NO entry here, so `_weight()` fell
-    # back to its BOUND (180). LPT then dealt it ALONE into slot 0 at 180 while
-    # the other three lanes landed at ~148, making it the critical path by
-    # construction — the leg that already set the wall clock (113.8 s, starting
-    # +253.9 s) was being given a lane to itself. The measured cost is 145.3 s
-    # standalone (`time ./tools/ship/oc-ship-watch --selftest` -> real 2m25.3s,
-    # user 24.3s, sys 31.0s, rc 0, selftest 259/259 OK) and 113.8 s in the
-    # battery's own -n 4 receipt. 123.6 is the receipt-weighted figure: it is
-    # the cost the SLOTS actually pay (the slots only exist under -n 4), and a
-    # weight is a BALANCING estimate, never a bound — the 180 s bound is what
-    # guards the leg. Using the loaded 113.8 s would over-correct; 123.6 sits
-    # between the two and reproduces the brief's target lanes.
-    "oc-ship-watch": 123.6,
-    "oc-drift-check": 73.3, "oc-issue-close": 35.1, "oc-upstream-delta": 34.4,
-    "oc-wt": 29.4, "oc-smoke": 29.3, "oc-lint-laws": 28.7,
-    "oc-review-persist": 25.1, "oc-attrib": 21.9, "oc-rebase-safety": 15.9,
-    "oc-db-vacuum": 13.6, "oc-roster": 13.1, "oc-branch-sweep": 12.5,
-    "oc-poll": 10.7, "oc-pr-fault-scope": 10.0, "oc-issue-log": 8.6,
-    "oc-watcher-audit": 8.3, "oc-verify-order": 8.0, "oc-features": 7.2,
-    "oc-pr-atomicity": 7.2, "oc-fmt": 5.5, "oc-start": 5.3, "oc-seal": 5.3,
-    "oc-smoke-evidence": 4.9, "oc-verify-job": 4.5, "oc-census": 4.4,
-    "oc-db-verify": 4.4, "oc-issue-sweep": 4.4, "oc-verify-artifact": 3.9,
-    "oc-claims-single-source": 3.1, "oc-audit-ship": 3.1,
-    "oc-log-search": 2.2, "oc-tg-audit": 1.1,
-}
-
-def _weight(tool, bound):
-    return SLOT_WEIGHT.get(tool, float(bound))
-
-def _assign_slots(tools, slots, slow=frozenset()):
-    """LPT over the bound, but the SLOW legs are dealt LAST.
-
-    ``slow`` legs are deselected by the gate's ``-m "not slow"``, so they cost
-    the gate nothing and must not influence the balance -- and their bounds are
-    minutes (``oc-harvest-dispatch`` is 1800), so dealing them with the rest
-    would pull every fast leg into the lanes they land in. They still get a
-    slot (they must, so a ``-m slow`` run is bounded too), just the lightest one.
-    """
-    lanes = [0.0] * slots
-    out = {}
-    fast = [(t, _weight(t, b)) for t, b in tools if t not in slow]
-    late = [(t, _weight(t, b)) for t, b in tools if t in slow]
-    for tool, w in sorted(fast, key=lambda tw: (-tw[1], tw[0])):
-        i = min(range(slots), key=lambda j: (lanes[j], j))
-        lanes[i] += w
-        out[tool] = i
-    for tool, w in sorted(late, key=lambda tw: (-tw[1], tw[0])):
-        i = min(range(slots), key=lambda j: (lanes[j], j))
-        lanes[i] += w
-        out[tool] = i
-    return out
-
-_SLOT_OF = _assign_slots(TOOLS, WRAPPER_SLOTS, SLOW)
-
+# Plain parametrized legs. No `serial`, no `xdist_group`: neither claim is true
+# any more. These legs ARE allowed to overlap each other, up to `WRAPPER_SLOTS`
+# trees -- that is what the semaphore is for -- so marking them `serial` would
+# be a false claim about them, and a group marker would only bind under
+# `--dist loadgroup`, where a whole lane pinned to one worker is exactly the
+# scheduling this module stopped doing.
 PARAMS = [
     pytest.param(
         tool,
         id=tool,
-        marks=(
-            pytest.mark.serial,
-            pytest.mark.xdist_group(wrapper_group(_SLOT_OF[tool])),
-            *((pytest.mark.slow,) if tool in SLOW else ()),
-        ),
+        marks=((pytest.mark.slow,) if tool in SLOW else ()),
     )
     for tool, _ in TOOLS
 ]
+
+# The tool's position in TOOLS. It seeds the semaphore's scan order and nothing
+# else: the WIDTH of the semaphore is the safety property, so which lock file a
+# leg takes is arbitrary -- only that the choice is deterministic and that no
+# leg's runtime is an input to it.
+_TOOL_INDEX = {tool: i for i, (tool, _) in enumerate(TOOLS)}
+
+
+def _semaphore_paths(digest: str, width: int) -> list:
+    """The ``width`` lock files that make up the counting semaphore.
+
+    One file per concurrent selftest tree. A leg holds exactly one, so at most
+    ``width`` trees can be running -- which is the whole safety property. The
+    files are per-WORKTREE (``digest`` is taken from the repo root) so a sibling
+    lane in its own worktree does not serialise against this one.
+    """
+    base = pathlib.Path(tempfile.gettempdir())
+    return [base / ("oc-pytest-wrappers-%s-%d.lock" % (digest, k))
+            for k in range(max(1, width))]
+
+
+def _take_a_slot(paths, preferred):
+    """Take the first FREE lock, rotating from ``preferred``; block if none is.
+
+    A counting semaphore, not a pin. Pinning each leg to ONE file (its position
+    mod width) would still bound the trees to ``width``, but a long leg holding
+    file 3 would idle every other leg that maps to file 3 while files 0-2 sat
+    free -- a false serialisation, and exactly the shape of the cost-table
+    behaviour this module just deleted. Scanning for any free file keeps the
+    bound and loses nothing.
+    """
+    order = list(paths[preferred:]) + list(paths[:preferred])
+    for path in order:
+        fh = path.open("a+")
+        try:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            fh.close()
+            continue
+        return fh
+    # All ``width`` trees are running: wait for the preferred one.
+    fh = order[0].open("a+")
+    fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+    return fh
 
 # Per-tool env overrides, ONLY where env_guard's defaults are actively hostile.
 #
@@ -565,57 +497,46 @@ def _env_for(tool, fanout_ledger):
 
 @pytest.fixture
 def serial_box(request):
-    """Serialize every leg of THIS module across xdist workers, via a file lock.
+    """The safety bound: at most ``WRAPPER_SLOTS`` selftest trees at once.
 
-    Why a lock and not just ``@pytest.mark.xdist_group``: xdist honours groups
-    ONLY under ``--dist loadgroup``, and its DEFAULT is ``--dist load``, which
-    IGNORES them. pytest.ini DOES set ``--dist loadgroup`` today, so the
-    marker is real under the gate — but a caller passing ``--dist load``
-    explicitly (or a future ini edit dropping the flag) silently disarms the
-    marker alone, and every worker would then run its selftest at once. On a box whose cgroup
-    carries ``pids.max = 64``, that hits the cap: legs fail carrying
+    A ``--selftest`` is a process TREE -- 78-85 pids peak for one, 103 for four
+    concurrent, measured -- so what must be bounded is CONCURRENCY, not which
+    worker runs which tool. This fixture is a COUNTING SEMAPHORE of
+    ``WRAPPER_SLOTS`` lock files: a leg holds one for its whole body, so at most
+    that many trees overlap whatever the scheduler does.
 
-        fork: retry: Resource temporarily unavailable
-        error: cannot fork() for ssh-keygen / rev-list / pack-objects
+    WHY A LOCK AND NOT A MARKER: the width comes from the LIVE pids cap
+    (``_wrapper_slots``), which no scheduler can know. A lock is correct under
+    ANY dist mode, under ``-n 0`` (uncontended, therefore inert -- the
+    serial-fallback bar pytest.ini sets), and under a future scheduler change.
+    It cannot be disarmed by an ini edit.
 
-    -- the SAME cap, not N broken tools. Serializing to two concurrent legs
-    avoids the fork errors but still flakes ``oc-ledger``'s own ``race-max-n``
-    case (want rc=919, got rc=916), because two tool trees overlapping is
-    already contention.
-
-    A lock is used rather than relying on ``--dist loadgroup`` because it is
-    correct under ANY dist mode: it cannot be disarmed by a future change to
-    the ini or by a caller passing ``--dist load`` explicitly. Under ``-n 0``
-    it is uncontended and therefore inert, which is the serial-fallback bar
-    pytest.ini sets.
+    WHAT IT NO LONGER IS: it used to take "the slot its xdist_group was dealt",
+    where the groups came from an LPT bin-packing of a hand-maintained cost
+    table. That made a safety fixture into a scheduler -- and the group marker
+    it keyed off binds only under ``--dist loadgroup``, so the same flock also
+    had to exist as a hedge against a caller passing ``--dist load``. Both
+    layers are gone (see the block above ``PIDS_PER_SLOT``); the bound never
+    needed a cost model, only a width.
 
     Scope is the WORKTREE, not the box: the digest is taken from the repo root
-    so a sibling lane running the same module in its own worktree does not
-    block this one for twenty minutes. ``hashlib`` rather than ``hash()``
-    because ``hash()`` is randomized per process (PYTHONHASHSEED) and every
-    worker would then open a DIFFERENT file -- no serialization at all.
+    so a sibling lane running the same module in its own worktree does not block
+    this one for twenty minutes. ``hashlib`` rather than ``hash()`` because
+    ``hash()`` is randomized per process (PYTHONHASHSEED) and every worker would
+    then open a DIFFERENT file -- no serialization at all.
 
-    SLOTS (2026-12-01). This is a semaphore, not a mutex: it takes the slot the
-    leg's xdist_group was dealt (see ``wrapper_group``). At
-    ``OC_WRAPPER_SLOTS=1`` every leg deals to slot 0, there is one lock file,
-    and the behaviour is byte-for-byte the historical mutex -- which is why
-    slots=1 is the CONTROL for this change rather than a second design. At N>1
-    at most N trees overlap. The bound is the scope's scaled TasksMax (128 x
-    workers, `lib/cgroup.py`), measured at 103 pids for four concurrent trees
-    against a 512 cap, so the old 64-pid premise no longer holds.
+    ``OC_WRAPPER_SLOTS=1`` is the historical mutex exactly: one file, legs in
+    order. That is the control, not a second design.
     """
     # One level deeper than the flat layout: this file is filed under
     # ``pytest/tools/``, so the repo root is parents[4], not parents[3].
     root = pathlib.Path(__file__).resolve().parents[4]
     digest = hashlib.sha1(str(root).encode()).hexdigest()[:12]
-    slot = _SLOT_OF.get(request.node.callspec.params.get("tool"), 0) \
-        if hasattr(request.node, "callspec") else 0
-    name = ("oc-pytest-wrappers-%s.lock" % digest if slot == 0
-            else "oc-pytest-wrappers-%s-s%d.lock" % (digest, slot))
-    lock_path = pathlib.Path(tempfile.gettempdir()) / name
-    fh = lock_path.open("a+")
+    tool = (request.node.callspec.params.get("tool")
+            if hasattr(request.node, "callspec") else None)
+    preferred = _TOOL_INDEX.get(tool, 0) % max(1, WRAPPER_SLOTS)
+    fh = _take_a_slot(_semaphore_paths(digest, WRAPPER_SLOTS), preferred)
     try:
-        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
         yield
     finally:
         fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
@@ -850,6 +771,66 @@ def test_a_leg_outside_the_set_is_not_retried(retry_sink):
         "an undeclared leg was retried: %r" % (fake.calls,))
     assert _recorded(retry_sink) == []
 
+# --- the semaphore ITSELF: the bound must be an observation, not arithmetic ---
+#
+# The clamp below proves the WIDTH is computed safely. That is necessary and not
+# sufficient: a width of 4 that admits 6 concurrent holders is still a fork
+# storm. So the semaphore's own admission rule gets a leg, and it is a
+# non-blocking probe rather than a comment -- take the full width, then require
+# every file to REFUSE a further non-blocking take.
+
+def test_the_semaphore_admits_exactly_its_width_and_no_more():
+    """``width`` slots mean exactly ``width`` concurrent holders.
+
+    The old design had no such leg: its bound was "the group the LPT table dealt
+    you", which was a SCHEDULING property and could only be observed by timing a
+    whole battery. A counting semaphore's bound is observable directly, so it is
+    observed directly -- with a private digest, so the probe cannot collide with
+    a real run's files.
+
+    The negative control is built in: after taking the full width, every file
+    must refuse a non-blocking take (``BlockingIOError``). If one of them
+    accepted, the width would be a lie and the tree bound would be width+1.
+    """
+    paths = _semaphore_paths("probe-width-%d" % os.getpid(), 3)
+    assert len(paths) == 3, (
+        "the semaphore must expose exactly the width it was asked for; got %d "
+        "file(s) for width 3" % (len(paths),))
+    assert len(set(paths)) == 3, "the semaphore reused a lock file: %r" % (paths,)
+
+    held = []
+    try:
+        for _ in range(3):
+            held.append(_take_a_slot(paths, 0))
+        # Full: no fourth holder may be admitted without waiting.
+        for path in paths:
+            fh = path.open("a+")
+            try:
+                with pytest.raises(BlockingIOError):
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            finally:
+                fh.close()
+    finally:
+        for fh in held:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            fh.close()
+        for path in paths:
+            path.unlink(missing_ok=True)
+
+    # And once released, the width is available again -- a semaphore that leaked
+    # a slot would serialise the module to a stop over a long battery.
+    paths = _semaphore_paths("probe-width-%d" % os.getpid(), 3)
+    held = []
+    try:
+        for _ in range(3):
+            held.append(_take_a_slot(paths, 0))
+    finally:
+        for fh in held:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            fh.close()
+        for path in paths:
+            path.unlink(missing_ok=True)
+
 # --- the slot clamp: the SEMAPHORE must be safe under BOTH launch paths ------
 #
 # The cap that bounds these trees is not a constant of the box; it depends on
@@ -941,14 +922,12 @@ def test_one_slot_is_still_available_and_byte_identical(monkeypatch):
     """``OC_WRAPPER_SLOTS=1`` is the historical mutex, and stays exact.
 
     This is the CONTROL the #288 change is judged against, kept as a live
-    assertion rather than a note: a caller pinning 1 must get 1 on any cap, one
-    group name and one lock file. If the default of 4 ever made 1 unreachable,
-    the measurement that justified 4 could not be reproduced.
+    assertion rather than a note: a caller pinning 1 must get 1 on any cap, and
+    with one slot every leg takes the same lock file -- the historical mutex,
+    byte for byte. If the default of 4 ever made 1 unreachable, the measurement
+    that justified 4 could not be reproduced.
     """
     monkeypatch.setenv("OC_WRAPPER_SLOTS", "1")
     assert _wrapper_slots() == 1, (
         "OC_WRAPPER_SLOTS=1 must resolve to exactly 1 slot on any cap; got %d"
         % _wrapper_slots())
-    assert wrapper_group(0) == "tool-selftests", (
-        "slot 0 must keep the historical group name so a slots=1 run is "
-        "identical to the pre-#288 shape; got %r" % wrapper_group(0))
