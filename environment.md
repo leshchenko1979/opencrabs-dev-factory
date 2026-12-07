@@ -213,16 +213,18 @@ codegen-units=16 — carrier yml since fork 8994be14)*. Upstream #1186 (missing 
   **0 success · 233 cancelled · 67 failed**, 292 of the 300 firing on `main` pushes (~5 merges/day,
   each run cancelling the previous via `concurrency`). The red is Cargo Audit, not a compile
   failure.
-  **CONSEQUENCE — fork `main`'s post-merge net is the TRUNK VERDICT, and it was fmt-only until 2026-11-30:**
-  TWO workflows on `main` fire on a push. `fork-fmt-net.yml` (2026-11-21) runs a single
-  `cargo fmt --check` job — seconds, and it proves `main` is fmt-clean and nothing else.
-  `fork-trunk-gate.yml` (2026-11-30, ship-ontology Phase 0) runs the real verdict: lint + the
-  shipped feature set (`FEATURES: telegram,code-graph,browser,eval`, inlined because a
-  push-triggered workflow has no carrier ref to read it from — it MUST be kept in step with
-  `quick-build-linux.yml`'s dispatch default). Every other workflow on `main` is
-  `disabled_manually`.
-  **The trunk gate is read, not remembered.** `oc-swap`'s `trunk_gate_read()`
-  (`tools/ship/oc-swap:263`) queries a COMPLETED run of `fork-trunk-gate.yml` at the sha and
+  **CONSEQUENCE — fork `main`'s post-merge net is the CARRIER'S OWN RUN (owner order 2026-12-07):**
+  `quick-build-linux.yml` fires on `push: branches: [main]` as well as on dispatch, so a landing
+  triggers a run that BUILDS AND TESTS the landed sha (`linux-amd64`'s blocking forge-test step).
+  That run's conclusion IS the post-merge verdict. The separate `fork-trunk-gate.yml` (2026-11-30,
+  ship-ontology Phase 0) was RETIRED with it: it re-ran lint + the shipped feature set over a tree
+  the carrier had just built, i.e. a second read where the carrier gives a strictly stronger one.
+  Main's clippy/fmt coverage is not lost — `pr-checks.yml`'s `lint` job runs
+  `cargo fmt --all -- --check` and `cargo clippy … -D warnings` on the PR head, and `oc-land`
+  carries that verdict across a content-neutral rebase (a per-commit patch-id RANGE audit), so
+  the merged content is exactly the linted content.
+  **The post-merge verdict is read, not remembered.** `oc-swap`'s `trunk_gate_read()`
+  (`tools/ship/oc-swap:295`) queries a COMPLETED run of `quick-build-linux.yml` at the sha and
   sets `TG_VERDICT=green|red|absent` — bounded by `OC_SWAP_TRUNK_TIMEOUT` (60 s default), so it
   never hangs. It also exports `TG_PENDING_ID` (the in-flight run id, empty when nothing is
   running), because `absent` has two shapes: **a FINAL absent** (no run ever finished for this
@@ -231,13 +233,13 @@ codegen-units=16 — carrier yml since fork 8994be14)*. Upstream #1186 (missing 
   is WAITED on — re-reading every `OC_SWAP_TRUNK_POLL` (30 s) for up to `OC_SWAP_TRUNK_WAIT`
   (2700 s) — instead of refused, because a chain once died on 12 `trunk-gate-absent` polls
   while run 46784506389 concluded green for that same sha 26 min later. Expiry is still rc 4
-  and still holds the swap. A non-green verdict holds the SWAP (`:645`), and the `red` arm stamps the
+  and still holds the swap. A non-green verdict holds the SWAP (`:660`), and the `red` arm stamps the
   ship-ontology terminal `FAILED_TRUNK_RED`; `absent` stamps nothing, because "never measured"
   is not "measured red". The PRE-merge PR-lane gate (`oc-ship` LEG1) remains the substantive
-  gate on the way IN; the trunk gate is what proves the MERGED tree. **Never read `main`'s
-  workflow files as evidence about the fork's CI** — and never read either push-net green as
-  "main is healthy": they prove fmt-clean and the shipped feature set compile/lint/test-clean,
-  nothing about the carrier matrix.
+  gate on the way IN; the carrier's run for the landed sha is what proves the MERGED tree.
+  **Never read `main`'s workflow files as evidence about the fork's CI** — and never read the
+  carrier's push-run green as "main is healthy" in general: it proves the shipped feature set
+  compiles and its tests pass on that one tree, nothing about the carrier matrix as a whole.
   **AND `ci.yml` was never that gate:** `ci-lane-impl.yml` has four jobs — `order-gates`,
   `linux-amd64`, `lint`, `pr-gates-nextest` — and **no audit job at all** (the only `audit`
   strings in it name the `oc-audit-ship` TOOL). So a red Cargo Audit in `ci.yml` never blocked a

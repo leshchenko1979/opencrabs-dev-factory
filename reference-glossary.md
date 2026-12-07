@@ -168,8 +168,8 @@
   (CPU/IO scheduling), never manifest ordering — the earlier draft's claim that it was a queue knob
   was a measured error.
 - **A red trunk holds the SWAP, never the landing (I5, owner ruling).** A queued manifest rebases
-  onto the moved trunk and lands on the carried verdict — **no re-gate** — because the trunk gate
-  then proves the merged tree. `ACCUMULATING → CLEARED` is earned ONCE, by the branch gate, and a
+  onto the moved trunk and lands on the carried verdict — **no re-gate** — because the carrier's
+  run for the landed sha then proves the merged tree. `ACCUMULATING → CLEARED` is earned ONCE, by the branch gate, and a
   moved trunk does not send it back.
 - **Editor passivity (owner ruling):** NO editor lane polls GitHub. The shipping agent watches; a
   red leg notifies the culprit lane. An editor's obligation ends when it supplies a fix commit.

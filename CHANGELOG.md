@@ -2,6 +2,24 @@
 
 # Changelog — opencrabs-dev
 
+## v0.4.373 — the post-merge verdict is the CARRIER's run; the trunk gate is retired
+
+**Owner order 2026-12-07:** *repoint the ship chain's post-merge verdict at the carrier and retire the trunk gate.*
+
+**Change.** `fork main`'s post-merge net is now the carrier workflow's OWN push run. `quick-build-linux.yml` declares `on: push: branches: [main]` as well as dispatch, so a landing fires a run that BUILDS AND TESTS the landed sha (`linux-amd64`'s blocking forge-test step). That run's conclusion IS the verdict. `fork-trunk-gate.yml` (2026-11-30, ship-ontology Phase 0) is RETIRED and its file is deleted from the fork repo by a separate lane.
+
+**Why the second read was the weaker one.** The gate re-ran lint + the shipped feature set over a tree the carrier had just built. It could not fail where the carrier passed; it could only fail later. Main's clippy/fmt coverage is not lost — `pr-checks.yml`'s `lint` job runs `cargo fmt --all -- --check` and `cargo clippy … -D warnings` on the PR head, and `oc-land` carries that verdict across a content-neutral rebase (a per-commit patch-id RANGE audit), so the merged content is exactly the linted content.
+
+**The die-3 hazard does not reopen.** The deleted `TRUNK_WF` comment warned that a trunk run carries no build sha, so the success arm of `fanout_run` would die 3. The carrier's push arm sets `source_ref: ${{ github.event_name == 'push' && github.sha || inputs.source_ref }}`, so every job name on a push run still carries the 40-hex sha.
+
+**Code.** `oc-swap`'s `trunk_gate_read()` reads a COMPLETED run of `quick-build-linux.yml` at the sha (still bounded by `OC_SWAP_TRUNK_TIMEOUT`, still exporting `TG_PENDING_ID`, so the #1162 unfinished-vs-final `absent` distinction survives) · `TRUNK_WF` removed from `oc-deploy-lib.sh` · `oc-status`'s duplicate RED-only trunk scan deleted — one scan, not two · `oc-ship-watch` repointed · `oc-ontology-coverage`'s `TrunkVerdict.defined_by` anchors on the carrier's `branches:` block sequence instead of the retired gate's flow form, and its SCHEDULED row flips to landed (still 21/21 DEFINED, 21/21 EMITTED, EXIT=0) · `deploy-selftest.sh`'s trunk fixture arms (889/890/891, `*trunk*runs?status=failure*`) deleted with the code they served · `test_swap.py` fixture repointed.
+
+**Four `fork-trunk-gate.yml` mentions remain, deliberately:** `oc-swap:199`, `oc-status:680`, `oc-ship-watch:1126`, `oc-ontology-coverage:84` — each a historical comment naming what was retired and why. No live reference, no dead code path.
+
+**Version bump:** `SKILL.md` 0.4.372 → 0.4.373. Five law files were edited (`SKILL.md`, `environment.md`, `fleet-directives.md`, `reference-glossary.md`, `shipper.md`), so without this bump `check-version` would read `UNBUMPED-LAW` and refuse.
+
+**Battery:** 884 passed / 0 failed / 4 skipped at 2026-12-07T07:43:18Z (run `local-20261207T073616Z-1478869`, pytest parallel jobs=4, wall 422.369 s, head_sha `098a90cb0`, `tree_dirty=true` — the graded content was the uncommitted tree that became `3c4f3ae08`). Two skips are the #285 absent-ontology pair, one the `slow` cluster leg, one the module-bound skip. The receipt is committed separately as its own `chore(battery)` commit, by convention.
+
 ## v0.4.372 — `oc-land` is indexed where an editor looks for it
 
 **Bundled commit:** `f11a988d5` docs(ship): index oc-land in the tool register + editor daily table; drop the stale EXPRESS label — `editor.md` (+1), `reference-tools.md` (+1), `tools/docs/RC-CONTRACT.md` (2 ±). Landed 2026-12-03T23:05:32Z with no version bump, so `check-version` read `UNBUMPED-LAW`: both edited law files are in `LAW_FILES`, and the law digest had moved off the 0.4.371 stamp (`17d70f3de…` → `e01707bb…`).

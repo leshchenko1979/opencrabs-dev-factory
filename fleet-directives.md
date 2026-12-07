@@ -263,8 +263,8 @@ only the parent keeps the branch gate's verdict — `tools/ship/oc-land` proves 
 per-commit range audit, never a tip-only compare) and lands with a plain, flag-free ff-push, so a
 `TRUNK-MOVED` rejection is re-run rather than re-gated; a rebase that changes any patch has no verdict
 and re-gates once. An editor pushes a gated commit and **STOPS — no editor lane polls GitHub.** A queued
-manifest rebases onto the moved trunk and lands on the carried verdict, because `fork-trunk-gate.yml`
-then proves the merged tree.
+manifest rebases onto the moved trunk and lands on the carried verdict, because the carrier's own
+`quick-build-linux.yml` run for the landed sha then proves the merged tree.
 `ACCUMULATING → CLEARED` is earned ONCE, by the branch gate; a moved trunk never sends it back. The
 only thing a red trunk holds is the **SWAP** — production keeps running the last good `deployed.sha`.
 

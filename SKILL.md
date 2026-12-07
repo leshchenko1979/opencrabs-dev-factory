@@ -15,7 +15,7 @@ globs:
   - ~/.opencrabs/profiles/*/skills/opencrabs-dev/**
   - ~/.opencrabs/profiles/*/opencrabs-dev/**
   - ~/.opencrabs/profiles/*/projects/opencrabs-dev/**
-version: 0.4.372
+version: 0.4.373
 author: leshchenko1979
 metadata:
   tags: [opencrabs, rust, ci, quick-build, binary-swap, worktree, session-notify]
@@ -199,8 +199,8 @@ HQ in RED triage. No second copy here.
 
 **Full text: `environment.md`** — the skill glob gate's matching semantics, branch namespaces,
 the carrier/feature-set/dispatch rules, **which workflow files exist on which branch (fork CI lives
-on `ci/quick-build-linux`; `main` carries upstream's plus the post-merge TRUNK VERDICT,
-`fork-trunk-gate.yml`)**, the daemon facts, the cargo ban, the `origin`/`adolfousier` split and actor
+on `ci/quick-build-linux`; `main` carries upstream's plus the post-merge verdict, which is the
+CARRIER's own `quick-build-linux.yml` run for the landed sha)**, the daemon facts, the cargo ban, the `origin`/`adolfousier` split and actor
 attribution. One fact is inlined, because no §Hard rules bullet carries it:
 
 - **`gh` in `~/opencrabs` defaults to UPSTREAM.** `-R`/`--repo` is MANDATORY for any
