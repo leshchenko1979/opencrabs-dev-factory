@@ -52,6 +52,7 @@ if str(_PYTEST_DIR) not in sys.path:
 
 from lib import cgroup as _cgroup  # noqa: E402
 from lib import harness as H  # noqa: E402
+from lib import lastrun as _lastrun  # noqa: E402
 from lib import receipt as _receipt  # noqa: E402
 
 def _cache_module():
@@ -1483,6 +1484,18 @@ def pytest_configure(config):
 
 
 def pytest_collection_modifyitems(session, config, items):
+    # HEAVIEST FIRST, from the PREVIOUS run's own receipt (lib/lastrun.py).
+    # xdist deals in collection order and never predicts duration, so without
+    # this the 201 s oc-ship-watch leg is dealt mid-run and then owns the wall
+    # clock while three workers idle. The weights are READ, never typed, and a
+    # failure here is swallowed on purpose: ordering must never red a run.
+    try:
+        _moved = _lastrun.apply(config, items)
+    except Exception:                       # pragma: no cover - fail-safe path
+        _moved = 0
+    if _moved:
+        config._oc_reordered = _moved
+
     groups = getattr(config, "_oc_witness_groups", None)
     if groups is None:
         return
