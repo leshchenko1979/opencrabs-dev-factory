@@ -1872,6 +1872,45 @@ ship_watch_selftest() {
   bad() { fail=$((fail + 1)); printf 'FAIL %s\n' "$1"; }
   chk() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1 (want '$3' got '$2')"; fi; }
 
+  # ---- WAIT FOR THE DETACHED DISPATCH TO LAND ------------------------------
+  # THE DEFECT THIS EXISTS FOR (measured 2026-12-07, load avg 10.8 on 4 cores):
+  # the arm dispatches with `( setsid ... & )` — it DETACHES on purpose, so the
+  # tick can return without waiting for a real chain. The fixture dispatcher is
+  # a plain script that appends its argv to $FAKE_ARM_LOG, and the legs below
+  # assert on `wc -l < $T/arm.log`. Those two facts race: the tick returns, the
+  # next statement counts the log, and the child has not been scheduled yet.
+  # Measured child-start latency after the tick returned: 45-170 ms idle, up to
+  # 420 ms under 4-way CPU load. The window is therefore exactly the legs that
+  # run `--wake --apply` with a ZERO verify budget (the cron legs, which cannot
+  # wait for a chain that the fake never announces) and then read the count.
+  #
+  # THE SYMPTOM IS A LIE IN BOTH DIRECTIONS, which is why this is not a flaky
+  # leg to be shrugged at: tick 1's dispatch lands late, so the "second tick must
+  # not re-arm" leg reads the SAME count it baselined and passes VACUOUSLY, then
+  # the expired-clock leg reads tick 1 + tick 3 and reports `want '1' got '2'` —
+  # an assertion failure that blames the re-arm logic for a child the kernel had
+  # not started. The dispatches are identical to the clean run (7 either way);
+  # only the sampling differs.
+  #
+  # BOUNDED, NEVER A BLIND SLEEP: wait only for the count to REACH the expected
+  # number, give up after SW_SETTLE_TENTHS (5 s at the 0.1 s poll) so a
+  # genuinely-wrong count still FAILS promptly instead of hanging the leg. This
+  # is a join, not a delay.
+  settle_arm() { # $1=expected line count
+    local _want="${1:-0}" _i=0 _have=0
+    while [ "$_i" -lt "${SW_SETTLE_TENTHS:-50}" ]; do
+      _have=0
+      if [ -r "$T/arm.log" ]; then
+        _have="$(wc -l < "$T/arm.log" 2>/dev/null | tr -d ' ')" || _have=0
+        case "${_have:-}" in ''|*[!0-9]*) _have=0 ;; esac
+      fi
+      if [ "$_have" -ge "$_want" ]; then return 0; fi
+      sleep 0.1
+      _i=$((_i + 1))
+    done
+    return 0
+  }
+
   # A fake oc-ship printing the verb's own header + rows, and a fake reconciler.
   # Both are seams the tool exposes on purpose, so no fixture can reach the live
   # fleet ledger or the live fork.
@@ -2367,6 +2406,11 @@ EOF
   rm -f "$T/unarmed.stamp" "$T/unarmed-fail.stamp"
   : > "$T/unarmed-notify.log"; rm -rf "$T/und"; mkdir -p "$T/und"; : > "$T/arm.log"
   rc=0; out="$(run_unarmed "$T/d-deployed.sha" --wake --apply --no-stamp)" || rc=$?
+  # JOIN THE DETACHED DISPATCH BEFORE COUNTING IT (see settle_arm). This tick
+  # used a zero verify budget, so the tool returned before its child was
+  # scheduled; without this join the baseline below can read 0 and every later
+  # count in this section is off by one.
+  settle_arm 1
   chk "watch-probe-unarmed-cron-rc" "$rc" 0
   chk "watch-probe-unarmed-cron-one-line" "$(printf '%s' "$out" | grep -c . || true)" "1"
   case "$out" in
@@ -2395,6 +2439,7 @@ EOF
   printf '%s\n' "$(( $(date -u +%s) - (${OC_WATCH_WAKE_HOURS:-6} * 3600) - 60 ))" > "$T/unarmed.stamp"
   printf '%s\n' "$(( $(date -u +%s) - 7200 ))" > "$T/unarmed-fail.stamp"
   rc=0; out="$(OC_WATCH_FAIL_HOURS=1 run_unarmed_keep "$T/d-deployed.sha" --wake --apply --no-stamp)" || rc=$?
+  settle_arm "$((_n_cron_arm + 1))"
   case "$out" in
     *"unarmed-delta=3"*) ok "watch-probe-unarmed-cron-expired-clock-speaks" ;;
     *) bad "watch-probe-unarmed-cron-expired-clock-speaks: $out" ;;
@@ -2546,6 +2591,7 @@ EOF
   # short sha cannot be armed (oc-ship --from-main requires the commit).
   reset_arm
   rc=0; out="$(run_arm "$T/d-deployed.sha" --apply --wake)" || rc=$?
+  settle_arm 1
   chk "watch-autorearm-dispatches-rc" "$rc" 0
   chk "watch-autorearm-dispatches-once" "$(n_arm_dispatched)" "1"
   case "$(cat "$T/arm.log")" in
@@ -2565,6 +2611,7 @@ EOF
   # the verify step and this leg goes red on the unverified half.
   reset_arm; ARM_SAY="${D_TRUNK:0:8}"
   rc=0; out="$(run_arm "$T/d-deployed.sha" --apply --wake)" || rc=$?
+  settle_arm 1
   chk "watch-autorearm-silent-on-success-rc" "$rc" 0
   chk "watch-autorearm-silent-on-success-bytes" "${#out}" "0"
   chk "watch-autorearm-silent-on-success-dispatched" "$(n_arm_dispatched)" "1"
@@ -2589,6 +2636,7 @@ EOF
   else bad "watch-autorearm-stamps-after-verify (a VERIFIED arm left the delta DUE)"; fi
   reset_arm
   run_arm "$T/d-deployed.sha" --apply --wake >/dev/null 2>&1 || true
+  settle_arm 1
   if [ -s "$T/arm.stamp" ]; then ok "watch-autorearm-stamps-unverified-dispatch"
   else bad "watch-autorearm-stamps-unverified-dispatch (a DISPATCHED arm left the delta DUE — this is the #328 re-arm loop)"; fi
   # ...AND THE DISPATCH REALLY HAPPENED in that negative half: a stamp with no
@@ -2760,6 +2808,7 @@ EOF
   # ships per half hour".
   reset_arm
   run_arm "$T/d-deployed.sha" --apply --wake >/dev/null 2>&1 || true   # tick 1: dispatches, speaks
+  settle_arm 1
   local _n_after_first; _n_after_first="$(n_arm_dispatched)"
   local _n_notify_first; _n_notify_first="$(wc -l < "$T/arm-notify.log" | tr -d ' ')"
   chk "watch-autorearm-arm-twice-tick1-dispatched" "$_n_after_first" "1"
@@ -2779,6 +2828,7 @@ EOF
   printf '%s\n' "$(( $(date -u +%s) - (${OC_WATCH_WAKE_HOURS:-6} * 3600) - 60 ))" > "$T/arm.stamp"
   printf '%s\n' "$(( $(date -u +%s) - 7200 ))" > "$T/arm-fail.stamp"
   rc=0; out="$(OC_WATCH_FAIL_HOURS=1 run_arm "$T/d-deployed.sha" --apply --wake)" || rc=$?
+  settle_arm "$((_n_after_first + 1))"
   case "$out" in
     *"unarmed-delta=3"*) ok "watch-autorearm-unverified-expired-window-speaks" ;;
     *) bad "watch-autorearm-unverified-expired-window-speaks: $out" ;;
@@ -3200,6 +3250,7 @@ EOF
   # pass on a fixture whose delta was never armed in the first place.
   reset_red; rm -f "$T/unarmed-rt.stamp"; : > "$T/arm.log"
   out="$(FAKE_GH_MODE=green run_red single --wake --apply 2>/dev/null)" || true
+  settle_arm 1
   chk "watch-autorearm-red-trunk-control-green-dispatches" "$(wc -l < "$T/arm.log" | tr -d ' ')" "1"
 
   # 4. A FAILED READ IS NEVER A CLEAN ANSWER. Both readers are broken in turn;
