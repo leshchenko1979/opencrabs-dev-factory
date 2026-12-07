@@ -156,14 +156,21 @@ TOOLS = [
     # The measurement pass this note used to defer is done, and it settles the
     # direction: the LOADED figure is the larger one, so 180 s was already a
     # flake, not headroom debt. Measured 2026-12-07 on this 4-core box:
-    #   112 s   idle, direct                (rc 0, 259/259 OK)
-    #   189 s   under the battery's own -n 4  -> KILLED at the old 180 s bound
-    #   222 s   4 concurrent selftest runs, load 12.66 (all rc 0, 259/259 OK)
+    #   143 s   quiet, load 2.75, direct       (rc 0, 259/259 OK)
+    #   189 s   under the battery's own -n 4   -> KILLED at the old 180 s bound
+    #   243 s   4 concurrent selftest runs, load 12.15 (all 4 rc 0, 259/259 OK)
+    #   300 s   FIRED in a battery run at load 16.69 -> the leg was killed
     # The old note's 113.8 s "loaded, FASTER than standalone" reading was taken
     # before the 259th arm existed and against a different tree; it is withdrawn.
-    # 300 s is 1.35x the worst measured case, and the wall this leg contributes
-    # is unchanged by the bound — a bound only costs time when it FIRES.
-    ("oc-ship-watch",           300),   # 112 s idle / 222 s at 4x concurrency
+    # The scale is BOX LOAD, not worker count: the same 259 legs take 143 s quiet
+    # and 243 s at 4x concurrency, and the bound fired for real at load 16.7. A
+    # 300 s bound is therefore 1.23x the measured 4x-concurrency case and BELOW
+    # the load-16.7 case, i.e. a false-red generator on a busy box -- the exact
+    # defect the shell harness documented. 600 s is 2.5x the worst clean-tree
+    # measurement and matches the slow-tier neighbours (oc-gate 600, oc-commit
+    # 600); the wall this leg contributes is unchanged by the bound, because a
+    # bound only costs time when it FIRES.
+    ("oc-ship-watch",           600),   # 143 s quiet / 243 s at 4x / fired at 300 s
 ]
 # DELIBERATELY ABSENT: `oc-questions`. Its selftest does not finish — it ran
 # past a 300 s wall and leaked /tmp/questions-selftest-* dirs (9 orphans, oldest
