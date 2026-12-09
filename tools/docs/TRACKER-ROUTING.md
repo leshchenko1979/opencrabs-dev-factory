@@ -2,7 +2,8 @@
 
 **Owns:** the per-site tracker decision for the **two-stream** issue-routing law
 (`SKILL.md` §Hard rules — ISSUE ROUTING; owner order **2026-10-09**, superseding the
-2026-10-03 21:17Z three-stream law and its 2026-10-08 14:59Z fork-only re-scope).
+2026-10-03 21:17Z three-stream law and its 2026-10-08 14:59Z fork-only re-scope; amended
+**2026-12-09** — the factory is standalone, so there are TWO streams and no third).
 Records WHAT each tool targets and WHY, so a later reader does not have to re-derive it.
 
 **Law (verbatim, SKILL.md §Hard rules — ISSUE ROUTING):**
@@ -11,36 +12,45 @@ Records WHAT each tool targets and WHY, so a later reader does not have to re-de
 |---|---|---|
 | **BINARY** | `leshchenko1979/opencrabs` (the FORK) | runtime behaviour, channels, providers, TUI, memory, tools — **EVERY** opencrabs binary issue |
 | **FACTORY** | `leshchenko1979/opencrabs-dev-factory` | tooling, CI, release automation, process |
-| **UPSTREAM** | `opencrabs/opencrabs` | **PULL REQUESTS ONLY** — never an issue home (owner order 2026-10-09) |
 
-**Two different things were bundled on 2026-10-08, and only ONE of them is retired.**
+`opencrabs/opencrabs` is **NOT a stream**: nothing files issues there and nothing opens
+pull requests there since 2026-12-09 (see the retirement note below).
 
-**(a) The ISSUE-ROUTING discriminator — RETIRED.** The notion that the fork takes only
-`FORK-ONLY defects` no longer routes anything: the fork takes EVERY binary issue, so no
-such split exists and nothing routes on a fork-only test.
+**Two things were bundled on 2026-10-08. BOTH are now retired.**
 
-**(b) The HARVEST machinery — SURVIVES UNCHANGED.** The boundary register
+**(a) The ISSUE-ROUTING discriminator — RETIRED (2026-10-09).** The notion that the fork
+takes only `FORK-ONLY defects` no longer routes anything: the fork takes EVERY binary
+issue, so no such split exists and nothing routes on a fork-only test.
+
+**(b) The HARVEST machinery — RETIRED (owner order 2026-12-09).** This paragraph used to
+say the machinery SURVIVED, because the boundary register
 ([#761](https://github.com/leshchenko1979/opencrabs/issues/761) — `harvest-registry.json`
-→ `manual_records`, the `not-upstreamable` rows, read by the worktree-teardown exemption
-in `editor.md`) and the census `FORK_ONLY_SURFACE` predicate
-(`tools/harvest/oc-harvest-census`) are **harvest-PORTABILITY law, not issue routing**:
-they decide whether a COMMIT can be ported upstream — a hunk whose body depends on a
-declaration absent upstream is REFUSED fail-closed, so the HARVEST lane never ports an
-unbuildable hunk — and the 2026-10-09 order leaves the harvest path untouched
-(*"the harvesting process will still open PRs at upstream repo"*). **No law text routes
-an issue on `FORK_ONLY_SURFACE` or on a `not-upstreamable` row.**
+→ `manual_records`, the `not-upstreamable` rows) and the census `FORK_ONLY_SURFACE`
+predicate (`tools/harvest/oc-harvest-census`) decided whether a COMMIT could be ported
+upstream — a hunk whose body depends on a declaration absent upstream was REFUSED
+fail-closed. That lane no longer exists: the factory is STANDALONE, HARVEST is a
+**RETIRED role**, nothing ports upstream, and neither the boundary register nor the
+`FORK_ONLY_SURFACE` predicate gates any live lane. The 2026-10-09 quote that kept the
+lane alive (*"the harvesting process will still open PRs at upstream repo"*) is
+superseded by the 2026-12-09 order, and the three law files that governed it —
+`harvest.md`, `upstream-merge-runbook.md`, `reference-upstream-refs.md` — were deleted in
+`9f035a604`. **The historical fact that the machinery existed is kept here, dated; no
+live rule routes an issue on `FORK_ONLY_SURFACE` or on a `not-upstreamable` row.**
 
-**RENAME (2026-10-04):** upstream `adolfousier/opencrabs` was renamed to
-**`opencrabs/opencrabs`**. The NEW slug is canonical in every site below; the
-LEGACY slug still resolves (GitHub redirects it) and is retained **in the
-claim-ownership SET only** — so an `Issue-Ref` written before the rename keeps
-anchoring — but it is **NOT** a second tracker and NOT a second number space.
+**RENAME (2026-10-04) — historical, and BOTH upstream slugs are now LEGACY ANCHORS:**
+upstream `adolfousier/opencrabs` was renamed to **`opencrabs/opencrabs`**. Neither slug is
+a tracker any more (standalone, 2026-12-09), and nothing files on either. Both stay in the
+claim-ownership SET — and only there — because `Issue-Ref` trailers written before the
+retirement name them, and dropping either would turn every such ref into a #379
+foreign-ref refusal. They are **NOT** trackers and NOT a second number space.
 
 `Closes #N` is **VALID same-repo** (a fork binary issue, closed by the fork commit that
-fixes it), **FORBIDDEN across trackers** (a fork or factory issue has no upstream number
-space; the upstream PR body ends `Original issue: <full URL>`). Claiming = assignment on
-the tracker, **ATTEMPTED AND VERIFIED**; the ledger `claim` row + `Issue-Ref` trailer then
-carry the claim. A mandatory duplicate sweep (open+closed, issues+PRs) runs BEFORE filing.
+fixes it), **FORBIDDEN across trackers** (a fork or factory issue has no number space in
+the other tracker). *Retired with the standalone corpus (2026-12-09):* the old carve-out
+"the upstream PR body ends `Original issue: <full URL>`" — there is no upstream PR body
+any more, because no lane opens one. Claiming = assignment on the tracker, **ATTEMPTED
+AND VERIFIED**; the ledger `claim` row + `Issue-Ref` trailer then carry the claim. A
+mandatory duplicate sweep (open+closed, issues+PRs) runs BEFORE filing.
 
 ## The assignment leg — VERIFIED on both live trackers
 
@@ -58,8 +68,9 @@ signal) **plus** the internal `Issue-Ref` trailer + workers-ledger `claim` row.
 - **FACTORY tracker `leshchenko1979/opencrabs-dev-factory`:** we hold `admin`; the
   assignment has always worked — its assignable set is the same single login
   `leshchenko1979` (measured 2026-10-10).
-- **The upstream TRIAGE grant (2026-10-04) is now HISTORICAL** — `opencrabs/opencrabs`
-  receives PRs only, so no issue claim happens there.
+- **The upstream TRIAGE grant (2026-10-04) is HISTORICAL** — `opencrabs/opencrabs`
+  receives neither issues nor pull requests from us (standalone, 2026-12-09), so no claim
+  and no assignment happens there.
 - **Where a platform STILL denies the assignment**, **record the denial, never silently
   skip it** — a silent skip is indistinguishable from a permission limit — and let the
   ledger `claim` row + `Issue-Ref` trailer **BE** the claim.
@@ -75,32 +86,36 @@ document is about. `oc-issue-scope` already encodes exactly this split:
 |---|---|---|
 | `leshchenko1979/opencrabs` | **BINARY tracker** + CI host + PR target | PUBLIC, issues enabled; we hold `admin` |
 | `leshchenko1979/opencrabs-dev-factory` | FACTORY tracker | PUBLIC, issues enabled; we hold `admin` |
-| `opencrabs/opencrabs` | **PR target ONLY** — never an issue home | PUBLIC, `hasIssuesEnabled: true` (legacy issues readable); renamed from `adolfousier/opencrabs` |
-| `adolfousier/opencrabs` | **legacy alias** of the row above (GitHub redirects it) | retained in the claim-ownership set only; not a separate number space |
+| `opencrabs/opencrabs` | **LEGACY ANCHOR only** — not a tracker, not a PR target since 2026-12-09 | PUBLIC, `hasIssuesEnabled: true` (historical issues readable); renamed from `adolfousier/opencrabs`; retained in the claim-ownership set so pre-retirement `Issue-Ref` trailers still anchor |
+| `adolfousier/opencrabs` | **LEGACY ANCHOR** — pre-rename alias of the row above (GitHub redirects it) | retained in the claim-ownership set only; not a separate number space |
 
-**Why "PRs still land" upstream is separate from the issue streams:** the fork carries
-the opencrabs source (the PR-lane builds it); the HARVEST lane ports mature fork work
-upstream as PULL REQUESTS, whose bodies carry `Original issue: <fork issue URL>`, never
-`Closes #N`.
+**"PRs still land upstream" is RETIRED (2026-12-09).** The HARVEST lane used to port
+mature fork work upstream as PULL REQUESTS whose bodies carried
+`Original issue: <fork issue URL>`, never `Closes #N`. Nothing ports now; the fork is the
+whole world, and no lane opens a PR against `opencrabs/opencrabs`.
 
 ## The `Issue-Ref` trailer under two trackers
 
 `tools/lib/oc_claims.py` parses a commit trailer's issue number against a
-**HOME-SLUG SET** — every tracker the fleet files on, plus the legacy slugs so
-pre-rename refs still anchor:
+**HOME-SLUG SET**: the TWO live trackers (fork + factory) **plus both upstream slugs
+as LEGACY ANCHORS**. The set is retained — not the upstream trackers — so a
+pre-rename or pre-retirement `Issue-Ref` trailer still anchors, and so a foreign slug
+is still refused (#379). **Nothing files on either upstream slug since 2026-12-09**;
+they are anchors in a lookup table, not trackers.
 
 ```python
 HOME_REPO_SLUGS = (
-    "leshchenko1979/opencrabs",             # BINARY (the fork — canonical since 2026-10-09)
-    "leshchenko1979/opencrabs-dev-factory", # FACTORY
-    "opencrabs/opencrabs",                  # UPSTREAM (PR-side refs + legacy issue refs)
-    "adolfousier/opencrabs",                # UPSTREAM legacy slug (redirects)
+    "leshchenko1979/opencrabs",              # BINARY tracker (the fork)
+    "opencrabs/opencrabs",                   # LEGACY ANCHOR — upstream slug; nothing files there since 2026-12-09
+    "adolfousier/opencrabs",                 # LEGACY ANCHOR — pre-rename upstream slug (redirects)
+    "leshchenko1979/opencrabs-dev-factory",  # FACTORY tracker
 )
 ```
 
-A slug outside the set is **still refused** — that refusal is the #379
-protection, and it keeps its discriminating control (a non-tracker slug such
-as `acme/widgets#7`).
+The four VALUES are load-bearing and must not be pruned: dropping either upstream slug
+turns every ref written before the rename or the retirement into a #379 refusal. A slug
+outside the set is **still refused** — that refusal is the #379 protection, and it keeps
+its discriminating control (a non-tracker slug such as `acme/widgets#7`).
 
 **Resolution ambiguity is the hazard, and it is real:** the number spaces overlap, so a
 bare `#N` names an issue in whichever tracker happens to carry it. `sweep-closed-claims`
@@ -112,15 +127,15 @@ else is OPEN — the ambiguity can only ever resolve toward "still open".
 
 | # | site | refs found | decision | why |
 |---|---|---|---|---|
-| 1 | `tools/issue/oc-issue-create` | `:43` `FORK_REPO`; `:56` `UPSTREAM_SLUG`; usage; `--root upstream:` normaliser | **`--tracker binary\|factory`** (default factory); `binary` resolves to the FORK; legacy `fork` accepted as an alias of `binary`; print the resolved target; `--root` strips the upstream slugs | the creation-time intake tool — the stream split IS its job; `binary` now lands on the fork |
-| 2 | `tools/issue/oc-issue-sweep` | `:48` `UPSTREAM`; usage; shim; assertions | **`--factory`**; search fork + factory open+closed, plus upstream closed for uniqueness | it IS the mandatory duplicate-sweep tool; a sweep that misses a live tracker cannot satisfy the law |
+| 1 | `tools/issue/oc-issue-create` | `:76` `UPSTREAM_SLUG`; `--root upstream:` normaliser | **`--tracker binary\|factory`** (default factory); `binary` resolves to the FORK; legacy `fork` accepted as an alias of `binary`; print the resolved target. `--root upstream:<sha\|PR\|path>` still RESOLVES its object against `opencrabs/opencrabs` **read-only** (`:761-766`, `:863`) — a provenance check on a declared inherited surface, never a write | the creation-time intake tool — the stream split IS its job; `binary` lands on the fork, and nothing is FILED upstream |
+| 2 | `tools/issue/oc-issue-sweep` | `:49` `UPSTREAM`; usage; shim; assertions | **`--factory`**; **KNOWN RESIDUAL (2026-12-09): the tool still runs SIX searches — fork + factory + upstream, open AND closed each (`:148`)** — so it still queries `opencrabs/opencrabs`. Only the READ is legacy (a duplicate could historically live in the upstream corpus); nothing is filed there. Retiring the third pair is an open follow-up, NOT done by this edit | it IS the mandatory duplicate-sweep tool; a sweep that misses a live tracker cannot satisfy the law — and the upstream pair is now over-coverage, not coverage |
 | 3 | `tools/issue/oc-issue-scope` | `FORK_REPO`; `-R "$REPO"` | **default → the FORK** | body-surface classifier over a *population* of issues; the binary population now lives on the fork |
 | 4 | `tools/issue/oc-issue-dispatch` | list/view/landed-filter/envelope/fixtures; `TRACKERS["binary"]` | **`--tracker binary\|factory`** (default factory); `binary` → fork | the issue-reader; envelope URL and list/view slug must follow the tracker |
 | 5 | `tools/state/oc-questions` | `FORK_REPO`; probe | **default → factory tracker** | files factory questions; the tracker is already framed as a factory parameter (`OC_QUESTIONS_TRACKER` env kept) |
-| 6 | `tools/lib/oc_claims.py` | `HOME_REPO_SLUGS`; `_is_foreign_ref`; `parse_issue_ref_value` | **home-slug SET** (fork + factory + upstream + legacy) | with two live trackers + a PR-only upstream, "our space" is the union; an upstream ref must anchor, a foreign slug must still be refused |
-| 7 | `tools/state/oc-ledger` | `HOME_REPOS`; confirm view; sweep probe; texts | **probe fork + factory (+ upstream for legacy)**; fail-safe closure | closure resolution must see the tracker the claim was filed on |
+| 6 | `tools/lib/oc_claims.py` | `HOME_REPO_SLUGS`; `_is_foreign_ref`; `parse_issue_ref_value` | **home-slug SET** — the two live trackers (fork + factory) **plus both upstream slugs as LEGACY ANCHORS** | "our space" is the union of the two trackers and the pre-retirement refs that still sit in the ledger; a legacy upstream ref must keep anchoring and a foreign slug must still be refused (#379). The two upstream values are retained deliberately — dropping either turns every pre-rename binary ref into a #379 refusal |
+| 7 | `tools/state/oc-ledger` | `HOME_REPOS`; confirm view; sweep probe; texts | **KNOWN RESIDUAL (2026-12-09): `HOME_REPOS` still lists all THREE — fork, factory, `opencrabs/opencrabs`** — so `confirm` (`:8326`) and the sweep probe (`:8599`) still ask upstream. Retained for legacy closure resolution; fail-safe (a token CLOSED only when open in NONE) | closure resolution must still see a claim filed before the retirement; the upstream probe is the legacy half of that, and removing it is a follow-up, not this edit |
 | 8 | `tools/audit/oc-watcher-audit` | fixtures; fallbacks | **NO CHANGE** | those refs are **CI-run** refs, not issue-tracker refs: the fork still runs `PR-lane gates`; the two fallbacks fire only when a checkpoint names no repo |
-| 9 | `tools/state/tools.toml.example` | `opencrabs-skill` paths | **rename → `opencrabs-dev-factory`** | stale repo NAME after the rename; the file would point a new install at a dead path |
+| 9 | `tools/state/tools.toml.example` | no tracker slug at all — the two placeholder paths at `:16` | **already carries `opencrabs-dev-factory`** (`grep -c 'opencrabs-skill'` → 0); no further edit needed | the stale repo NAME is gone: the example points a new install at the factory tree, and it names no upstream path |
 
 **Sites deliberately NOT changed:** `oc-issue-dispatch:3136` `--repo` is a
 **PATH to the opencrabs checkout**, not a slug — rewriting it to a slug would

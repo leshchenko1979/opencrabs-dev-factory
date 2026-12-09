@@ -303,27 +303,28 @@ LANDED_KINDS = ("close", "done")
 _REF_RE = re.compile(r"(?:#[0-9]+|issue[ \t=#]*[0-9]+)", re.IGNORECASE)
 _DIGITS_RE = re.compile(r"[0-9]+")
 
-#: The repos that OWN this box's issue space — every tracker the fleet files on
-#: (two-stream routing, SKILL.md; owner order 2026-10-03, superseded 2026-10-09). A reference
-#: qualified by a slug INSIDE this set is OUR space and anchors normally; a slug
-#: OUTSIDE it is foreign (third-party/upstream-other space) and must never fence
-#: an issue here (#379).
+#: The repos that OWN this box's issue space. TWO of them are LIVE TRACKERS —
+#: `leshchenko1979/opencrabs` (BINARY, the fork) and
+#: `leshchenko1979/opencrabs-dev-factory` (FACTORY). Both upstream slugs are
+#: LEGACY ANCHORS, NOT trackers: nothing files or opens anything against
+#: `opencrabs/opencrabs` since the standalone order of 2026-12-09 (HARVEST
+#: retired, no ports), and `adolfousier/opencrabs` has been a redirect since the
+#: 2026-10-04 rename.
 #:
-#: Before v0.4.284 this was a SINGLE fork slug, so a reference qualified
-#: `adolfousier/opencrabs#N` read as foreign and was skipped. That was correct
-#: while the fork was the only tracker — and is WRONG now, because refs written
-#: against the upstream slug (and its pre-rename legacy form) still live in the
-#: ledger and must keep anchoring. The set, not the slug, is the discriminator.
+#: The SET, not the slug, is the discriminator (#379): a reference qualified by a
+#: slug INSIDE it is OUR space and anchors normally; a slug OUTSIDE it is foreign
+#: (third-party space) and must never fence an issue here. Keeping both upstream
+#: slugs is what lets pre-rename and pre-retirement `Issue-Ref` trailers keep
+#: anchoring — dropping either would turn every such binary ref into a #379
+#: foreign-ref refusal.
 #:
-#: 2026-10-04 — the upstream repo was RENAMED `adolfousier/opencrabs` ->
-#: `opencrabs/opencrabs`. The NEW slug is the canonical one lanes now write; the
-#: LEGACY slug stays in the set because GitHub redirects it and refs written
-#: before the rename must keep anchoring. Dropping the legacy slug would turn
-#: every pre-rename binary-tracker ref into a #379 foreign-ref refusal.
+#: Before v0.4.284 this was a SINGLE fork slug, so `adolfousier/opencrabs#N` read
+#: as foreign and was skipped. That was correct only while the fork was the sole
+#: space; the union is what the ledger's own history requires.
 HOME_REPO_SLUGS = (
-    "leshchenko1979/opencrabs",              # BINARY tracker (the fork; canonical since 2026-10-09)
-    "opencrabs/opencrabs",                   # UPSTREAM (PRs-only since 2026-10-09; legacy issue refs still anchor)
-    "adolfousier/opencrabs",                 # UPSTREAM (legacy slug; redirects)
+    "leshchenko1979/opencrabs",              # BINARY tracker (the fork)
+    "opencrabs/opencrabs",                   # LEGACY ANCHOR — upstream slug; nothing files there since 2026-12-09
+    "adolfousier/opencrabs",                 # LEGACY ANCHOR — pre-rename upstream slug (redirects)
     "leshchenko1979/opencrabs-dev-factory",  # FACTORY tracker
 )
 

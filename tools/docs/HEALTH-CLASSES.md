@@ -116,7 +116,7 @@ into two tiers:
 - **Remediation:** Report only. Never delete or rewrite log evidence.
 
 ### Class 8: `issue_portfolio`
-- **Objects Audited:** Fork issues (`leshchenko1979/opencrabs` — the binary tracker since 2026-10-09), factory issues (`leshchenko1979/opencrabs-dev-factory`), legacy upstream issues (`opencrabs/opencrabs`, read-only), ledger issue claims.
+- **Objects Audited:** the LEDGER's `claim` events — `events.jsonl` in the class's state dir `$OC_HEALTH_STATE` (default `$HOME/.opencrabs/profiles/$PROFILE/opencrabs-dev`; fallback `workers-ledger.json`), read via `oc-ledger events --json --all` and resolved through `tools/lib/oc_claims.py`. **No GitHub query is made:** the class issues no `gh` call at all (`grep -c 'opencrabs/opencrabs' tools/state/oc-health` → 0), so no issue list is fetched from the fork, the factory, or upstream. It audits claim STRUCTURE in the ledger, not tracker state.
 - **Invariants Checked:**
   - Unassigned open issues on the fork lacking a worker claim in `workers-ledger.json`.
   - Stale / abandoned claims: issues claimed in ledger where lane has had 0 commits >48h.
