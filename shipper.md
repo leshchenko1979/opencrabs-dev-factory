@@ -86,6 +86,21 @@ crosses to an editor: it is this lane's to reconcile inside its repair ceiling.
 Woken by its pacemaker (a cron with a `--probe` trigger, so a healthy system costs zero
 tokens), never by an editor.
 
+⚠️ **Know WHICH copy is executing before trusting what it says.** A cron that selects its tool by
+PATH may prefer a worktree copy over the published one, and a worktree whose working file lags its
+HEAD is a **live surface** — the tick then runs pre-fix code for every tick until somebody reads the
+bytes. Measured c31, 2026-12-02: the ship cron's trigger resolved to the worktree copy, and that
+file was byte-identical to a pre-fix commit with **0** `ship_watch_is_deployed` refs while HEAD
+carried 3 — ~16 hours of ticks on stale code, with the file's mtime as the only clue and the branch
+name saying nothing. The trigger has since been reordered to try `$PUB` FIRST and fall through to
+`$WT` only when the published copy lacks the three markers it greps for (`--wake`, `unarmed-delta`,
+`red-trunk=`) — which narrows the hazard but does not remove it: a fallback is still a path the
+tick can run, and `PUB` itself can lag its HEAD. **Compare bytes to HEAD** (`git diff --stat HEAD -- <file>`, or
+`git cat-file -p HEAD:<file> | cmp - <file>`), never mtime and never the branch name. The `wake:`
+line carrying `src=<WT|PUB> sha=<short>` is `oc-ship-watch`'s half of this row and is ROUTED to
+Toolsmith; until it lands, name the resolved path in the tick's own note so a stale selection is at
+least attributable after the fact.
+
 1. `git fetch origin main`; compute the delta against `$STATE_DIR/deployed.sha`.
 2. `oc-ship --in-flight` for owned chains — **TSV**, `CHAIN/ISSUE/SHA/PID/LAST/AT/VERDICT`.
    There is no `--json` on this verb; asking for one is how a reader concludes the tool is broken.
@@ -98,6 +113,20 @@ tokens), never by an editor.
    a lost chain: the killed run leaves its gate/build `in_progress` with nobody polling it.
    ⚠️ **Never pass `--test-threads` or set `OC_SHIPCHAIN_TEST_THREADS`** — the carrier declares
    `test_threads` and ignores it (#178, #181); that input is retired.
+
+   ⚠️ **An arm is a decision about a VERDICT, so read the verdict first.** For every undeployed
+   trunk sha in the delta, read the GATE run's own conclusion (`gh run view <id> --json conclusion`)
+   and classify it **GREEN / RED / CANCELLED / ABSENT** before any arm decision. A sha that is
+   build-green and gate-CANCELLED (or gate-ABSENT) is a **HOLD** with the gate's cause named in the
+   tick's note — never an arm. The two facts pull in opposite directions and every remedy keyed to
+   only one of them misfires: `green` says ship, `no gate verdict` says hold. Measured c31,
+   2026-12-02: a 10-sha delta whose tip was build-`success` while its trunk gate read `CANCELLED`
+   (attempt 1, no retry) sat unverified for a day with nobody watching it — the only poll of a
+   build/gate run is INLINE in the arming process, so it dies with the process. **The tick is the
+   only scheduled reader, and today it does not read this.** Carrying the verdict mechanically per
+   delta row (`gate=` on the watch line) is `oc-ship-watch`'s half of this row and is ROUTED to
+   Toolsmith — until it lands, this leg is a read the shipper performs by hand, and it must SAY so
+   rather than imply the tick checked.
 5. Per owned chain, read `--in-flight`'s OWN verdict and never invent a synonym:
    **ENDED** → stamp coverage; **RUNNING** (`kill -0` on the stamped pid) → leave alone;
    **DEAD** → re-arm once if the trunk verdict still holds, else notify the contributing

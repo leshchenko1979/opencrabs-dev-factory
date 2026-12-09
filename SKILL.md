@@ -15,7 +15,7 @@ globs:
   - ~/.opencrabs/profiles/*/skills/opencrabs-dev/**
   - ~/.opencrabs/profiles/*/opencrabs-dev/**
   - ~/.opencrabs/profiles/*/projects/opencrabs-dev/**
-version: 0.4.380
+version: 0.4.381
 author: leshchenko1979
 metadata:
   tags: [opencrabs, rust, ci, quick-build, binary-swap, worktree, session-notify]
@@ -170,7 +170,7 @@ to another session, another role's topic, the forum General area, an unrelated c
 | Where | live `opencrabs-ops` unit, its real surfaces (Telegram, cron, MCP) | GitHub Actions ONLY — the CI gate (`pr-checks.yml`). Carrier build COMPILES the artifact but runs NO test leg (removed 2026-08-31, `e71dba58`) | this box, against the DOWNLOADED artifact + its source tree — nothing running |
 | When | after a swap notify (`editor-smoke.md`) | pre-flight gate before PRs/ff-merge (Phase 7 step 2c) — `pr-checks.yml` is the ONLY CODE-TESTS locus | pre-swap, every cycle — inside the SHIPPER's chain (`oc-swap` swap path) |
 | Who | owning Editor | Editor dispatches the gate and reads conclusions; `oc-build` reads build conclusions | nobody in this factory: the SHIPPER's `oc-ship --from-main` runs it |
-| Toolchain | none — local cargo FORBIDDEN in any form (binaries disabled 2026-08-28; editor.md §Box law) | CI's own — never local | `strings`, `sha256sum`, `git grep` — none compile anything |
+| Toolchain | none — local cargo FORBIDDEN in any form (binaries disabled 2026-08-28; editor.md §Box law) | CI's own — never local | `grep -a` (**NOT `strings`**: it drops multi-byte UTF-8, so every emoji-prefixed card marker reads ABSENT), `sha256sum`, `git grep` — none compile anything |
 | Evidence | one line: drove X, observed Y (+ run id / sha) | job/step conclusions read via API | marker found/not-found + checksum line in baseline.json |
 | On FAIL | issue FIRST, then evidence to the HQ lane (`session_notify`) | fix before merge / PR | NO swap — feature missing from build; regression stated plainly |
 
@@ -198,6 +198,13 @@ attribution. One fact is inlined, because no §Hard rules bullet carries it:
 
 - **`gh` in `~/opencrabs` has exactly one remote (`origin` → `leshchenko1979/opencrabs`).** `-R`/`--repo`
   is still MANDATORY on every call: an unscoped call relies on the default and 404s on a typo.
+- **`git log --grep="#N"` mixes TWO issue-number spaces.** The fork carries upstream's full history,
+  so an upstream commit citing `#1134` and a fork commit citing fork `#1134` both match the same
+  grep (measured 2026-12-02: `f33025814`, Adolfo Usier 2026-08-21, is upstream's `#1134` — it has
+  nothing to do with the fork issue of that number). Sweep an issue by its **tracker**
+  (`gh issue view -R <repo>`) and by its `Issue-Ref` trailer, **never** by a bare number in a log
+  grep. Same law as the `gh -R` bullet above, on the git surface: a number is not an identity, and
+  a number plus a repo is.
 
 ## Standalone — no upstream, no sync (owner order 2026-12-09)
 
@@ -236,6 +243,15 @@ HARVEST role is RETIRED. Fork branch lifecycle is still Triage's
   direct notify; they never write. ONE exception: `tools/**` CODE is the TOOLSMITH lane's (v0.4.87 carve-out),
   shipped with battery receipts — README's tool-fleet section and `tools/docs/*.md` count as that surface; the
   rest of README and all skill markdown stay HQ-only.
+- **EVERY ABSENCE ASSERTION NAMES A POSITIVE CONTROL (c31, 2026-12-02).** A claim that something is
+  NOT there — `grep` → 0 hits, a file missing, a marker absent from a binary, a flag not supported —
+  is admissible only where the SAME instrument prints non-zero on a known-present control in the
+  SAME run. Arm one scope you know exists, confirm the count is ≥ 1, then assert 0. Without the
+  control the zero measures your own instrument, not the tree: this cycle produced five separate
+  false-absence readings, and three of them were `grep` option-parsing artifacts (a pattern starting
+  with `-`, a `|`-bearing literal, a binary treated as text) rather than findings. `strings` is the
+  canonical example — it drops multi-byte UTF-8, so an emoji-prefixed marker reads absent under it
+  and present under `grep -a` (see §Test ontology, FEATURE-PRESENCE CHECK).
 - Relay only PREDICATED claims (v0.4.6, from fabrication deviation #3): any
   build/deploy/artifact claim you pass onward must carry evidence YOU verified
   same-turn — run id against the API, sha against `ls-remote`/job-name embed,

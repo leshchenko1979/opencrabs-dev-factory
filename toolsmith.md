@@ -60,6 +60,19 @@ Hard discipline for every change:
   a tool fix without battery receipts is an unverified claim.
 - `tools/docs/RC-CONTRACT.md` is the exit-code register: any new/changed rc
   surface updates the register in the SAME commit.
+- **An `rc=0` must mean the tool's PURPOSE was achieved, not that its first step ran.** A verb whose
+  job is to change the box — deploy a binary, apply a migration, swap a link — must exit non-zero
+  when it stops short of that change, and its summary line must name the stop in words a reader
+  cannot mistake for success. Measured c31, 2026-12-02 (`oc-build ship --sha 9d231b68e… --gated-run
+  46162806765`): the carrier run went `success`, the output said `ORDER gates 4/4 PASS` and
+  `dispatched carrier run …`, and it exited **0** — while the binary on disk was unchanged, because
+  `--execute` is a SEPARATE invocation that had not been passed. The failure mode is the expensive
+  one: a loud failure gets fixed, an `rc=0` that did nothing gets BELIEVED, and the three
+  `idx_usage_ledger*` indexes it was supposed to drop were still live on two profiles hours later.
+  **So: `DISPATCHED, NOT DEPLOYED` is its own summary line and its own non-zero rc** unless the
+  caller passed `--dispatch-only` explicitly (which says the stop was the intent). A tool that
+  cannot distinguish "dispatched" from "deployed" in its own output is not yet done, whatever its
+  battery says — the battery tests the tool's arms, not the caller's assumption about them.
 - Journal/worker vocabulary fixes (ledger KINDS etc. — ex-HQ duty that flowed
   through the carrier-tool channel since 2026-09-03) execute HERE; HQ-authored
   skill text reaches this lane by DIRECT DISPATCH from HQ, never as a relay hop

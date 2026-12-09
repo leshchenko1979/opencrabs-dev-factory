@@ -1,5 +1,49 @@
 <!-- rotation: entries older than v0.4.354 are in tools/docs/archive/CHANGELOG-pre-v0.4.354.md -->
 
+## v0.4.381 — c31 review landing: every law-side plan row, 12 files (Duty-6)
+
+Landing of the 2026-12-02 review cycle (c31). Every row was re-verified first-hand before it was
+written — a finding whose receipt did not reproduce was SKIPPED and is named below. Law is only
+ever ADDED (one documented demotion, one deletion), so the diff is +380/-48 across 12 files.
+
+**The two findings worth reading first.**
+
+1. **`oc-poll` joins neither half of a cycle** (`reference-tools.md`): measured on c31 —
+   `oc-poll status <cycle>` → `targeted=0 delivered=0 answered=0`, while `oc-poll status
+   <cycle>/poll` → `targeted=40 delivered=36 answered=0`. The intake read is a JOIN ACROSS
+   `poll/` AND `proposals/` (`hq.md`), and a bare cycle dir is not an intake census.
+2. **A gate CANCELLED with no verdict is not "a gate that already ran"** (`reference-ship-traps.md`
+   #93, `CANCEL_CLASS=SELF_CANCEL`): *do not re-dispatch* is correct for `SUPERSEDED` and
+   **inverted** for a self-cancel, where the run reached no verdict and the sha is UNGATED. The
+   recovery differs again for a PUSH-triggered gate: PUSH AGAIN, because a second dispatch is
+   itself the canceller.
+
+**Per file.** `hq.md` #1 #2 #19 #23 #31 #32 #44 #47 #50 #62 #65 #75 #80 #83 #84 · `fleet-directives.md`
+#13 #20 #21 #88 #92 #103 #104 · `editor.md` #12 #35 #45 #54 #71 #72 · `editor-smoke.md` #14 #30 #82
+#90 #99 · `reference-ship-traps.md` #3 #39 #59 #61 #94 #95 #98 #101 · `reference-backstops.md` #9
+#10 #11 · `environment.md` #37 #53 #69 #96 · `reference-tools.md` #47 #63 #85 #93 · `shipper.md`
+#38 #41 · `toolsmith.md` #28 · `SKILL.md` #8 #22 #56 · `CHANGELOG.md` #7 (a dated NOTE on the
+v0.4.366 entry — the ABSENT-LAW_FILES defect it reported was fixed in v0.4.367 by `676739aed`,
+which refuses rc 1 on an absent name; history is annotated, never rewritten).
+
+**Highlights.** `reference-backstops.md` gains a whole `## Container liveness` section (#9/#10/#11)
+— the file previously carried only the T5 legs, so there was no law at all for "the container is
+up but the profile app log is not moving". `fleet-directives.md` #92 is the one DEMOTION in this
+batch: `channel_messages` is removed from the "How to verify delivery" step list because a channel
+message is not a delivery witness — it is a copy of the text, not proof the reader read it.
+`hq.md` #65 DELETES the `OC_LEDGER_LOCK_WAIT` remedy from the ack bullet (the variable is not a
+knob any tool reads) and replaces it with "retry at the lane's next turn — never with a longer
+budget in the same turn".
+
+**SKIPPED, with the receipt that failed.** #97 (`Closes #N` vs the finish line) is not landed:
+it needs an HQ decision — (a) keep `Closes #N` and move the finish line to LANDING, or (b) retire
+`Closes #N` — and writing law before that ruling is the defect. #106 (`ops/TOOLS.md`) is outside
+the skill tree and outside this lane's write scope. The 28 rows naming `tools/**` behaviour
+(`oc-ship-watch` `gate=`/`src=` fields, `oc-smoke` `artifact_sha256`, …) are ROUTED to Toolsmith
+and recorded as routed, not fixed.
+
+`tools/audit/oc-lint-laws`: rc 1, **5** FILE-OVERSIZE — the pre-existing baseline, unchanged.
+
 # Changelog — opencrabs-dev
 
 ## v0.4.380 — my own v0.4.379 finding 3 was false; EXCEPTION 5 restored
@@ -379,6 +423,8 @@ library, not a repo.
 - **The corrected rule, now in `toolsmith.md` in three places:** a factory commit's finish line **is its push**. Fleet visibility comes from the **version bump plus `oc-ledger sync`**, not from a deployment. The QUIRK-intake paragraph and the Checkable Completion Formula both now say the push ends it — no carrier run, no swap, no fan-out waiting on a `tools/` commit — and the role boundary states the two-model split explicitly rather than leaving it to be inferred from a repo path.
 - **This is a REPLACEMENT of text introduced one version earlier by the same lane** — the "law text must be retired when the defect is fixed" family, applied here to text that *was itself* the defect. v0.4.365's own rule ("when a fix ships, the SAME turn marks the prescribing text `RESOLVED`") is what made this correction owed rather than optional: the prescriber and the defect were the same paragraph.
 - **Stale `editor-ship.md` references the logfire sub-agent found and did NOT fix** (flagged, deliberately out of this commit's scope): `tools/state/oc-ledger:2352` — `LAW_FILES` still declares the file deleted on 2026-12-02, and `law_digest()` hashes a missing file as the constant `ABSENT`, which is the exact silent-shrink defect that file's own comment at ~2335 documents ("an absent file hashes as ABSENT, so a rename or deletion is a law change too") — **not fixed because changing `LAW_FILES` changes version-bump gate behaviour and needs its own decision**; plus the comment-only references at `tools/docs/RC-CONTRACT.md:81`, `tools/ship/oc-ship:2870`, `tools/tests/ship-selftest.sh:1912`, and `tools/archive/compiler.md:333`.
+
+**NOTE ADDED 2026-12-09 (c31 close read, row #7) — the defect described in the bullet above is CLOSED; do not act on it as though it were live.** The gap it names was fixed one version later, in **v0.4.367** (`676739aed`): an absent declared name now **REFUSES with rc 1** instead of hashing the constant `ABSENT`, and all three file-reading call sites turn that rc 1 into `die 4`, so a bump can no longer publish a digest over a corpus that lost a declared name. Re-read the v0.4.367 entry for the resolution. **Why this note exists rather than a silent edit:** the corpus was already correct — the record was not. A lane that greps the CHANGELOG for `law_digest` defects finds this paragraph FIRST, because it is the older entry, and the paragraph as written sends that lane to re-diagnose a fixed mechanism and to treat "changing `LAW_FILES`" as a decision still outstanding when it was taken on 2026-12-02. A stale record pointing at a closed gap is a defect in its own right, and the cheapest remedy is the one applied here: leave the history intact, and put the correction where the stale claim is read.
 
 ## v0.4.365 — HQ and TOOLSMITH stop claiming each other's verbs
 

@@ -149,7 +149,7 @@ Canonical descriptions + selftest contracts: `tools/docs/RC-CONTRACT.md` (full i
 | `oc-land` | `tools/ship/oc-land --sha <full-sha> --run <gate-run>` | **Phase 5 beat 4 — THE landing verb, yours.** Land on green on the carried verdict; the plain ff-push refuses if another lane landed first (`TRUNK-MOVED`, rc 5 = re-run) |
 | `oc-ship` | `tools/ship/oc-ship --from-main <sha>` | **THE SHIPPER's verb, not yours** — listed so you recognise it in a hand-back. You never invoke it |
 | `oc-smoke` | `tools/smoke/oc-smoke <issue-N> [--probe "<cmd>"] [--no-close] [--close-repo <owner/repo>]` | Milestone 3: unified 4-leg smoke verification & verdict logging; **closes the issue on PASS by default** |
-| `oc-commit` | `tools/git/oc-commit -m "<msg>" [--issue N]` | Gated SIGNED commit: Session-Id + Issue-Ref trailers derived from session ID + ledger claim |
+| `oc-commit` | `tools/git/oc-commit -m "<msg>" [--issue N] [--tracker <binary\|factory>]` | Gated SIGNED commit: Session-Id + Issue-Ref trailers derived from session ID + ledger claim. **Name the tracker whenever the message says `Closes #N`:** an issue number is ambiguous across the two boards, so a commit that closes by number without naming its tracker closes whichever board GitHub resolves first |
 | `oc-drift-check` | `tools/state/oc-drift-check <your-uuid> [--ack]` | §Mid-cycle skill drift pull-check on detached resume |
 | `oc-issue-sweep` | `tools/issue/oc-issue-sweep '<query>' [--fork R]` | Phase 1 uniqueness gate (open+closed on the owning tracker) |
 | `oc-ledger` | `stamp claim --what "…"` · `ack <uuid> <0.N.N>` | Roster receipts + version ack |
@@ -204,6 +204,10 @@ Fetch the remote: `git -C ~/opencrabs fetch origin`.
 ## Phase 2 — Worktree Lifecycle & Isolation
 
 - **Exclusivity**: ALL edits happen in `~/opencrabs-wt/<task>`, NEVER in the shared checkout. Parallel agents share the repository.
+- **Before editing, establish that the worktree is YOURS.** A shared box has one checkout per lane, and
+  a lane that edits a tree another lane holds uncommitted work in destroys work that is not its own.
+  The check is `git status --porcelain` plus the worktree's owner from the lane record — never the
+  directory's mtime, and never an assumption that a clean tree is an unowned one.
 - **Inline Execution**: While holding an active worktree, ALL execution runs inline in the owning session (`isolated=false`). Auto-spawned isolated workers are forbidden.
 - **Teardown**: After the sha is on `origin/main` (end of Phase 5), remove the worktree:
   ```bash
@@ -288,6 +292,13 @@ The editor's whole shipping instruction is four beats. Nothing else is yours.
 
 **Then stop.** A commit on trunk that is not yet deployed is the **shipper's** work (`shipper.md`): it discovers the delta against `deployed.sha` and runs `oc-ship --from-main <sha>`. An editor that arms a chain, runs `oc-ship`, or waits on a swap has taken work it does not own.
 
+- **A branch-chain call and a manifest-path call are different entry points, and the difference is
+  not cosmetic.** A branch-chain call resolves its tip from the branch ref and lands whatever that ref
+  points at when the gate returns; a manifest-path call lands a pinned sha. A lane that reads a
+  branch-chain receipt as if it attested a sha has a receipt for a tip that may have moved. State
+  which entry the chain used before citing its receipt (`shipper.md §Commands`,
+  `reference-ship-traps.md`).
+
 **When a chain comes back to you red**, the diagnosis vocabulary is `shipper.md §Duty S2` (the rc meanings) and `tools/docs/RC-CONTRACT.md` (the canonical register); the fix round is §Phase 6-Fix. Do not re-dispatch a gate to "check" it.
 
 - **Checkable Completion Formula**: DONE = the sha is on `origin/main` and the editor's turn ends there. The ship phase is the SHIPPER's; your obligation resumes at Phase 6 smoke, on the notify.
@@ -304,6 +315,21 @@ A post-swap notify means your commits are in the new binary: prove the FEATURE w
 
 ONE location: red-run diagnosis reads these (`oc-build` RED reports + HQ triage); the Editor applies the same ones in its fix round
 (§Phase 6-Fix). No lane uses them as a licence to fix outside its scope.
+- **A new reporting channel owes an enumeration of every call site before it is trusted.** Where a
+  fix routes a message through a new surface, every producer that used the old surface must be named
+  and moved, because a producer left behind fails silently: the channel is quiet, which reads as
+  "nothing to report". The enumeration is the deliverable, not the new channel.
+- **Never judge a run by where its log ends.** `gh run view --log` truncates at ~3.66 MB with no
+  marker: a GREEN run's stream can stop mid-compilation, 19 min before completion, with zero
+  `test result:` lines (measured: run 43872135143, `wc -c` → 3667288, GREEN, log ends
+  mid-compilation, and the absence was read as a stall, burning two dispatches). A log tail proves
+  only what it contains, never what happened after it stopped. Read `status`/`conclusion` from
+  `gh run view <id> --json status,conclusion,jobs` for live or wedged runs; reserve `--log` for a
+  completed run whose conclusion is already known.
+- **`jobs[]` carries no `id` field.** The identifier a lane needs is on the RUN (`runs[].id`), and the
+  job objects carry `name`, `conclusion`, `status` and `steps[]` — so a triage rule that selects
+  `.jobs[].id` returns `null` for every job and reads as "the API has no job ids". Select the run id
+  from the runs endpoint and match jobs by `name`; never join on a field the payload does not have.
 
 - **An EMPTY read is not a NEGATIVE read** (c29 2026-11-19). A verdict is a *value*; `""`, `null` and a failed call are the *absence* of a value, and absence must fail toward RETRY or UNKNOWN — never toward RED, never toward GREEN. Any code or lane that compares a freshly-read conclusion against `success` and treats everything else as failure has converted a network blip into a verdict. The correct shape is the one `oc-ship`'s LEG5 read already uses — distinguish "read and it was not success" from "could not read", and say which. Neither marker present ⇒ UNKNOWN ⇒ stop, never health. Contrast: the pre-split monolith's LEG5 wait was UNGUARDED (empty conclusion ⇒ `ship-wait-red` + `die 6`); `oc-ship`'s LEG5 wait is guarded — a chain stopped `rc=4 CARRIER-RED` naming a run that had already concluded `success`.
 - **Daemon log timestamps are suffixed `+00:00`, never `Z`** (c29 2026-11-19). Any log sweep whose regex keys on a `Z` suffix silently returns ZERO rows and reads as a clean result. Every zero-count log sweep must be validated against a **known-positive control line from the same file** before its zero is believed.

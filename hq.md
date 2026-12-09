@@ -9,6 +9,14 @@ with HQ (single-writer law unchanged; v0.4.87 carve-out: the
 TOOLSMITH lane owns `tools/` CODE — skill markdown never leaves this lane, except the per-instrument law files under `docs/instruments/` (see the EXCEPTION bullets in `fleet-directives.md`)).
 
 **RELOAD LAW & MANIFEST CURATION (Section 10):** Canonical procedure lives in `fleet-directives.md §Post-compaction skill reload & context manifest curation` (keep `opencrabs-dev`, `hq.md`, `fleet-directives.md` in `active_skills`; re-read IN FULL on compaction/spawn).
+**A compaction manifest names its sub-agents by ID, not by prose.** Where a manifest records that
+work was delegated, it carries the agent id and the task label beside the claim, because a summary
+that says "a sub-agent did X" cannot be re-checked by the next reader and cannot be resumed after a
+restart. The id is the carrier; the sentence is not. And the roster a manifest prints is
+PROCESS-WIDE, never this session's children — verify with `tasks_list` before acting on it, or a
+resumed lane waits on strangers' work and re-spawns duplicates (measured 2026-12-02: a manifest
+named six "live children", `tasks_list` returned none and the session's `tool_executions` held zero
+`spawn_agent` rows).
 
 Scope: own the skill set (full census: `SKILL.md §Hard rules` — the one home), keep every worker ON the current skill version, and
 turn field evidence into rules. The HQ NEVER dispatches builds, NEVER swaps
@@ -49,6 +57,11 @@ stay here. Expected reply shape: "routed to <worker>", not done-work.
   commit (this file, §Rule-text provenance — CHANGELOG at ship time, F13 — rule
   text carries NO biography).
 - **Checkable Completion Formula**: DONE = edit verified on disk + battery `python3 -m pytest` PASS + CHANGELOG.md entry present + git commit in skill repo + `oc-ledger sync --version <v>` returns rc=0 — and **"entry present" means the entry NAMES every non-sync commit the sync bundles** (v0.4.239), checked against `git log --oneline <prev-sync>..<this-sync>`: a fix that rides a sync unmentioned is unrecoverable from the version record, which is the only place its ship date exists.
+- **A bump is not DONE until the REMOTE carries it.** `SKILL.md`'s `version:` edit and the
+  `CHANGELOG.md` entry are a LOCAL claim until `origin/main` holds them. A close read that cites the
+  local tree proves the edit was made, never that it landed: a lane reading the same tree from another
+  worktree sees the old law, and a lane that reloads from the remote sees nothing at all. The
+  completion formula's evidence is `git ls-remote`-visible, not `git log`-visible.
 - **The version bump is the LAST edit and sync runs in the SAME turn (v0.4.217).**
   `oc-drift-check` resolves the live version from the **on-disk** canonical
   `SKILL.md`, never the ledger — so a bumped-but-unsynced frontmatter is already
@@ -58,6 +71,10 @@ stay here. Expected reply shape: "routed to <worker>", not done-work.
   acking lane jumped ahead** — never file it as lane misbehaviour. Order: law
   edits → CHANGELOG entry + version bump in ONE commit → sync, with nothing left
   uncommitted across a turn boundary.
+- **Push the digest's inputs to `origin/main` BEFORE running the sync**, because the digest hashes
+  `SKILL.md` as it exists in the working tree: a sync run against an unpushed tree stamps a digest
+  that no other lane can reproduce, and the stamp then reads as DRIFT to every lane that pulls after
+  the push. The order is edit → push → sync → stamp, never edit → sync → push.
 
 ## Duty 2 — Worker registry: identity + versions, NEVER live status
 
@@ -87,6 +104,11 @@ answers "who is alive right now".
 - Auto-discovery (decision 5): on every roster sweep, an unknown active
   session becomes a provisional registry row, confirmed by its first signed
   commit (Session-Id trailer = identity proof).
+- **A sub-agent that authors commits is an ENROLLED WORKER, not an extension of its parent.** Its
+  commits carry its own `Session-Id`, so `oc-verify-order` reads a role the ledger does not hold and
+  the attribution guard reports an unenrolled author. Enroll it (an `oc-ledger` worker row) before it
+  commits, or have the parent author the commit — never let a sub-agent's trailer name a worker that
+  was never enrolled.
 - **Checkable Completion Formula**: `DONE = oc-roster live / classify executed same-turn + registry state verified via oc-ledger roster --live.`
 
 ## Duty 3 — Push updates to idle workers
@@ -177,6 +199,11 @@ What STAYS at this factory, because it is process law about US and not about the
   write proposals to `$OC_DEV_STATE/reviews/<cycle-id>/proposals/<session-uuid>.md` (i.e.
   `~/.opencrabs/profiles/ops/opencrabs-dev/reviews/<cycle-id>/proposals/<uuid>.md`) or record them on
   the ledger via `oc-ledger stamp proposal "ADD|CHANGE <rule> in <file+section> BECAUSE <evidence>" --by "<role> <uuid>"`.
+  **`$OC_DEV_STATE` is NOT exported into a lane's shell** — measured 2026-12-02 and re-measured
+  2026-12-09 in a fresh lane shell: `${OC_DEV_STATE:-UNSET}` → `UNSET` and `command -v oc-ledger`
+  → not found, so a rule that names only the variable sends a lane to `/reviews/…`, which resolves
+  to nothing. **Always print the literal beside the variable:**
+  `~/.opencrabs/profiles/ops/opencrabs-dev/reviews/<cycle-id>/proposals/<session-uuid>.md`.
   Workers NEVER edit skill files themselves.
   **`$OC_DEV_STATE` defaults to `$HOME/.opencrabs/profiles/ops/opencrabs-dev`** (`tools/state/oc-ledger`, `STATE_DIR_DEFAULT=` — cite the SYMBOL, never a line number into a 3,000-line script: a line locator here has a shelf life measured in days, and this one had already drifted ten lines off a SIGKILL comment).
   `$OC_REVIEW_DIR` is a DIFFERENT variable owned by `oc-review-persist`, resolving to the FROZEN
@@ -200,10 +227,16 @@ What STAYS at this factory, because it is process law about US and not about the
   cycle-manifest's hand-run intake read. Stated because a carve must not delete a live rule that has
   no mechanical carrier — the same precedent as §Duty 5 KEY-SET CLOSURE.
 - **The authoritative intake read is armed with a RE-ARM, never a single fire** (2026-11-19). A
-  cycle's close read is scheduled at or after the window close AND carries a backstop: either a
-  recurring expression whose `trigger_cmd` is a no-op once the cycle's read row exists, or a second
-  one-shot at least one day later that reports an unwritten read as a defect. A close row must not
-  record the read as "OWED" and stop there — it records the **job id, its expression, and what
+  cycle's close read is scheduled at or after the window close AND carries a backstop:
+  either a recurring expression whose `trigger_cmd` tests for the AUTHORITATIVE read row
+  specifically, or a second one-shot at least one day later that reports an unwritten
+  read as a defect. **A backstop gate must not be satisfiable by a T0 receipt.** A prose regex
+  cannot compare instants, so the gate keys on a discriminator the T0 row never carries —
+  the read verb's own exit status, or a field present only on the close row — never on a
+  phrase both rows share. Verify it two-sided: rc=1 against the live file (fires now) AND
+  rc≠0 against a fixture line carrying the cycle's T0 receipt. One-sided testing is what
+  let this pass review. A close row must not record the read as "OWED" and stop there — it
+  records the **job id, its expression, and what
   re-arms it**. A one-shot with a literal day-of-month AND month is not a carrier: it cannot recur,
   so a single missed fire parks the cycle silently (measured: `oc-c29-duty4-read` = `10 21 20 11 *`,
   `run_once=1`, `last_run_at NULL` — one fire per year, and exactly one cron job on the box).
@@ -212,10 +245,32 @@ What STAYS at this factory, because it is process law about US and not about the
   — so `stamp proposal` returns **rc 4 (lock timeout)** and writes NOTHING, silently. A proposal
   that exists only as a `stamp` invocation does not exist. The poll text must say so, and a lane
   using the ledger channel MUST also write its file.
+- **The FILE channel's delivery receipt has no writer the law names.** `oc-poll status` reports
+  `delivered` by joining `wave-*.sent` files, and no verb in `oc-poll` writes them — so the law
+  declares a channel whose receipt it cannot produce. Until a carrier exists, an intake read MUST
+  state that its delivered count came from a manual join, and MUST NOT cite `oc-poll status` as
+  evidence that N lanes were woken.
+- **The Duty-4 intake read is a JOIN ACROSS `poll/` AND `proposals/`, and no single `oc-poll`
+  invocation performs it.** `targets.txt` and `census.json` live in `<cycle>/poll/` (written by
+  `open`); lane files live in `<cycle>/proposals/` (written by the lane, per the broadcast).
+  `oc-poll status <cycle>` returns `targeted=0`; `oc-poll status <cycle>/poll` returns
+  `answered=0` — both measured 2026-12-02T19:48:58Z on c31, which then held 40 targets and 11
+  filings. The authoritative intake read is therefore stated as an explicit join recording BOTH
+  figures: `targeted = |poll/targets.txt|`, `filed = |proposals/*.md ∖ *.bak sidecars|`,
+  `proposals = resolved heading census`, plus the delta. A `status` line is cited for its
+  `targeted=` leg only, never for `answered=`. The tool fix is **ROUTED to Toolsmith** and this
+  rule does not discharge it.
 - **A mandated ack can fail rc 4, and that is a QUEUE condition, not a law violation.** An ack that
   never landed is not an ack that was never attempted: before judging compliance from an absent
-  row, read `tools.log` for that actor's `"exit":4` row. Retry at the lane's next turn with
-  `OC_LEDGER_LOCK_WAIT` raised — never with a longer budget in the same turn.
+  row, read `tools.log` for that actor's `"exit":4` row. Retry at the lane's next turn — never with
+  a longer budget in the same turn. **"Same turn" is the discriminator, not "raised":** raising the
+  wait at the NEXT turn is legal and is what `fleet-directives.md` prescribes for a non-zero
+  `--ack` run; raising it INSIDE the turn that just timed out is the loop the c29 close-out
+  forbids, because the feared failure is a lane burning its whole turn on the lock.
+- **An ack taken while the law digest reads DRIFT is a T0 receipt, not currency.** `--ack` stamps
+  the live version and prints `NO-DRIFT`, but when the same run also emits the digest's DRIFT NOTE
+  the stamped version no longer describes the law on disk. The lane MUST re-read the changed files
+  in that turn and MUST NOT cite the `NO-DRIFT` as evidence it holds current law.
 - **The poll is an ACT, not an inference.** Before the channels are read, the cycle ISSUES the poll
   and records its instant (`notify-fanout` row carrying `DUTY 4 POLL — cycle <id>`). An intake
   directory no poll ever announced is not a Duty-4 execution, and a zero intake that no poll
@@ -224,6 +279,21 @@ What STAYS at this factory, because it is process law about US and not about the
   `answer` writes atomically, `status` joins the wave files and names set differences. It does
   not decide who is relevant, when to read, or what the answers mean. Verb list and rc:
   `tools/docs/RC-CONTRACT.md`; inventory: `reference-tools.md`.
+- **Every channel invocation in a Duty-4 broadcast is emitted EXPANDED and RUNNABLE, and the
+  broadcast is not valid until both have been executed once from a neutral cwd.** Neither
+  `$OC_DEV_STATE` nor a relative `./tools/state/…` path is acceptable in a broadcast or in this
+  section's own text: the variable is unset in a lane environment (measured 2026-12-09:
+  `${OC_DEV_STATE:-UNSET}` → `UNSET`) and no `oc-*` fleet tool is on `PATH` (measured:
+  `command -v oc-ledger` → not found), so both forms fail for every recipient — silently, because
+  a shell expands the unset variable to `/reviews/…` and a missing command is just `not found`.
+- **The Duty-4 broadcast body is checked in, not composed per cycle.** It lives IN the cycle's
+  poll directory — `reviews/<cycle-id>/poll/broadcast.txt` (c31 shipped its body as
+  `poll/poll-text.md`; the filename is the cycle's, the DIRECTORY is the contract), is emitted
+  EXPANDED (no `$OC_DEV_STATE`, no relative `./tools/…` path), and carries: the poll act with its
+  two absolute paths, the window's operative instant, the proposals path as a literal, and the ack
+  contract line. A cycle that writes its own body from memory re-introduces the
+  unexpanded-variable and relative-path defects that the two clauses above exist to close; a
+  checked-in body makes the next cycle's broadcast a diff, not a rewrite.
 - **The target list is DERIVED, never hand-assembled — and its cutoff is the previous cycle's
   CLOSE, not its open** (owner order 2026-12-02: *"you have waken up lanes that haven't been
   active since the last poll"*). The builder is `oc-roster poll-targets --since <ISO> --out
@@ -233,6 +303,13 @@ What STAYS at this factory, because it is process law about US and not about the
   **The open instant is the wrong cutoff by construction:** a poll's answers land hours after
   it opens and BEFORE it closes, so `--since <prev-open>` counts every lane's answer to the
   previous poll as fresh activity and re-wakes exactly the lanes that had nothing to say.
+- **The quiet window's lower bound is a RECORD, not an assertion.** The cycle's `oc-poll open`
+  writes `reviews/<cycle-id>/poll/census.json` carrying `opened_at`; that field IS the lower bound,
+  and the close read is `opened_at + one working day`. The broadcast MAY additionally cite a
+  `notify-fanout` row, but it MUST cite the census `opened_at` as the operative instant, because a
+  fanout row can be absent (measured: c30 and c31 carry no `notify-fanout` row at all) while the
+  census always exists once the poll is opened. A broadcast whose stated window bound resolves to no
+  artifact is itself a finding against the cycle, not a courtesy note.
   **The predicate is TWO-SIDED: `created_at >= cutoff AND created_at <= <build instant>`**
   (`--since` and `--wave-open`). Measured on c31's 40-lane roster, cutoff = c29 close
   (`2026-11-20T21:04:27Z`), upper bound = c31's build instant (`2026-12-02T19:13:57Z`):
@@ -283,6 +360,14 @@ What STAYS at this factory, because it is process law about US and not about the
   So: run the widest predicate as a FLOOR, RESOLVE the census by reading, and record BOTH figures
   with the delta. A floor presented alone reads as the census; a broad predicate presented alone
   over-counts by headings that are not proposals.
+  **The count NAMES ITS FILE SET and its TREE, or it is not reproducible.** Read the DIRECTORY, never
+  `grep -r` over it: writer pre-images (`.bak`/`.bak-*`) live in the same directory and are
+  GENERATED-IGNORED (`reference-glossary.md` §GENERATED-IGNORED), so a directory read counts each
+  proposal once per edit. Measured c29, 2026-12-02: `*.md` → 42 floor / 62 resolved, `grep -r` over
+  the same directory → 97 / 143. And read the WORKING TREE, never the index (`git ls-files`): a live
+  cycle's proposals are untracked until the state sweep commits them, so the index under-reports the
+  cycle being read. Measured c31, 2026-12-02T19:55:48Z: tracked 2, on-disk 12; `git grep` 6 headings
+  vs 39 on disk.
 - **Landing discipline: see §Duty 6 — ONE version batch, no design gate, no plan card, no owner
   approval; a fix whose owner is elsewhere is ROUTED and recorded as routed.**
 - **Checkable Completion Formula**: `DONE = the poll was ISSUED and its row's instant recorded + the authoritative intake read POSTDATES that instant + every PROPOSAL in the census (counted as proposals, never as files) is read + each finding re-verified first-hand (an unreproduced finding is NOT a finding) + every accepted finding landed in a version batch SHIPPED AFTER the intake OR recorded as routed with its owner named + registry notes updated.`

@@ -15,6 +15,11 @@ build/carrier surface, and the daemon facts.
   by its known path, `command -v <tool>`, or a scoped `find` under a single repo root. A
   filesystem-wide scan is never the instrument for a lookup whose path you can read from the skill.
   Same rule for `du -a /`, `grep -r /` and any unrooted recursive read.
+  **Box-load census discipline: use `git grep`, never a tree walk.** Under load this box's tree
+  walks (`find`, `ls -R`, `git status` over a big tree, recursive `grep`) hang and die `exit 124`,
+  while `git grep` reads the index and returns immediately. And **never read a count from a truncated
+  run** — a walk killed by `timeout` returns a smaller number, which reads as an absence rather than
+  as an incomplete read.
   **And put `timeout` on every scan you do scope** — an unbounded recursive scan run by an agent
   session (`find / -name …`, `grep -rn … /root/<big-tree>`, `hygiene.py --clean`) is the cause of the
   saturation, not merely a symptom: all such scans land under one daemon, each in D state on
@@ -44,6 +49,10 @@ build/carrier surface, and the daemon facts.
   passes `oc-commit`'s presence-only guard and lands the role word in the
   `Session-Id` trailer, which `oc-verify-order` gate 4 reads as UNSIGNED
   (measured 2026-09-26: ship rc 2, main stranded undeployed).
+- **A commit's AUTHOR is this box's git config and proves nothing about who wrote it.** Every lane on
+  this box commits as the same identity, so the author field cannot attribute work — the `Session-Id`
+  trailer is the attribution, and it is the only field the ledger can join on. An attribution claim
+  that cites the author rather than the trailer attributes every commit to the box.
 - **A tool whose import path is derived from `__file__` cannot be run from a copy outside its tree.**
   Copy one to `/tmp` and the import resolves under `/tmp/...` and fails with no hint that the
   location is the problem. Run it from a checkout — with the skill dir as cwd.
@@ -131,6 +140,16 @@ build/carrier surface, and the daemon facts.
 - Daemon PID identity (v0.4.15): NEVER `pgrep | head -1` — three daemons share
   this box (family, default, ops) and pgrep can grab the wrong one. The ops unit's
   PID comes only from `systemctl --user show opencrabs-ops -p MainPID --value`.
+- **App-level emitters write to the profile app log, never to journald.** A lane that greps
+  `journalctl` for an application message finds nothing and concludes the code never ran, while the
+  message sits in the profile's own log file. journald carries the DAEMON's output; the application's
+  emitters are in `~/.opencrabs/profiles/<profile>/logs/`. State which log you read before declaring an
+  emitter silent.
+- **A PID is an identity only while the process holding it is alive.** A recorded PID can be recycled
+  by any later process, so a liveness read that compares the number alone confirms a process exists,
+  never that it is the daemon. Read the process's own identity (start time, or the unit's
+  `ActiveEnterTimestamp`) beside the PID, and treat a PID whose start time postdates the recorded
+  launch as a DIFFERENT process.
 - Builds are MINIMAL-FEATURE by design: `cargo build --locked --profile ci
   --no-default-features --features "<set>"` *(profile ci = thin LTO /
 codegen-units=16 — carrier yml since fork 8994be14)*. Feature subsets compile clean.
