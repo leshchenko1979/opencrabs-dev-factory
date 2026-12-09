@@ -1,4 +1,17 @@
 #!/usr/bin/env bash
+#
+# RETIRED TARGET (2026-12-09, #348) — SECTIONS [1], [2] AND [4] ARE NOW DEAD;
+# SECTION [3] IS STILL LIVE.
+# `oc-harvest-census` and `oc-harvest-dispatch` were ARCHIVED to `tools/archive/`
+# with zero live callers. §1, §2 and §4 drive their selftests on a copied tree;
+# those paths no longer resolve, so those arms would report INERT / rc 126-127
+# instead of testing anything. §3 is DIFFERENT and still works: it writes its own
+# unit.py and runs it against a baseline vs mutant `lib/oc_claims.py`, needing
+# neither retired tool — so the anchored Issue-Ref predicate keeps its mutation
+# coverage here. That is why this file is annotated, not archived.
+# Do not re-point §1/§2/§4 at the archive. See RC-CONTRACT.md's RETIRED & ALIASED
+# table.
+#
 # Mutation guards for #307, #365 and #375 — prove the negative controls are
 # LIVE, not vacuous.
 #

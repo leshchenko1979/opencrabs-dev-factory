@@ -1,4 +1,15 @@
 #!/usr/bin/env bash
+#
+# RETIRED TARGET (2026-12-09, #348) — THE DISPATCH HALF OF THIS CONTROL IS DEAD.
+# `tools/harvest/oc-harvest-dispatch` was ARCHIVED to `tools/archive/` with zero
+# live callers. The `DISPATCH_REL` arms below copy the tools tree and drive
+# `harvest/oc-harvest-dispatch --selftest`, which no longer resolves, so they
+# would report INERT / rc 126-127 rather than testing anything.
+# The `oc-ledger mode` arms drive a LIVE tool (`tools/state/oc-ledger`) directly
+# and still work; they are the reason this file is kept rather than archived.
+# Do not re-point the dispatch arms at the archive: an archived tool's selftest
+# is not a live gate. See RC-CONTRACT.md's RETIRED & ALIASED table.
+#
 # Mutation guard for factory #185 — prove the MODE VOCABULARY + NEWEST arm is LIVE.
 #
 # #185: `oc-ledger mode` validated the SHAPE of a MODE declaration but not its

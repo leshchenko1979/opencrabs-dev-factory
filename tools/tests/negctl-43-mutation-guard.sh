@@ -1,4 +1,13 @@
 #!/usr/bin/env bash
+#
+# RETIRED TARGET (2026-12-09, #348) — THIS CONTROL CAN NO LONGER FIRE.
+# `tools/harvest/oc-harvest-sweep` was ARCHIVED to `tools/archive/` with zero
+# live callers (HARVEST is a retired role; nothing ports upstream). This guard
+# copies the tools tree and drives `harvest/oc-harvest-sweep --selftest`; that
+# path no longer resolves, so every arm here would report INERT / rc 126-127
+# instead of testing anything. Kept for PROVENANCE only; do not re-point it at
+# the archive. See RC-CONTRACT.md's RETIRED & ALIASED table.
+#
 # Mutation guard for #43 — prove the Leg R POPULATION legs are LIVE.
 #
 # #43: the fork-only ref set was built with `gh issue list`, which EXCLUDES pull
