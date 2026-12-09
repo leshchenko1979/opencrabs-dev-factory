@@ -370,6 +370,10 @@ def _law_stub(skill_dir):
     for name in _law_names():
         f = d / name
         if not f.exists():
+            # #351: a declared name may carry a directory (``tools/docs/*.md``),
+            # so the parent must exist before the stub is written — otherwise the
+            # fixture models an INCOMPLETE corpus and every leg against it dies 4.
+            f.parent.mkdir(parents=True, exist_ok=True)
             f.write_text("# fixture law: %s\n" % name)
 
 # =============================================================================

@@ -2322,14 +2322,23 @@ EOF
 # DIGEST and leaves the stamp behind — the only shape that can observe this
 # failure class, because the missing bump IS the failure.
 #
-# The SET is the law a lane must re-read on a bump. Excluded, deliberately:
+# The SET is the law a lane must re-read on a bump. Excluded, deliberately —
+# this is the WHOLE exclusion set, one reason per name, and every exclusion is
+# DECLARED here rather than left as silence (#351: silence is how a file the
+# lint corpus calls law came to sit outside the digest):
 #   CHANGELOG.md   — written by the bumper in the SAME act (HQ constraint);
 #                    including it would redden every legitimate bump
 #   registry/state — sync writes them in the same act (same reason)
-#   tools/docs/**  — tool-surface docs that ship with tools/** commits, a
-#                    separate ownership carve-out with its own battery; coupling
-#                    them to the skill version would redden on tool work
 #   README.md      — partly the Toolsmith's tool-fleet surface (same reason)
+#   tools/docs/RC-CONTRACT.md — the rc-semantics REGISTER, not law-sized prose:
+#                    237 L but ~320 KB, 10x over the 32 KiB law cap and already
+#                    reddening `oc-lint-laws` FILE-OVERSIZE on a PRISTINE tree.
+#                    Digesting it would force a version stamp on every rc-
+#                    register row, which is per-tool churn, not a law change.
+# Everything else tracked and not in this array is outside the law corpus by
+# kind, not by oversight: evidence/, reports/, tools/reports/, tools/archive/,
+# tools/docs/archive/, the OPEN-QUESTIONS-*.md design notes, and the two
+# READMEs under tools/instruments/ and tools/tests/pytest/.
 # An ABSENT declared name is a REFUSAL, not a hash (2026-12-02). It used to hash
 # as the constant ABSENT, which made a deletion invisible: the corpus shrank
 # while the digest stayed stable and never red. A deletion IS a law change —
@@ -2360,9 +2369,30 @@ EOF
 # SIX role files, which is the worse direction (a role file nobody measures).
 # The array is corrected below AND `law_digest` now REFUSES an absent name, so
 # the class cannot recur silently: war-stories.md (b79161b3), the 2026-11-29
-# deslop pass, and this are one defect seen three times. After this change
-# `CHANGELOG.md` and `README.md` are again the only unlisted *.md, both excluded
-# above by design.
+# deslop pass, and this are one defect seen three times.
+# 2026-12-09 (factory #351, Toolsmith ruling): the FOURTH occurrence, and the
+# one the earlier claim hid. The 2026-12-02 note ended "CHANGELOG.md and
+# README.md are again the only unlisted *.md, both excluded above by design" —
+# that was FALSE and provably so: `git ls-files '*.md'` = 46, this array named
+# 16, so 28 were unlisted, four of them inside `oc-lint-laws` DEFAULT_CORPUS.
+# Two rosters disagreed about what law IS, and the version-stamp digest covered
+# the SMALLER one: appending a line to tools/docs/TRACKER-ROUTING.md left
+# `law-digest` MATCH-ing its stamp while `oc-lint-laws --file` called the same
+# file live law. The lint corpus was the right side of that split — a lane is
+# told to re-read TRACKER-ROUTING.md and HEALTH-CHECKS.md and is held to them,
+# so an edit there IS a law change and must move the digest. The three
+# law-sized tools/docs files are therefore ADDED below; RC-CONTRACT.md is
+# DECLARED excluded above, with its reason, instead of being dropped in silence.
+# The absent-name guard catches a PHANTOM; it has no leg for an UNDECLARED file,
+# which is the direction that bit here — so the exclusion list is now exhaustive
+# and every name on it carries a reason.
+# #351: the three law-sized `tools/docs` files `oc-lint-laws` DEFAULT_CORPUS
+# already holds are named in the array below — the two rosters must describe the
+# SAME corpus, or the lint calls a file law while the version stamp never covers
+# it. DECLARED EXCLUDED at this array, and NOT an omission: RC-CONTRACT.md is the
+# rc-semantics register, far over the 32 KiB law cap (see the exclusion list
+# above for the full reason and the measured size) — it is out on purpose, and
+# named here so the next reader cannot mistake silence for coverage.
 LAW_FILES=(
   SKILL.md editor.md editor-smoke.md hq.md triage.md
   toolsmith.md
@@ -2371,6 +2401,9 @@ LAW_FILES=(
   reference-glossary.md reference-tools.md
   reference-backstops.md
   shipper.md reference-ship-traps.md
+  tools/docs/HEALTH-CHECKS.md
+  tools/docs/HEALTH-CLASSES.md
+  tools/docs/TRACKER-ROUTING.md
 )
 law_digest() {
   # 2026-12-02: an ABSENT declared name REFUSES (rc 1) instead of hashing the
@@ -3612,6 +3645,10 @@ cmd_selftest() {
             # is idempotent so it doubles as the "restore the corpus" step.
     local d="$1" n
     for n in $(awk '/^LAW_FILES=\(/{f=1;next} f&&/^\)/{f=0} f' "$ME" | tr ' ' '\n' | grep -v '^$'); do
+      # #351: a declared name may carry a directory (tools/docs/*.md), so the
+      # fixture must create the parent first — otherwise the stub write fails and
+      # law_digest REFUSES a corpus the fixture meant to be complete.
+      case "$n" in */*) mkdir -p "$d/${n%/*}" ;; esac
       [ -e "$d/$n" ] || printf '# fixture law: %s\n' "$n" > "$d/$n"
     done
   }
