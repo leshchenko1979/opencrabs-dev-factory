@@ -99,7 +99,13 @@
 #                                          MATCH or NO-BASELINE, 1 DRIFT, 3
 #                                          ledger unreadable. Single home for
 #                                          the law-file SET and the algorithm
-#   cadence                                skill-bumps since last review (RO)
+#   cadence                                skill-bumps since last review (RO);
+#                                          rc 0 on EVERY successful read —
+#                                          FIRE vs WAIT is DATA in stdout,
+#                                          never status (#357); 3 only when
+#                                          the state is genuinely unreadable,
+#                                          with a `cadence: unavailable (<reason>)`
+#                                          line on stderr
 #   ack <uuid> <0.N.N version> [--at <ts>]  worker last_acked + ack event
 #                                          (v0.4.55: full skill version shape —
 #                                          the old N.N regex could never record
@@ -152,8 +158,9 @@
 #                                          asserted.
 #   --selftest                             fixture suite (585 cases)
 #
-# Exit codes: 0 ok · 1 verdict (cadence FIRE / check-version mismatch — both
-#   FLEET-LEVEL and LANE-LEVEL; check-version names the cause in its output, #359) ·
+# Exit codes: 0 ok · 1 verdict (check-version mismatch — both
+#   FLEET-LEVEL and LANE-LEVEL; check-version names the cause in its output, #359;
+#   cadence does NOT use 1 — a FIRE reading is a SUCCESS-class answer, #357) ·
 #   2 usage (bad kind/shape/dup) · 3 ledger missing/parse/unknown-uuid ·
 #   4 write-fail (live file untouched) · 5 battery gate · 6 version mismatch ·
 #   7 stray-guard (a bump commit would absorb unrelated dirty paths — commit
@@ -3007,22 +3014,47 @@ cmd_law_digest() {
 }
 
 # ---- cadence (RO) ------------------------------------------------------------
+# #357 (2026-12-09): rc 0 on EVERY successful read. The fired/quiet distinction
+# is DATA in stdout, never STATUS in rc. Before this, a FIRE read exited 1 — the
+# ledger's VERB-FAILURE convention — so anything keying on rc (cron wrappers,
+# `trigger_on=exit_non_zero` jobs, shell `&&` chains, and the carrier that
+# hq.md §Duty 4 says must dispatch when it reads FIRE) could not tell "a duty is
+# due, act" from "the verb broke". Non-zero now means ONLY that the verb failed
+# (unreadable state, bad projection), and it carries a readable reason on stderr.
 cmd_cadence() {
-  ledger_ok || die 3 "ledger missing or unparseable: $LEDGER"
+  ledger_ok || die 3 "cadence: ledger missing or unparseable: $LEDGER"
   # Boundary = the latest review-CYCLE-CLOSE row. Cycle closes land as kind=note
   # whose text starts "vX.Y.Z ACCEPTED" (HQ acceptance = the close receipt,
   # n=2349 lesson: the old review-battery/skill-review boundary predated the
   # cycle it claimed to close — stale-boundary drift, instance 2). Falls back
   # to review-battery/skill-review rows for pre-close epochs (selftest fixtures).
-  local out c b
+  local out c b _why=""
   out="$(jq_ledger -r '([.events[]? | select((.kind // "") == "note" and ((.what // "") | test("^v[0-9]+\\.[0-9]+\\.[0-9]+ ACCEPTED")))] | map(.n // 0) | max // 0) as $close
     | (if $close > 0 then $close
        else ([.events[]? | select(.kind == "review-battery" or ((.kind // "") | startswith("skill-review")))] | map(.n // 0) | max // 0) end) as $b
     | ([.events[]? | select(.kind == "skill-bump" and ((.n // 0) > $b))] | length) as $c
-    | "\($c) \($b)"')"
-  c="${out%% *}"; b="${out##* }"
-  if [ "$c" -ge 5 ]; then echo "cadence: $c/5 FIRE (boundary n=$b) — Duties 4+6 due"; return 1
-  else echo "cadence: $c/5 WAIT (boundary n=$b)"; return 0; fi
+    | "\($c) \($b)"')" || _why="the ledger projection failed (unreadable state: $LEDGER)"
+  # #357: a read that cannot produce a numeric count and boundary is a VERB
+  # FAILURE, never a verdict — it gets ONE readable marker line on stderr
+  # (`cadence: unavailable (<reason>)`) and rc 3, so a non-zero exit is always
+  # accompanied by a stated reason. Before the fix this shape fell through to
+  # `[ "" -ge 5 ]`, which printed a bare bash diagnostic and exited 2 — an
+  # unlabelled non-zero a caller could not tell from the FIRE verdict itself.
+  if [ -z "$_why" ]; then
+    c="${out%% *}"; b="${out##* }"
+    case "$c" in ''|*[!0-9]*) _why="the projection returned '$out', not a '<count> <boundary>' pair" ;; esac
+    case "$b" in ''|*[!0-9]*) _why="the projection returned '$out', not a '<count> <boundary>' pair" ;; esac
+  fi
+  if [ -n "$_why" ]; then
+    echo "cadence: unavailable ($_why)" >&2
+    return 3
+  fi
+  if [ "$c" -ge 5 ]; then
+    echo "cadence: $c/5 FIRE (boundary n=$b) — Duties 4+6 due"
+  else
+    echo "cadence: $c/5 WAIT (boundary n=$b)"
+  fi
+  return 0
 }
 
 # ---- ack ---------------------------------------------------------------------
@@ -4434,9 +4466,34 @@ EOF
     _rereceipt
     bash "$ME" sync --version "0.4.$i" --why "cadence pad bump" >/dev/null 2>&1
   done
-  bash "$ME" cadence >/dev/null 2>&1; chk "cadence-fire-rc" 1 $?
+  # #357: a FIRE reading is a SUCCESS-class answer. rc 0, and FIRE is DATA on
+  # stdout — the two halves are asserted separately, because a leg that only
+  # checked rc would pass on a verb that printed nothing at all.
+  bash "$ME" cadence > "$T/cad-fire.out" 2>/dev/null; chk "cadence-fire-rc0" 0 $?
+  chkeq "cadence-fire-is-data" "true" "$(grep -q ' FIRE ' "$T/cad-fire.out" && echo true || echo false)"
+  # the count is asserted as DATA, not pinned to a literal: the fixture's bump
+  # total is the harness's business, while what #357 must guarantee is that the
+  # line carries the count and the boundary in the documented shape AND that the
+  # count really is at/over the threshold.
+  chkeq "cadence-fire-shape" "true" "$(grep -qE '^cadence: [0-9]+/5 FIRE \(boundary n=[0-9]+\) — Duties 4\+6 due$' "$T/cad-fire.out" && echo true || echo false)"
+  chkeq "cadence-fire-count-over-threshold" "true" "$(awk '{split($2,a,"/"); if (a[1]+0 >= 5) print "true"; else print "false"}' "$T/cad-fire.out")"
+  # A PARSEABLE ledger whose projection does not yield two integers is a VERB
+  # FAILURE (rc 3), and it says so in ONE readable line. Before #357 this shape
+  # fell through to `[ "" -ge 5 ]`: a bare bash diagnostic and an rc 2 nobody
+  # could tell apart from the FIRE verdict the verb used to return.
+  printf '{"current_skill_version":"0.4.1","workers":[],"events":[{"n":"x","t":"2026-01-01T00:00:00Z","kind":"note","by":"hq","what":"v1.2.3 ACCEPTED — corrupt n"}]}\n' > "$T/cad-broken.json"
+  OC_LEDGER="$T/cad-broken.json" bash "$ME" cadence >"$T/cad-broken.out" 2>"$T/cad-broken.err"; chk "cadence-unavailable-rc3" 3 $?
+  chkeq "cadence-unavailable-says-so" "true" "$(grep -q '^cadence: unavailable (' "$T/cad-broken.err" && echo true || echo false)"
+  chkeq "cadence-unavailable-prints-no-verdict" "" "$(cat "$T/cad-broken.out")"
+  # and an UNPARSEABLE ledger keeps its own code (3) with the verb's own line
+  OC_LEDGER="$T/bad.json" bash "$ME" cadence >/dev/null 2>"$T/cad-badledger.err"; chk "cadence-bad-ledger-rc3" 3 $?
+  chkeq "cadence-bad-ledger-says-why" "true" "$(grep -q '^oc-ledger: cadence: ledger missing or unparseable' "$T/cad-badledger.err" && echo true || echo false)"
   bash "$ME" stamp review-battery "boundary" >/dev/null 2>&1
-  bash "$ME" cadence | grep -q "0/5 WAIT" && ok || bad "cadence-reset-on-review"
+  # #357 second half: a QUIET read is rc 0 too, and rc 0 is the SAME code for
+  # both states — so the rc carries no verdict at all, by design.
+  bash "$ME" cadence > "$T/cadence-wait.out" 2>"$T/cadence-wait.err"; chk "cadence-wait-rc0" 0 $?
+  chkeq "cadence-wait-silent-stderr" "" "$(cat "$T/cadence-wait.err")"
+  grep -q "0/5 WAIT" "$T/cadence-wait.out" && ok || bad "cadence-reset-on-review"
   # 22a. cycle-close boundary (v0.4.129, n=2349 stale-boundary class): a note
   # "vX.Y.Z ACCEPTED" is the canonical reset point; bumps after it recount.
   bash "$ME" stamp note "0.4.6 ACCEPTED (fixture cycle close)" >/dev/null 2>&1
