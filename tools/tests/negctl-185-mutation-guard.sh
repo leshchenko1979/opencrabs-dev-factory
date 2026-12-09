@@ -1,14 +1,24 @@
 #!/usr/bin/env bash
 #
-# RETIRED TARGET (2026-12-09, #348) — THE DISPATCH HALF OF THIS CONTROL IS DEAD.
-# `tools/harvest/oc-harvest-dispatch` was ARCHIVED to `tools/archive/` with zero
-# live callers. The `DISPATCH_REL` arms below copy the tools tree and drive
-# `harvest/oc-harvest-dispatch --selftest`, which no longer resolves, so they
-# would report INERT / rc 126-127 rather than testing anything.
-# The `oc-ledger mode` arms drive a LIVE tool (`tools/state/oc-ledger`) directly
-# and still work; they are the reason this file is kept rather than archived.
-# Do not re-point the dispatch arms at the archive: an archived tool's selftest
-# is not a live gate. See RC-CONTRACT.md's RETIRED & ALIASED table.
+# FULLY RETIRED (2026-12-09) — BOTH HALVES OF THIS CONTROL ARE NOW DEAD.
+# Keep this file for the record; it is NOT a gate and MUST NOT be re-pointed.
+#
+#   * the DISPATCH half died with #348: `tools/harvest/oc-harvest-dispatch` was
+#     ARCHIVED to `tools/archive/` with zero live callers, so the `DISPATCH_REL`
+#     arms would report INERT / rc 126-127 rather than testing anything.
+#   * the `oc-ledger mode` half died with #358: the MODE register was retired at
+#     v0.4.376 and the verb itself was REMOVED — `oc-ledger mode` is now an
+#     UNKNOWN verb (rc 2). `probe_mode` below would therefore read rc 2 on every
+#     fixture and every mutant, which is exactly the "guard reports INERT instead
+#     of testing anything" shape the #759 lesson names. The retirement is pinned
+#     LIVE instead, in two places that CANNOT go inert: `oc-ledger --selftest`
+#     (`mode-verb-is-unknown-rc2`, `verbs-does-not-list-mode`,
+#     `usage-line-does-not-advertise-mode`) and
+#     `tools/tests/pytest/tools/test_ledger_mode_scope.py`.
+#
+# Do not re-point either half at the archive, and do not restore the mode arms:
+# an archived tool's selftest is not a live gate, and a removed verb has nothing
+# to probe. See RC-CONTRACT.md's RETIRED & ALIASED table and the oc-ledger row.
 #
 # Mutation guard for factory #185 — prove the MODE VOCABULARY + NEWEST arm is LIVE.
 #

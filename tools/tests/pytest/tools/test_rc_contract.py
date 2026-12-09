@@ -360,7 +360,10 @@ def test_register_row_names_every_discovered_verb(tool):
     path = cf.TOOLS_DIR / "state" / tool
     verbs = _verbs(path, timeout=60)
     assert verbs, "%s: --verbs printed nothing — the scan is not reading it" % tool
-    assert "stamp" in verbs and "mode" in verbs, \
+    # The pair is a positive control on the SURFACE, not on a verb that
+    # matters to this leg: `mode` used to sit here, and #358 retired it, so it
+    # would now be the absence this module is checking for.
+    assert "stamp" in verbs and "duplicates" in verbs, \
         "%s: --verbs read %r — not the verb list" % (tool, verbs)
     cell = _full_verdict_cell(_row_for(tool))
     unregistered = [v for v in verbs if v not in _named_tokens(cell)]
@@ -377,25 +380,33 @@ def test_verb_scan_can_fire():
     register, and this one is a set-difference — the shape that silently
     reports [] when its extractor breaks.
 
-    The verb removed is `mode`, the one #184 was actually filed about. The
-    control deletes the WHOLE code span that documents it, not a slice up to
-    the next backtick: `cadence` was tried first and failed for an instructive
-    reason — the token also occurs inside a selftest leg NAME
-    (`cadence-counts-after-close`), so a slice-edit left the token set intact
-    and the control could not distinguish a working scanner from a broken one.
-    `mode` is asserted to live in exactly one span for the same reason.
+    The canary is `duplicates`: the verb `mode` served here until #358 retired
+    it, and a control whose canary has left the tool proves nothing (the
+    assertion below would fail for the wrong reason — a missing verb rather
+    than a broken scanner). The control deletes the WHOLE code span that
+    documents the canary, not a slice up to the next backtick: `cadence` was
+    tried first and failed for an instructive reason — the token also occurs
+    inside a selftest leg NAME (`cadence-counts-after-close`), so a slice-edit
+    left the token set intact and the control could not distinguish a working
+    scanner from a broken one. The canary is asserted to live in exactly one
+    span for the same reason, and to be advertised by the tool, so a future
+    retirement reddens HERE rather than silently disarming the control.
     """
+    canary = "duplicates"
     cell = _full_verdict_cell(_row_for("oc-ledger"))
-    spans = [sp for sp in re.findall(r"`([^`]*)`", cell)
-             if "mode" in re.split(r"[^A-Za-z0-9_-]+", sp)]
-    assert len(spans) == 1, \
-        "the control needs `mode` in exactly ONE span, found %d: %r" % (
-            len(spans), spans)
-    stripped = cell.replace("`%s`" % spans[0], "", 1)
-    assert "mode" not in _named_tokens(stripped), \
-        "the control edit did not remove `mode` from the token set"
     verbs = _verbs(cf.TOOLS_DIR / "state" / "oc-ledger", timeout=60)
-    assert "mode" in [v for v in verbs if v not in _named_tokens(stripped)], \
+    assert canary in verbs, (
+        "canary %r is not advertised by `--verbs` (%r) — it was retired or "
+        "renamed, so this control is disarmed; pick another" % (canary, verbs))
+    spans = [sp for sp in re.findall(r"`([^`]*)`", cell)
+             if canary in re.split(r"[^A-Za-z0-9_-]+", sp)]
+    assert len(spans) == 1, \
+        "the control needs %r in exactly ONE span, found %d: %r" % (
+            canary, len(spans), spans)
+    stripped = cell.replace("`%s`" % spans[0], "", 1)
+    assert canary not in _named_tokens(stripped), \
+        "the control edit did not remove %r from the token set" % (canary,)
+    assert canary in [v for v in verbs if v not in _named_tokens(stripped)], \
         "the scanner cannot fire: dropping a verb from the cell reported nothing"
 
 

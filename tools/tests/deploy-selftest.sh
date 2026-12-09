@@ -4743,9 +4743,13 @@ U156EOF
   #        shape a cut-over state dir actually has: events.jsonl + workers.json
   #        with the legacy name ABSENT until a write regenerates it as a view.
   #        The sequence proves the three surfaces agree about which file the
-  #        ledger IS — the MODE verb's projection, recover-receipt's existence
+  #        ledger IS — a live reader's projection, recover-receipt's existence
   #        read, and a later stamp — because each one used to raw-read $LEDGER
   #        and would answer "missing"/"no row" against the absent legacy name.
+  #        The reader here was `oc-ledger mode` until #358 removed that verb
+  #        with the retired MODE register; `events` is the substitute, and it
+  #        exercises the SAME `ledger_load` seam (the one reader both verbs
+  #        share), so the #156 coverage is not lost with the verb.
   #        It also pins that the swap-result row SURVIVES the later stamp: a row
   #        written to the view is erased by the next view rebuild, which is the
   #        original #156 defect seen from the reader side.
@@ -4755,24 +4759,24 @@ U156EOF
   printf '{"meta":{"oc_deploy_stage":"S2"},"workers":[]}\n' > "$SDG/workers.json"
   [ ! -f "$SDG/workers-ledger.json" ] && pass=$((pass+1)) \
     || { fail=$((fail+1)); echo "SELFTEST FAIL: 156g fixture is not record-only (legacy blob present)"; }
-  # (1) mode: a record-only dir with NO declaration is the fail-closed VERDICT
-  #     (rc 1), never "ledger unreadable" (rc 3). Pre-fix this died rc 3
-  #     "projection failed on .../workers-ledger.json" — the file that is absent.
-  #     The read is SCOPED (#220): an unscoped `mode` now refuses rc 2, because
-  #     one shared ledger lets another factory's declaration win on recency.
-  GOUT="$(OC_LEDGER="$SDG/workers-ledger.json" "$OC_TOOLS_DIR/state/oc-ledger" mode --factory opencrabs-dev 2>&1)"; GRC=$?
-  check_rc "156g-mode-record-only-rc1-not-rc3" "$GRC" 1
-  check_has "156g-mode-resolves-the-record" "$GOUT" "events.jsonl"
-  case "$GOUT" in *"projection failed"*|*"workers-ledger.json"*) fail=$((fail+1)); echo "SELFTEST FAIL: 156g mode still resolves the absent legacy view" ;; *) pass=$((pass+1)) ;; esac
-  # (2) with a declaration ON THE RECORD, mode answers it (rc 0).
+  # (1) a live reader: a record-only dir is READABLE (rc 0, the seed row comes
+  #     back), never "ledger unreadable" (rc 3). Pre-fix the raw-jq readers died
+  #     rc 3 "projection failed on .../workers-ledger.json" — the file that is
+  #     ABSENT here. `events` routes through `ledger_load` (#156), the same ONE
+  #     reader `mode` used, so this leg still pins the seam the issue was about.
+  GOUT="$(OC_LEDGER="$SDG/workers-ledger.json" "$OC_TOOLS_DIR/state/oc-ledger" events --n 5 --all 2>&1)"; GRC=$?
+  check_rc "156g-record-only-events-rc0-not-rc3" "$GRC" 0
+  check_has "156g-record-only-reads-the-seed" "$GOUT" "seed row"
+  case "$GOUT" in *"projection failed"*|*"ledger missing"*) fail=$((fail+1)); echo "SELFTEST FAIL: 156g the reader still resolves the absent legacy view" ;; *) pass=$((pass+1)) ;; esac
+  # (2) a WRITE lands on the RECORD and is read back through the same seam.
   #     Uses `stamp --factory` (the writer real lanes use) rather than `fixture`:
-  #     the fixture verb forces --n/--t, and this leg needs only that a declaration
-  #     carrying the factory field lands on the RECORD and the scoped read answers it.
+  #     the fixture verb forces --n/--t, and this leg needs only that a row
+  #     carrying the factory field lands on the RECORD and reads back.
   OC_LEDGER="$SDG/workers-ledger.json" "$OC_TOOLS_DIR/state/oc-ledger" stamp \
-    --factory opencrabs-dev note "MODE: FORK-STANDING — 156g fixture" >/dev/null 2>&1
-  GOUT="$(OC_LEDGER="$SDG/workers-ledger.json" "$OC_TOOLS_DIR/state/oc-ledger" mode --factory opencrabs-dev 2>&1)"; GRC=$?
-  check_rc "156g-mode-declaration-from-record" "$GRC" 0
-  check_has "156g-mode-declaration-value" "$GOUT" "FORK-STANDING"
+    --factory opencrabs-dev note "156g record probe" >/dev/null 2>&1
+  GOUT="$(OC_LEDGER="$SDG/workers-ledger.json" "$OC_TOOLS_DIR/state/oc-ledger" events --n 5 --all 2>&1)"; GRC=$?
+  check_rc "156g-stamp-on-record-read-back" "$GRC" 0
+  check_has "156g-stamp-on-record-visible" "$GOUT" "156g record probe"
   # (3) recover-receipt into that dir. The truncated journal is the one the
   #     cgroup negative control produced ($NEG_JF, stops at marker-write with
   #     deployed_sha=$LNEW), so the row is a REAL reconstruction.
