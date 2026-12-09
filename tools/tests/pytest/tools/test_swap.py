@@ -67,8 +67,11 @@ UNTESTABLE HERE BY DESIGN (and why, so nobody "fixes" them into a red gate)
   ``OC_DEPLOY_ARTVERIFY`` (the seam exists for exactly this).
 * the real ``systemctl --user restart opencrabs-ops.service`` bounce and the
   sidecar fan-out (real units) — ``OC_SWAP_RESTART_CMD`` / ``OC_SWAP_ACTIVE_CMD``
-  are stubs; the sidecar list is empty because ``OC_SWAP_SIDECARS`` defaults off
-  for a non-default target.
+  are stubs, and the sidecar lister is stubbed EMPTY (``OC_SWAP_SIDECAR_LISTER``
+  -> a no-op), so the fan-out has no candidates. It is NOT empty because of any
+  gate: since factory#345 there is no opt-in and no per-target carve-out — a
+  green swap syncs every sibling daemon, and the stubs above are what keep that
+  from reaching this box's real units.
 * ``systemd-run`` cgroup detach — ``OC_SWAP_IN_UNIT_CGROUP=0`` disables it.
 * publishing the fork release — ``OC_DEPLOY_NOPUBLISH=1``.
 * the live ledger write — ``OC_LEDGER`` resolves inside the scratch state dir.
@@ -160,6 +163,21 @@ class SwapBox:
             "OC_DEPLOY_KILL_FILE": str(self.root / "no-such-kill-file"),
             "OC_SWAP_RESTART_CMD": str(self.shims / "restart"),
             "OC_SWAP_ACTIVE_CMD": str(self.shims / "active"),
+            # (#345) THE SIDECAR FAN-OUT IS LIVE BY DEFAULT NOW. The
+            # OC_SWAP_SIDECARS opt-in is gone, so every green swap reaches
+            # sidecar_sync, whose production defaults are the REAL
+            # `systemctl --user` on this box's units plus a REAL
+            # `systemctl --user restart` on each whose MainPID exe sha differs
+            # from the artifact's — which it always does here. Without these
+            # four redirects a green LEG would bounce the operator's
+            # opencrabs.service and opencrabs-family.service. The empty lister
+            # is the documented seam and means "no candidates": the fan-out is
+            # inert, and a leg that wants to exercise it sets these itself.
+            "OC_SWAP_SIDECAR_LISTER": str(self.shims / "no-units"),
+            "OC_SWAP_SIDECAR_ACTIVE": str(self.shims / "active"),
+            "OC_SWAP_SIDECAR_SHOW": str(self.shims / "no-pid"),
+            "OC_SWAP_SIDECAR_RESTART": str(self.shims / "restart"),
+            "OC_SWAP_PROC_PREFIX": str(self.root / "proc"),
             # A real /proc/<pid>/exe check would compare the stub's process
             # against the artifact sha and never match.
             "OC_SWAP_SKIP_PROC": "1",
@@ -318,6 +336,10 @@ def swap_box(scratch, git_repo):
             "artverify-fail": "exit 7",
             "seal": "exit 0",
             "seal-fail": "exit 3",
+            # (#345) the sidecar fan-out's inert default: no candidate units,
+            # and no pid for any unit asked about.
+            "no-units": "exit 0",
+            "no-pid": "echo 0",
         }
         for name, body in stubs.items():
             p = shims / name

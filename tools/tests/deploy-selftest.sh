@@ -71,6 +71,26 @@ fi
   export OC_SWAP_IN_UNIT_CGROUP=0
   local SD="$T/state"
   mkdir -p "$SD/tools" "$SD/backups" "$T/bin"
+  # (#345) HERMETIC sidecar fan-out — a SAFETY floor, not tidiness.
+  #
+  # Deleting the OC_SWAP_SIDECARS opt-in means EVERY green swap in this suite
+  # (~20 of them) now reaches sidecar_sync, and its production defaults are
+  # LIVE: `systemctl --user list-units --all 'opencrabs*.service'` on this box's
+  # real units, then `systemctl --user restart` on each one whose MainPID exe
+  # sha differs from the fixture artifact's — which it always does, the artifact
+  # being a few bytes. Without a floor, a green FIXTURE would bounce the
+  # operator's opencrabs.service and opencrabs-family.service from inside a
+  # test run. The deleted gate was providing that inertness by accident.
+  #
+  # The floor is the tool's own documented seam and restores exactly that
+  # inertness: an EMPTY lister means no candidates, so the loop body — the only
+  # code that reads a MainPID or restarts a unit — never runs. Nothing else is
+  # redirected, so every other leg's behaviour is unchanged. Legs that want the
+  # fan-out opt back in explicitly: 17n clears the lister to exercise the REAL
+  # `systemctl` branch through a PATH shim, 17o/17o-bis drive it through the
+  # OC_SWAP_SIDECAR_* seams.
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$SD/tools/no-sidecars"; chmod +x "$SD/tools/no-sidecars"
+  export OC_SWAP_SIDECAR_LISTER="$SD/tools/no-sidecars"
   # (#192) HERMETIC session store for the fan-out's child->lane resolution. The
   # fan-out now asks the SESSION STORE what a commit trailer names, and every leg
   # below runs it as a CHILD PROCESS — so without this export the suite would
@@ -3525,9 +3545,20 @@ NSTUB3
   check_has "72-undecidable-msg" "$out" "refusing to dispatch blind"
   grep -q 'workflow run' "$GH_LOG" \
     && { fail=$((fail+1)); echo "SELFTEST FAIL: #72 dispatched despite an UNREADABLE carrier contract (blind guess either way)"; } || pass=$((pass+1))
-  # 17n. sidecar sync (#47): GREEN swap restarts STALE non-ops units, leaves
-  #      in-sync units untouched; sandbox systemctl shims + OC_SWAP_SIDECARS=2.
-  local SD4="$T/state4" SCJ
+  # 17n. sidecar sync (#47, law updated by owner order 2026-12-09 / factory#345):
+  #      a GREEN swap brings EVERY sibling daemon to the deployed sha — no
+  #      opt-in. Two things are pinned here, and the SECOND is the defect the
+  #      battery used to be blind to:
+  #        (i)  a STALE non-primary unit is restarted and re-verified, an
+  #             in-sync unit is left alone, the PRIMARY unit is never touched;
+  #        (ii) the HYPHEN-LESS `opencrabs.service` is a CANDIDATE at all.
+  #      (ii) is why the shim below is a real `systemctl` on PATH rather than a
+  #      fixed lister: it is handed the tool's OWN pattern and applies GLOB
+  #      semantics to it. The pre-#345 pattern `opencrabs-*.service` cannot
+  #      match `opencrabs.service`, so this leg reddens on it (restarted=0) and
+  #      greens only on a pattern that matches both shapes. A fixed-output
+  #      lister would pass either way — that was the blindness.
+  local SD4="$T/state4" SCJ P345
   mkdir -p "$SD4/tools/ship" "$SD4/backups" "$SD4/proc/111" "$SD4/proc/222" "$SD4/bin"
   printf '#!/usr/bin/env bash\nexit 0\n' > "$SD4/tools/ship/oc-verify-artifact"; chmod +x "$SD4/tools/ship/oc-verify-artifact"
   printf '#!/usr/bin/env bash\nexit 0\n' > "$SD4/tools/ship/oc-seal";     chmod +x "$SD4/tools/ship/oc-seal"
@@ -3539,17 +3570,46 @@ NSTUB3
   printf 'v0-stale'    > "$SD4/bin/stale"
   ln -sf "$SD4/bin/stale"  "$SD4/proc/111/exe"       # opencrabs.service        -> STALE
   ln -sf "$T/bin/oc-fake2" "$SD4/proc/222/exe"       # opencrabs-family.service -> in-sync AFTER install
-  printf '#!/usr/bin/env bash\ncase "$1" in opencrabs.service) echo 111;; opencrabs-family.service) echo 222;; *) echo 0;; esac\n' > "$SD4/sc-show";   chmod +x "$SD4/sc-show"
-  printf '#!/usr/bin/env bash\necho opencrabs.service\necho opencrabs-family.service\necho opencrabs-ops.service\n' > "$SD4/sc-lister"; chmod +x "$SD4/sc-lister"
-  printf '#!/usr/bin/env bash\necho active\n' > "$SD4/sc-active"; chmod +x "$SD4/sc-active"
-  printf '#!/usr/bin/env bash\necho "$@" >> %s/sc-restarts.log\n[ "$1" = opencrabs.service ] && ln -sf %s/bin/fresh %s/proc/111/exe\nexit 0\n' "$SD4" "$SD4" "$SD4" > "$SD4/sc-restart"; chmod +x "$SD4/sc-restart"
+  # The `systemctl` this leg puts on PATH. It answers exactly the four verbs
+  # sidecar_sync issues, and the LISTER arm applies the pattern it was GIVEN —
+  # `case` on an unquoted pattern IS shell glob matching, i.e. the same
+  # semantics `systemctl list-units <glob>` has.
+  cat > "$SD4/bin/systemctl" <<'SCTL'
+#!/usr/bin/env bash
+units="opencrabs.service opencrabs-family.service opencrabs-ops.service"
+case "${2:-}" in
+  list-units)
+    for a; do pat="$a"; done
+    printf '%s\n' "$pat" > "${SC_PATTERN:?}"
+    for u in $units; do case "$u" in $pat) echo "$u";; esac; done
+    exit 0 ;;
+  is-active)  echo active; exit 0 ;;
+  show|restart)
+    unit=""; for a; do unit="$a"; done     # the unit is always the LAST argv
+    if [ "${2:-}" = "show" ]; then
+      case "$unit" in
+        opencrabs.service) echo 111 ;;
+        opencrabs-family.service) echo 222 ;;
+        *) echo 0 ;;
+      esac
+      exit 0
+    fi
+    echo "$unit" >> "${SC_RESTARTS:?}"
+    [ "$unit" = opencrabs.service ] && ln -sf "${SC_FRESH:?}" "${SC_PROC:?}/111/exe"
+    exit 0 ;;
+esac
+exit 1
+SCTL
+  chmod +x "$SD4/bin/systemctl"
+  : > "$SD4/sc-restarts.log"; : > "$SD4/sc-pattern"
   : > "$NOTIFY_LOG"
-  out="$(OC_DEPLOY_STATE_DIR="$SD4" OC_SWAP_TARGET="$T/bin/oc-fake2" \
+  out="$(PATH="$SD4/bin:$PATH" OC_DEPLOY_STATE_DIR="$SD4" OC_SWAP_TARGET="$T/bin/oc-fake2" \
     OC_SWAP_BACKUP_DIR="$SD4/backups" OC_SWAP_RESTART_CMD=true \
     OC_SWAP_ACTIVE_CMD="echo active" OC_SWAP_PID_CMD="echo 222" OC_SWAP_SETTLE=0 OC_SWAP_TRIES=1 \
-    OC_SWAP_SIDECARS=2 OC_SWAP_PRIMARY_UNIT=opencrabs-ops.service \
-    OC_SWAP_SIDECAR_LISTER="$SD4/sc-lister" OC_SWAP_SIDECAR_SHOW="$SD4/sc-show" \
-    OC_SWAP_SIDECAR_ACTIVE="$SD4/sc-active" OC_SWAP_SIDECAR_RESTART="$SD4/sc-restart" \
+    OC_SWAP_SIDECAR_LISTER= \
+    SC_PATTERN="$SD4/sc-pattern" SC_RESTARTS="$SD4/sc-restarts.log" \
+    SC_FRESH="$SD4/bin/fresh" SC_PROC="$SD4/proc" \
+    OC_SWAP_PRIMARY_UNIT=opencrabs-ops.service \
     OC_SWAP_PROC_PREFIX="$SD4/proc" \
     OC_A2A_URL="" OC_DEPLOY_NOTIFY="$SD/notify" OC_DEPLOY_GH="$SD/gh" \
     OC_DEPLOY_ATTRIB="$SD/tools/attrib-stub" OC_DEPLOY_REPO="$T/crepo" OC_DEPLOY_REMOTE="$T/remote.git" \
@@ -3558,47 +3618,91 @@ NSTUB3
     --run 778 --features telegram --artifact-dir "$T/art" 2>&1)"; rc=$?
   check_rc "sidecar-green-rc" $rc 0
   check_has "sidecar-complete" "$out" "SWAP COMPLETE"
+  # (ii) THE GLOB, asserted on the pattern the tool actually passed: it must be
+  # able to match the hyphen-less unit. This is the discriminator for #345 —
+  # `opencrabs-*.service` fails it, `opencrabs*.service` passes.
+  P345="$(cat "$SD4/sc-pattern" 2>/dev/null)"
+  if [ -n "$P345" ]; then
+    case opencrabs.service in $P345) pass=$((pass+1)) ;; \
+      *) fail=$((fail+1)); echo "SELFTEST FAIL: sidecar lister pattern '$P345' cannot match the hyphen-less default-profile unit opencrabs.service (#345)" ;; esac
+  else
+    fail=$((fail+1)); echo "SELFTEST FAIL: sidecar lister never ran — the real systemctl branch is not covered"
+  fi
+  # (i) the counts: exactly one stale unit bounced, one in-sync left alone, and
+  # the primary (opencrabs-ops.service) excluded — it would be a third candidate
+  # if the exclusion were dropped.
   check_has "sidecar-summary" "$out" "SIDECAR SYNC: restarted=1 in_sync=1 failed=0"
-  grep -q "opencrabs.service" "$SD4/sc-restarts.log" \
-    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: stale sidecar not restarted"; }
+  grep -qx "opencrabs.service" "$SD4/sc-restarts.log" \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: stale sidecar (opencrabs.service) not restarted"; }
   grep -q "opencrabs-family.service" "$SD4/sc-restarts.log" \
     && { fail=$((fail+1)); echo "SELFTEST FAIL: in-sync sidecar was restarted"; } || pass=$((pass+1))
+  grep -q "opencrabs-ops.service" "$SD4/sc-restarts.log" \
+    && { fail=$((fail+1)); echo "SELFTEST FAIL: the PRIMARY unit was treated as a sidecar"; } || pass=$((pass+1))
   SCJ="$(grep -l '"step":"sidecar-sync"' "$SD4"/oc-deploy/journal/*.jsonl 2>/dev/null | head -1)"
   [ -n "$SCJ" ] && grep -q '"action":"restarted"' "$SCJ" \
     && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: sidecar-sync journal line missing"; }
-  # 17o. sidecar guard: sandbox default (SIDECARS unset) => sidecars SKIPPED,
-  #      zero restarts even though units would look stale.
+  # 17o. the RETIRED gate is gone, and the VALUE THAT USED TO TURN IT OFF now
+  #      does nothing. `OC_SWAP_SIDECARS=1` was "opt in for a PROD target only",
+  #      i.e. OFF for this sandbox target — the exact shape the old leg asserted
+  #      as a skip. It must now sync like any other green swap, so the stale unit
+  #      is re-armed and the restart count has to move: 1 -> 2.
   printf 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n' > "$SD4/deployed.sha"  # reset: guard (13b) rejects same-sha re-swap
-  out="$(OC_DEPLOY_STATE_DIR="$SD4" OC_SWAP_TARGET="$T/bin/oc-fake2" \
+  ln -sf "$SD4/bin/stale" "$SD4/proc/111/exe"        # opencrabs.service STALE again
+  out="$(PATH="$SD4/bin:$PATH" OC_DEPLOY_STATE_DIR="$SD4" OC_SWAP_TARGET="$T/bin/oc-fake2" \
     OC_SWAP_BACKUP_DIR="$SD4/backups" OC_SWAP_RESTART_CMD=true \
     OC_SWAP_ACTIVE_CMD="echo active" OC_SWAP_SKIP_PROC=1 OC_SWAP_SETTLE=0 OC_SWAP_TRIES=1 \
+    OC_SWAP_SIDECARS=1 OC_SWAP_SIDECAR_LISTER= \
+    SC_PATTERN="$SD4/sc-pattern" SC_RESTARTS="$SD4/sc-restarts.log" \
+    SC_FRESH="$SD4/bin/fresh" SC_PROC="$SD4/proc" \
+    OC_SWAP_PRIMARY_UNIT=opencrabs-ops.service OC_SWAP_PROC_PREFIX="$SD4/proc" \
     OC_A2A_URL="" OC_DEPLOY_NOTIFY="$SD/notify" OC_DEPLOY_GH="$SD/gh" \
     OC_DEPLOY_ATTRIB="$SD/tools/attrib-stub" OC_DEPLOY_REPO="$T/crepo" OC_DEPLOY_REMOTE="$T/remote.git" \
     OC_DEPLOY_SEAL="$SD4/tools/ship/oc-seal" OC_DEPLOY_ARTVERIFY="$SD4/tools/ship/oc-verify-artifact" \
     "$SWAP_BIN" swap-execute --sha cccccccccccccccccccccccccccccccccccccccc \
     --run 779 --features telegram --artifact-dir "$T/art" 2>&1)"; rc=$?
   check_rc "sidecar-guard-rc" $rc 0
-  N_SC="$(grep -h '"step":"sidecar-sync"' "$SD4"/oc-deploy/journal/*.jsonl 2>/dev/null | grep -c 'drill-or-sandbox-or-disabled')"
-  [ "$N_SC" -ge 1 ] \
-    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: sandbox sidecar guard did not skip"; }
-  [ "$(wc -l < "$SD4/sc-restarts.log")" = "1" ] \
-    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: guard run performed sidecar restarts"; }
-  # 17o-bis. ruling-1273 default: PROD target + SIDECARS unset => sidecars
-  #      SKIPPED too (the f3c03269 auto-swap restarted family here — defect).
+  check_has "sidecar-sandbox-syncs" "$out" "SIDECAR SYNC: restarted=1 in_sync=1 failed=0"
+  [ "$(wc -l < "$SD4/sc-restarts.log")" = "2" ] \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: a non-prod swap did not sync the stale sidecar (the deleted gate's behaviour came back)"; }
+  # no run may journal a `skipped` sidecar reason unless it is a DRILL.
+  N_SC="$(grep -h '"step":"sidecar-sync"' "$SD4"/oc-deploy/journal/*.jsonl 2>/dev/null | grep -c '"skipped"')"
+  [ "$N_SC" = "0" ] \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: a GREEN swap journaled a skipped sidecar-sync ($N_SC rows) — DRILL is the only skip"; }
+  # 17o-bis. INVERSION of the retired leg. It used to assert that an unset gate
+  #      on a "PROD target" SKIPPED the fan-out — the retired ruling, and note
+  #      that even then its target was `$T/bin/oc-fake2`, so the prod branch it
+  #      named was never exercised either. The law now says the opposite, so this
+  #      leg asserts the RESTART ACTUALLY HAPPENS for the last remaining "off"
+  #      value (=0, "always off"), and then that the switch is gone from the
+  #      source entirely.
+  #
+  #      A literal prod `SWAP_TARGET` is deliberately NOT used: a swap installs
+  #      over its target, so naming /usr/local/bin/opencrabs would replace the
+  #      live binary from inside a test. The source guard below is the part a
+  #      fixture cannot fake, and it covers every value at once — which is why
+  #      `=2` (already "on" before the change) needs no functional leg of its own.
   printf 'cccccccccccccccccccccccccccccccccccccccc\n' > "$SD4/deployed.sha"  # reset same-sha guard
-  OC_SWAP_TARGET="$T/bin/oc-fake2" \
-    OC_DEPLOY_STATE_DIR="$SD4" OC_SWAP_BACKUP_DIR="$SD4/backups" OC_SWAP_RESTART_CMD=true \
+  ln -sf "$SD4/bin/stale" "$SD4/proc/111/exe"        # STALE again
+  out="$(PATH="$SD4/bin:$PATH" OC_DEPLOY_STATE_DIR="$SD4" OC_SWAP_TARGET="$T/bin/oc-fake2" \
+    OC_SWAP_BACKUP_DIR="$SD4/backups" OC_SWAP_RESTART_CMD=true \
     OC_SWAP_ACTIVE_CMD="echo active" OC_SWAP_SKIP_PROC=1 OC_SWAP_SETTLE=0 OC_SWAP_TRIES=1 \
+    OC_SWAP_SIDECARS=0 OC_SWAP_SIDECAR_LISTER= \
+    SC_PATTERN="$SD4/sc-pattern" SC_RESTARTS="$SD4/sc-restarts.log" \
+    SC_FRESH="$SD4/bin/fresh" SC_PROC="$SD4/proc" \
+    OC_SWAP_PRIMARY_UNIT=opencrabs-ops.service OC_SWAP_PROC_PREFIX="$SD4/proc" \
     OC_A2A_URL="" OC_DEPLOY_NOTIFY="$SD/notify" OC_DEPLOY_GH="$SD/gh" \
     OC_DEPLOY_ATTRIB="$SD/tools/attrib-stub" OC_DEPLOY_REPO="$T/crepo" OC_DEPLOY_REMOTE="$T/remote.git" \
     OC_DEPLOY_SEAL="$SD4/tools/ship/oc-seal" OC_DEPLOY_ARTVERIFY="$SD4/tools/ship/oc-verify-artifact" \
     "$SWAP_BIN" swap-execute --sha dddddddddddddddddddddddddddddddddddddddd \
-    --run 780 --features telegram --artifact-dir "$T/art" >/dev/null 2>&1
-  N_SC2="$(grep -h '"step":"sidecar-sync"' "$SD4"/oc-deploy/journal/*.jsonl 2>/dev/null | grep -c 'drill-or-sandbox-or-disabled')"
-  [ "$N_SC2" -ge 2 ] \
-    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: prod default restarted sidecars (ruling 1273)"; }
-  [ "$(wc -l < "$SD4/sc-restarts.log")" = "1" ] \
-    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: 1273-default run restarted a sidecar"; }
+    --run 780 --features telegram --artifact-dir "$T/art" 2>&1)"; rc=$?
+  check_rc "sidecar-gate-inert-rc" $rc 0
+  check_has "sidecar-gate-inert-syncs" "$out" "SIDECAR SYNC: restarted=1 in_sync=1 failed=0"
+  [ "$(wc -l < "$SD4/sc-restarts.log")" = "3" ] \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: OC_SWAP_SIDECARS=0 still suppressed the fan-out — the retired opt-in is back"; }
+  # and the switch itself must not exist in the tool at all: the arms above can
+  # only see the values they happen to pass, while this sees every value.
+  [ "$(grep -c 'OC_SWAP_SIDECARS' "$SRC_SWAP" 2>/dev/null || true)" = "0" ] \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: oc-swap still references OC_SWAP_SIDECARS — the retired opt-in must be gone (#345)"; }
   # 17m. poll RED scan (issue #24 wiring): latest failed carrier run fans out
   #      (blame path via 9001 annotations); second poll is idempotent no-op.
   rm -f "$SD/oc-deploy/journal/"fanout-888-*.jsonl   # clear piggyback noise from earlier poll cases

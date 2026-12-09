@@ -101,25 +101,27 @@ swap_ensure_detached() { # re-exec outside the bounce cgroup (argv from ORIG_ARG
 # post_verify sets the globals PV_MATCH / PV_DETAIL, which its caller reads.
 
 sidecar_sync() { # $1 = deployed binary sha ; $2 = drill flag (0/1) ; GREEN path only
-  local EXP="$1" DRILL="${2:-0}" EN=0 U PID PSHA ACT RRC NPID NSHA
+  local EXP="$1" DRILL="${2:-0}" U PID PSHA ACT RRC NPID NSHA
   local RESTARTED=0 INSYNC=0 FAILED=0 DETAIL="[]"
-  # Ruling 1273 (HQ, 2026-09-03, canonical): an ops-profile swap
-  # restarts opencrabs-ops.service ONLY — sibling daemons legitimately keep
-  # the old binary + (deleted) exe. Sidecar sync is therefore OPT-IN
-  # (supersedes the 2026-08-31 auto-sync, whose default restart of family
-  # violated 1273 during the f3c03269 auto-swap): OC_SWAP_SIDECARS=1 opts in
-  # for a PROD target, =2 force-enables (selftest/sandbox), unset/0 = off.
-  [ "$DRILL" = "1" ] && EN=0
-  case "${OC_SWAP_SIDECARS:-0}" in
-    2) EN=1 ;;
-    1) [ "$SWAP_TARGET" = "/usr/local/bin/opencrabs" ] && EN=1 ;;
-  esac
-  if [ "$EN" != "1" ]; then
-    jline sidecar-sync 0 '{"skipped":"drill-or-sandbox-or-disabled"}'
+  # LAW (owner order 2026-12-09 "yes, simplify it all"; ruling 1273 RETIRED):
+  # a GREEN ops swap brings EVERY sibling daemon to the deployed sha. There is
+  # no opt-in switch and no per-unit carve-out — the default-profile daemon and
+  # every hyphenated sibling all run the deployed binary afterwards. The retired
+  # ruling held the opposite and cost a manual step on every landing: measured
+  # 2026-12-09, the default+family pair sat 11 landed commits behind while ops
+  # ran current, serving users a pre-fix binary.
+  #
+  # A DRILL is the ONLY skip: a drill deliberately installs the wrong artifact
+  # and rolls back, so it must never bounce a production unit.
+  if [ "$DRILL" = "1" ]; then
+    jline sidecar-sync 0 '{"skipped":"drill"}'
     return 0
   fi
   local LIST
-  LIST="$( { if [ -n "${OC_SWAP_SIDECAR_LISTER:-}" ]; then "$OC_SWAP_SIDECAR_LISTER"; else systemctl --user list-units --plain --no-legend --all 'opencrabs-*.service' 2>/dev/null | awk '{print $1}'; fi; } 2>/dev/null || true)"
+  # `opencrabs*.service`, NOT `opencrabs-*.service`: the latter cannot match the
+  # hyphen-less default-profile unit `opencrabs.service`, so the daemon that
+  # serves the default profile was never even a candidate (factory#345).
+  LIST="$( { if [ -n "${OC_SWAP_SIDECAR_LISTER:-}" ]; then "$OC_SWAP_SIDECAR_LISTER"; else systemctl --user list-units --plain --no-legend --all 'opencrabs*.service' 2>/dev/null | awk '{print $1}'; fi; } 2>/dev/null || true)"
   while IFS= read -r U; do
     [ -n "$U" ] || continue
     [ "$U" = "${OC_SWAP_PRIMARY_UNIT:-opencrabs-ops.service}" ] && continue
@@ -972,13 +974,13 @@ swap_execute() {
   # --- sidecar sync (#47): the default/family daemons run the SAME binary as
   #     ops; a swap that bounces only ops leaves them stale (found live
   #     2026-08-31: default+family were 2 days behind after 3 swaps). After a
-  #     GREEN ops post-verify, every active opencrabs-*.service user unit
+  #     GREEN ops post-verify, every active opencrabs*.service user unit
   #     (primary excluded) whose MainPID exe sha != deployed sha is restarted
   #     and re-verified. NON-FATAL by design: a sidecar that refuses to bounce
   #     is journaled (sidecar-unit exit=1), never fails the swap.
-  #     Gates: DRILL -> off; sandbox (non-default SWAP_TARGET) -> off unless
-  #     OC_SWAP_SIDECARS=2 (selftest force); unset/0 -> always off (ruling
-  #     1273 default; =1 opts a PROD target back in).
+  #     Gates: DRILL -> off (the only skip; a drill never bounces prod units).
+  #     No other gate — every green swap syncs every sibling daemon (owner
+  #     order 2026-12-09; ruling 1273 retired, factory#345).
   #     Selftest shims: OC_SWAP_SIDECAR_LISTER/SHOW/ACTIVE/RESTART (command per
   #     unit) + OC_SWAP_PROC_PREFIX (fake /proc) + OC_SWAP_PRIMARY_UNIT.
 
