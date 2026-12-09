@@ -2,6 +2,35 @@
 
 # Changelog — opencrabs-dev
 
+## v0.4.378 — reference-ship-traps.md gets under the 32 KiB cap, on real redundancy
+
+**Change.** `reference-ship-traps.md` was **32769 B against `BYTES_CAP=32768` — over by one
+byte**, which is why it sat outside `oc-lint-laws`' `DEFAULT_CORPUS` while `oc-ledger`'s
+`LAW_FILES` still digested it: the last undigested/linted asymmetry of the #351/#355 roster
+work, and the file whose addition the lint tool's own suppression comments (`oc-lint-laws:700`,
+`:942`) were written to unblock. Three edits take it to **32508 B**, ~260 B of headroom:
+
+- the reload-set sentence now points at `fleet-directives.md` instead of re-listing both roles'
+  reload sets — that list is declared once, there, and a second copy is a drift surface;
+- the Leg 1 job triad points at the glossary's **CI gate** entry instead of restating the
+  three jobs and their flags;
+- `Load when:` stops restating that `editor.md` / `shipper.md` are the procedures.
+
+**Why not a two-byte shave.** `head -c 32768` lints clean, and it was rejected: it leaves ZERO
+headroom, so the next sentence anyone adds re-reddens the corpus and the cheap repair is then to
+mute the leg. Every byte removed here is duplicated law, not prose trimmed to satisfy a number.
+Each edit was checked against the corpus for verbatim and near-duplicate sentences with
+`shipper.md` and `fleet-directives.md` first — zero overlap, which is why the trims are
+re-pointings at a single home rather than deletions.
+
+**Toolsmith's side, unchanged.** `DEFAULT_CORPUS` and the `#355` declaration live in
+`tools/audit/oc-lint-laws` (TOOLSMITH's surface): the declaration is removed by them and the
+file added by them, in one change, now that the file fits.
+
+**Bump owed.** This file IS in `LAW_FILES`, so the edit moves the digest — `check-version`
+refused `CAUSE UNBUMPED-LAW` at `68d0c65ff` and this publishes it. No rule that binds the fork
+moves.
+
 ## v0.4.377 — law rosters reconciled; the standalone sweep's code residuals closed
 
 **Change.** A version stamp was owed because `tools/state/oc-ledger`'s `LAW_FILES` grew: #351
