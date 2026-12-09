@@ -122,7 +122,7 @@ change only on census evidence + owner word (ship-time fold, §FAMILY: META).
      reading load) against the cost of growth.
      PLUS the EXPLORATION & DRY VERIFICATION GATE (v0.4.182): every code-producing
      role file (e.g. `editor.md` Phase 3) MUST explicitly mandate structural symbol
-     exploration (`memory_search scope="external"`) and DRY verification before
+     exploration (`index_search scope="files"`) and DRY verification before
      editing or writing code. Flag any exploration phase that permits blind code edits
      based on literal text grep alone without symbol-graph, caller-tree, and
      shared-abstraction analysis.

@@ -1,5 +1,23 @@
 <!-- rotation: entries older than v0.4.354 are in tools/docs/archive/CHANGELOG-pre-v0.4.354.md -->
 
+## v0.4.382 — #1214 tool rename in the skill tree + the DRY gate's checkout bound
+
+`memory_search` → `index_search` (#1214, `a2a8d85eb`, one-release alias; scopes `history` / `rules` /
+`files` / `all`, default `history`). 8 live law lines across 4 files updated; the 11 remaining hits are
+archived changelogs and dated cycle reports, frozen and correctly untouched. An alias keeps the old
+spelling working for exactly one release, then it breaks silently — hence the sweep.
+
+**The finding worth reading: the DRY gate could measure nothing and still read as satisfied.**
+`editor.md` §Phase 3 mandates `index_search scope="files"` before any edit. Measured 2026-12-09: the
+external index covers exactly one path, `/root/opencrabs/src` (`config.toml` `[memory]` `extra_paths`),
+and that path resolves to whatever `/root/opencrabs` has CHECKED OUT — which sat on a feature branch
+**511 commits behind `origin/main`**. `scope="files"` returned "No matches" for `canonical_tool_name`,
+a symbol that exists at `origin/main` (`src/brain/tools/registry.rs`, 5 occurrences). So a zero means
+*not in that checkout*, never *not present*, and a hit is authoritative only for the branch checked out
+there. §Phase 3 now states the bound and names `grep` + `read_file` over the lane's own tree as the
+mandatory fallback whenever the checkout trails the base being edited — a zero with no fallback read is
+a DRY gate that did not run. The stale-index half is [opencrabs#1213](https://github.com/leshchenko1979/opencrabs/issues/1213).
+
 ## v0.4.381 — c31 review landing: every law-side plan row, 12 files (Duty-6)
 
 Landing of the 2026-12-02 review cycle (c31). Every row was re-verified first-hand before it was

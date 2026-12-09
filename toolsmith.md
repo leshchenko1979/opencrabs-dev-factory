@@ -96,7 +96,7 @@ Hard discipline for every change:
 ### Explore & DRY gate — before the first edit (mandatory, same intent as editor.md Phase 3)
 
 `tools/` is shell + Python, and the external symbol graph indexes only
-`/root/opencrabs/src/**/*.rs` — so the editor's `memory_search scope="external"`
+`/root/opencrabs/src/**/*.rs` — so the editor's `index_search scope="files"`
 gate does NOT cover this lane's code. The equivalent here is a filesystem one,
 and it is still mandatory:
 

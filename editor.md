@@ -215,9 +215,11 @@ Fetch the remote: `git -C ~/opencrabs fetch origin`.
   ```
 - **Checkable Completion Formula**: DONE = Worktree exclusivity maintained, edits isolated to `~/opencrabs-wt/<task>`.
 
-## Phase 3 — Explore before writing (Imperative `memory_search` & DRY Gate)
+## Phase 3 — Explore before writing (Imperative `index_search` & DRY Gate)
 
-**Using `memory_search scope="external"` is STRICTLY IMPERATIVE before writing or editing any code.** Three obligations: (1) **map the symbol graph** — `"who calls <Fn>"`, `"where is <Symbol> defined"`, `"who implements <Trait>"` — and enumerate all callers, callees and consumers before touching a file; (2) **DRY** — assume a helper/parser/abstraction already exists, so search before writing any new one; copy-pasting or a redundant parallel abstraction is a direct violation; (3) **no blind grep** — plain `grep` is for literal text only, and editing code from literal `grep` alone without the structural map is strictly prohibited.
+**Using `index_search scope="files"` is STRICTLY IMPERATIVE before writing or editing any code.** Three obligations: (1) **map the symbol graph** — `"who calls <Fn>"`, `"where is <Symbol> defined"`, `"who implements <Trait>"` — and enumerate all callers, callees and consumers before touching a file; (2) **DRY** — assume a helper/parser/abstraction already exists, so search before writing any new one; copy-pasting or a redundant parallel abstraction is a direct violation; (3) **no blind grep** — plain `grep` is for literal text only, and editing code from literal `grep` alone without the structural map is strictly prohibited.
+
+**CHECKOUT BOUND — the index covers ONE working tree, not "the code".** `extra_paths` names the single absolute path `/root/opencrabs/src` (`config.toml` `[memory]`), and that path resolves to whatever branch `/root/opencrabs` happens to have CHECKED OUT — which is frequently not `main` and is never your worktree. Measured 2026-12-09: that tree sat on a feature branch **511 commits behind `origin/main`**, so `scope="files"` returned "No matches" for `canonical_tool_name`, a symbol that exists at `origin/main` (`src/brain/tools/registry.rs`, 5 occurrences). **A zero therefore means *not in that checkout*, never *not present*** — and a HIT is authoritative only for the branch checked out there. Run the gate anyway: it is still the cheapest structural map for code that has not diverged. For your worktree's own delta, and whenever the checkout is behind the base you are editing, the structural map is `grep` + `read_file` over YOUR tree — the fallback is named here so the gate cannot silently measure nothing. A `scope="files"` zero with no fallback read is a DRY gate that did not run. The stale-index half is [opencrabs#1213](https://github.com/leshchenko1979/opencrabs/issues/1213).
 - **Library APIs & Traits**:
    - Verify external/crate traits and version-specific methods with `grep_docs` (Context7) before calling them.
 - **Module Sizing**:
@@ -229,7 +231,7 @@ Fetch the remote: `git -C ~/opencrabs fetch origin`.
    - State WHY the code was introduced before proposing to change it. A guard, cap or band that looks wrong is often a deliberate trade against a named incident — the rationale lives in the commit body, the doc comment or the cited issue, NEVER in the numbers alone.
    - An issue TITLE is a claim, not a finding: a stale-open issue asserting an unfixed defect makes a lane re-implement landed work. Reproduce at HEAD before believing it.
 
-- **Checkable Completion Formula**: DONE = Full symbol graph & caller tree mapped via `memory_search scope="external"`, DRY reuse verified, trait/API signatures confirmed via `grep_docs`, and issue provenance (blame → connected issues/PRs → stated rationale) established before the first edit.
+- **Checkable Completion Formula**: DONE = Full symbol graph & caller tree mapped via `index_search scope="files"`, DRY reuse verified, trait/API signatures confirmed via `grep_docs`, and issue provenance (blame → connected issues/PRs → stated rationale) established before the first edit.
 
 ## Phase 4 — Shape the change
 
@@ -401,7 +403,7 @@ Your answer is always the SAME sequence:
    it. Missing? File it first (Phase 1 procedure). Fixing before filing
    violates the issue-first hard rule (SKILL.md).
 1. **DRY GATE (§Phase 3 binds unchanged)**: before editing any file you MUST run
-   `memory_search scope="external"` over `/root/opencrabs/src/**/*.rs` to map callers and symbol definitions.
+   `index_search scope="files"` over `/root/opencrabs/src/**/*.rs` to map callers and symbol definitions.
 
 2. `oc-wt add <task> <branch>` — fresh worktree at the relevant sha (§Phase 2 lifecycle).
 3. reproduce → fix → `oc-commit -m "<msg>"` — the gated wrapper takes `Session-Id` from the
@@ -415,7 +417,7 @@ Your answer is always the SAME sequence:
    the rc register is `reference-ship-traps.md`.
 
 **Per-commit laws live in their phases:** branch-attached HEAD + signing → §Phase 4; worktree-writer exclusivity → §Phase 2. They bind EVERY commit in ANY phase — read them there.
-- **Checkable Completion Formula**: DONE = Bug reproduced + memory_search caller check performed + fix committed with trailers + the fix sha is on `origin/main` and the shipper reports it DEPLOYED + **Phase 6 smoke re-test PASSED on the swapped binary** + worktree removed.
+- **Checkable Completion Formula**: DONE = Bug reproduced + `index_search` caller check performed + fix committed with trailers + the fix sha is on `origin/main` and the shipper reports it DEPLOYED + **Phase 6 smoke re-test PASSED on the swapped binary** + worktree removed.
 
 ## Phase 7 + 7b — RETIRED (2026-12-09, standalone)
 
