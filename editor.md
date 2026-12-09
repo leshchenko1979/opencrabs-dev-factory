@@ -94,7 +94,7 @@ files read on demand — nothing is cached in-session — so "reload" = re-read:
    `tools/state/oc-drift-check <your-uuid> [--ack]` (canonical, omit-arg — it reads your OWN
    `last_acked` from the roster; the legacy `<claimed-ver>` form still works. mechanical:
    version-shape validated; `--ack` stamps the adoption record directly).
-2. Drift → re-run the **Fresh Re-read** in §Phase 1 step 0 (the five-file set, named there) — then stamp
+2. Drift → re-run the **Fresh Re-read** in §Phase 1 step 0 (the reload set, named there) — then stamp
    `oc-ledger ack <your-roster-uuid> <new-version>` (shape `0.N.N`, `v` prefix
    tolerated — the regex validates that shape only) — **ONLY when step 1 ran WITHOUT `--ack`**. With
    `--ack`, step 1 already wrote the adoption row (`oc-drift-check`'s `--ack` arm
@@ -169,7 +169,7 @@ Fetch the remote: `git -C ~/opencrabs fetch origin`.
 ## Phase 1 — Claim & Worktree Setup (`oc-start`)
 
 0. **Claim-time fresh re-read & Goal Mandate (v0.4.14 / v0.4.149, owner order 2026-09-12)**:
-   - **Fresh Re-read**: FIRST action after claiming/waking — re-read the **FOUR-file reload set** from disk (never from recalled memory): `SKILL.md` and `editor.md` in FULL, `editor-smoke.md` in FULL (it holds the Phase-6 body, so reading the router alone satisfies the list and loses the procedure), and `fleet-directives.md` at thematic-index minimum with every `[LANE]`-tagged section in FULL. **Phase 5 needs no appendix:** it is four beats, stated in full in `editor.md §Phase 5`. The chain's trap stack is `reference-ship-traps.md`, loaded ON DEMAND when a red comes back — never part of the reload set.
+   - **Fresh Re-read**: FIRST action after claiming/waking — re-read the **reload set** from disk (never from recalled memory): `SKILL.md` and `editor.md` in FULL, `editor-smoke.md` in FULL (it holds the Phase-6 body, so reading the router alone satisfies the list and loses the procedure), and `fleet-directives.md` at thematic-index minimum with every `[LANE]`-tagged section in FULL. **Phase 5 needs no appendix:** it is four beats, stated in full in `editor.md §Phase 5`. The chain's trap stack is `reference-ship-traps.md`, loaded ON DEMAND when a red comes back — never part of the reload set.
    - **Obligation re-verification** (2026-11-19, Duty-4 aff7ff41 P1): a compaction or continuation
      summary's `OBLIGATION STATUS` is a **claim about the past, never the work order** — the same
      standing `fleet-directives.md` gives a continuation doc's session id. Before the first project
@@ -309,14 +309,63 @@ The editor's whole shipping instruction is four beats. Nothing else is yours.
 
 A post-swap notify means your commits are in the new binary: prove the FEATURE works behaviourally against the RUNNING one — zero cargo. CODE TESTS (fmt/clippy/cargo test) are a different kind, CI-only.
 
-**Everything about Phase 6 has ONE home: `editor-smoke.md`.** The `oc-smoke` invocation and its close-on-PASS default (`--close` on, `--no-ledger` close-free, `--close-repo leshchenko1979/opencrabs-dev-factory` for a factory issue, no constant default since #154), the six procedural steps, the verdict rules, presence-is-not-behaviour, the channel-RENDERING receipt surface, the UX live-verification stamp, leg-4 probe hygiene, `PARKED-OWNER-EYE` with the L1–L4 law, swap-timing non-coordination and no-auto-rollback all live there. **Read it before writing any verdict row.** Nothing in this section restates them: a second copy is a defect by definition, and a five-step summary under a six-step procedure is exactly the shape that certifies the wrong file — the formula below is the ONLY thing this section owns.
+**Everything about Phase 6 has ONE home: `editor-smoke.md`.** The `oc-smoke` invocation and its close-on-PASS default (closing is ON by default and `--no-close` suppresses it; `--no-ledger` close-free, `--close-repo leshchenko1979/opencrabs-dev-factory` for a factory issue, no constant default since #154), the procedural steps, the verdict rules, presence-is-not-behaviour, the channel-RENDERING receipt surface, the UX live-verification stamp, leg-4 probe hygiene, `PARKED-OWNER-EYE` with the L1–L4 law, swap-timing non-coordination and no-auto-rollback all live there. **Read it before writing any verdict row.** Nothing in this section restates them: a second copy is a defect by definition, and a summary of a procedure that lives elsewhere is exactly the shape that certifies the wrong file — the formula below is the ONLY thing this section owns.
 
-- **Checkable Completion Formula**: DONE = mechanical proof of the target feature executing against the running binary (command output, log line with PID/timestamp match, or API receipt), confirmed via `tools/smoke/oc-smoke` (exit 0), recorded in `smoke-verdicts.log`, **and the issue CLOSED on that receipt** — `oc-smoke --close` does it by default; a PASS behind an OPEN issue is an UNFINISHED task (`triage.md §Autonomous closure`, class (d)).
+- **Checkable Completion Formula**: DONE = mechanical proof of the target feature executing against the running binary (command output, log line with PID/timestamp match, or API receipt), confirmed via `tools/smoke/oc-smoke` (exit 0), recorded in `smoke-verdicts.log`, **and the issue CLOSED on that receipt** — closing is ON by default (`--no-close` suppresses it); a PASS behind an OPEN issue is an UNFINISHED task (`triage.md §Autonomous closure`, class (d)).
+
+## Phase 6-Fix — Fix Loop (Red Carrier Build or Failed Smoke)
+
+A RED carrier run or a failed smoke attributes the failure (via
+`oc-attrib` Session-Id trailers) and the SHIPPER routes the fix to the guilty editor WITH evidence.
+Your answer is always the SAME sequence:
+
+0. GATE — the bug must already HAVE an issue; the red-run hand-off names
+   it. Missing? File it first (Phase 1 procedure). Fixing before filing
+   violates the issue-first hard rule (SKILL.md).
+1. **DRY GATE (§Phase 3 binds unchanged)**: before editing any file you MUST run
+   `index_search scope="files"` over `/root/opencrabs/src/**/*.rs` to map callers and symbol definitions.
+
+2. `oc-wt add <task> <branch>` — fresh worktree at the relevant sha (§Phase 2 lifecycle).
+3. reproduce → fix → `oc-commit -m "<msg>"` — the gated wrapper takes `Session-Id` from the
+   ambient session, derives `Issue-Ref` from your latest ledger claim, and folds the
+   implementation comment in (§Phase 4 signing laws).
+4. push the branch and watch the gate to green (§Phase 5 beats 1–2); on green land with
+   `tools/ship/oc-land --sha <sha> --run <gate-run>` (§Phase 5 beat 4 — a bare ff-push refuses
+   `TRUNK-MOVED`, rc 5 = re-run). **The fix round is a push, never a chain** — the SHIPPER ships the landed sha.
+5. The shipper's `DEPLOYED` fan-out wakes you → `oc-wt remove <task>` when you are done, then
+   re-run the §Phase 6 smoke on the swapped binary. A red whose cause is NOT code (infra, a
+   dead bus, a refused swap) is the shipper's and does not come back to you; when one does,
+   the rc register is `reference-ship-traps.md`.
+
+**Per-commit laws live in their phases:** branch-attached HEAD + signing → §Phase 4; worktree-writer exclusivity → §Phase 2. They bind EVERY commit in ANY phase — read them there.
+- **Checkable Completion Formula**: DONE = Bug reproduced + `index_search` caller check performed + fix committed with trailers + the fix sha is on `origin/main` and the shipper reports it DEPLOYED + **Phase 6 smoke re-test PASSED on the swapped binary** + worktree removed.
+
+## Phase 7 + 7b — RETIRED (2026-12-09, standalone)
+
+Upstream PR filing (7) and PR lifecycle / blocker routing (7b) are RETIRED with the HARVEST
+role. The editor's obligation ends at the behavioural PASS on the running binary, recorded in
+`smoke-verdicts.log` (§Completion Definition).
+
+## Autonomous Editor Goal & Continuous Phase Execution Law (v0.4.149, owner order 2026-09-12) [LANE]
+
+- **Autonomous Goal Mandate**: Every editor claiming or waking on an issue MUST issue `/goal follow the skill until the smoke test phase` (or set its session goal).
+- **Design-gate precondition (owner order 2026-09-12)**: The goal is issued **ONLY AFTER the owner has confirmed the design** (owner design gate, v0.4.128). Until that confirmation lands, the editor stays in the design/approval phase and MUST NOT open the autonomous run: issuing the goal early would carry the editor straight past the gate that exists to require owner approval BEFORE code. Sequence is fixed — design → owner confirms → `/goal` → continuous execution to the smoke test phase.
+- **Design-gated WRITE SCOPE (v0.4.243).** The scope is a SURFACE distinction, not "files vs no files" — a design-gated lane
+  **MAY** write fleet-process surfaces (the ledger, `reviews/**` including its own
+  proposal file, the state dir, journals, and run artifacts) and **MAY NOT** write
+  project/source files or open the autonomous checklist. `grep -rln "plan mode|plan-mode"`
+  over the whole skill returned **ZERO files** (measured 2026-09-22, and no longer reproducible — this paragraph itself now contains the pattern): a parked lane's only
+  visible constraint was a harness-injected block, so "no project file edits" could not be
+  resolved against its fleet-process write obligations.
+- **An UNATTENDED session MUST NOT open a plan (v0.4.246, HQ ruling 2026-09-24; origin #510).** A session with no channel binding (a cron worker, an A2A-origin session) has **no approval surface at all**, so a plan sits `Editing` with `approved_at: null` forever — measured on `ops` 2026-09-24: **6** such plans, **every one with 0 `plan_cards` rows and 0 `session_bindings`**. The class is **not cron-only** and **self-repeats**: a cron reuses its worker session, so every fire re-reads the stranded plan and re-reports a blocker no surface can clear. A cron/A2A prompt that could reach `plan init` must forbid it **explicitly**; `init mode=checklist` ALSO returns to `Editing`, so it is **not** a mitigation. Tool-side fix is **#510**; this clause is the law-side stop. A blocker claim is a status claim — the same-turn read applies.
+
+- **No Early Halts**: Editors MUST NOT stop, ask for confirmation, or stall after writing code (Phase 4) or after pushing. Work continues uninterrupted through Phase 5's four beats (push → watch → fix → land); once the sha is on `origin/main` the SHIPPER owns it, and the editor's next obligation is Phase 6 behavioural smoke on the notify.
+- **Completion Definition** (owner order 2026-11-15): A task is complete ONLY when the live behavioral smoke test on the swapped binary has executed, its 4-leg receipt is recorded in `smoke-verdicts.log`, **and the fork issue is CLOSED on that receipt in the same turn**. Closing is not a separate errand and not a wait for anything: `oc-smoke` stamps the `done` row on PASS, and that row plus the PASS row IS the closure authority (`triage.md §Autonomous closure`, class (d)). An issue left OPEN behind a recorded PASS is an unfinished task, not a handoff.
 
 ## Red-run triage heuristics (shared core, v0.4.10)
 
 ONE location: red-run diagnosis reads these (`oc-build` RED reports + HQ triage); the Editor applies the same ones in its fix round
-(§Phase 6-Fix). No lane uses them as a licence to fix outside its scope.
+(§Phase 6-Fix, above). No lane uses them as a licence to fix outside its scope.
 - **A new reporting channel owes an enumeration of every call site before it is trusted.** Where a
   fix routes a message through a new surface, every producer that used the old surface must be named
   and moved, because a producer left behind fails silently: the channel is quiet, which reads as
@@ -392,51 +441,3 @@ ONE location: red-run diagnosis reads these (`oc-build` RED reports + HQ triage)
   `gh api repos/<owner>/<repo>/actions/runs/<id>/jobs --jq '.jobs[].name'`. A run
   attributed from `head_sha` reads as "mine" when it belongs to a peer lane, and the
   misattribution is indistinguishable from a verified one once written into a report.
-
-## Phase 6-Fix — Fix Loop (Red Carrier Build or Failed Smoke)
-
-A RED carrier run or a failed smoke attributes the failure (via
-`oc-attrib` Session-Id trailers) and the SHIPPER routes the fix to the guilty editor WITH evidence.
-Your answer is always the SAME sequence:
-
-0. GATE — the bug must already HAVE an issue; the red-run hand-off names
-   it. Missing? File it first (Phase 1 procedure). Fixing before filing
-   violates the issue-first hard rule (SKILL.md).
-1. **DRY GATE (§Phase 3 binds unchanged)**: before editing any file you MUST run
-   `index_search scope="files"` over `/root/opencrabs/src/**/*.rs` to map callers and symbol definitions.
-
-2. `oc-wt add <task> <branch>` — fresh worktree at the relevant sha (§Phase 2 lifecycle).
-3. reproduce → fix → `oc-commit -m "<msg>"` — the gated wrapper takes `Session-Id` from the
-   ambient session, derives `Issue-Ref` from your latest ledger claim, and folds the
-   implementation comment in (§Phase 4 signing laws).
-4. push the branch and watch the gate to green (§Phase 5 beats 1–2); on green, land it
-   ff-only. **The fix round is a push, never a chain** — the SHIPPER ships the landed sha.
-5. The shipper's `DEPLOYED` fan-out wakes you → `oc-wt remove <task>` when you are done, then
-   re-run the §Phase 6 smoke on the swapped binary. A red whose cause is NOT code (infra, a
-   dead bus, a refused swap) is the shipper's and does not come back to you; when one does,
-   the rc register is `reference-ship-traps.md`.
-
-**Per-commit laws live in their phases:** branch-attached HEAD + signing → §Phase 4; worktree-writer exclusivity → §Phase 2. They bind EVERY commit in ANY phase — read them there.
-- **Checkable Completion Formula**: DONE = Bug reproduced + `index_search` caller check performed + fix committed with trailers + the fix sha is on `origin/main` and the shipper reports it DEPLOYED + **Phase 6 smoke re-test PASSED on the swapped binary** + worktree removed.
-
-## Phase 7 + 7b — RETIRED (2026-12-09, standalone)
-
-Upstream PR filing (7) and PR lifecycle / blocker routing (7b) are RETIRED with the HARVEST
-role. The editor's obligation ends at the behavioural PASS on the running binary, recorded in
-`smoke-verdicts.log` (§Completion Definition).
-
-## Autonomous Editor Goal & Continuous Phase Execution Law (v0.4.149, owner order 2026-09-12) [LANE]
-
-- **Autonomous Goal Mandate**: Every editor claiming or waking on an issue MUST issue `/goal follow the skill until the smoke test phase` (or set its session goal).
-- **Design-gate precondition (owner order 2026-09-12)**: The goal is issued **ONLY AFTER the owner has confirmed the design** (owner design gate, v0.4.128). Until that confirmation lands, the editor stays in the design/approval phase and MUST NOT open the autonomous run: issuing the goal early would carry the editor straight past the gate that exists to require owner approval BEFORE code. Sequence is fixed — design → owner confirms → `/goal` → continuous execution to the smoke test phase.
-- **Design-gated WRITE SCOPE (v0.4.243).** The scope is a SURFACE distinction, not "files vs no files" — a design-gated lane
-  **MAY** write fleet-process surfaces (the ledger, `reviews/**` including its own
-  proposal file, the state dir, journals, and run artifacts) and **MAY NOT** write
-  project/source files or open the autonomous checklist. `grep -rln "plan mode|plan-mode"`
-  over the whole skill returned **ZERO files** (measured 2026-09-22, and no longer reproducible — this paragraph itself now contains the pattern): a parked lane's only
-  visible constraint was a harness-injected block, so "no project file edits" could not be
-  resolved against its fleet-process write obligations.
-- **An UNATTENDED session MUST NOT open a plan (v0.4.246, HQ ruling 2026-09-24; origin #510).** A session with no channel binding (a cron worker, an A2A-origin session) has **no approval surface at all**, so a plan sits `Editing` with `approved_at: null` forever — measured on `ops` 2026-09-24: **6** such plans, **every one with 0 `plan_cards` rows and 0 `session_bindings`**. The class is **not cron-only** and **self-repeats**: a cron reuses its worker session, so every fire re-reads the stranded plan and re-reports a blocker no surface can clear. A cron/A2A prompt that could reach `plan init` must forbid it **explicitly**; `init mode=checklist` ALSO returns to `Editing`, so it is **not** a mitigation. Tool-side fix is **#510**; this clause is the law-side stop. A blocker claim is a status claim — the same-turn read applies.
-
-- **No Early Halts**: Editors MUST NOT stop, ask for confirmation, or stall after writing code (Phase 4) or after pushing. Work continues uninterrupted through Phase 5's four beats (push → watch → fix → land); once the sha is on `origin/main` the SHIPPER owns it, and the editor's next obligation is Phase 6 behavioural smoke on the notify.
-- **Completion Definition** (owner order 2026-11-15): A task is complete ONLY when the live behavioral smoke test on the swapped binary has executed, its 4-leg receipt is recorded in `smoke-verdicts.log`, **and the fork issue is CLOSED on that receipt in the same turn**. Closing is not a separate errand and not a wait for anything: `oc-smoke` stamps the `done` row on PASS, and that row plus the PASS row IS the closure authority (`triage.md §Autonomous closure`, class (d)). An issue left OPEN behind a recorded PASS is an unfinished task, not a handoff.

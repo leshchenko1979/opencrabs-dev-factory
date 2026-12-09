@@ -105,7 +105,8 @@
 ## Ship ontology — the manifest vocabulary (2026-11-30)
 
 > The objects and states the SHIPPING pipeline moves through. Design + the owner's five rulings:
-> `reports/ship-ontology-20261130.md` (the skill repo's `reports/`, NOT a git repo — read it there).
+> `~/.opencrabs/profiles/ops/reports/ship-ontology-20261130.md` (the profile home, NOT the skill tree
+> and not a git repo — read it there).
 > Coverage is MECHANICAL: `tools/instruments/oc-ontology-coverage` fails when a term here has no
 > producer in code, so this vocabulary cannot rot into prose.
 

@@ -5,7 +5,10 @@ __pycache__/
 *.pyo
 *.bak
 # Lane-created pre-edit backups (e.g. tools/oc-x.pre-20260925-115731). Generated
-# residue: they accumulate and nothing reaps them.
+# residue — and a REAPER EXISTS: `tools/state/oc-health --class persistence --reap`
+# keeps the newest `OC_HEALTH_SIDECAR_KEEP` (3) sidecars per source and prunes beyond
+# that only once older than `OC_HEALTH_SIDECAR_MAX_AGE_H` (48h), never touching a
+# sidecar whose source is untracked. Canon: `tools/docs/HEALTH-CHECKS.md` §3b.
 #
 # MEASURED 2026-11-19 (c29 lens D) — the die-7 claim this comment used to carry was
 # FALSE, and it propagated into a work order before anyone checked it. `oc-ledger:1540`

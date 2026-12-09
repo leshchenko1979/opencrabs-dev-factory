@@ -231,7 +231,7 @@ HARVEST role is RETIRED. Fork branch lifecycle is still Triage's
   (Editor/HQ/Triage/Toolsmith/Shipper/Reviewer lenses), gate colors (GREEN/RED with run
   receipt), phases, tool names. No ad-hoc synonyms; a NEW concept is proposed via the poll
   format and named on owner word. Reviewer A (REDUNDANCY + ONTOLOGY) enforces this lens-side.
-- **Context Manifest Curation:** on compaction the manifest MUST retain this skill, `fleet-directives.md` and the active role file (plus BOTH editor phase appendices for an editor lane) — the set, its reasoning and the measured caveat are `fleet-directives.md §Post-compaction skill reload & context manifest curation`. **The retention is INTENT, not a guarantee: no layer enforces it**, so reload with `load_brain_file` when a compaction drops a skill.
+- **Context Manifest Curation:** on compaction the manifest MUST retain this skill, `fleet-directives.md` and the active role file (plus `opencrabs-dev/editor-smoke.md` for an editor lane — the ONLY surviving phase appendix, since `editor-ship.md` was deleted 2026-12-02) — the set, its reasoning and the measured caveat are `fleet-directives.md §Post-compaction skill reload & context manifest curation`. **The retention is INTENT, not a guarantee: no layer enforces it**, so reload with `load_brain_file` when a compaction drops a skill.
 - ONLY HQ edits skill files. **The set is DERIVED, never enumerated:** every `*.md` in the skill
   directory, plus `war-stories.md` at the profile root. A hand-maintained list goes stale silently —
   **the enumeration below is a convenience INDEX, never the authority**: a file on disk is HQ-only

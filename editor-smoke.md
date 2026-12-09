@@ -4,7 +4,7 @@
 
 **Load when:** you are writing a smoke verdict, or you are deciding whether a leg can be parked. It is an APPENDIX to `editor.md`, never a second role file: the role, the phase sequence and every cross-cutting law live there, and where the two disagree `editor.md` wins and this file is the defect.
 
-> **RELOAD LAW:** keep this file in `active_skills` for the whole smoke phase and re-read it on compaction (`fleet-directives.md §Post-compaction skill reload & context manifest curation`). At claim time it is read on entering Phase 6 — not before.
+> **RELOAD LAW:** read in full at claim (it is a member of the Fresh Re-read set, `editor.md §Phase 1 step 0`), re-read it on entering Phase 6, and keep it in `active_skills` for the whole smoke phase and across compaction (`fleet-directives.md §Post-compaction skill reload & context manifest curation`).
 
 ## Phase 6 — Smoke Verification (oc-smoke)
 
@@ -36,7 +36,7 @@ right here (`opencrabs-ops` user unit).
    built — report the mismatch to the sender, do not smoke on a stale unit.
 3. Drive your feature end-to-end against the RUNNING unit on its normal
    surfaces (Telegram, cron, MCP — whatever the feature touches).
-   - **Checkable Completion Formula** (quoted from `editor.md §Phase 6`, the formula's one home — never paraphrased here): DONE = mechanical proof of the target feature executing against the running binary (command output, log line with PID/timestamp match, or API receipt), confirmed via `tools/smoke/oc-smoke` (exit 0), recorded in `smoke-verdicts.log`, **and the issue CLOSED on that receipt** — `oc-smoke --close` does it by default; a PASS behind an OPEN issue is an UNFINISHED task (`triage.md §Autonomous closure`, class (d)).
+   - **Checkable Completion Formula** (quoted from `editor.md §Phase 6`, the formula's one home — never paraphrased here): DONE = mechanical proof of the target feature executing against the running binary (command output, log line with PID/timestamp match, or API receipt), confirmed via `tools/smoke/oc-smoke` (exit 0), recorded in `smoke-verdicts.log`, **and the issue CLOSED on that receipt** — closing is ON by default (`--no-close` suppresses it); a PASS behind an OPEN issue is an UNFINISHED task (`triage.md §Autonomous closure`, class (d)).
    **Receipt surface for a channel-RENDERING defect is the DELIVERED message, never a stored row
    (finding `1a63f103`, cycle `20260919-c21`):** the `pending_followups` row (`host_html` /
    `host_markdown`) is written BEFORE `normalize_rich_markdown_with_media` → `enforce_button_fit`,
@@ -50,7 +50,7 @@ right here (`opencrabs-ops` user unit).
    Running `oc-smoke <issue-N>` on PASS executes `oc-ledger stamp done` (suppressible
    via `--no-ledger`), mechanically closing the worker's in-flight claim in
    `events.jsonl` and unblocking Triage intake, **and
-   closes the ISSUE itself** (default `--close`; suppress with `--no-close`) — the
+   closes the ISSUE itself** (ON by default; `--no-close` suppresses) — the
    `done` row plus the PASS row in `smoke-verdicts.log` are the closure authority
    (`triage.md §Autonomous closure`, class (d)), so the lane **VERIFIES THE CLOSE
    rather than re-doing it: an issue left OPEN behind a recorded PASS is an

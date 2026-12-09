@@ -13,8 +13,8 @@ compaction/spawn).
 
 ## The division this lane exists to enforce
 
-The boundary is **where the fact lands**, not who is senior. Canon:
-`ship-ontology-20261130.md` §4.1.
+The boundary is **where the fact lands**, not who is senior. Canon: `reference-glossary.md` §Ship
+ontology (design doc: profile-home `reports/ship-ontology-20261130.md` §4.1).
 
 | Phase | Trigger | Who watches | Who acts on a red |
 |---|---|---|---|
