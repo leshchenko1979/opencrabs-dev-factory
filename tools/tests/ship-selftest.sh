@@ -924,6 +924,79 @@ FGHEOF
   printf '{"workers":[{"uuid":"%s","role":"editor","state":"ACTIVE"}]}\n' "$FIXTURE_SESSION" \
     > "$T/state/workers.json"
 
+  # 3f-octies. (factory #343) A SUB-AGENT trailer RESOLVES to its owning LANE
+  #     before the pre-roster probe. Same defect as #343's three trailer-reading
+  #     gates, one leg earlier: a child never has a roster row, so a correctly
+  #     attributable tip was refused UNSIGNED pre-merge though the store knew the
+  #     lane exactly. The fixture is a REAL (tiny) session store — a stub of the
+  #     resolver would prove nothing about the thing under test.
+  _mk_sessions_db() { # $1=path $2=child-uuid $3=lane-uuid|"" (empty = NO parent)
+    python3 - "$1" "$2" "$3" <<'PYSQL'
+import sqlite3, sys
+db, child, lane = sys.argv[1], sys.argv[2], sys.argv[3]
+c = sqlite3.connect(db)
+c.execute("CREATE TABLE sessions (id TEXT PRIMARY KEY NOT NULL, title TEXT, created_at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0, parent_session_id TEXT)")
+c.execute("INSERT INTO sessions (id,title,parent_session_id) VALUES (?,?,?)",
+          (child, "subagent: fixture child", lane or None))
+if lane:
+    c.execute("INSERT INTO sessions (id,title,parent_session_id) VALUES (?,?,?)",
+              (lane, "lane fixture", None))
+c.commit(); c.close()
+PYSQL
+  }
+  _mk_child_tip() { # $1=branch $2=marker $3=trailer-uuid -> sha on stdout
+    git -C "$T/clone" checkout -q main
+    git -C "$T/clone" reset -q --hard origin/main
+    git -C "$T/clone" checkout -qB "$1"
+    echo "$2" > "$T/clone/$2.txt"
+    git -C "$T/clone" add -A
+    git -C "$T/clone" commit -qm "child trailer tip ($1)" --trailer "Session-Id: $3"
+    git -C "$T/clone" rev-parse HEAD
+  }
+  # The LANE is enrolled; the CHILD never is — exactly the live shape.
+  CL343="00000000-0000-4000-8000-000000003343"
+  LN343="00000000-0000-4000-8000-00000000a343"
+  _mk_sessions_db "$T/sessions-343.db" "$CL343" "$LN343"
+  printf '{"workers":[{"uuid":"%s","role":"editor","state":"ACTIVE"},{"uuid":"%s","role":"editor","state":"ACTIVE"}]}\n' \
+    "$FIXTURE_SESSION" "$LN343" > "$T/state/workers.json"
+  CSHA="$(_mk_child_tip feat-child343 child343 "$CL343")"
+  git -C "$T/clone" push -q origin feat-child343
+  git -C "$T/clone" checkout -q main
+  rm -f "$T/journal.log"
+  RC=0; OUT="$(OC_SESSIONS_DB="$T/sessions-343.db" run_chain --sha "$CSHA" --branch feat-child343 --issue 42 --wait 5 2>&1)" || RC=$?
+  # THE FIX: the chain is NOT refused on a child that has no roster row.
+  case "$RC" in
+    3) bad "leg3-child-resolves-to-lane (refused rc 3 on a resolvable child: $OUT)" ;;
+    *) ok "leg3-child-resolves-to-lane (rc=$RC)" ;;
+  esac
+  # and the resolution is RECORDED, so a rewritten address is auditable.
+  grep -q "LEG3 PRE-ROSTER RESOLVED child=$CL343 lane=$LN343" "$T/journal.log" \
+    && ok "journal-leg3-child-resolved" || bad "journal-leg3-child-resolved: $(grep -c . "$T/journal.log" 2>/dev/null) journal line(s)"
+  # 3f-nonies. A CHILD WITH NO PARENT still REFUSES — there is no lane to name,
+  #     and falling back to the child uuid is the hole #192 closed.
+  CLNP="00000000-0000-4000-8000-000000003344"
+  _mk_sessions_db "$T/sessions-343n.db" "$CLNP" ""
+  NSHA="$(_mk_child_tip feat-nop343 nop343 "$CLNP")"
+  git -C "$T/clone" push -q origin feat-nop343
+  git -C "$T/clone" checkout -q main
+  rm -f "$T/journal.log"
+  RC=0; OUT="$(OC_SESSIONS_DB="$T/sessions-343n.db" run_chain --sha "$NSHA" --branch feat-nop343 --issue 42 --wait 5 2>&1)" || RC=$?
+  check_rc "leg3-child-no-parent-refuses" "$RC" 3
+  case "$OUT" in *"NO parent recorded"*) ok "leg3-child-no-parent-names-cause" ;; *) bad "leg3-child-no-parent-names-cause: $OUT" ;; esac
+  case "$OUT" in *"no-parent"*) ok "leg3-child-no-parent-names-skip" ;; *) bad "leg3-child-no-parent-names-skip: $OUT" ;; esac
+  # 3f-decies. AN UNKNOWN uuid still REFUSES exactly as before — the resolution
+  #     must not become a way to launder a trailer the store never heard of.
+  UKSHA="$(_mk_child_tip feat-unk343 unk343 "00000000-0000-4000-8000-000000003345")"
+  git -C "$T/clone" push -q origin feat-unk343
+  git -C "$T/clone" checkout -q main
+  rm -f "$T/journal.log"
+  RC=0; OUT="$(OC_SESSIONS_DB="$T/sessions-343.db" run_chain --sha "$UKSHA" --branch feat-unk343 --issue 42 --wait 5 2>&1)" || RC=$?
+  check_rc "leg3-unknown-uuid-still-refuses" "$RC" 3
+  case "$OUT" in *"not in the workers ledger"*) ok "leg3-unknown-uuid-names-the-miss" ;; *) bad "leg3-unknown-uuid-names-the-miss: $OUT" ;; esac
+  # restore the roster the remaining legs read (child lane must not linger)
+  printf '{"workers":[{"uuid":"%s","role":"editor","state":"ACTIVE"}]}\n' "$FIXTURE_SESSION" \
+    > "$T/state/workers.json"
+
   # 3f-quinquies. (factory #191) A MERGE COMMIT AS THE BRANCH TIP — the shape a
   #     GitHub PR landing produces. The merge commit is authored by GitHub and
   #     can NEVER carry a Session-Id, so the pre-signature arm used to refuse a
