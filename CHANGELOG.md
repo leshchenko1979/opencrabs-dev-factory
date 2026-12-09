@@ -8,10 +8,12 @@
 added the three law-sized `tools/docs/` files that `oc-lint-laws`' `DEFAULT_CORPUS` already
 treated as law, so the digest moved and `check-version` correctly refused with
 `CAUSE UNBUMPED-LAW`. This bump publishes that corpus. Six commits ride it, all post-`v0.4.376`:
-#347 (docs residuals), #348 (three caller-free harvest tools archived, `oc-upstream-delta`
-kept for its live `oc-status` caller), #349 (the retired upstream tracker dropped from
-`oc-issue-sweep` and `oc-ledger`), #350 (`oc-ship-watch` selftest pinned off live `gh`), #351
-(the law rosters) and #354 (the battery receipt now records the load regime).
+`d14aef145` #347 (docs residuals), `8751efb81` #348 (three caller-free harvest tools archived,
+`oc-upstream-delta` kept for its live `oc-status` caller), `7fdf5cd48` #349 (the retired upstream
+tracker dropped from `oc-issue-sweep` and `oc-ledger`), `a21a78a83` #350 (`oc-ship-watch` selftest
+pinned off live `gh`), `955733cb5` #351 (the law rosters) and `7b46f8537` #354 (the battery receipt
+now records the load regime). `a21a78a83` carries `Closes #350` but its trailer block does not
+parse as git trailers, so it is named by sha here rather than left to a lookup that finds nothing.
 
 **Why.** Two rosters decided what "law" is and the version stamp covered the SMALLER one, so a
 lane could be held to a file the stamp never saw — `TRACKER-ROUTING.md` did exactly that on
