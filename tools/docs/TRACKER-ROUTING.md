@@ -26,7 +26,7 @@ issue, so no such split exists and nothing routes on a fork-only test.
 say the machinery SURVIVED, because the boundary register
 ([#761](https://github.com/leshchenko1979/opencrabs/issues/761) — `harvest-registry.json`
 → `manual_records`, the `not-upstreamable` rows) and the census `FORK_ONLY_SURFACE`
-predicate (`tools/harvest/oc-harvest-census`) decided whether a COMMIT could be ported
+predicate (`tools/archive/oc-harvest-census`, archived 2026-12-09 by #348) decided whether a COMMIT could be ported
 upstream — a hunk whose body depends on a declaration absent upstream was REFUSED
 fail-closed. That lane no longer exists: the factory is STANDALONE, HARVEST is a
 **RETIRED role**, nothing ports upstream, and neither the boundary register nor the

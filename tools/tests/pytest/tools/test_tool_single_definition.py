@@ -123,9 +123,13 @@ def test_harvest_engines_define_none_of_the_shared_helpers():
     # module. Scanning the tool now would find the small record-writer heredoc
     # and pass for the wrong reason — the same defect this test exists to catch,
     # one layer up.
+    #
+    # #348: oc-harvest-dispatch was retired to tools/archive/, so its heredoc is
+    # no longer a live engine and dropped out of this list. The census ENGINE
+    # stays: it is a lib module (#294), still in tools/lib/, and remains the
+    # place a re-inlined copy of the shared four would land.
     engines = [
         TOOLS_DIR / "lib" / "oc_harvest_census_engine.py",
-        TOOLS_DIR / "harvest" / "oc-harvest-dispatch",
     ]
     forbidden = [
         "def parse_iso_ts(",

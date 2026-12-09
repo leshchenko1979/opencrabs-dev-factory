@@ -141,10 +141,12 @@ TOOLS = [
     ("oc-poll",                  60),   #   6.0 s
     ("oc-fmt",                   90),   #  18.2 s
     ("oc-issue-close",           90),   #  22.3 s
-    ("oc-harvest-census",       600),   # 117.5 s
+    # #348: oc-harvest-census (117.5 s) and oc-harvest-dispatch (473.0 s) were
+    # the SLOW tier's two heaviest legs. Both tools were retired to
+    # tools/archive/ with zero live callers, so their legs are gone -- and with
+    # them 590 s of the battery's wall time.
     ("oc-swap",                 600),   # 166.5 s  replaces the live binary
     ("oc-fanout",               900),   # 184.3 s  593 legs
-    ("oc-harvest-dispatch",    1800),   # 473.0 s  longest; child-measured
     # #304: the WATCHDOG had NO leg in this list, so its 38 selftest arms — and
     # the end-to-end stamp round trip added with the fix — never ran in the gate.
     # That is the same shape as the defect it fixes: a green battery over a tool
@@ -193,11 +195,11 @@ SLOW = frozenset({
     "oc-land",
     # the measured-minutes tier added by #270: each is >100 s standalone, so a
     # quick gate must be able to deselect them with -m "not slow".
-    "oc-harvest-census",
+    # #348 retired oc-harvest-census and oc-harvest-dispatch to tools/archive/,
+    # so their SLOW memberships went with their TOOLS rows.
     "oc-swap",
     "oc-fanout",
     "oc-questions",
-    "oc-harvest-dispatch",
 })
 
 TIMEOUTS = dict(TOOLS)

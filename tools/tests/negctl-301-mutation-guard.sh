@@ -1,4 +1,16 @@
 #!/usr/bin/env bash
+#
+# RETIRED TARGET (2026-12-09, #348) — EVERY ARM HERE IS NOW DEAD.
+# `oc-harvest-census` and `oc-harvest-dispatch` were ARCHIVED to `tools/archive/`
+# with zero live callers. All five sections below revert a shipped behaviour on a
+# COPY of the tools tree and require ONE of those two selftests to fail; neither
+# path resolves any more, so each arm reports INERT / rc 126-127 rather than
+# testing anything. `CLAIMS_REL` still points at a live lib, but every arm that
+# mutates it is ASSERTED THROUGH the census/dispatch selftests, which are gone.
+# Kept for PROVENANCE only; do not re-point it at the archive.
+# `tools/tests/pytest/infra/test_claims_predicate.py` carries the live oc_claims
+# predicate coverage. See RC-CONTRACT.md's RETIRED & ALIASED table.
+#
 # Mutation guard for #301 — prove the squash-identity controls are LIVE, not
 # vacuous.
 #
