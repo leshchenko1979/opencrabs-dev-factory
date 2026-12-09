@@ -101,6 +101,30 @@ def test_status_unknown_arg_is_rc1(run_tool, state_dir):
     res = run_tool([str(STATUS), "--bogus"], timeout=120)
     assert res.rc == 1, "unknown arg: rc=%s, want 1" % res.rc
 
+def test_watch_with_delta_is_refused_rc2(run_tool, state_dir):
+    """#353: `--with-delta` is RETIRED and REFUSED, not silently ignored.
+
+    The flag selected `tools/harvest/oc-upstream-delta`, which did
+    fork-vs-upstream set arithmetic against remote `adolfousier` — removed from
+    `/root/opencrabs/.git/config`, so every production invocation exited rc 3
+    with a WARN while the selftest stayed green (its fixture `git init`ed a bare
+    repo literally named after the missing remote). The tool is archived.
+
+    The refusal must be LOUD and NAME the issue: accepting the flag and running
+    a bare tripwire would report "no delta" for a delta nobody measured. This
+    leg sits before the kill-file brake, so it costs no network read — the
+    refusal comes out of `oc_deploy_parse_args`.
+    """
+    res = run_tool([str(STATUS), "watch", "--with-delta"], timeout=120)
+    assert res.rc == 2, "watch --with-delta: rc=%s, want 2 (refused)\n%s" % (
+        res.rc, res.combined[-600:])
+    assert "--with-delta is RETIRED (#353)" in res.combined, (
+        "the refusal does not name #353, so a stale caller cannot tell a "
+        "deliberate retirement from a typo:\n%s" % res.combined[-600:])
+    assert "WATCH-" not in res.combined, (
+        "the retired flag still ran the tripwire (it was silently accepted):\n%s"
+        % res.combined[-600:])
+
 def test_status_kill_file_brake_is_rc9(run_tool, state_dir):
     """The brake sits at the top of every real-mode arm.
 

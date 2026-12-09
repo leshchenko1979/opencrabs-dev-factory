@@ -134,11 +134,16 @@ watch_precheck() { # $1=tip-sha ; piggyback, report-only, never fails the host
   return 0
 }
 
-watch_run() { # explicit `oc-status watch [--with-delta]` ; exit 0 clean | 2 stray (report-only)
-  # $1 = WITH_DELTA. Merge B (v0.4.48): upstream arithmetic rides the same
-  # duty call. The delta leg is READ-ONLY; its rc 1 = verdict (delta present),
-  # NOT a failure — tripwire severity wins for the combined exit code.
-  local WITH_DELTA="${1:-0}" TIP DEP REASON TRIP_RC=0 DELTA_TOOL DELTA_OUT DELTA_RC
+watch_run() { # explicit `oc-status watch` ; exit 0 clean | 2 stray (report-only)
+  # #353: the `--with-delta` leg is RETIRED, and the flag is REFUSED in
+  # oc_deploy_parse_args rather than silently ignored. Its tool computed
+  # fork-vs-upstream set arithmetic against a remote (`adolfousier`) that no
+  # longer exists in /root/opencrabs/.git/config, so EVERY production
+  # invocation exited rc 3 and printed a WARN — while the selftest stayed green
+  # because its fixture `git init`ed a bare repo literally named after the
+  # missing remote. A leg whose only reachable production outcome is a warning
+  # is not a leg. `watch` is the tripwire alone.
+  local TIP DEP REASON TRIP_RC=0
   TIP="$(git ls-remote "$REMOTE" refs/heads/main 2>/dev/null | awk '{print $1}')"
   [ -n "$TIP" ] || die 2 "watch: cannot read fork main tip from $REMOTE"
   DEP="$(cat "$DEPLOYED" 2>/dev/null || echo none)"
@@ -155,21 +160,6 @@ watch_run() { # explicit `oc-status watch [--with-delta]` ; exit 0 clean | 2 str
         || true
     fi
     echo "report-only: attribute via Session-Id trailers; oc-status NEVER builds autonomously"
-  fi
-  if [ "$WITH_DELTA" = "1" ]; then
-    DELTA_TOOL="${OC_DEPLOY_DELTA_TOOL:-$OC_TOOLS_DIR/harvest/oc-upstream-delta}"
-    if [ -x "$DELTA_TOOL" ]; then
-      DELTA_OUT="$("$DELTA_TOOL" 2>&1)"; DELTA_RC=$?
-      printf '%s\n' "$DELTA_OUT" | sed 's/^/DELTA: /'
-      case "$DELTA_RC" in
-        0) shadow_log watch "$TIP" "-" "delta:clean" ;;
-        1) shadow_log watch "$TIP" "-" "delta:present" ;;
-        *) shadow_log watch "$TIP" "-" "delta:fail-rc$DELTA_RC"
-           echo "WARN: oc-upstream-delta rc=$DELTA_RC (tripwire verdict stands)" >&2 ;;
-      esac
-    else
-      echo "WARN: oc-upstream-delta not found at $DELTA_TOOL — delta leg skipped" >&2
-    fi
   fi
   exit "$TRIP_RC"
 }
@@ -602,7 +592,7 @@ usage: oc-status status [--json]
        oc-status poll [--execute] [--wait N] [--notify-session UUID]
                       [--sha S] [--features F] [--priority low|normal]
                       [--resolve-priority]
-       oc-status watch [--with-delta]
+       oc-status watch
        oc-status recover-receipt [--journal J] [--run R] [--sha S] [--dry-run]
                                  [--historical] [--json]
        oc-status --selftest
@@ -634,7 +624,7 @@ case "${1:-}" in
   watch)      MODE="watch"; shift ;;
   --selftest) selftest; exit $? ;;   # #168 cut 5: BARE — the suite takes no argv (a flag here reached `$1`)
   -h|--help)  usage; exit 0 ;;
-  '')         die 1 "usage: oc-status status [--json] | poll [--execute] [--wait N] [--notify-session UUID] | watch [--with-delta] | recover-receipt [--journal J] [--run R] [--sha S] [--dry-run] [--historical] [--json]" ;;
+  '')         die 1 "usage: oc-status status [--json] | poll [--execute] [--wait N] [--notify-session UUID] | watch | recover-receipt [--journal J] [--run R] [--sha S] [--dry-run] [--historical] [--json]" ;;
   *)          die 1 "unknown arg: $1" ;;
 esac
 oc_deploy_parse_args "$@"
@@ -833,6 +823,6 @@ case "$MODE" in
   # ----------------------------------------------------------------- watch --
   watch)
     kill_brake
-    watch_run "${WITH_DELTA:-0}"
+    watch_run
     ;;
 esac
