@@ -31,6 +31,18 @@ _OC_LIB="$OC_TOOLS_DIR/lib/oc-log.sh"   # unified tools log (D0, 2026-08-28)
 if [ -f "$_OC_LIB" ]; then source "$_OC_LIB"; oc_log_init "oc-verify-order" "$@"; else oc_log_init() { :; }; oc_log_extra() { :; }; oc_log_finish() { :; }; oc_log_scan() { return 4; }; oc_log_rotate() { :; }; oc_log_flood_guard() { :; }; fi
 trap 'oc_log_finish $?' EXIT
 
+# --- child->lane resolution (#343) -------------------------------------------
+# The SIGNATURE arm attributes a commit from its `Session-Id` trailer and probes
+# the workers ledger. A trailer written by a SUB-AGENT names the child, which has
+# no ledger row, so an attributable commit was refused UNSIGNED because nobody
+# asked the store which lane owns the child. Same walk the post-swap fan-out has
+# done since #192; #343 shares ONE implementation instead of growing a third copy.
+# A missing library or an unreadable store degrades to VERBATIM and WARNS by name
+# (#932) — a fault of this box is never a verdict on a commit.
+_OC_SESSIONS_LIB="$OC_TOOLS_DIR/lib/oc-sessions.sh"
+_OC_SESSIONS_MISSING=0
+if [ -f "$_OC_SESSIONS_LIB" ]; then . "$_OC_SESSIONS_LIB"; else _OC_SESSIONS_MISSING=1; fi
+
 REPO="${OC_REPO:-leshchenko1979/opencrabs}"
 LEDGER="$(oc_ledger_path)"   # v0.4.38: canonical path (skill-dir duplicate deleted 2026-08-29; oc-deploy passes OC_LEDGER explicitly in the ship chain)
 LEDGER_FROM_FLAG=0           # #217: --ledger given explicitly (see _ledger_where)
@@ -85,7 +97,7 @@ usage() { # C-#3: --help/-h answers 0 on STDOUT; a usage error keeps this tool's
 }
 
 selftest() {
-  local passed=0 total=21 rc d perr
+  local passed=0 total=23 rc d perr
   d="$(mktemp -d)"
   # gh is stubbed on PATH, so every gate below is driven with no network and no
   # remote: the stub answers the four call shapes the tool makes, and each
@@ -320,6 +332,59 @@ no trailer here')"
   [ "$rc" = 5 ] && grep -qF 'UNKNOWN-REF-INSTRUMENT' <<< "$perr" \
     && grep -qF 'TLS handshake timeout' <<< "$perr" \
     && ! grep -qF 'not found on' <<< "$perr" && passed=$((passed+1))
+
+  # (22-23) #343: a CHILD Session-Id resolves to its owning LANE before the
+  # ledger probe. A sub-agent trailer never has a ledger row, so an attributable
+  # commit was refused UNSIGNED because nobody asked the store which lane owns
+  # the child. The store is a REAL tiny sqlite file, not a stub of the resolver:
+  # the store's own answer is the thing under test.
+  local cchild="33333333-4444-5555-6666-777777777777"
+  local clane="33333333-4444-5555-6666-888888888888"
+  python3 - "$d/sessions.db" "$cchild" "$clane" <<'PYSQL'
+import sqlite3, sys
+db, child, lane = sys.argv[1], sys.argv[2], sys.argv[3]
+c = sqlite3.connect(db)
+c.execute("CREATE TABLE sessions (id TEXT PRIMARY KEY NOT NULL, title TEXT, created_at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0, parent_session_id TEXT)")
+c.execute("INSERT INTO sessions (id,title,parent_session_id) VALUES (?,?,?)", (child, "subagent: fixture child", lane))
+c.execute("INSERT INTO sessions (id,title,parent_session_id) VALUES (?,?,?)", (lane, "lane fixture", None))
+c.commit(); c.close()
+PYSQL
+  # the ledger knows the LANE only — exactly the live shape
+  printf '{"workers":[{"uuid":"%s","role":"editor"}]}\n' "$clane" > "$d/ledger-lane.json"
+  # (22) the CHILD trailer now PASSES, the evidence records the TRAILER as
+  #      session_id and the rewrite as resolved_from, and the role comes from
+  #      the LANE's row. Credit must not move.
+  jout="$(OC_SESSIONS_DB="$d/sessions.db" PATH="$d/bin:$PATH" STUB_STATUS=ahead STUB_MSG="subj
+
+Session-Id: $cchild" "$0" "$sha" --repo R --ledger "$d/ledger-lane.json" --tip "$tip" 2>/dev/null)"
+  rc=$?
+  [ "$rc" = 0 ] && grep -qF '"role": "editor"' <<< "$jout" \
+    && grep -qF "\"session_id\": \"$cchild\"" <<< "$jout" \
+    && grep -qF "\"resolved_from\": \"$cchild\"" <<< "$jout" \
+    && grep -qF "\"resolved_session_id\": \"$clane\"" <<< "$jout" \
+    && passed=$((passed+1))
+  # (23) and the NEGATIVE CONTROL that keeps (22) from becoming "any uuid the
+  #      store can walk is fine": a child with NO parent still refuses rc 3, and
+  #      a uuid in NO store row still refuses rc 3. Two shapes, one leg each, so
+  #      the resolver cannot be turned into a launderer.
+  local cnop="33333333-4444-5555-6666-999999999999"
+  python3 - "$d/sessions.db" "$cnop" <<'PYSQL'
+import sqlite3, sys
+c = sqlite3.connect(sys.argv[1])
+c.execute("INSERT INTO sessions (id,title,parent_session_id) VALUES (?,?,NULL)", (sys.argv[2], "subagent: orphan"))
+c.commit(); c.close()
+PYSQL
+  perr="$(OC_SESSIONS_DB="$d/sessions.db" PATH="$d/bin:$PATH" STUB_STATUS=ahead STUB_MSG="subj
+
+Session-Id: $cnop" "$0" "$sha" --repo R --ledger "$d/ledger-lane.json" --tip "$tip" 2>&1 1>/dev/null)"
+  rc=$?
+  perr2="$(OC_SESSIONS_DB="$d/sessions.db" PATH="$d/bin:$PATH" STUB_STATUS=ahead STUB_MSG="subj
+
+Session-Id: 33333333-4444-5555-6666-000000000000" "$0" "$sha" --repo R --ledger "$d/ledger-lane.json" --tip "$tip" 2>&1 1>/dev/null)"
+  rc2=$?
+  [ "$rc" = 3 ] && grep -qF 'NO parent recorded' <<< "$perr" \
+    && [ "$rc2" = 3 ] && grep -qF 'not in the workers ledger' <<< "$perr2" \
+    && passed=$((passed+1))
 
   rm -rf "$d"
   if [ "$passed" = "$total" ]; then
@@ -560,14 +625,75 @@ fi
 # a legitimate multi-lane PR whose earlier commits came from a since-retired lane,
 # and the repair (re-enrolling) would re-write history's attribution for no gain.
 ROLE=""
+# (#343) RESOLVE each trailer child -> owning LANE before the ledger probe.
+# The trailer is what the committer wrote and stays the RECORDED session_id in
+# the evidence below; the resolution only decides the ADDRESS the ledger is asked
+# about. Without it a sub-agent trailer — which never has a ledger row — was
+# refused UNSIGNED on a commit whose lane the store knew exactly.
+#
+# A missing library or an unreadable store is a fact about THIS BOX, never about
+# the uuid (#932): both degrade to the pre-#343 behaviour (probe the trailer
+# verbatim) and say so once, by name, on stderr. rc 3 keeps its meaning —
+# UNSIGNED for a uuid the store was ABLE to answer for.
+_OC_RESOLVE_OK=0
+if [ "${_OC_SESSIONS_MISSING:-0}" != 1 ] && command -v resolve_lane >/dev/null 2>&1; then
+  _OC_RESOLVE_OK=1
+elif [ "${_OC_SESSIONS_WARNED:-0}" != 1 ]; then
+  printf '%s: WARNING — %s missing or does not define resolve_lane, so child->lane resolution (#192) did NOT run; Session-Id trailers are read VERBATIM and a sub-agent trailer will be refused UNSIGNED (restore tools/lib/oc-sessions.sh)\n' \
+    "${0##*/}" "${_OC_SESSIONS_LIB:-lib/oc-sessions.sh}" >&2
+  _OC_SESSIONS_WARNED=1
+fi
+SID_LOOKUP="" SID_RESOLVED_FROM="" SID_RESOLVED_KIND="" SID_NOPARENT=""
 for _sid in ${SID_SET[@]+"${SID_SET[@]}"}; do
-  _wjson="$("$OC_TOOLS_DIR/state/oc-ledger" --ledger "$LEDGER" worker --uuid "$_sid" --json 2>/dev/null || true)"
+  _lookup="$_sid" _rfrom="" _rkind=""
+  if [ "$_OC_RESOLVE_OK" = 1 ]; then
+    resolve_lane "$_sid" "${0##*/}"
+    if [ -n "${RESOLVED_DEGRADED:-}" ] && [ "${_OC_SESSIONS_WARNED:-0}" != 1 ]; then
+      printf '%s: WARNING — child->lane resolution did NOT run (%s), so Session-Id trailers are read VERBATIM\n' \
+        "${0##*/}" "$RESOLVED_DEGRADED" >&2
+      _OC_SESSIONS_WARNED=1
+    fi
+    if [ -n "$RESOLVE_SKIP" ]; then
+      # A child with NO parent names no lane, and there is no lane to walk to.
+      # Probing the child instead would swap a clear UNSIGNED for a confusing
+      # one, and accepting it would attribute the commit to nobody — the hole
+      # #192 closed. Remember it and keep walking the rest of the set.
+      SID_NOPARENT="${SID_NOPARENT:+$SID_NOPARENT }$_sid"
+      continue
+    fi
+    _lookup="$RESOLVED_UUID" _rfrom="$RESOLVED_FROM" _rkind="$RESOLVED_KIND"
+  fi
+  _wjson="$("$OC_TOOLS_DIR/state/oc-ledger" --ledger "$LEDGER" worker --uuid "$_lookup" --json 2>/dev/null || true)"
   [ -n "$_wjson" ] && ROLE="$(printf '%s' "$_wjson" | jq -r '.role // empty')"
-  if [ -n "$ROLE" ]; then SID="$_sid"; break; fi
+  if [ -n "$ROLE" ]; then
+    SID="$_sid"; SID_LOOKUP="$_lookup"; SID_RESOLVED_FROM="$_rfrom"; SID_RESOLVED_KIND="$_rkind"
+    break
+  fi
 done
 if [ -z "$ROLE" ] && [ "${#SID_SET[@]}" -eq 0 ]; then
-  _wjson="$("$OC_TOOLS_DIR/state/oc-ledger" --ledger "$LEDGER" worker --uuid "$SID" --json 2>/dev/null || true)"
-  [ -n "$_wjson" ] && ROLE="$(printf '%s' "$_wjson" | jq -r '.role // empty')"
+  # No set (an ordinary commit): one trailer, resolved the same way.
+  _lookup="$SID" _rfrom="" _rkind=""
+  if [ "$_OC_RESOLVE_OK" = 1 ]; then
+    resolve_lane "$SID" "${0##*/}"
+    if [ -n "${RESOLVED_DEGRADED:-}" ] && [ "${_OC_SESSIONS_WARNED:-0}" != 1 ]; then
+      printf '%s: WARNING — child->lane resolution did NOT run (%s), so the Session-Id trailer is read VERBATIM\n' \
+        "${0##*/}" "$RESOLVED_DEGRADED" >&2
+      _OC_SESSIONS_WARNED=1
+    fi
+    if [ -n "$RESOLVE_SKIP" ]; then
+      SID_NOPARENT="$SID"
+    else
+      _lookup="$RESOLVED_UUID" _rfrom="$RESOLVED_FROM" _rkind="$RESOLVED_KIND"
+    fi
+  fi
+  if [ -z "$SID_NOPARENT" ]; then
+    _wjson="$("$OC_TOOLS_DIR/state/oc-ledger" --ledger "$LEDGER" worker --uuid "$_lookup" --json 2>/dev/null || true)"
+    [ -n "$_wjson" ] && ROLE="$(printf '%s' "$_wjson" | jq -r '.role // empty')"
+    [ -z "$ROLE" ] || { SID_LOOKUP="$_lookup"; SID_RESOLVED_FROM="$_rfrom"; SID_RESOLVED_KIND="$_rkind"; }
+  fi
+fi
+if [ -z "$ROLE" ] && [ -n "$SID_NOPARENT" ]; then
+  fail 3 "UNSIGNED: Session-Id $SID_NOPARENT is a SUB-AGENT session with NO parent recorded in the store, so it names no lane the ledger could carry — commit under the lane's session id (or repair the row with tools/state/oc-session-backfill) and re-ship"
 fi
 [ -n "$ROLE" ] || fail 3 "UNSIGNED: Session-Id $SID is not in the workers ledger ($(_ledger_where))"
 
@@ -577,9 +703,13 @@ jq -n \
   --arg sha "$SHA" \
   --arg tip "$TIP" \
   --arg sid "$SID" \
+  --arg lookup "$SID_LOOKUP" \
+  --arg rfrom "$SID_RESOLVED_FROM" \
+  --arg rkind "$SID_RESOLVED_KIND" \
   --arg role "$ROLE" \
   --arg feat "$FEATURES" \
   --arg attr "$([ "${#SID_SET[@]}" -gt 0 ] && echo merge || echo commit)" \
   --argjson set "$(printf '%s\n' ${SID_SET[@]+"${SID_SET[@]}"} | jq -R . | jq -s 'map(select(. != ""))')" \
-  '{valid:true, repo:$repo, sha:$sha, tip:$tip, contained:true, session_id:$sid, role:$role, features:$feat, attribution:$attr, attribution_set:$set}'
+  '{valid:true, repo:$repo, sha:$sha, tip:$tip, contained:true, session_id:$sid, role:$role, features:$feat, attribution:$attr, attribution_set:$set}
+   + (if $rfrom != "" then {resolved_from:$rfrom, resolved_session_id:$lookup, resolved_kind:$rkind} else {} end)'
 exit 0

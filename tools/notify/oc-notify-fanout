@@ -176,6 +176,18 @@ else
   oc_log_flood_guard() { :; }
 fi
 trap 'oc_log_finish $?' EXIT
+
+# --- child->lane resolution (#343) -------------------------------------------
+# The --only roster probe below asks the ledger about each NAMED uuid. A uuid
+# written by a SUB-AGENT names the child, which has no ledger row — so the lane
+# that actually reads the queue was reported ABSENT and the wave quietly came up
+# short. Same walk the post-swap fan-out has done since #192; #343 shares ONE
+# implementation (lib/oc-sessions.sh) instead of growing a third copy.
+# A missing library or an unreadable store degrades to the pre-#343 behaviour
+# (probe the named uuid verbatim) and WARNS by name on stderr (#932).
+_OC_SESSIONS_LIB="$SKILL_DIR/tools/lib/oc-sessions.sh"
+_OC_SESSIONS_MISSING=0
+if [ -f "$_OC_SESSIONS_LIB" ]; then . "$_OC_SESSIONS_LIB"; else _OC_SESSIONS_MISSING=1; fi
 LEDGER="${OC_FANOUT_LEDGER:-$(oc_ledger_path)}"   # ONE literal: tools/lib/oc-log.sh
 PROFILE="${OC_NOTIFY_PROFILE:-ops}"
 SENDER="oc-notify-fanout"
@@ -1048,6 +1060,52 @@ SEOF
   # dormant-never-sent, leak-* above). Without this line the arm would pass on a
   # tool that notifies an off-roster lane and merely fails to count it.
   grep -qF "$L7" "$T/fake-notify-log" && chk 1 only-absent-never-attempted || chk 0 only-absent-never-attempted
+  # (b2) (#343) A CHILD uuid in the --only list RESOLVES to its owning lane and
+  #      is SENT — it must NOT be reported ABSENT. A sub-agent trailer never has
+  #      a ledger row, so the probe answered "not in roster" for a lane that was
+  #      there all along, and the wave quietly came up short. The store is a REAL
+  #      tiny sqlite file: the store's own answer is what is under test.
+  cchild="00000000-0000-4000-8000-00000000c3c3"
+  python3 - "$T/sessions-343.db" "$cchild" "$L1" <<'PYSQL'
+import sqlite3, sys
+db, child, lane = sys.argv[1], sys.argv[2], sys.argv[3]
+c = sqlite3.connect(db)
+c.execute("CREATE TABLE sessions (id TEXT PRIMARY KEY NOT NULL, title TEXT, created_at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0, parent_session_id TEXT)")
+c.execute("INSERT INTO sessions (id,title,parent_session_id) VALUES (?,?,?)", (child, "subagent: fixture child", lane))
+c.execute("INSERT INTO sessions (id,title,parent_session_id) VALUES (?,?,?)", (lane, "lane fixture", None))
+c.commit(); c.close()
+PYSQL
+  only_c="$T/only-c343.txt"; printf '%s\n' "$cchild" > "$only_c"
+  : > "$T/fake-notify-log"
+  c_out="$(OC_SESSIONS_DB="$T/sessions-343.db" OC_FANOUT_RUN_DIR="$T/run-c343" run_fanout --only "$only_c")"
+  # The lane is SENT (not merely disclosed) …
+  oc_has "$c_out" "SENT $L1" && chk 0 only-child-resolves-to-lane || chk 1 "only-child-resolves-to-lane (out=$c_out)"
+  # … it is NOT reported absent, which is the defect itself …
+  if oc_has "$c_out" "ABSENT $cchild"; then
+    chk 1 "only-child-not-absent (a resolvable child was reported ABSENT: out=$c_out)"
+  else
+    chk 0 only-child-not-absent
+  fi
+  # … the send went to the LANE's address, never the child's …
+  grep -qF "$cchild" "$T/fake-notify-log" && chk 1 only-child-never-addressed || chk 0 only-child-never-addressed
+  grep -qF "$L1" "$T/fake-notify-log" && chk 0 only-child-addressed-the-lane || chk 1 only-child-addressed-the-lane
+  # … and the rewrite is AUDITABLE in the receipts, not inferred.
+  oc_has "$c_out" "RESOLVED $cchild -> $L1" && chk 0 only-child-rewrite-disclosed || chk 1 "only-child-rewrite-disclosed (out=$c_out)"
+  # NEGATIVE CONTROL: a child with NO parent must still be ABSENT, and must not
+  # be quietly walked to itself (the #192 hole). A resolver that answered the
+  # child uuid here would pass every arm above.
+  cnop="00000000-0000-4000-8000-00000000c3c4"
+  python3 - "$T/sessions-343.db" "$cnop" <<'PYSQL'
+import sqlite3, sys
+c = sqlite3.connect(sys.argv[1])
+c.execute("INSERT INTO sessions (id,title,parent_session_id) VALUES (?,?,NULL)", (sys.argv[2], "subagent: orphan"))
+c.commit(); c.close()
+PYSQL
+  only_n="$T/only-n343.txt"; printf '%s\n' "$cnop" > "$only_n"
+  n_out="$(OC_SESSIONS_DB="$T/sessions-343.db" OC_FANOUT_RUN_DIR="$T/run-n343" run_fanout --only "$only_n")"
+  oc_has "$n_out" "ABSENT $cnop not-in-roster(no-parent)" && chk 0 only-child-no-parent-still-absent \
+    || chk 1 "only-child-no-parent-still-absent (out=$n_out)"
+
   # (c) --only is mutually exclusive with the roster selectors: refuse, and
   #     name BOTH mechanisms. Merging them silently would leave the operator
   #     unable to tell which selection actually ran.
@@ -1438,15 +1496,49 @@ sent=0 skipped=0 failed=0 receipts="" ids=""
 # a wave that quietly came up short. ABSENT neither sends nor counts as skipped —
 # a skip is a decision, an absence is a gap, and conflating them is how round 2
 # lost 14 lanes without a single receipt saying so.
-only_rows=""; absent_lines=""
+only_rows=""; absent_lines=""; resolved_lines=""
 if [ -n "$only_file" ]; then
+  # (#343) Is the shared resolver usable? A missing library or an unreadable
+  # store is a fact about THIS BOX, so the loop falls back to probing the named
+  # uuid verbatim — exactly the pre-#343 behaviour — and says so ONCE.
+  _OC_RESOLVE_OK=0
+  if [ "${_OC_SESSIONS_MISSING:-0}" != 1 ] && command -v resolve_lane >/dev/null 2>&1; then
+    _OC_RESOLVE_OK=1
+  elif [ "${_OC_SESSIONS_WARNED:-0}" != 1 ]; then
+    printf '%s: WARNING — %s missing or does not define resolve_lane, so child->lane resolution (#192) did NOT run; --only targets are probed VERBATIM and a sub-agent uuid will be reported ABSENT (restore tools/lib/oc-sessions.sh)\n' \
+      "${0##*/}" "${_OC_SESSIONS_LIB:-lib/oc-sessions.sh}" >&2
+    _OC_SESSIONS_WARNED=1
+  fi
   while IFS= read -r _u; do
     _u="${_u%%[[:space:]]*}"                       # tolerate trailing space/comment
     [ -n "$_u" ] || continue
     case "$_u" in \#*) continue ;; esac
+    # (#343) RESOLVE child -> owning LANE before the probe. The operator named a
+    # session; the lane that READS that session's queue is the lane. Probing the
+    # child found no row and reported ABSENT — a gap in the wave that was really
+    # a resolvable address. A child with NO parent stays ABSENT (there is no lane
+    # to walk to, and inventing one is the #192 hole); `unknown` is probed
+    # verbatim, because the store's silence is not a verdict.
+    _probe="$_u"
+    if [ "$_OC_RESOLVE_OK" = 1 ]; then
+      resolve_lane "$_u" "${0##*/}"
+      if [ -n "${RESOLVED_DEGRADED:-}" ] && [ "${_OC_SESSIONS_WARNED:-0}" != 1 ]; then
+        printf '%s: WARNING — child->lane resolution did NOT run (%s), so --only targets are probed VERBATIM\n' \
+          "${0##*/}" "$RESOLVED_DEGRADED" >&2
+        _OC_SESSIONS_WARNED=1
+      fi
+      if [ -n "$RESOLVE_SKIP" ]; then
+        absent_lines+="ABSENT ${_u} not-in-roster(${RESOLVE_SKIP})"$'\n'
+        continue
+      fi
+      _probe="$RESOLVED_UUID"
+      # A rewritten address is AUDITABLE, not inferred: the receipt names both
+      # uuids, so an operator reading the wave can see the send went to the lane.
+      [ -z "$RESOLVED_FROM" ] || resolved_lines+="RESOLVED ${_u} -> ${RESOLVED_UUID} (${RESOLVED_KIND})"$'\n'
+    fi
     # worker rc 1 on a miss (unlike jq, which exits 0 with empty output).
     # pipefail + set -e would abort the --only loop; a miss must become ABSENT.
-    _row="$("$SKILL_DIR/tools/state/oc-ledger" --ledger "$LEDGER" worker --uuid "$_u" 2>/dev/null | head -1 || true)"
+    _row="$("$SKILL_DIR/tools/state/oc-ledger" --ledger "$LEDGER" worker --uuid "$_probe" 2>/dev/null | head -1 || true)"
     if [ -n "$_row" ]; then
       only_rows+="${_row}"$'\n'
     else
@@ -1619,6 +1711,7 @@ while IFS=$'\t' read -r uuid role topic wstate; do
 done < <( if [ -n "$only_file" ]; then printf '%s' "$only_rows"; else "$SKILL_DIR/tools/state/oc-ledger" --ledger "$LEDGER" workers --json | jq -r '.[] | [(.uuid // ""), (.role // "editor"), ((.topic_id // 0) | tostring), (.state // "ACTIVE")] | @tsv'; fi )
 
 echo "--- receipts ---"; printf '%s' "$receipts"
+printf '%s' "$resolved_lines"
 printf '%s' "$absent_lines"
 echo "--- summary ---"
 absent_n=0
