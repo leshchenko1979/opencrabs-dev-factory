@@ -123,7 +123,23 @@ host_tool_path() {
 # file and the selftest's live-corpus leg caught it -- which is the leg working:
 # a corpus entry is a claim that the file is live law, and a claim about a
 # deleted file is false whether or not the main loop happens to survive it.
-DEFAULT_CORPUS="SKILL.md README.md fleet-directives.md editor.md editor-smoke.md hq.md triage.md toolsmith.md review-lenses.md s2-swap-journal-spec.md session-notify.md environment.md reference-glossary.md reference-tools.md tools/docs/RC-CONTRACT.md reference-backstops.md tools/docs/HEALTH-CHECKS.md tools/docs/HEALTH-CLASSES.md tools/docs/TRACKER-ROUTING.md"
+#
+# MIRROR DECLARATION (#355) — the other direction of the #351 roster split.
+# `tools/state/oc-ledger` LAW_FILES digests one file this corpus cannot lint.
+# Extracted from both sources: LAW_FILES n=19, DEFAULT_CORPUS n=19, intersection
+# 17 — the equal COUNT hid the split. A corpus entry is a claim that the file is
+# live law, so an ABSENCE has to be a claim too, written down with its
+# measurement.
+#   reference-ship-traps.md — NOT a refusal, a ONE-BYTE breach: 134L/32769B
+#     against BYTES_CAP=32768. Trimming to 32768 lints clean (measured on a copy
+#     2026-12-09). It cannot enter the corpus until it is trimmed, so it is named
+#     here rather than silently missing — the shape #351 exists to kill, one
+#     roster over. REMOVE this declaration the moment the file fits and lands in
+#     DEFAULT_CORPUS below.
+# shipper.md was the other half of the split and is now IN the corpus: it linted
+# clean (0 findings) and its absence was a pure omission, so declaring it would
+# have restated the defect with a comment on top instead of fixing it.
+DEFAULT_CORPUS="SKILL.md README.md fleet-directives.md editor.md editor-smoke.md hq.md triage.md toolsmith.md shipper.md review-lenses.md s2-swap-journal-spec.md session-notify.md environment.md reference-glossary.md reference-tools.md tools/docs/RC-CONTRACT.md reference-backstops.md tools/docs/HEALTH-CHECKS.md tools/docs/HEALTH-CLASSES.md tools/docs/TRACKER-ROUTING.md"
 
 usage() { awk 'NR>2 && /^#/ { sub(/^# ?/, ""); print; next } NR>2 { exit }' "$SELF"; exit 0; }
 
