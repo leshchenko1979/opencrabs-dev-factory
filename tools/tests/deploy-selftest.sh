@@ -121,6 +121,11 @@ INSERT INTO sessions VALUES ('e2222222-2222-4222-8222-222222222222','subagent: f
   # below used to grep. Each such guard reads the file that OWNS what it pins.
   local SRC_LIB="$OC_TOOLS_DIR/lib/oc-deploy-lib.sh" SRC_BUILD="$OC_TOOLS_DIR/ship/oc-build"
   local SRC_SWAP="$OC_TOOLS_DIR/ship/oc-swap" SRC_FANOUT="$OC_TOOLS_DIR/ship/oc-fanout"
+  # (#343) `resolve_lane` moved OUT of oc-fanout into the shared library, so the
+  # source-shape guards that pin its internals must read the file that OWNS them
+  # now. Keeping them pointed at SRC_FANOUT would go red on a correct change and,
+  # worse, could be "fixed" later by copying the guard text back into the caller.
+  local SRC_SESSIONS="$OC_TOOLS_DIR/lib/oc-sessions.sh"
   local SRC_STATUS="$OC_TOOLS_DIR/ship/oc-status" SRC_SEAL="$OC_TOOLS_DIR/ship/oc-seal"
   check_rc() { if [ "$2" = "$3" ]; then pass=$((pass+1)); else fail=$((fail+1)); echo "SELFTEST FAIL: $1 rc=$2 want=$3"; fi; }
   check_has() { case "$2" in *"$3"*) pass=$((pass+1)) ;; *) fail=$((fail+1)); echo "SELFTEST FAIL: $1 missing: $3" ;; esac; }
@@ -2622,10 +2627,15 @@ Session-Id: 77777777-1111-2222-3333-444444444444"
   #      proves the guard exists AND names the consequence, and the negative
   #      control is that the guard text is absent from the resolve step's happy
   #      path (so the warning cannot fire on every run and become noise).
-  grep -q '_OC_SESSIONS_MISSING' "$SRC_FANOUT" && pass=$((pass+1)) \
+  grep -q '_OC_SESSIONS_MISSING' "$SRC_SESSIONS" && pass=$((pass+1)) \
     || { fail=$((fail+1)); echo "SELFTEST FAIL: #192 resolve_lane has no missing-library guard (a broken tree would read as a clean resolution)"; }
-  grep -q 'child->lane resolution (#192) did NOT run' "$SRC_FANOUT" && pass=$((pass+1)) \
+  grep -q 'child->lane resolution (#192) did NOT run' "$SRC_SESSIONS" && pass=$((pass+1)) \
     || { fail=$((fail+1)); echo "SELFTEST FAIL: #192 the degradation does not NAME what did not run"; }
+  # (#343) and the fan-out must REACH that library rather than re-implement it —
+  # a private copy in the caller is the #738/#754 fork this lift exists to close.
+  grep -q 'lib/oc-sessions.sh' "$SRC_FANOUT" && pass=$((pass+1)) \
+    || { fail=$((fail+1)); echo "SELFTEST FAIL: #343 oc-fanout no longer sources the shared resolver"; }
+  grep -q '^resolve_lane() {' "$SRC_FANOUT" && { fail=$((fail+1)); echo "SELFTEST FAIL: #343 oc-fanout re-grew a PRIVATE resolve_lane — the lib owns it"; } || pass=$((pass+1))
 
   # 17e2. (#623) a TRANSIENT code RETRIES and the recovery is journaled. The stub
   #      exits 4 (transport) once, then 0 -- so this leg proves the re-send both

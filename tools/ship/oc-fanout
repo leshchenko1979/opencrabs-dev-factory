@@ -251,7 +251,8 @@ _notify_retryable() { # $1 = verb rc -> rc 0 when a re-send is worth attempting
   esac
 }
 
-# (#192) resolve_lane <uuid> — WHICH SESSION SHOULD ACTUALLY BE WOKEN?
+# (#192, lifted to lib by #343) resolve_lane <uuid> [label] — WHICH SESSION
+# SHOULD ACTUALLY BE WOKEN?
 # The fan-out's input is a commit trailer, and a trailer can name a session that
 # no human-facing lane ever reads. Measured on fork main at #192: 25% of the last
 # 60 commits named a `subagent: <label>` session, 1.7% named a session that
@@ -260,88 +261,58 @@ _notify_retryable() { # $1 = verb rc -> rc 0 when a re-send is worth attempting
 # durable claim of success) or died rc 2 and journalled `skip` — and the lane
 # that owns the work was never told its part shipped.
 #
+# THE IMPLEMENTATION LIVES IN lib/oc-sessions.sh. #343 needed the SAME walk in
+# three other trailer readers (`oc-land` P4, `oc-verify-order` SIGNATURE,
+# `oc-notify-fanout --only`), and a private copy per tool is how the roster and
+# trailer readers forked before (#738, #754). So the function moved, verbatim in
+# behaviour, and this file SOURCES it rather than defining a second one. The
+# source sits here — where the function used to be — so `_OC_SESSIONS_MISSING` is
+# in scope for the same reason it always was, and so a
+# `OC_DEPLOY_FUNCS_ONLY=1 . oc-fanout` shell (the selftest hook, which returns
+# before the prologue that would otherwise pull the lib in) still gets it.
+#
 # ONE resolution step, called from notify_one, which every notify in this file
 # goes through: one implementation, four call sites (green contributor, red
 # no-site fallback, blamed, suspect cc). Wrapping the call sites instead would
 # leave the next one unwrapped — the shape that produced this bug.
 #
-# NO STDOUT. It answers in three variables, and that is load-bearing rather than
-# stylistic: `x="$(resolve_lane ...)"` would run the function in a SUBSHELL, so
-# every assignment it makes would be discarded and notify_one would read stale
-# (or empty) values — a resolver that looks correct and resolves nothing.
-#   RESOLVED_UUID  the uuid to notify (the input, or its lane)
-#   RESOLVED_FROM  the trailer uuid when the address was REWRITTEN, else empty
-#   RESOLVED_KIND  `lane` / `child` / `unknown` — what the store said, so the
-#                  caller can journal a fact it did not have to re-derive
-#   RESOLVE_SKIP   a reason token when the address cannot be a lane at all; the
-#                  caller must NOT send, because the send is a known no-op
-#
-# THE FOUR ANSWERS, and why each is what it is:
+# The four answers, and why each is what it is (full rationale in the lib):
 #   lane                 -> itself. The normal case, no journal noise.
 #   child <lane>         -> the LANE. This is the whole fix: the work is
 #                           attributed to the session that owns it.
-#   child -  (no parent) -> SKIP, reason `no-parent`. A pre-ship row: the column
-#                           exists but was never backfilled (240 such rows on the
-#                           live box, and #192's own measurement predates the
-#                           column entirely). Waking the CHILD is a guaranteed
-#                           no-op — that IS the bug — so the honest move is to
-#                           say so in the journal and in the tally rather than
-#                           send a wake we know lands nowhere.
-#                           `tools/state/oc-session-backfill` repairs the rows
-#                           that carry a recoverable parent.
+#   child -  (no parent) -> SKIP, reason `no-parent`. Waking the CHILD is a
+#                           guaranteed no-op — that IS the bug. `tools/state/
+#                           oc-session-backfill` repairs the rows that carry a
+#                           recoverable parent.
 #   unknown              -> ITSELF, unchanged, and NOT a skip. The transport
 #                           answers rc 2 `no_route` for a dead uuid (#623) and
 #                           journals `skip reason=dead`, which is a statement
-#                           about the LANE. Pre-empting it here would re-label a
-#                           real transport verdict as a store verdict, and a uuid
-#                           belonging to another profile's store is a live lane on
-#                           this box. The store's silence is reported as its own
-#                           journal line (`step:unresolved`), not as a refusal.
+#                           about the LANE. The store's silence is reported as
+#                           its own journal line (`step:unresolved`).
 #   store unreadable     -> ITSELF, unchanged, plus ONE stderr warning per run. A
-#                           fact about THIS BOX, never about the lane (#932
-#                           discipline). The library being MISSING is the same
-#                           class, named separately in the warning.
-resolve_lane() { # $1=uuid -> sets RESOLVED_UUID / RESOLVED_FROM / RESOLVE_SKIP
-  local uuid="${1:-}" kind lane
-  RESOLVED_UUID="$uuid"; RESOLVED_FROM=""; RESOLVE_SKIP=""; RESOLVED_KIND=""
-  if [ "${_OC_SESSIONS_MISSING:-0}" = 1 ] || ! command -v oc_sessions_lane >/dev/null 2>&1; then
-    # Degrade to EXACTLY today's behaviour, and say so ONCE per run. Silent here
-    # would be the #932 shape: a missing library reading as a clean result.
+#                           fact about THIS BOX, never about the lane (#932).
+_OC_SESSIONS_LIB="$OC_TOOLS_DIR/lib/oc-sessions.sh"
+_OC_SESSIONS_MISSING=0
+if [ -f "$_OC_SESSIONS_LIB" ]; then . "$_OC_SESSIONS_LIB"; else _OC_SESSIONS_MISSING=1; fi
+# (#343) THE DEGRADE STUB — and it is NOT the private copy this lift removed.
+# Moving the function into the lib would otherwise turn "library absent" into
+# "resolve_lane: command not found" at the first notify_one, i.e. the #192 guard
+# would no longer DEGRADE, it would CRASH the run (measured: 3 selftest arms red,
+# rc 127 under `set -uo pipefail`). The guard's whole purpose is to survive a
+# missing library, so the verbatim answer has to exist without it. This defines
+# no resolution — it cannot: there is nothing to ask — it only names the fact.
+if [ "$_OC_SESSIONS_MISSING" = 1 ]; then
+  resolve_lane() { # $1=uuid [$2=label] -> VERBATIM answer, lib absent
+    RESOLVED_UUID="${1:-}"; RESOLVED_FROM=""; RESOLVE_SKIP=""; RESOLVED_KIND=""
+    RESOLVED_DEGRADED="lib-missing"
     if [ "${_OC_SESSIONS_WARNED:-0}" != 1 ]; then
       printf 'fanout: WARNING — %s missing or does not define oc_sessions_lane, so child->lane resolution (#192) did NOT run; trailers are notified VERBATIM and a sub-agent trailer will reach no lane (restore tools/lib/oc-sessions.sh)\n' \
-        "${_OC_SESSIONS_LIB:-lib/oc-sessions.sh}" >&2
+        "$_OC_SESSIONS_LIB" >&2
       _OC_SESSIONS_WARNED=1
     fi
     return 0
-  fi
-  # ONE full read for the whole run: the fan-out walks every contributing session
-  # of a ship, and a per-uuid query would be one process per session (1.9k rows on
-  # the live box; the whole table is one read, ~0.5 s, paid at most once).
-  if [ "${OC_SESSIONS_LOADED:-0}" != 1 ]; then
-    if ! oc_sessions_load 2>/dev/null; then
-      if [ "${_OC_SESSIONS_WARNED:-0}" != 1 ]; then
-        printf 'fanout: WARNING — session store not readable (%s), so child->lane resolution (#192) did NOT run; trailers are notified VERBATIM (OC_SESSIONS_DB overrides the path)\n' \
-          "$(oc_sessions_db 2>/dev/null || printf '?')" >&2
-        _OC_SESSIONS_WARNED=1
-      fi
-      return 0
-    fi
-  fi
-  kind="$(oc_sessions_kind "$uuid" 2>/dev/null)"
-  case "$kind" in
-    'child '*)
-      RESOLVED_KIND="child"
-      lane="${kind#child }"
-      if [ "$lane" = - ]; then
-        RESOLVE_SKIP="no-parent"
-      else
-        RESOLVED_UUID="$lane"; RESOLVED_FROM="$uuid"
-      fi ;;
-    lane)    RESOLVED_KIND="lane" ;;
-    *)       RESOLVED_KIND="unknown" ;;
-  esac
-  return 0
-}
+  }
+fi
 
 notify_one() { # $1=uuid $2=role $3=title $4=text $5=run -> journals notified|skip|unresolved
   local nrc RETRIES=0 uuid="${1:-}" extra=""

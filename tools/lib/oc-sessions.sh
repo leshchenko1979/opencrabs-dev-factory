@@ -14,10 +14,14 @@
 # session and 1.7% named a session that exists nowhere, i.e. 45% of trailers
 # were unusable for attribution while the fan-out reported success.
 #
-# TWO CONSUMERS, ONE ANSWER. `oc-commit` asks before it stamps (refuse a child
+# FIVE CONSUMERS, ONE ANSWER. `oc-commit` asks before it stamps (refuse a child
 # whose lane is knowable); `oc-fanout` asks before it notifies (walk child ->
-# lane). They must not grow private copies of the query — that is how the
-# roster/trailer readers forked before (#738, #754).
+# lane); and the three TRAILER-READING GATES — `oc-land` P4,
+# `oc-verify-order` SIGNATURE and `oc-notify-fanout --only` — ask before they
+# consult the workers roster (#343). They must not grow private copies of the
+# query, and they must not grow private copies of the RESOLUTION either: that is
+# how the roster/trailer readers forked before (#738, #754). `resolve_lane`
+# below is the ONE resolver all four call sites share.
 #
 # THE THREE-WAY ANSWER IS THE POINT. `unknown` (no row) and "the store could not
 # be read" are DIFFERENT facts and must never collapse: the first is a statement
@@ -243,4 +247,92 @@ oc_sessions_lane() {
     depth=$((depth+1))
     if [ "$depth" -ge "$max" ]; then OC_SESSIONS_LANE_WHY="cycle"; return 4; fi
   done
+}
+
+# =============================================================================
+# resolve_lane <uuid> [label] — WHICH SESSION SHOULD ACTUALLY BE READ/WOKEN?
+# (factory #192, lifted out of `oc-fanout` by #343 so the four trailer readers
+# share ONE implementation instead of growing four — the #738/#754 fork.)
+#
+# THE QUESTION IT ANSWERS. A commit's `Session-Id` trailer names a session uuid,
+# and a trailer can name a session that no human-facing lane ever reads: measured
+# on fork main at #192, 25% of the last 60 commits named a `subagent: <label>`
+# session and 1.7% named a session that exists in NO store. Every consumer that
+# took the trailer VERBATIM then either woke a queue with no reader (and
+# journalled `notified`, a durable claim of SUCCESS) or refused a perfectly
+# attributable commit as `UNSIGNED`/`ROSTER-MISS` — the #343 defect: the store
+# knew the child's lane exactly and nobody asked.
+#
+# NO STDOUT. It answers in five variables, and that is load-bearing rather than
+# stylistic: `x="$(resolve_lane ...)"` would run the function in a SUBSHELL, so
+# every assignment it makes would be discarded and the caller would read stale
+# (or empty) values — a resolver that looks correct and resolves nothing.
+#   RESOLVED_UUID      the uuid to look up / notify (the input, or its LANE)
+#   RESOLVED_FROM      the input uuid when the address was REWRITTEN, else empty
+#                      (the caller records this as `resolved_from`, so a rewritten
+#                      address is AUDITABLE rather than inferred)
+#   RESOLVED_KIND      `lane` / `child` / `unknown` — what the store said
+#   RESOLVE_SKIP       a reason token when the address cannot be a lane at all
+#                      (`no-parent`); the caller must refuse/skip, never fall
+#                      back to the child uuid — that is the hole #192 closed
+#   RESOLVED_DEGRADED  non-empty when the resolution DID NOT RUN, naming why
+#                      (`lib-missing` / `store-unreadable`). The caller has been
+#                      given today's VERBATIM behaviour and must say so where it
+#                      reports a verdict: a fault of THIS BOX is never a fact
+#                      about the uuid (#932).
+#
+# rc: ALWAYS 0. This is a fact-gathering step, not a gate: a caller's verdict
+# vocabulary is its own (oc-land 3, oc-verify-order 3, oc-fanout 0/2), and a
+# resolver that could fail a commit would be a second, undeclared gate.
+#
+# ONE WARNING PER RUN, per label: a store fault must be loud (#932) but a fan-out
+# that walks 40 sessions must not print 40 identical lines and train the reader
+# to ignore them.
+resolve_lane() { # $1=uuid [$2=label] -> sets the five variables above
+  local uuid="${1:-}" label="${2:-${0##*/}}" kind lane
+  RESOLVED_UUID="$uuid"; RESOLVED_FROM=""; RESOLVE_SKIP=""; RESOLVED_KIND=""
+  RESOLVED_DEGRADED=""
+  if [ "${_OC_SESSIONS_MISSING:-0}" = 1 ] || ! command -v oc_sessions_lane >/dev/null 2>&1; then
+    # Degrade to EXACTLY the pre-#192 behaviour, and say so ONCE per run. Silent
+    # here would be the #932 shape: a missing library reading as a clean result.
+    RESOLVED_DEGRADED="lib-missing"
+    if [ "${_OC_SESSIONS_WARNED:-0}" != 1 ]; then
+      printf '%s: WARNING — %s missing or does not define oc_sessions_lane, so child->lane resolution (#192) did NOT run; trailers are read VERBATIM and a sub-agent trailer will be refused as unattributable or reach no lane (restore tools/lib/oc-sessions.sh)\n' \
+        "$label" "${_OC_SESSIONS_LIB:-lib/oc-sessions.sh}" >&2
+      _OC_SESSIONS_WARNED=1
+    fi
+    return 0
+  fi
+  # ONE full read for the whole run: the fan-out walks every contributing session
+  # of a ship, and a per-uuid query would be one process per session (1.9k rows
+  # on the live box; the whole table is one read, ~0.5 s, paid at most once).
+  if [ "${OC_SESSIONS_LOADED:-0}" != 1 ]; then
+    if ! oc_sessions_load 2>/dev/null; then
+      RESOLVED_DEGRADED="store-unreadable"
+      if [ "${_OC_SESSIONS_WARNED:-0}" != 1 ]; then
+        printf '%s: WARNING — session store not readable (%s), so child->lane resolution (#192) did NOT run; trailers are read VERBATIM (OC_SESSIONS_DB overrides the path)\n' \
+          "$label" "$(oc_sessions_db 2>/dev/null || printf '?')" >&2
+        _OC_SESSIONS_WARNED=1
+      fi
+      return 0
+    fi
+  fi
+  kind="$(oc_sessions_kind "$uuid" 2>/dev/null)"
+  case "$kind" in
+    'child '*)
+      RESOLVED_KIND="child"
+      lane="${kind#child }"
+      if [ "$lane" = - ]; then
+        # A child with NO parent recorded (the pre-ship row shape). There is no
+        # lane to walk to and waking the child is a guaranteed no-op, so the
+        # honest answer is `no-parent` and the caller refuses. Falling back to
+        # the child uuid here is exactly the hole #192 closed.
+        RESOLVE_SKIP="no-parent"
+      else
+        RESOLVED_UUID="$lane"; RESOLVED_FROM="$uuid"
+      fi ;;
+    lane)    RESOLVED_KIND="lane" ;;
+    *)       RESOLVED_KIND="unknown" ;;
+  esac
+  return 0
 }
