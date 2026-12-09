@@ -2,9 +2,9 @@
 
 **Owns:** the Phase 6 verdict stack — the full smoke-verdict rules, the presence-is-not-behaviour incident history, the live-verification stamp for UX features, leg-4 probe hygiene, `PARKED-OWNER-EYE` and the L1–L4 owner-dependent-leg law, swap-timing non-coordination, and no-auto-rollback.
 
-**Load when:** you are writing a smoke verdict, or you are deciding whether a leg can be parked. It is an APPENDIX to `editor.md`, never a second role file: the role, the phase sequence and every cross-cutting law live there, and where the two disagree `editor.md` wins and this file is the defect.
+**Load when:** you are writing a smoke verdict, or you are deciding whether a leg can be parked. It is an APPENDIX to `editor.md`, never a second role file: the role, phase sequence and every cross-cutting law live there; where the two disagree `editor.md` wins and this file is the defect.
 
-> **RELOAD LAW:** read in full at claim (it is a member of the Fresh Re-read set, `editor.md §Phase 1 step 0`), re-read it on entering Phase 6, and keep it in `active_skills` for the whole smoke phase and across compaction (`fleet-directives.md §Post-compaction skill reload & context manifest curation`).
+> **RELOAD LAW:** read in full at claim (a Fresh Re-read set member, `editor.md §Phase 1 step 0`), re-read on entering Phase 6, and keep it in `active_skills` across compaction (`fleet-directives.md §Post-compaction skill reload & context manifest curation`).
 
 ## Phase 6 — Smoke Verification (oc-smoke)
 

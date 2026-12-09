@@ -1,5 +1,25 @@
 <!-- rotation: entries older than v0.4.354 are in tools/docs/archive/CHANGELOG-pre-v0.4.354.md -->
 
+## v0.4.384 — the cap the previous batch put over
+
+One commit. `editor-smoke.md` was 32748 B at baseline `2b5ced084` — twenty bytes of headroom under
+the 32 KiB law cap — and the v0.4.383 batch spent forty-five of them, leaving the file 45 B OVER.
+`oc-lint-laws` went from 5 FILE-OVERSIZE findings at baseline to 6, and every lane's next lint ran
+red on a finding that was not a regression of their own work.
+
+The cause is the one the cap exists to punish: prose that grew a word at a time, none of it load
+bearing. Three edits, meaning preserved, 32813 B → 32759 B (9 B under):
+
+- the `Load when:` sentence lost "the" before *phase sequence* and a comma splice before *where the
+  two disagree*;
+- the RELOAD LAW blockquote stopped describing the set and started naming it — *a Fresh Re-read set
+  member* — and dropped the redundant *for the whole smoke phase and*, since the read-first rule
+  already covers the phase.
+
+Lint back to **5 findings, all pre-existing at `2b5ced084`** (`fleet-directives.md`, `editor.md`,
+`hq.md`, `triage.md`, `tools/docs/RC-CONTRACT.md` — all owner-exempt or separately tracked, none
+introduced here). No rule text changed, no tool touched, no citation moved.
+
 ## v0.4.383 — c31 lens batch: the numerals that drifted, the literal that lied, the phase order that broke
 
 One content commit (`05a97879d`), 6 files, +66/-61. Thirteen c31 review findings, all law-side prose —
