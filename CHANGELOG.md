@@ -43,6 +43,10 @@ NOT started" claim is priced at MINTING, not just re-execution — one artifact 
 first file/claim/worktree, never the first read. Incident verified: `f48f058bd` is an ancestor
 of `origin/main`, #1212 is `CLOSED`/`COMPLETED`, `n=26683` is the superseding claim row.
 
+**Commits in this bump:** `99da5b17c` (the law + CHANGELOG + version, one commit) and `a0e242872`
+(mark the v0.4.379 paragraph SUPERSEDED inline, append-only). Battery GREEN at `99da5b17c`:
+893 passed, 2 skipped, 0 failed, `battery-rc=0` (run `local-20261209T180613Z-152058`, 317.87s).
+
 ## v0.4.379 — three laws naming subjects the world does not contain
 
 Three reports in one hour, one defect class: a law surface asserting something the artifact
