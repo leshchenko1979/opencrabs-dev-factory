@@ -124,22 +124,15 @@ host_tool_path() {
 # a corpus entry is a claim that the file is live law, and a claim about a
 # deleted file is false whether or not the main loop happens to survive it.
 #
-# MIRROR DECLARATION (#355) — the other direction of the #351 roster split.
-# `tools/state/oc-ledger` LAW_FILES digests one file this corpus cannot lint.
-# Extracted from both sources: LAW_FILES n=19, DEFAULT_CORPUS n=19, intersection
-# 17 — the equal COUNT hid the split. A corpus entry is a claim that the file is
-# live law, so an ABSENCE has to be a claim too, written down with its
-# measurement.
-#   reference-ship-traps.md — NOT a refusal, a ONE-BYTE breach: 134L/32769B
-#     against BYTES_CAP=32768. Trimming to 32768 lints clean (measured on a copy
-#     2026-12-09). It cannot enter the corpus until it is trimmed, so it is named
-#     here rather than silently missing — the shape #351 exists to kill, one
-#     roster over. REMOVE this declaration the moment the file fits and lands in
-#     DEFAULT_CORPUS below.
-# shipper.md was the other half of the split and is now IN the corpus: it linted
-# clean (0 findings) and its absence was a pure omission, so declaring it would
-# have restated the defect with a comment on top instead of fixing it.
-DEFAULT_CORPUS="SKILL.md README.md fleet-directives.md editor.md editor-smoke.md hq.md triage.md toolsmith.md shipper.md review-lenses.md s2-swap-journal-spec.md session-notify.md environment.md reference-glossary.md reference-tools.md tools/docs/RC-CONTRACT.md reference-backstops.md tools/docs/HEALTH-CHECKS.md tools/docs/HEALTH-CLASSES.md tools/docs/TRACKER-ROUTING.md"
+# The #351/#355 roster split is CLOSED in both directions (2026-12-09), and the
+# declaration that stood here is removed because its premise no longer holds.
+# shipper.md was added when it linted clean (a pure omission, not a refusal);
+# reference-ship-traps.md was a ONE-BYTE cap breach at 134L/32769B, trimmed to
+# 32508 B on real redundancy, and is now IN the corpus below. Both rosters now
+# name the same law. RC-CONTRACT.md stays the one declared exclusion (a 10x-over-
+# cap rc register, not law-sized prose) and that declaration lives at the
+# oc-ledger LAW_FILES array, where the exclusion is taken.
+DEFAULT_CORPUS="SKILL.md README.md fleet-directives.md editor.md editor-smoke.md hq.md triage.md toolsmith.md shipper.md review-lenses.md s2-swap-journal-spec.md session-notify.md environment.md reference-glossary.md reference-tools.md tools/docs/RC-CONTRACT.md reference-backstops.md tools/docs/HEALTH-CHECKS.md tools/docs/HEALTH-CLASSES.md tools/docs/TRACKER-ROUTING.md reference-ship-traps.md"
 
 usage() { awk 'NR>2 && /^#/ { sub(/^# ?/, ""); print; next } NR>2 { exit }' "$SELF"; exit 0; }
 
