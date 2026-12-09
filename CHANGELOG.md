@@ -37,6 +37,10 @@ findings 1 and 2: a law naming a subject the world does not contain. **Fixed** i
 `AGENTS.md:62` — both now name the real chain (`channel_messages`, then the tracker), state the
 absence explicitly, and forbid creating a stub to satisfy the pointer.
 
+**Bundled in this version, other lane's work.** `158bce62e` — `fix(tools): retire the dead
+`oc-status --with-delta` leg and archive `oc-upstream-delta` (#353)`, TOOLSMITH's, landed on `main`
+after v0.4.378 and graded by this version's battery run (893 passed, 2 skipped).
+
 **What did NOT change.** No tool was touched. `oc-ledger mode` is unmodified — retiring it is
 `tools/**` code, i.e. Toolsmith's surface, not a law edit. This version removes the *reference*
 and corrects the *claim*; the residue stays until that lane takes it.
