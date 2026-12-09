@@ -88,6 +88,24 @@ else
   oc_log_flood_guard() { :; }
 fi
 
+# --- child->lane resolution (#343) -------------------------------------------
+# P4 attributes the rebased tip from its `Session-Id` trailer and looks that uuid
+# up in the workers ledger. A trailer written by a SUB-AGENT names the child, and
+# the child has no ledger row — so a perfectly attributable commit was refused
+# ROSTER-MISS because nobody asked the store which lane owns the child. This is
+# the same walk the post-swap fan-out has done since #192; #343 gives the three
+# TRAILER-READING GATES that walk instead of three private copies of it.
+#
+# A MISSING LIBRARY OR AN UNREADABLE STORE IS A FACT ABOUT THIS BOX, never about
+# the uuid (#932): both degrade to exactly the pre-#343 behaviour — read the
+# trailer VERBATIM — and say so once, by name, on stderr. They must NOT fail the
+# land: a land is gated on the commit, and a broken checkout is not evidence
+# about a commit. The rc surface therefore does not move: 3 still means UNSIGNED
+# or ROSTER-MISS for a uuid the store was ABLE to answer for.
+_OC_SESSIONS_LIB="$TOOLS_DIR/lib/oc-sessions.sh"
+_OC_SESSIONS_MISSING=0
+if [ -f "$_OC_SESSIONS_LIB" ]; then . "$_OC_SESSIONS_LIB"; else _OC_SESSIONS_MISSING=1; fi
+
 GH_BIN="${OC_GH:-gh}"
 LEDGER_BIN="${OC_LEDGER_BIN:-$TOOLS_DIR/state/oc-ledger}"
 RESAFE_BIN="${OC_REBASE_SAFETY_BIN:-$TOOLS_DIR/git/oc-rebase-safety}"
@@ -287,6 +305,35 @@ p4_attribution() {
   sid="$(oc_session_trailer "$msg")" && wrc=0 || wrc=$?
   [ "$wrc" = 0 ] || die 3 "Session-Id trailer unreadable (oc_session_trailer rc=$wrc — git could not run); refusing an unattributable tip"
   [ -n "$sid" ] || refuse 3 UNSIGNED "the rebased tip carries no Session-Id trailer — commit under the lane's session id and re-gate"
+  # (#343) RESOLVE child -> owning LANE before the roster lookup. The trailer is
+  # what the committer wrote and stays the RECORDED session_id; the resolution is
+  # only the ADDRESS the ledger is asked about. Without this a sub-agent trailer
+  # (no ledger row, ever) was refused ROSTER-MISS on a commit whose lane the
+  # store knew exactly.
+  local trailer_sid="$sid" resolved_from=""
+  if [ "${_OC_SESSIONS_MISSING:-0}" = 1 ] || ! command -v resolve_lane >/dev/null 2>&1; then
+    # Degrade to the pre-#343 answer, and say so ONCE. Silent would be the #932
+    # shape: a broken checkout reading as a clean resolution.
+    if [ "${_OC_SESSIONS_WARNED:-0}" != 1 ]; then
+      printf '%s: WARNING — %s missing or does not define resolve_lane, so child->lane resolution (#192) did NOT run; the Session-Id trailer is read VERBATIM and a sub-agent trailer will be refused ROSTER-MISS (restore tools/lib/oc-sessions.sh)\n' \
+        "${0##*/}" "${_OC_SESSIONS_LIB:-lib/oc-sessions.sh}" >&2
+      _OC_SESSIONS_WARNED=1
+    fi
+  else
+    resolve_lane "$sid" "${0##*/}"
+    if [ -n "$RESOLVE_SKIP" ]; then
+      # A child with NO parent is not a lane and there is no lane to walk to.
+      # Falling back to the child uuid is the hole #192 closed — it would swap a
+      # clear ROSTER-MISS for a confusing one. Refuse, and name the real cause.
+      refuse 3 ROSTER-MISS "Session-Id ${sid} is a SUB-AGENT session with NO parent recorded in the store (resolution skipped: ${RESOLVE_SKIP}), so it names no lane the ledger could carry — commit under the lane's session id (or repair the row with tools/state/oc-session-backfill) and re-gate"
+    fi
+    sid="$RESOLVED_UUID"; resolved_from="$RESOLVED_FROM"
+    if [ -n "${RESOLVED_DEGRADED:-}" ] && [ "${_OC_SESSIONS_WARNED:-0}" != 1 ]; then
+      printf '%s: WARNING — child->lane resolution did NOT run (%s), so the Session-Id trailer is read VERBATIM\n' \
+        "${0##*/}" "$RESOLVED_DEGRADED" >&2
+      _OC_SESSIONS_WARNED=1
+    fi
+  fi
   wout="$("$LEDGER_BIN" worker --uuid "$sid" 2>/dev/null)" && wrc=0 || wrc=$?
   role="$(printf '%s\n' "$wout" | awk 'NR==1{print $2}')"
   if [ "$wrc" -ne 0 ] || [ -z "$role" ]; then
@@ -294,7 +341,12 @@ p4_attribution() {
   fi
   LAND_ROLE="$role"
   oc_log_extra lane "$LAND_ROLE"
-  oc_log_extra session_id "$sid"
+  # The TRAILER is what the committer wrote; `resolved_from` is the provenance of
+  # a rewritten address, so an auditor can see the lookup was not done on the
+  # recorded uuid. Both, or the rewrite is invisible.
+  oc_log_extra session_id "$trailer_sid"
+  [ -z "$resolved_from" ] || oc_log_extra resolved_from "$resolved_from"
+  [ -z "$resolved_from" ] || oc_log_extra resolved_kind "${RESOLVED_KIND:-}"
 }
 
 # --- P5: the push (plain; the rejection IS the race detector) ------------------
@@ -789,6 +841,114 @@ Session-Id: 00000000-0000-4000-8000-000000000001"
     OC_FORK_REPO="$D/tree" OC_TOOLS_NOLOG=1 "$SELF" --sha "$SHA" --run 555 --repo "$ORIG"
   chk "control-neutered-count rc" "$T_RC" "0"
   has "control-neutered-count false LANDED" "$T_OUT" "LANDED"
+
+  # --- 13/14/15. (#343) child -> owning LANE resolution before the roster read.
+  #      A trailer written by a SUB-AGENT names the child, which never has a
+  #      workers-ledger row, so a perfectly attributable commit was refused
+  #      ROSTER-MISS because nobody asked the store which lane owns the child.
+  #      The fixture is a REAL (tiny) session store, not a stub of the resolver:
+  #      the point of the lift is that the store's own answer is what decides, so
+  #      a stub here would prove nothing about the thing under test.
+  mk_sessions() { # $1=path $2=child-uuid $3=lane-uuid|"" (empty = child with NO parent)
+    python3 - "$1" "$2" "$3" <<'PYSQL'
+import sqlite3, sys
+db, child, lane = sys.argv[1], sys.argv[2], sys.argv[3]
+c = sqlite3.connect(db)
+c.execute("CREATE TABLE sessions (id TEXT PRIMARY KEY NOT NULL, title TEXT, created_at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0, parent_session_id TEXT)")
+c.execute("INSERT INTO sessions (id,title,parent_session_id) VALUES (?,?,?)",
+          (child, "subagent: fixture child", lane or None))
+if lane:
+    c.execute("INSERT INTO sessions (id,title,parent_session_id) VALUES (?,?,?)",
+              (lane, "lane fixture", None))
+c.commit(); c.close()
+PYSQL
+  }
+  # A ledger stub that knows the LANE ONLY — exactly the live shape: the child is
+  # a real session but never a roster row. Anything else is a miss (rc 1).
+  mk_ledger_lane() { # $1=path $2=lane-uuid $3=role
+    cat > "$1" <<LB
+#!/usr/bin/env bash
+case "\$1" in
+  worker)
+    if [ "\$2" = "--uuid" ]; then u="\$3"; else u="\$2"; fi
+    printf '%s\n' "\$u" >> "\${PROBE_LOG:?}"
+    [ "\$u" = "$2" ] && { printf '%s\t%s\t%s\t%s\n' "\$u" "$3" 0 ACTIVE; exit 0; }
+    exit 1 ;;
+  stamp) exit 0 ;;
+  *) echo "ledger stub: unsupported" >&2; exit 64 ;;
+esac
+LB
+    chmod +x "$1"
+  }
+  mk_branch_trailer() { # $1=dir $2=branch $3=trailer-uuid
+    git -C "$1/tree" checkout -qb "$2"
+    printf 'br\n' >> "$1/tree/f.txt"
+    printf 'x\n' > "$1/tree/g.txt"
+    git -C "$1/tree" add -A
+    git -C "$1/tree" commit -qm "branch work
+
+Session-Id: $3"
+  }
+
+  # 13. THE FIX: a CHILD trailer with a resolvable lane PASSES P4, and the
+  #     receipt names the LANE while the recorded session_id stays the TRAILER
+  #     (credit must not move — only the lookup address does).
+  D="$T/l343a"; mkdir -p "$D"; ORIG="$(mk_repo "$D")"
+  CH="00000000-0000-4000-8000-00000000c413"
+  LN="00000000-0000-4000-8000-00000000a413"
+  mk_branch_trailer "$D" b "$CH"; SHA="$(git -C "$D/tree" rev-parse HEAD)"
+  mk_trunk_move "$D" b
+  mk_gh "$D/gh" green "$SHA"; mk_ledger_lane "$D/led" "$LN" editor
+  mk_sessions "$D/sessions.db" "$CH" "$LN"
+  : > "$D/probe.log"
+  run_land OC_SESSIONS_DB="$D/sessions.db" OC_GH="$D/gh" OC_LEDGER_BIN="$D/led" \
+    PROBE_LOG="$D/probe.log" OC_REBASE_SAFETY_BIN="$TOOLS_DIR/git/oc-rebase-safety" \
+    OC_FORK_REPO="$D/tree" OC_TOOLS_NOLOG=1 "$SELF" --sha "$SHA" --run 555 --repo "$ORIG"
+  chk "child-lane-resolves rc" "$T_RC" "0"
+  has "child-lane-resolves landed" "$T_OUT" "LANDED"
+  # THE FIX, asserted where it is observable: the ledger was asked about the
+  # LANE. Before #343 it was asked about the CHILD and answered a miss.
+  has "child-lane-resolves probed the LANE" "$(cat "$D/probe.log" 2>/dev/null)" "$LN"
+  nhas "child-lane-resolves never probed the CHILD" "$(cat "$D/probe.log" 2>/dev/null)" "$CH"
+
+  # 14. A CHILD WITH NO PARENT still REFUSES, and the refusal names the real
+  #     cause rather than a bare ROSTER-MISS. Falling back to the child uuid
+  #     here is precisely the hole #192 closed.
+  D="$T/l343b"; mkdir -p "$D"; ORIG="$(mk_repo "$D")"
+  CH="00000000-0000-4000-8000-00000000c414"
+  mk_branch_trailer "$D" b "$CH"; SHA="$(git -C "$D/tree" rev-parse HEAD)"
+  mk_trunk_move "$D" b
+  mk_gh "$D/gh" green "$SHA"; mk_ledger "$D/led" ok "$D/tree"
+  mk_sessions "$D/sessions.db" "$CH" ""
+  T_SHA="$SHA"
+  : > "$D/probe.log"
+  run_land OC_SESSIONS_DB="$D/sessions.db" OC_GH="$D/gh" OC_LEDGER_BIN="$D/led" \
+    PROBE_LOG="$D/probe.log" OC_REBASE_SAFETY_BIN="$TOOLS_DIR/git/oc-rebase-safety" \
+    OC_FORK_REPO="$D/tree" OC_TOOLS_NOLOG=1 "$SELF" --sha "$SHA" --run 555 --repo "$ORIG"
+  chk "child-no-parent-refuses rc" "$T_RC" "3"
+  has "child-no-parent-refuses token" "$T_OUT" "REFUSED ROSTER-MISS"
+  has "child-no-parent-refuses names the cause" "$T_OUT" "NO parent recorded"
+  has "child-no-parent-refuses names the skip reason" "$T_OUT" "no-parent"
+
+  # 15. AN UNKNOWN uuid still REFUSES exactly as before — the resolution must not
+  #     become a way to launder a trailer the store has never heard of.
+  D="$T/l343c"; mkdir -p "$D"; ORIG="$(mk_repo "$D")"
+  UN="00000000-0000-4000-8000-00000000c415"
+  mk_branch_trailer "$D" b "$UN"; SHA="$(git -C "$D/tree" rev-parse HEAD)"
+  mk_trunk_move "$D" b
+  mk_gh "$D/gh" green "$SHA"
+  # A ledger that knows NOBODY: the point of this arm is that an unknown uuid is
+  # not laundered into a pass. `mk_ledger ok` answers a row for ANY uuid, which
+  # would make the arm pass for the wrong reason.
+  mk_ledger_lane "$D/led" "00000000-0000-4000-8000-00000000dead" editor
+  mk_sessions "$D/sessions.db" "00000000-0000-4000-8000-00000000aaaa" "00000000-0000-4000-8000-00000000bbbb"
+  T_SHA="$SHA"
+  run_land OC_SESSIONS_DB="$D/sessions.db" OC_GH="$D/gh" OC_LEDGER_BIN="$D/led" \
+    OC_REBASE_SAFETY_BIN="$TOOLS_DIR/git/oc-rebase-safety" \
+    OC_FORK_REPO="$D/tree" OC_TOOLS_NOLOG=1 "$SELF" --sha "$SHA" --run 555 --repo "$ORIG"
+  chk "unknown-uuid-still-refuses rc" "$T_RC" "3"
+  has "unknown-uuid-still-refuses token" "$T_OUT" "REFUSED ROSTER-MISS"
+  has "unknown-uuid-still-refuses names the uuid" "$T_OUT" "$UN"
 
   printf 'selftest: %d passed / %d failed\n' "$PASS" "$FAIL"
   [ "$FAIL" -eq 0 ] || exit 1
