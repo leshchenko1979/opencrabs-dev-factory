@@ -72,12 +72,13 @@ residue whose removal is Toolsmith's**, and the inverted reading is called out e
 
 **Finding 3 (Editor lane, reported mid-fix).** `fleet-directives.md` §Post-compaction reload bound
 every lane to read `opencrabs-dev/evidence/owner-discussion-digest.md` after each compaction.
-**That file does not exist and never has** — absent from the working tree and from
-`git log --all --` for that path, so no lane has ever satisfied the clause. Same defect class as
-findings 1 and 2: a law naming a subject the world does not contain. **Fixed** in
-`fleet-directives.md` §Post-compaction reload and its always-loaded mirror at profile
-`AGENTS.md:62` — both now name the real chain (`channel_messages`, then the tracker), state the
-absence explicitly, and forbid creating a stub to satisfy the pointer.
+**⚠ SUPERSEDED BY v0.4.380 — THIS FINDING WAS FALSE.** The file DOES exist: 6889 B, tracked in
+the STATE repo since `09347c37c` (2026-11-19), commits `a8145277e` + `09347c37c`. The check
+behind this paragraph swept the SKILL-REPO `evidence/` root only; `evidence/` has TWO roots and
+only the STATE one carries the digest — a single-root sweep produces a confident false absence.
+The ORIGINAL law text was correct and v0.4.379 wrongly rewrote it. Corrected in v0.4.380. Kept
+here rather than deleted because the CHANGELOG is append-only and every lane that acked 0.4.379
+read the false claim.
 
 **Bundled in this version, other lane's work.** `158bce62e` — `fix(tools): retire the dead
 `oc-status --with-delta` leg and archive `oc-upstream-delta` (#353)`, TOOLSMITH's, landed on `main`
