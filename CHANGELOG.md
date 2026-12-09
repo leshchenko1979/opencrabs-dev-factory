@@ -2,6 +2,47 @@
 
 # Changelog — opencrabs-dev
 
+## v0.4.380 — my own v0.4.379 finding 3 was false; EXCEPTION 5 restored
+
+Two defects, both in the same family this factory keeps re-learning: **a law asserting a fact
+about the tree, where the tree disagrees.**
+
+**1. v0.4.379's finding 3 was WRONG, and the original law was right.** That bump rewrote the
+post-compaction clause to say `evidence/owner-discussion-digest.md` "DOES NOT EXIST and never
+has (verified 2026-12-09: absent from the working tree AND from `git log --all --` for that
+path)". The file exists, is tracked, and is 6889 B: `git ls-files` in the STATE repo names it,
+commits `09347c37c` (2026-11-19, creation) and `a8145277e` (formatting sweep) authored it, and
+`head -20` shows a real rolling digest with a standing-decisions table. **`evidence/` has TWO
+roots** — the STATE repo (`$OC_DEV_STATE`, canonical) and the skill repo (frozen one-off
+records, 10 files, no digest) — and the v0.4.379 check listed only the SKILL-repo root. That is
+rule 7's corpus rule: the sweep behind an absence claim must cover the corpus the claim draws
+on. Reported by lane `facd50af`, verified first-hand this turn. Clause corrected to name the
+STATE root, state the two-root trap, and require both roots be swept before any evidence path
+is declared absent.
+
+**2. EXCEPTION 5 lost its heading and kept its body** (`9f035a604`, v0.4.376). That commit
+deleted the `## EXCEPTION 5 — per-instrument law files…` heading LINE while leaving its
+paragraph verbatim, so the body landed directly under EXCEPTION 4's "do not reinstate it as a
+live exemption" sentence — making a LIVE carve-out read as retired. Consequences measured:
+`toolsmith.md:16` grants the carve-out by the dead anchor `§EXCEPTION 5`; the count disagreed
+three ways (header "the five carve-outs", EXCEPTION 4's body "the four remaining", tree 4
+headings / 3 live); `AGENTS.md:25` said "the five named carve-outs". **Fix direction is
+RESTORE, not delete** — the carve-out delegates instrument law-doc authorship and `toolsmith.md`,
+`hq.md:9` and `review-lenses.md` all still operate under it, so deleting the orphan would
+silently revoke a live delegation. Heading restored verbatim from `git show 9e9097d7d`, header
+and `AGENTS.md:25` reworded to "five ever granted, FOUR live". Reported by lane `63d775f9`
+(P3, `reviews/20261202-c31/proposals/63d775f9-…md`, commit `11e94190a`).
+
+**Carrier gap, named rather than papered over:** `oc-lint-laws` anchors on assignments and has
+no `§`-anchor resolution check (`grep -n "anchor" tools/audit/oc-lint-laws` → one unrelated
+comment at line 498), which is why defect 2 survived the very bump that was fixing its own
+class. Filed as a Toolsmith routing, not fixed here.
+
+Also lands the rule-2 foot-clause sharpening from lane `462181e9`'s incident: a summary's "work
+NOT started" claim is priced at MINTING, not just re-execution — one artifact read precedes the
+first file/claim/worktree, never the first read. Incident verified: `f48f058bd` is an ancestor
+of `origin/main`, #1212 is `CLOSED`/`COMPLETED`, `n=26683` is the superseding claim row.
+
 ## v0.4.379 — three laws naming subjects the world does not contain
 
 Three reports in one hour, one defect class: a law surface asserting something the artifact
