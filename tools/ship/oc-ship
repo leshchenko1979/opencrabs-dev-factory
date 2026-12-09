@@ -260,6 +260,19 @@ TOOLS_DIR="$OC_TOOLS_DIR"
 # lib/ root the bootstrap resolved, so a fixture copy keeps its isolation.
 if [ -f "$TOOLS_DIR/lib/oc-patch.sh" ]; then . "$TOOLS_DIR/lib/oc-patch.sh"; fi
 
+# (#343) child->lane resolution for LEG3's PRE-ROSTER read. The roster check
+# below asks the workers ledger about a Session-Id trailer; a trailer written by
+# a SUB-AGENT names the child, which never has a roster row, so a correctly
+# attributable tip was refused UNSIGNED pre-merge — the #218 shape one step
+# earlier. The store knows the owning lane exactly; this sources the ONE
+# implementation (lifted from oc-fanout into lib/oc-sessions.sh) rather than
+# growing a private copy. Fail-soft on purpose: a missing library is a fact
+# about THIS BOX, never about the uuid, so it degrades to the pre-#343 verbatim
+# read and warns once (the #932 discipline).
+_OC_SESSIONS_LIB="$TOOLS_DIR/lib/oc-sessions.sh"
+_OC_SESSIONS_MISSING=0
+if [ -f "$_OC_SESSIONS_LIB" ]; then . "$_OC_SESSIONS_LIB"; else _OC_SESSIONS_MISSING=1; fi
+
 _OC_LIB="$TOOLS_DIR/lib/oc-log.sh"
 if [ -f "$_OC_LIB" ]; then
   source "$_OC_LIB"
@@ -3827,9 +3840,44 @@ _roster_set=("${_SID_SET[@]+"${_SID_SET[@]}"}")
 [ "${#_roster_set[@]}" -eq 0 ] && _roster_set=("$_SID")
 _roster_rc=0
 _roster_json=""
+# (#343) Declared BEFORE the loop: `set -u` is on, and the refusal arms below
+# name these. An empty roster set would otherwise read them unset.
+_rprobe=""
+_rfrom=""
 for _rsid in "${_roster_set[@]}"; do
+  # (#343) RESOLVE child -> owning LANE before the probe. The trailer is what the
+  # committer wrote and stays the recorded attribution; the resolution is only
+  # the ADDRESS the ledger is asked about. Without this a sub-agent trailer (no
+  # roster row, ever) was refused UNSIGNED here even though the store knew the
+  # lane — the measured #343 defect, one leg earlier than oc-land's P4.
+  _rprobe="$_rsid"; _rfrom=""
+  if [ "${_OC_SESSIONS_MISSING:-0}" = 1 ] || ! command -v resolve_lane >/dev/null 2>&1; then
+    # Degrade to the pre-#343 answer, and say so ONCE. Silent would be the #932
+    # shape: a broken checkout reading as a clean resolution.
+    if [ "${_OC_SESSIONS_WARNED:-0}" != 1 ]; then
+      printf 'oc-ship: WARNING — %s missing or does not define resolve_lane, so child->lane resolution (#192) did NOT run; Session-Id trailers are probed VERBATIM and a sub-agent trailer will be refused UNSIGNED (restore tools/lib/oc-sessions.sh)\n' \
+        "${_OC_SESSIONS_LIB:-lib/oc-sessions.sh}" >&2
+      _OC_SESSIONS_WARNED=1
+    fi
+  else
+    resolve_lane "$_rsid" "oc-ship"
+    if [ -n "$RESOLVE_SKIP" ]; then
+      # A child with NO parent names no lane, and there is nothing to enroll.
+      # Falling back to the child uuid is precisely the hole #192 closed — it
+      # would swap a clear refusal for a roster row that lies.
+      journal "LEG3 PRE-ROSTER FAIL tip=$(printf '%s' "$TIP" | cut -c1-8) sid=$_rsid — SUB-AGENT with NO parent recorded (resolution skipped: $RESOLVE_SKIP)"
+      die "UNSIGNED (rc 3, caught BEFORE the merge): Session-Id $_rsid is a SUB-AGENT session with NO parent recorded in the store (resolution skipped: $RESOLVE_SKIP), so it names no lane the workers ledger could carry — and falling back to the child uuid is the hole #192 closed. Commit under the lane's session id (or repair the row with tools/state/oc-session-backfill) and re-run: oc-ship --sha $SHA --branch $BRANCH" 3
+    fi
+    _rprobe="$RESOLVED_UUID"; _rfrom="$RESOLVED_FROM"
+    [ -z "$_rfrom" ] || journal "LEG3 PRE-ROSTER RESOLVED child=$_rfrom lane=$_rprobe — the ledger is asked about the LANE"
+    if [ -n "${RESOLVED_DEGRADED:-}" ] && [ "${_OC_SESSIONS_WARNED:-0}" != 1 ]; then
+      printf 'oc-ship: WARNING — child->lane resolution did NOT run (%s), so Session-Id trailers are probed VERBATIM\n' \
+        "$RESOLVED_DEGRADED" >&2
+      _OC_SESSIONS_WARNED=1
+    fi
+  fi
   _rj="$("$TOOLS_DIR/state/oc-ledger" "${_roster_largs[@]+"${_roster_largs[@]}"}" \
-    worker --uuid "$_rsid" --json 2>/dev/null)" || { _roster_rc=$?; _SID="$_rsid"; break; }
+    worker --uuid "$_rprobe" --json 2>/dev/null)" || { _roster_rc=$?; _SID="$_rsid"; break; }
   _rrole=""
   [ -n "$_rj" ] && _rrole="$(printf '%s' "$_rj" | jq -r '.role // empty' 2>/dev/null || true)"
   if [ -z "$_rj" ]; then _roster_rc=3; _SID="$_rsid"; break; fi
@@ -3853,13 +3901,13 @@ fi
 case "$_roster_rc" in
   1)
     journal "LEG3 PRE-ROSTER FAIL tip=$(printf '%s' "$TIP" | cut -c1-8) sid=$_SID ledger=${_roster_ledger:-<resolved-by-oc-ledger>} — NO-MATCH"
-    die "UNSIGNED (rc 3, caught BEFORE the merge): Session-Id $_SID is not in the workers ledger. gate 4 refuses exactly this at LEG4 — AFTER the ff-merge — which lands $SHA on fork main ungated and leaves ledger surgery as the only repair (factory #218, three lanes in one day 2026-11-28). ENROLL THE LANE, do not re-sign: oc-ledger enroll $_SID <role>   (ledger: ${_roster_ledger:-<resolved by oc-ledger>}), then re-run: oc-ship --sha $SHA --branch $BRANCH" 3 ;;
+    die "UNSIGNED (rc 3, caught BEFORE the merge): Session-Id ${_rprobe}${_rfrom:+ (resolved from sub-agent ${_rfrom})} is not in the workers ledger. gate 4 refuses exactly this at LEG4 — AFTER the ff-merge — which lands $SHA on fork main ungated and leaves ledger surgery as the only repair (factory #218, three lanes in one day 2026-11-28). ENROLL THE LANE, do not re-sign: oc-ledger enroll ${_rprobe} <role>   (ledger: ${_roster_ledger:-<resolved by oc-ledger>}), then re-run: oc-ship --sha $SHA --branch $BRANCH" 3 ;;
   0)
     if [ -z "$_roster_role" ]; then
       journal "LEG3 PRE-ROSTER FAIL tip=$(printf '%s' "$TIP" | cut -c1-8) sid=$_SID — row present but .role is empty"
-      die "UNSIGNED (rc 3, caught BEFORE the merge): Session-Id $_SID has a roster row in the workers ledger but no .role, which gate 4 reads as a miss at LEG4 — AFTER the ff-merge (factory #218). Give the row its role: oc-ledger enroll $_SID <role>, then re-run: oc-ship --sha $SHA --branch $BRANCH" 3
+      die "UNSIGNED (rc 3, caught BEFORE the merge): Session-Id ${_rprobe}${_rfrom:+ (resolved from sub-agent ${_rfrom})} has a roster row in the workers ledger but no .role, which gate 4 reads as a miss at LEG4 — AFTER the ff-merge (factory #218). Give the row its role: oc-ledger enroll ${_rprobe} <role>, then re-run: oc-ship --sha $SHA --branch $BRANCH" 3
     fi
-    journal "LEG3 PRE-ROSTER OK tip=$(printf '%s' "$TIP" | cut -c1-8) sid=$_SID role=$_roster_role" ;;
+    journal "LEG3 PRE-ROSTER OK tip=$(printf '%s' "$TIP" | cut -c1-8) sid=$_SID role=$_roster_role${_rfrom:+ resolved_from=$_rfrom}" ;;
   *)
     journal "LEG3 PRE-ROSTER UNPROBEABLE rc=$_roster_rc sid=$_SID ledger=${_roster_ledger:-<unresolved>} — failing OPEN, LEG4 keeps the final call"
     printf 'oc-ship: WARNING — PRE-ROSTER UNPROBEABLE (rc=%s): could not read the workers ledger to confirm Session-Id %s is enrolled. Continuing (fail open — #218 must not become a new way for the chain to die); oc-build LEG4 still applies gate 4 after the merge.\n' \
