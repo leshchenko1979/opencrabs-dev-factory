@@ -2242,6 +2242,24 @@ EOF
 exit 0
 EOF
   chmod +x "$T/swap-none"
+  # A gh that answers "no run for this tip" -- the TRUE state for a fixture sha,
+  # because no CI can have run on a commit in a throwaway temp repo. MEASURED
+  # 2026-12-09: without this pin every run_arm/run_unarmed leg made a LIVE
+  # `gh run list` call against leshchenko1979/opencrabs, at 0.92 s each and ~38
+  # times per selftest. Same least-pinned-seam defect as factory #326 (the
+  # unpinned DISPATCHER): a fixture is only as hermetic as its least-pinned
+  # seam, and this seam had a NETWORK behind it. run_red below already pinned
+  # OC_WATCH_GH; these two runners simply never did.
+  cat > "$T/gh-norun" <<'GHSTUB'
+#!/usr/bin/env bash
+case "${1:-}" in
+  run) case "${2:-}" in
+         list) printf '[]\n'; exit 0 ;;
+       esac ;;
+esac
+exit 0
+GHSTUB
+  chmod +x "$T/gh-norun"
   : > "$T/arm.log"
   mkdir -p "$T/und"; : > "$T/unarmed-notify.log"
   run_unarmed_keep() {
@@ -2258,6 +2276,7 @@ EOF
     OC_WATCH_ARM_VERIFY_SECS="${OC_WATCH_ARM_VERIFY_SECS:-0}" \
     OC_WATCH_ARM_POLL_SECS="${OC_WATCH_ARM_POLL_SECS:-1}" \
     OC_WATCH_SWAP_LISTER="${OC_WATCH_SWAP_LISTER:-$T/swap-none}" \
+    OC_WATCH_GH="$T/gh-norun" OC_WATCH_FORK_SLUG="fixture/repo" \
     FAKE_ARM_LOG="$T/arm.log" \
       bash "$SELF" --probe "$@"
   }
@@ -2572,8 +2591,10 @@ EOF
     OC_WATCH_NOTIFY="$T/notify-unarmed" FAKE_NOTIFY_LOG="$T/arm-notify.log" \
     FAKE_NOTIFY_DIR="$T/und" \
     OC_WATCH_SHIP_BIN="${ARM_SHIP:-$T/ship-arm-say}" OC_WATCH_ARM_LOG="${ARM_ARMLOG:-$T/arm-dispatch.log}" \
-    OC_WATCH_ARM_VERIFY_SECS="${ARM_VERIFY:-2}" OC_WATCH_ARM_POLL_SECS=1 \
+    OC_WATCH_ARM_VERIFY_SECS="${ARM_VERIFY:-$([ -n "${ARM_SAY:-}" ] && echo 2 || echo 0)}" \
+    OC_WATCH_ARM_POLL_SECS=1 \
     OC_WATCH_SWAP_LISTER="${ARM_SWAP:-$T/swap-none}" \
+    OC_WATCH_GH="$T/gh-norun" OC_WATCH_FORK_SLUG="fixture/repo" \
     FAKE_ARM_LOG="$T/arm.log" FAKE_ARM_SAY="${ARM_SAY:-}" \
       bash "${ARM_SELF:-$SELF}" --probe "$@"
   }
@@ -2581,7 +2602,7 @@ EOF
   reset_arm() {
     rm -f "$T/arm.stamp" "$T/arm-fail.stamp"; : > "$T/arm.log"; : > "$T/arm-notify.log"
     : > "$T/arm-dispatch.log"; rm -rf "$T/und"; mkdir -p "$T/und"
-    ARM_SAY=""; ARM_INFLIGHT=""; ARM_SWAP=""; ARM_VERIFY=2
+    ARM_SAY=""; ARM_INFLIGHT=""; ARM_SWAP=""; ARM_VERIFY=""
     ARM_SHIP=""; ARM_ARMLOG=""; ARM_DETACH_CHAIN=""; ARM_SELF=""
   }
   n_arm_dispatched() { wc -l < "$T/arm.log" | tr -d ' '; }
