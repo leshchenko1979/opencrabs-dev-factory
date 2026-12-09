@@ -1,5 +1,50 @@
 <!-- rotation: entries older than v0.4.354 are in tools/docs/archive/CHANGELOG-pre-v0.4.354.md -->
 
+## v0.4.383 — c31 lens batch: the numerals that drifted, the literal that lied, the phase order that broke
+
+One content commit (`05a97879d`), 6 files, +66/-61. Thirteen c31 review findings, all law-side prose —
+no new rule, no new tool. This batch is entirely about **citations and cross-references that had
+rotted away from the thing they name**, which is the failure mode a law file cannot self-report.
+
+**The three that mattered.**
+
+1. **A count is a copy of a list, and copies drift.** `editor.md` said "the FOUR-file reload set" in
+   one place and "the five-file set" in another — two numerals, neither matching the list they pointed
+   at. Both now say *reload set*, named exactly once at the Phase 1 step 0 Fresh Re-read bullet. The
+   Checkable Completion Formula's DONE line dropped its arity too, so there is now ONE naming site and
+   nothing else can disagree with it. If the list changes, nothing else needs editing.
+2. **A literal in a law file is a fact with an expiry date.** `editor-smoke.md` told a lane to read
+   itself "not before Phase 6" — a claim-time contradiction, since the appendix IS the Phase 6 detail
+   and the read-first rule requires it before work starts. Deleted.
+3. **Phase 6 and Phase 6-Fix were separated by 79 lines of shared red-run triage.** A lane reading the
+   fix path walked through a block about a different phase. The block now sits at the file tail, so the
+   two phases are adjacent; its one intra-block cross-reference became "(§Phase 6-Fix, above)".
+
+**Also in this batch.** `editor.md` Phase 6-Fix beat 4 now lands through `tools/ship/oc-land --sha <sha>
+--run <gate-run>` rather than a bare ff-push that refuses `TRUNK-MOVED` (rc 5 = re-run) — the text had
+described the mechanism that fails. `SKILL.md`'s manifest-curation row names the single appendix that
+holds the phase detail instead of implying both are required. `reference-glossary.md` and `shipper.md`
+re-point the ship-ontology design-doc citation to the profile home
+(`~/.opencrabs/profiles/ops/reports/ship-ontology-20261130.md`), which is where the file actually is —
+three dead citations pointed at the skill tree. `.gitignore`'s reap-policy comment now names the real
+reaper.
+
+**Not committed, and why: brain-scrub F1–F5.** `TOOLS.md`, `CODE.md` and `INTEGRATIONS.md` are edited on
+disk (dead pointers to `editor-ship.md`, a dead runbook pointer, section-name citations that no longer
+resolve). The c31 DISPOSITIONS row calls for a "brain-dir commit" — **that carrier does not exist.** The
+profile home is not a git repository at any level (`/root/.opencrabs`, `/root/.opencrabs/profiles`,
+`/root/.opencrabs/profiles/ops` all report "not a git repository"), and its `.gitignore` is a runtime
+`*` / `!.gitignore` pair, i.e. it is a state directory, not a worktree. Those five edits are therefore
+on disk and reported, not committed; if they are to be versioned, the brain dir needs a carrier that
+does not currently exist.
+
+**Deliberately NOT changed.** `CHANGELOG.md`'s v0.4.363 entry still says the design doc "lives at
+`reports/ship-ontology-20261130.md` in this skill repo". That line is inside a frozen historical entry,
+and editing another version's entry is forbidden — the correction belongs in the live citation (done
+above), not in the record of what was believed then. Likewise `editor.md:181`'s "a numeral is what left
+this formula certifying three files under a five-file step" stays: it is the *rule statement about* the
+historical defect, not a live numeral.
+
 ## v0.4.382 — #1214 tool rename in the skill tree + the DRY gate's checkout bound
 
 `memory_search` → `index_search` (#1214, `a2a8d85eb`, one-release alias; scopes `history` / `rules` /
