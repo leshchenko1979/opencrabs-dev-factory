@@ -591,10 +591,11 @@ pieces of machinery existed to protect that state (the `OC_SWAP_SIDECARS` opt-in
 "stale is expected" clause, and the journal-sequence sidecar exception); their only
 product was the manual step.
 
-**Code lands separately:** `sidecar_sync()` in `tools/ship/oc-swap` is TOOLSMITH's
-surface and still carries the opt-in — factory#345 removes it and fixes the lister
-glob, which cannot see a unit without a hyphen (`opencrabs.service`). Until that
-lands, this section is POLICY and the pair is synced by hand on the owner's word.
+**The code half landed 2026-12-09** (factory#345, `fbfa93b83`, TOOLSMITH's surface):
+`sidecar_sync()` in `tools/ship/oc-swap` runs on every non-`DRILL` swap with no
+opt-in, and its lister glob is `opencrabs*.service` — the hyphen-less
+`opencrabs.service` is now a candidate. The fan-out is live; this section is
+DESCRIPTION, not aspiration.
 
 ## telegram_send addressing rule (owner ruling 2026-09-07, telegram_send error audit) — AS-IS law [LANE]
 

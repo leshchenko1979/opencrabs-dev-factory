@@ -2,6 +2,17 @@
 
 # Changelog — opencrabs-dev
 
+## v0.4.375 — the law stops describing the fan-out as pending
+
+**Change.** Two sentences that still said the code half had not landed, both false since `fbfa93b83`:
+`SKILL.md` §Hard rules restart-scope (*"Until factory#345 lands in `oc-swap`, the code still gates this and the pair is restarted by hand"*) and `fleet-directives.md` §Daemon sync (*"Code lands separately … Until that lands, this section is POLICY"*). Both now state the measured position: `sidecar_sync()` runs on every non-`DRILL` swap with no opt-in, and the lister glob `opencrabs*.service` matches the hyphen-less default-profile unit.
+
+**Why.** v0.4.374 retired the ruling but shipped with the code half still in flight, so the law carried a forward-looking promise that expired four hours later. A reader following it would have restarted the pair by hand for no reason, and a future lane auditing "is the fan-out live?" would have read POLICY where the answer is YES. Nothing was broken — the description was stale.
+
+**Files.** `SKILL.md` §Hard rules restart-scope bullet · `fleet-directives.md` §Daemon sync. Two law files, hence the bump.
+
+**Not changed.** `CHANGELOG.md` v0.4.374's history entry keeps its wording — it was true when written, and the `fbfa93b83` paragraph beside it already records the landing.
+
 ## v0.4.374 — ruling 1273 retired: every daemon rides the swap
 
 **Owner order 2026-12-09:** *"yes, simplify it all"* — after the fan-out gap was explained as an opt-in gate behind a standing ruling.
