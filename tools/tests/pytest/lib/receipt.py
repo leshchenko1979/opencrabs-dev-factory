@@ -54,7 +54,7 @@ import subprocess
 import time
 from pathlib import Path
 
-# The 20 fields, in emit_summary's order. Asserted by test_receipt_parity.
+# The 23 fields, in emit_summary's order. Asserted by test_receipt_parity.
 FIELDS = (
     "path",
     "ts",
@@ -73,6 +73,18 @@ FIELDS = (
     "nice",
     "ioprio",
     "wall_ms",
+    # #354: `wall_ms` is UNINTERPRETABLE alone — it says how long the battery
+    # took, not what it was racing. The SAME 894-test battery was reported at
+    # 316 s and at 282 s inside one hour on this 4-core box while a
+    # `llama-server` held ~73% CPU for 19 days, and the receipt could not tell a
+    # real speed-up from a quiet moment. So the load regime is read at the SAME
+    # instant as `wall_ms`, in `build()`: a dict `{load1, load5, psi_cpu_avg10,
+    # cpus}` (like `timing`) — `/proc/loadavg` fields 1 and 2 (floats), CPU PSI
+    # `some avg10` from `/proc/pressure/cpu` (float, or `null` where no PSI
+    # exists — never a fabricated 0), and `os.cpu_count()` so load reads
+    # per-core. The scheduling fields above say what WE asked for; this says
+    # what the BOX was doing.
+    "load",
     "head_sha",
     "run_id",
     # #151: `head_sha` names a COMMIT, which is not the same as naming the TREE
@@ -97,6 +109,13 @@ FIELDS = (
 
 FAIL_ROWS_CAP = int(os.environ.get("OC_BATTERY_FAIL_ROWS_CAP", "200"))
 SLOWEST_N = 10          # ten rows is the whole receipt needs to show a trend
+
+# #354: the two /proc files behind the `load` field. Module-level so a test can
+# point them at a fixture — or at a path that does not exist, which is the
+# case that matters: PSI is optional at kernel build time and absent inside
+# many containers, so "unreadable" is a normal answer and must read as `null`.
+LOADAVG_PATH = Path("/proc/loadavg")
+PSI_CPU_PATH = Path("/proc/pressure/cpu")
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 TOOLS_DIR = REPO_ROOT / "tools"
@@ -207,6 +226,50 @@ def read_ioprio() -> str:
         return ""
     return out.stdout.strip()
 
+
+def read_load() -> dict:
+    """The box's contention regime: ``{load1, load5, psi_cpu_avg10, cpus}``.
+
+    #354: `wall_ms` cannot be read without this. A duration says what the battery
+    cost, never what it was competing with, so on a shared 4-core box the same
+    suite reads 316 s one hour and 282 s the next and no reader can tell a real
+    improvement from a quiet moment. The scheduling fields beside this one
+    (`nice`, `ioprio`, `cgroup`) describe what WE asked the kernel for; this
+    describes what the BOX was doing.
+
+    ``load1``/``load5`` are ``/proc/loadavg`` fields 1 and 2 as FLOATS (raw, not
+    normalised — ``cpus`` travels with them so a reader divides);
+    ``psi_cpu_avg10`` is the ``some avg10`` of ``/proc/pressure/cpu`` as a float
+    (share of the last 10 s with at least one task stalled on CPU); ``cpus`` is
+    ``os.cpu_count()``.
+
+    An unreadable key is ``None``, NEVER an exception and NEVER a fabricated
+    ``0``: ``0`` is a real measurement ("idle"), so a fabricated one would make
+    a kernel without CONFIG_PSI — or a container hiding ``/proc/pressure`` —
+    indistinguishable from a quiet box, the very confusion this field ends. Same
+    fail-honest polarity as ``read_pids_max`` returning ``""``. The paths are
+    module-level so a test can aim them at a fixture or a nonexistent path.
+    """
+    load: dict = {"load1": None, "load5": None, "psi_cpu_avg10": None,
+                  "cpus": os.cpu_count()}
+    try:
+        fields = LOADAVG_PATH.read_text().split()
+        load["load1"] = float(fields[0])
+        load["load5"] = float(fields[1])
+    except (OSError, IndexError, ValueError):
+        pass
+    try:
+        for line in PSI_CPU_PATH.read_text().splitlines():
+            if not line.startswith("some "):
+                continue
+            for token in line.split():
+                if token.startswith("avg10="):
+                    load["psi_cpu_avg10"] = float(token[6:])
+                    break
+            break
+    except (OSError, ValueError):
+        pass
+    return load
 
 def read_head_sha() -> str:
     """The commit the battery graded: ``git rev-parse HEAD`` of the skill tree.
@@ -677,6 +740,11 @@ class Run:
             "nice": read_nice(),
             "ioprio": read_ioprio(),
             "wall_ms": self.wall_ms(),
+            # #354: read at the SAME instant as `wall_ms`, because the point is
+            # to say what the box was doing WHILE this number was being spent.
+            # A dict (like `timing`), and its unreadable keys are `null`, never
+            # a fabricated 0 — see `read_load`.
+            "load": read_load(),
             # #234: the tree these numbers grade. `oc-ledger sync` refuses (rc 5)
             # a receipt whose `head_sha`/`run_id` are empty, so a count can never
             # ship bound to no commit — the #214 defect one level up.

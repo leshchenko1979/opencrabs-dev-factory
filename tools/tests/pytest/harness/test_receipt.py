@@ -1,7 +1,7 @@
 """Receipt shape, path contract, and write-path guards.
 
 The canonical path is ``tools/tests/battery-last.json`` because ``oc-ledger sync``
-hard-reads that file and nothing else. This module pins that contract, the 20-field
+hard-reads that file and nothing else. This module pins that contract, the 23-field
 schema, and the controller-only write path.
 
 The field list is asserted against ``lib.receipt.FIELDS`` itself, which is the
@@ -20,19 +20,21 @@ import conftest as cf
 from lib import receipt as R
 
 
-def test_receipt_has_twenty_two_fields():
-    """The schema is 22 fields, and the list is the one the writer validates.
+def test_receipt_has_twenty_three_fields():
+    """The schema is 23 fields, and the list is the one the writer validates.
 
     18 were inherited from the shell harness; ``head_sha`` and ``run_id`` were
     added by #234 so the pass count travels with the tree it graded,
     ``tree_dirty`` by #151 because a COMMIT is not a TREE (a run on a dirty
     checkout of X and a run on clean X share a ``head_sha`` and differ in the
-    only way that matters to a reader), and ``retried`` by #267 because a leg
+    only way that matters to a reader), ``retried`` by #267 because a leg
     that failed once on box load and passed on the declared retry is GREEN and
     must stay green — while the fact that it took two attempts has to be in the
-    artifact the version-bump gate reads, or the gate learns to lie.
+    artifact the version-bump gate reads, or the gate learns to lie — and
+    ``load`` by #354 because ``wall_ms`` is uninterpretable without knowing what
+    else the box was running.
     """
-    assert len(R.FIELDS) == 22, (
+    assert len(R.FIELDS) == 23, (
         "the receipt schema is %d fields (%s) — consumers read it by name"
         % (len(R.FIELDS), list(R.FIELDS)))
 
