@@ -925,7 +925,7 @@ kill_brake() {
 # single tool had.
 # ----------------------------------------------------------------------------
 oc_deploy_parse_args() { # $@ = flags for THIS invocation (the verb already shifted off)
-SHA=""; FEATURES=""; FEATURES_EXPLICIT=0; EXECUTE=0; RUN_ID=""; DRILL=0; ARTDIR=""; DRYRUN=0; WITH_DELTA=0; ALLOW_DROP=0   # FEATURES="" = resolve from carrier (KERNEL D2, 2026-08-28)
+SHA=""; FEATURES=""; FEATURES_EXPLICIT=0; EXECUTE=0; RUN_ID=""; DRILL=0; ARTDIR=""; DRYRUN=0; ALLOW_DROP=0   # FEATURES="" = resolve from carrier (KERNEL D2, 2026-08-28)
 WAIT_SECS=0; NOTIFY_SESSION=""   # C-#2: poll --wait / --notify-session
 # #176: WAIT_EXPLICIT records whether --wait was ON THE COMMAND LINE, because the
 # parser's WAIT_SECS=0 above cannot tell "flag absent" from "--wait 0" and a caller
@@ -970,7 +970,14 @@ while [ $# -gt 0 ]; do
       ALLOW_RED_TRUNK=1; RED_TRUNK_JUSTIFY="${2:-}"; shift ;;
     --from-main) FROM_MAIN=1 ;;   # Phase 4: sha already on fork main — skip the landing, dispatch only
     --dry-run)  DRYRUN=1 ;;   # issue #24: fanout rehearsal — never marks done
-    --with-delta) WITH_DELTA=1 ;;   # merge B (v0.4.48): watch rides oc-upstream-delta too
+    # #353: the leg this flag selected is GONE, so a stale caller is refused
+    # LOUDLY rather than silently no-opped. The retired tool did fork-vs-upstream
+    # set arithmetic against remote `adolfousier`, which was removed from
+    # /root/opencrabs/.git/config — every production run therefore exited rc 3
+    # and printed a WARN, and only the selftest stayed green (its fixture
+    # `git init`ed a bare repo literally named after the missing remote).
+    # Accepting-and-ignoring would certify a leg that cannot run.
+    --with-delta) die 2 "--with-delta is RETIRED (#353): its tool ran fork-vs-upstream set arithmetic against a remote that no longer exists, so every invocation exited rc 3 — oc-upstream-delta is archived at tools/archive/oc-upstream-delta and 'watch' is the tripwire alone (report-only: it names a fork-main tip no ship/swap covers)" ;;
     --wait)     WAIT_SECS="${2:-}"; WAIT_EXPLICIT=1; shift ;;   # C-#2: poll blocks until a NEW green run (or timeout, rc 5). #176: WAIT_EXPLICIT marks it as OPERATOR-SUPPLIED
     --notify-session) [ -n "${2:-}" ] || die 2 "--notify-session needs a session uuid"; NOTIFY_SESSION="${2:-}"; shift ;;   # C-#2: session uuid woken on handoff/timeout; guard lens C MED-3 (v0.4.79)
     --artifact-dir) ARTDIR="${2:-}"; shift ;;

@@ -1,17 +1,19 @@
-"""`oc-post-receipts` (§14) and `oc-upstream-delta` (§27).
+"""`oc-post-receipts` (§14).
 
-Two small sections that the RC table does NOT cover, folded here so the README's
+A small section that the RC table does NOT cover, folded here so the README's
 "Not ported" row is not a false inventory.
 
-§14 is the more interesting one: the tool maps a forum TOPIC to a
-``(chat_id, message_thread_id)`` pair, and the defect it pins is that it used to
-pass the bare topic as ``chat_id`` — which Telegram answers with a 400. Both
-directions are asserted, because "the right mapping appears" alone would pass a
-tool that emits BOTH the correct pair and the broken one.
+The tool maps a forum TOPIC to a ``(chat_id, message_thread_id)`` pair, and the
+defect it pins is that it used to pass the bare topic as ``chat_id`` — which
+Telegram answers with a 400. Both directions are asserted, because "the right
+mapping appears" alone would pass a tool that emits BOTH the correct pair and
+the broken one.
 
-§27 is one leg: a repo path that does not exist is rc 2, not a crash and not a
-silent empty delta. A zero here would be the "confident zero" class — the same
-shape §60 records for ``oc-snap reap``.
+§27 (`oc-upstream-delta`'s bad-`--repo` leg) is GONE with #353: the tool is
+archived at ``tools/archive/oc-upstream-delta`` and its only live caller,
+``oc-status watch --with-delta``, is retired and now refuses the flag. The leg
+tested a tool nothing can reach; the refusal itself is asserted where it
+belongs, in ``tools/tests/deploy-selftest.sh`` §16b.
 """
 
 from __future__ import annotations
@@ -21,7 +23,6 @@ import pytest
 import conftest as cf
 
 POST_RECEIPTS = cf.TOOLS_DIR / "archive" / "oc-post-receipts"
-UPSTREAM = cf.TOOLS_DIR / "harvest" / "oc-upstream-delta"
 
 FORUM_CHAT = "-100777000111"
 TOPIC = "30129"
@@ -83,16 +84,3 @@ def test_bad_args_are_rc3(run_tool):
     res = run_tool([str(POST_RECEIPTS), "--bogus"], timeout=120)
     assert res.rc == 3, "oc-post-receipts --bogus rc=%s, want 3\n%s" % (
         res.rc, res.combined[-600:])
-
-
-# =============================================================================
-# §27 — oc-upstream-delta
-# =============================================================================
-@pytest.mark.parametrize("repo", ["/nonexistent-repo-path", "/tmp/definitely-not-a-repo-zzz"],
-                         ids=["nonexistent-path", "not-a-repo-tmp"])
-def test_bad_repo_path_is_rc2(repo, run_tool):
-    """A repo path that does not exist is a usage error (rc 2) — never a delta of
-    zero rows, which would read as "upstream has nothing new"."""
-    res = run_tool([str(UPSTREAM), "--repo", repo], timeout=180)
-    assert res.rc == 2, "oc-upstream-delta --repo %s rc=%s, want 2\n%s" % (
-        repo, res.rc, res.combined[-600:])

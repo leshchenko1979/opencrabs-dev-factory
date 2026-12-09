@@ -2208,28 +2208,34 @@ NSTUB2
   check_rc "watch-covered-rc" $rc 0
   check_has "watch-covered-line" "$out" "WATCH-CLEAN"
 
-  # 16b. watch --with-delta (v0.4.48 merge B) — stub delta tool, no real
-  # upstream fixture: rc 0 = clean, rc 1 = present (advisory).
-  printf '#!/usr/bin/env bash\necho "BASE abc1234"\nexit 0\n' > "$SD/delta-stub-clean"; chmod +x "$SD/delta-stub-clean"
-  printf '#!/usr/bin/env bash\necho "BASE abc1234"\necho "AHEAD 2"\nexit 1\n' > "$SD/delta-stub-ahead"; chmod +x "$SD/delta-stub-ahead"
-  out="$(OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_REMOTE="$T/remote.git" OC_DEPLOY_DELTA_TOOL="$SD/delta-stub-clean" "$STATUS_BIN" watch --with-delta 2>&1)"; rc=$?
-  check_rc "watch-delta-clean-rc" $rc 0
-  check_has "watch-delta-prefix" "$out" "DELTA: BASE abc1234"
-  out="$(OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_REMOTE="$T/remote.git" OC_DEPLOY_DELTA_TOOL="$SD/delta-stub-ahead" "$STATUS_BIN" watch --with-delta 2>&1)"; rc=$?
-  check_rc "watch-delta-ahead-rc-stays-0" $rc 0
-  check_has "watch-delta-ahead-line" "$out" "DELTA: AHEAD 2"
+  # 16b. `watch --with-delta` is RETIRED (#353) — and this leg is the reason the
+  # retirement is not a silent no-op. The flag used to select `oc-upstream-delta`,
+  # which did fork-vs-upstream set arithmetic against remote `adolfousier`: that
+  # remote was REMOVED from /root/opencrabs/.git/config, so every production run
+  # exited rc 3 with a WARN. The four stub legs here stayed GREEN through all of
+  # it, because they injected `OC_DEPLOY_DELTA_TOOL` — a seam the production
+  # default went around. A green suite over a dead leg is worse than no suite.
+  #
+  # The flag is therefore REFUSED, not ignored: accepting it and running a bare
+  # tripwire would report "no delta" for a delta nobody measured, which is the
+  # confident-zero shape. This is the ONLY leg: it fails the moment the refusal
+  # is deleted, demoted to a no-op, or made to exit 0.
+  out="$(OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_REMOTE="$T/remote.git" "$STATUS_BIN" watch --with-delta 2>&1)"; rc=$?
+  check_rc "watch-with-delta-refused-rc" $rc 2
+  check_has "watch-with-delta-refused-says-retired" "$out" "--with-delta is RETIRED (#353)"
 
-  # 19. tripwire severity wins: a SECOND stray commit on top of the covered
-  # tip + delta present → rc 2; the advisory delta runs but never masks the
-  # alarm.
+  # 19. tripwire severity, now that `watch` is the tripwire ALONE (#353): a
+  # SECOND stray commit on top of the covered tip still reads rc 2 and still
+  # prints WATCH-ALERT. The delta assertions that used to live here went with
+  # the leg — the tool they read is archived, and §16b above asserts the flag
+  # is refused rather than run.
   git -C "$T/repo" fetch -q "$T/remote.git" main
   git -C "$T/repo" checkout -qB watchtest2 FETCH_HEAD
   git -C "$T/repo" commit -q --allow-empty -m "stray again"
   git -C "$T/repo" push -q "$T/remote.git" HEAD:refs/heads/main
-  out="$(OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_REMOTE="$T/remote.git" OC_DEPLOY_GH="$SD/gh" OC_DEPLOY_DELTA_TOOL="$SD/delta-stub-ahead" "$STATUS_BIN" watch --with-delta 2>&1)"; rc=$?
-  check_rc "watch-delta-trip-wins-rc" $rc 2
-  check_has "watch-delta-trip-alert" "$out" "WATCH-ALERT"
-  check_has "watch-delta-trip-delta-ran" "$out" "DELTA: AHEAD 2"
+  out="$(OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_REMOTE="$T/remote.git" OC_DEPLOY_GH="$SD/gh" "$STATUS_BIN" watch 2>&1)"; rc=$?
+  check_rc "watch-trip-stray-rc" $rc 2
+  check_has "watch-trip-stray-alert" "$out" "WATCH-ALERT"
   # 17. fanout GREEN leg (issue #24): deployed run -> one notify per session,
   #     dead uuid -> skip journal line; idempotent re-run is a no-op
   printf 'cccccccccccccccccccccccccccccccccccccccc\n' > "$SD/deployed.sha"

@@ -49,10 +49,9 @@ harness's own 1800 s default existed because the longest section takes 296.5 s.
 
 Each bound is sized on the LOADED figure, not the quiet one, with >= 2x headroom
 on it, because the loaded figure is the regime this module actually runs in.
-``oc-wt`` takes 21 s quiet and 118 s under load; ``oc-upstream-delta`` 12 s
-quiet and 60 s loaded. A bound sized on the quiet number would red `oc-wt` at
-118 s against 180 s -- a spurious failure, which is the exact defect the shell
-harness documented.
+``oc-wt`` takes 21 s quiet and 118 s under load. A bound sized on the quiet
+number would red `oc-wt` at 118 s against 180 s -- a spurious failure, which is
+the exact defect the shell harness documented.
 
 The tools that take minutes carry ``@pytest.mark.slow`` so ``-m "not slow"``
 deselects them rather than stalling a quick gate.
@@ -98,7 +97,6 @@ TOOLS = [
     ("oc-features",             120),   #   3.5 s
     ("oc-issue-sweep",          120),   #   5.6 s
     ("oc-review-persist",       120),   #   5.8 s
-    ("oc-upstream-delta",       300),   #  12.1 s quiet / 60.5 s loaded
     ("oc-wt",                   400),   #  21.1 s quiet / 118.1 s loaded
     ("oc-drift-check",          180),   #  38.3 s
     ("oc-branch-sweep",         120),   #   7.1 s
