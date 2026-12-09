@@ -2,6 +2,47 @@
 
 # Changelog — opencrabs-dev
 
+## v0.4.377 — law rosters reconciled; the standalone sweep's code residuals closed
+
+**Change.** A version stamp was owed because `tools/state/oc-ledger`'s `LAW_FILES` grew: #351
+added the three law-sized `tools/docs/` files that `oc-lint-laws`' `DEFAULT_CORPUS` already
+treated as law, so the digest moved and `check-version` correctly refused with
+`CAUSE UNBUMPED-LAW`. This bump publishes that corpus. Six commits ride it, all post-`v0.4.376`:
+#347 (docs residuals), #348 (three caller-free harvest tools archived, `oc-upstream-delta`
+kept for its live `oc-status` caller), #349 (the retired upstream tracker dropped from
+`oc-issue-sweep` and `oc-ledger`), #350 (`oc-ship-watch` selftest pinned off live `gh`), #351
+(the law rosters) and #354 (the battery receipt now records the load regime).
+
+**Why.** Two rosters decided what "law" is and the version stamp covered the SMALLER one, so a
+lane could be held to a file the stamp never saw — `TRACKER-ROUTING.md` did exactly that on
+2026-12-09, carrying a three-stream routing table and a "SURVIVES UNCHANGED" harvest section
+until #347. The fix direction is EXTENDED, not declared out: an edit to a file a lane is told
+to re-read IS a law change and must move the digest. `RC-CONTRACT.md` is the one declared
+exclusion, with its reason written at the array — 237 L but 320479 B, ~10× the 32 KiB law cap,
+already reddening `oc-lint-laws` FILE-OVERSIZE on a pristine tree. Digesting an rc register
+would force a stamp on every row edit: per-tool churn, not a law change.
+
+**What is NOT changed.** No skill prose moves in this bump — `SKILL.md` is 274 lines before and
+after, its only edit being the `version:` field. Every rule that binds the fork stands.
+`tools/lib/oc_claims.py` `HOME_REPO_SLUGS` deliberately keeps both upstream slugs as LEGACY
+ANCHORS: pre-retirement `Issue-Ref` trailers must still resolve, and #379's refusal leg has a
+control armed on it.
+
+**LOC delta** (measured `git diff --numstat v0.4.376..HEAD -- '*.md'`).
+
+| file | before | after | delta |
+|---|---|---|---|
+| `SKILL.md` | 274 | 274 | 0 |
+| `tools/docs/TRACKER-ROUTING.md` | 139 | 154 | +15 |
+| `tools/tests/pytest/README.md` | 303 | 312 | +9 |
+| `tools/docs/HEALTH-CLASSES.md` | 179 | 179 | 0 |
+| `tools/docs/RC-CONTRACT.md` | 237 | 237 | 0 |
+
+`HEALTH-CLASSES.md` and `RC-CONTRACT.md` moved in content at a net-zero line count: the former's
+Class 8 clause was flatly wrong (that class makes no `gh` call at all), and the latter's three
+register rows moved to the RETIRED & ALIASED table. The volume sits in code, not prose — 26
+files, +613/−315 across the bundle.
+
 ## v0.4.376 — standalone: the upstream lane amputated, HARVEST retired
 
 **Change.** The factory no longer syncs with, rebases onto, ports to, or files anything against
