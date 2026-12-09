@@ -15,7 +15,7 @@ globs:
   - ~/.opencrabs/profiles/*/skills/opencrabs-dev/**
   - ~/.opencrabs/profiles/*/opencrabs-dev/**
   - ~/.opencrabs/profiles/*/projects/opencrabs-dev/**
-version: 0.4.378
+version: 0.4.379
 author: leshchenko1979
 metadata:
   tags: [opencrabs, rust, ci, quick-build, binary-swap, worktree, session-notify]
@@ -253,7 +253,7 @@ HARVEST role is RETIRED. Fork branch lifecycle is still Triage's
 | APPROVAL = Alexey's reply or a positive Telegram reaction to the explicit request in the forum topic; silence is NOT consent; spontaneous / ad-hoc PRs remain forbidden | owner word | v0.4.1 |
 
 - CONSENT REGISTER — **Never rule from codified memory — grep the live record (chat / ledger) before denying any permission** (v0.4.17, 2026-08-26). Deploy consent RETIRED 2026-08-28: GREEN carrier run + artifact verify IS the authorization. APPROVAL above governs everything owner-gated.
-  - **THE MODE REGISTER IS RETIRED (owner order 2026-12-09 — "we are now standalone and don't sync with opencrabs/opencrabs anymore").** There is no filing state to resolve: nothing is ever filed outside our own two trackers, so `FORK-STANDING` is not a policy choice but a platform fact. The `MODE:` resolver (`oc-ledger mode --factory`) and its fail-closed grammar are gone with it — no lane reads, stamps or re-implements one. **The retired vocabulary (`DEGRADED` / `HIGH-TRUST` / `FORK-STANDING` as a state) must not be reintroduced** in a report, a ruling or a commit message: keeping a change in the fork is not a state, it is the only thing there is.
+  - **THE MODE REGISTER IS RETIRED (owner order 2026-12-09 — "we are now standalone and don't sync with opencrabs/opencrabs anymore").** There is no filing state to resolve: nothing is ever filed outside our own two trackers, so `FORK-STANDING` is not a policy choice but a platform fact. **No lane reads, stamps or re-implements a MODE declaration** — the register is retired as POLICY regardless of what the tool still carries. **`oc-ledger mode --factory` STILL EXISTS as dead code** (verified 2026-12-09: `cmd_mode`, listed in `--verbs`, covered by `test_ledger_mode_scope.py`; zero live callers outside `tools/archive/`), so its survival is NOT evidence the register is live — it is residue whose removal is Toolsmith's, and a lane that reads this as "the verb is gone" has the law backwards. **The retired vocabulary (`DEGRADED` / `HIGH-TRUST` / `FORK-STANDING` as a state) must not be reintroduced** in a report, a ruling or a commit message: keeping a change in the fork is not a state, it is the only thing there is.
 - ROLE-SCOPED BROADCASTS: messages reach non-owning roles ONLY when tagged
   [ALL]; otherwise send strictly to the owning role. CC-everyone is noise.
 - ONE formal SMOKE verdict per editor-feature lane: exactly one PASS/FAIL;

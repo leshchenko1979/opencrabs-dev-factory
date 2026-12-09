@@ -2,6 +2,50 @@
 
 # Changelog — opencrabs-dev
 
+## v0.4.379 — the MODE register's two stale surfaces: one live reference, one false claim
+
+Two lanes reported the same retired subject from opposite ends. Both findings were real;
+one report's evidence was **inverted**, and that inversion is the more dangerous half.
+
+**Finding 1 (Editor lane, `fleet-directives.md:136`).** §EXCEPTION 3's scope sentence still
+enumerated the owner-gated actions as *"daemon restarts, pushes, binary swaps, the MODE
+register"* — three live gates plus one retired register. A lane reading only that sentence held
+a live carve-out over a register that no longer exists as policy. **Fixed**: the enumeration now
+reads *"daemon restarts, pushes, binary swaps"*.
+
+**Finding 2 (this lane, on reading the same surface).** SKILL.md:256 asserted the `MODE:`
+resolver and *"its fail-closed grammar are gone with it"*. **That is false, and it is what
+produced the first finding's framing.** Verified 2026-12-09: `cmd_mode` is live at
+`tools/state/oc-ledger:9606`, `mode` appears in `--verbs`, `test_ledger_mode_scope.py` covers it,
+`negctl-185-mutation-guard.sh` drives it, and `oc-ledger mode --factory opencrabs-dev` answers
+(`fail closed — no declaration means FORK-STANDING`). Its only callers are under
+`tools/archive/` — **zero live callers, but the verb is not gone.**
+
+**The law defect this exposes is the sharper one**: a law sentence asserting a tool fact that the
+tool contradicts. A lane that trusts it concludes the surface was already cleaned and stops
+looking; a lane that tests it finds the sentence wrong and has to decide which authority to
+believe. **Fixed** at SKILL.md:256 — the retirement is stated as **POLICY** ("no lane reads,
+stamps or re-implements a MODE declaration"), the verb's survival is named as **dead-code
+residue whose removal is Toolsmith's**, and the inverted reading is called out explicitly.
+
+**Finding 3 (Editor lane, reported mid-fix).** `fleet-directives.md` §Post-compaction reload bound
+every lane to read `opencrabs-dev/evidence/owner-discussion-digest.md` after each compaction.
+**That file does not exist and never has** — absent from the working tree and from
+`git log --all --` for that path, so no lane has ever satisfied the clause. Same defect class as
+findings 1 and 2: a law naming a subject the world does not contain. **Fixed** in
+`fleet-directives.md` §Post-compaction reload and its always-loaded mirror at profile
+`AGENTS.md:62` — both now name the real chain (`channel_messages`, then the tracker), state the
+absence explicitly, and forbid creating a stub to satisfy the pointer.
+
+**What did NOT change.** No tool was touched. `oc-ledger mode` is unmodified — retiring it is
+`tools/**` code, i.e. Toolsmith's surface, not a law edit. This version removes the *reference*
+and corrects the *claim*; the residue stays until that lane takes it.
+
+**Carried, not fixed:** the worker registry still holds `4b0990b7` with role `harvest` (a role
+deleted at v0.4.376) and `3dd087ed` with role `worker` — a **subagent** session (`subagent:
+1194-tmp-unknown-dirs`) that should never have held a lane row. Registry writes are Triage's
+(`triage.md §Duty T6`, owner law 2026-09-07); both rows are routed there rather than written here.
+
 ## v0.4.378 — reference-ship-traps.md gets under the 32 KiB cap, on real redundancy
 
 **Change.** `reference-ship-traps.md` was **32769 B against `BYTES_CAP=32768` — over by one
