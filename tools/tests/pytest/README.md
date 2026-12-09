@@ -98,9 +98,9 @@ tools/tests/battery-last.json
 ```
 
 Written **controller-only** (`if not hasattr(config, "workerinput")`), carrying
-the **22 fields**: the shell harness's 18 plus `head_sha`, `run_id`,
-`tree_dirty` and `retried`. `head_sha`/`run_id`/`tree_dirty` are the tree and run
-that produced the numbers (#234) and whether that tree carried uncommitted
+the **23 fields**: the shell harness's 18 plus `head_sha`, `run_id`,
+`tree_dirty`, `retried` and `load`. `head_sha`/`run_id`/`tree_dirty` are the tree
+and run that produced the numbers (#234) and whether that tree carried uncommitted
 changes when the run started (#151 — a commit is not a tree: a dirty checkout and
 a clean one at the same `head_sha` are different evidence, and `tree_changed`
 cannot tell them apart because it compares the fingerprint ACROSS the run, so an
@@ -117,6 +117,15 @@ not block a release. What the field buys is that the second attempt is VISIBLE i
 the artifact the bump gate reads, instead of hidden behind a green verdict. A leg
 that fails TWICE is not retried into a pass — it records nothing and reds the
 run.
+
+`load` is #354: the contention regime at the instant `wall_ms` was read —
+`{load1, load5, psi_cpu_avg10, cpus}`, from `/proc/loadavg` fields 1 and 2,
+`/proc/pressure/cpu` `some avg10`, and `os.cpu_count()`. `wall_ms` alone is
+uninterpretable: the same 894-test battery was reported at 316 s and at 282 s
+within an hour on a 4-core box carrying a `llama-server` at ~73% CPU, and a
+reader could not tell a real speed-up from a quiet moment. A reading that cannot
+be taken (no PSI in this kernel, or `/proc` hidden in a container) is `null`,
+never `0` — `0` is a real measurement and would make an absent sensor look idle.
 
 The path is not a preference:
 `oc-ledger sync` reads that exact file and dies rc 5 on a missing, stale (>6h) or
