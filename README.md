@@ -1,8 +1,8 @@
 # opencrabs-dev
 
 Operational skill for **OpenCrabs source work** on `~/opencrabs`: the fork
-(`leshchenko1979/opencrabs`), upstream contact (`opencrabs/opencrabs`, PRs only),
-CI carrier lanes, artifact builds, and binary swaps to `/usr/local/bin/opencrabs`.
+(`leshchenko1979/opencrabs`), CI carrier lanes, artifact builds, and binary swaps
+to `/usr/local/bin/opencrabs`.
 
 Skill entry point: `SKILL.md` — invoked as `/opencrabs-dev`.
 This README is the repo map; **SKILL.md is the law.** Where they disagree, SKILL.md wins.
@@ -15,16 +15,14 @@ This README is the repo map; **SKILL.md is the law.** Where they disagree, SKILL
 | `editor.md` | EDITOR role procedure — Phases 0–6b (Phase 5 is four beats, in place; Phase 6 body in `editor-smoke.md`): claim → worktree → edit → gate → commit → push → watch → land → **stop** → smoke + a Phase-7 pointer; the obligation ends at a PASS demonstrated on the running binary |
 | `shipper.md` | SHIPPER role procedure — the trunk: tick the delta, arm `oc-ship --from-main <sha>`, read a red, return code-caused reds to the contributing editors, stamp `COVERED`. Never edits code |
 | `reference-ship-traps.md` | REFERENCE — the ship chain's rc/failure-mode trap stack, loaded on demand by the shipper or an editor reading a hand-back |
-| `harvest.md` | HARVEST role procedure — Phases 7 / 7b / 7c (feature complete → owner-ordered upstream PR, if any → PR lifecycle → mechanized harvest) |
 | `hq.md` | HQ role — worker roster, duty cadence, review lenses, issue triage |
-| `triage.md` | TRIAGE role procedure — intake & assignment, dispatch hygiene, hygiene patrols, upstream lifecycle tracking |
+| `triage.md` | TRIAGE role procedure — intake & assignment, dispatch hygiene, hygiene patrols |
 | `toolsmith.md` | TOOLSMITH role procedure — owns `tools/` code, battery stewardship, tool-problem reports |
 | `review-lenses.md` | Full Duty-6 lens briefs (A–J) — split from hq.md v0.4.78 |
 | `war-stories.md` | Incident histories behind the hard rules — **lives in the BRAIN dir (`~/.opencrabs/profiles/ops/`), NOT in this tree**; load with `load_brain_file` (disclosed from SKILL.md, v0.4.80) |
 | `reference-tools.md` | Tool inventory — one row per `oc-*` tool: invocation shape and the slot it fills (rc semantics live in `tools/docs/RC-CONTRACT.md`) |
 | `reference-glossary.md` | Official term definitions and locator definitions — load it when a term is unfamiliar, or before naming a new concept |
 | `fleet-directives.md` | Binding owner directives that apply to EVERY lane — the `[LANE]` cross-role law + a residual of cross-cutting rulings, with a pointer table to the role/topic file that owns scoped law. Re-homed from ops AGENTS.md/MEMORY.md, 2026-09-02; split 2026-09-18 |
-| `upstream-merge-runbook.md` | Procedure for the REBASE sync model: gates, roles, conflict classes, migration-union rule |
 | `s2-swap-journal-spec.md` | Journal vocabulary spec for the `oc-swap` swap leg |
 | `session-notify.md` | `session_notify` TOOL mechanics — split from SKILL.md v0.4.262 (the delivery LAW stays in fleet-directives) |
 | `environment.md` | Shared environment facts for `~/opencrabs` — split from SKILL.md v0.4.262 |
@@ -48,7 +46,7 @@ This README is the repo map; **SKILL.md is the law.** Where they disagree, SKILL
 | **EDITOR** | live | Fork issues, per-task worktrees, CI gates, signed commits, push + land, smoke on notify |
 | **SHIPPER** | live | The trunk: landing → `DEPLOYED` — `oc-ship --from-main`, red triage, `COVERED` stamping |
 | **HQ** | live | Worker ledger, duty cadence, multi-lens code/structure reviews, direct directive proposals |
-| **TRIAGE** | live (v0.4.86 carve-out) | Issue assignment, repo hygiene patrols, rebase/merge execution, upstream lifecycle tracking (folded from Harvester v0.4.176) |
+| **TRIAGE** | live (v0.4.86 carve-out) | Issue assignment, repo hygiene patrols |
 | **TOOLSMITH** | live (v0.4.87 carve-out) | Owns `tools/` CODE — makes and fixes the CLI tools every other role uses, direct recipient of tool quirks/defects (v0.4.176) |
 | **COMPILER** | **RETIRED 2026-08-28** (S3 cutover) | duties absorbed by `tools/ship/oc-build` (ship) + `oc-status` (poll) + `oc-swap` (swap-execute) |
 
@@ -78,7 +76,7 @@ Highlights:
 
 ## Conventions
 
-- **Bare `#N` is fork-issue space.** On any upstream surface, qualify: `leshchenko1979/opencrabs#N`.
+- **Bare `#N` is fork-issue space** (`leshchenko1979/opencrabs`).
 - **CHANGELOG is newest-FIRST.**
 - **Every tool journals** (`fleet-directives.md §Tool logging rule`): state changes write timestamped lines to `tools.log` via `oc-log.sh` before the next step — being fully journaled is not the same as being done.
 - `battery-last.json` is committed on purpose — it is the durable ship receipt.

@@ -353,7 +353,7 @@ What STAYS at this factory:
   than calling a cycle clean, and a schema that rules no keys is refused as vacuous — so a cycle
   open/close still must point the verb at a real schema (`--schema`, `$OC_REVIEW_SCHEMA`, or the
   shipped `docs/review-cycle.schema.json`). The ruled set is DERIVED, never enumerated here or in
-  the tool: a literal key list would be a third copy of a ruling that lives upstream, and a stale
+  the tool: a literal key list would be a third copy of a ruling that lives in the schema, and a stale
   copy that reports CLEAN is a gate that cannot fail — the rot class the 21-path list and the
   hardcoded A-J lens list already taught this factory. Measured at the fix instant, the three
   live cycle state files under `$OC_DEV_STATE/reviews/` carry **26 distinct keys** against the
@@ -373,16 +373,10 @@ lane via the fork tracker). Legacy references to "hq.md Duty 7" are retired.
 - **Backlog assignment (Duty T5, v0.4.92):** post-compaction sweep of OPEN fork issues against ledger claim-refs; unclaimed → route or surface here for dispatch.
 - **Telegram-law TOOL_ACCUM enforcement (Duty T4, v0.4.43):** OPERATES in the TRIAGE lane since v0.4.86 — full procedure in `triage.md` §Duty T4. Repeat offenders escalate HERE for review-toggle decisions.
 
-**Upstream-relations ownership (v0.4.176)**: all upstream lifecycle tracking (delta watch, upstream PR census, maintainer dependencies) and fork branch lifecycle / clean sweep are **Triage's** (`triage.md §Duty T4`). **The HARVEST lane exclusively authors and files upstream PRs** (`harvest.md`); editors stop at smoke evidence (owner order 2026-09-24 centralising harvest).
-
-## Upstream sync — watch & governance (sync execution delegated to Triage)
-
-Sync execution is DELEGATED TO TRIAGE (owner order 2026-09-11: "You should not do these merges - delegate to triage"; HQ does not execute syncs). **SYNC LAW canonical = `upstream-merge-runbook.md §Remotes & sync` (REBASE model); executing procedure: `upstream-merge-runbook.md`, managed by Triage via the `triage.md` prologue; upstream patrols in `triage.md §Duty T4`.**
-
-HQ retains watch and governance authority only:
-- **Watch**: Monitor upstream delta (`./tools/harvest/oc-upstream-delta`) and notify Triage to execute rebase sync when upstream advances.
-- **Rulings**: Rule on non-trivial merge blockers or semantic conflicts escalated by Triage.
-- **Parity verification**: Ensure the carrier proof run is green after a rebase cutover — READ the run's own conclusion; never dispatch one (line 14: HQ never dispatches builds).
+**HARVEST role and upstream sync — RETIRED (owner order 2026-12-09, standalone).** The factory no
+longer syncs with, rebases onto, ports to, or files PRs against upstream `opencrabs/opencrabs`;
+`harvest.md`, `upstream-merge-runbook.md` and `reference-upstream-refs.md` are retired with the
+role, and HQ holds no upstream watch, sync, parity or maintainer-relations duty.
 
 ## Detached command execution
 

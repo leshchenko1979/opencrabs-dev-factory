@@ -6,7 +6,7 @@
 
 Scope: work from an issue — a BINARY issue on the FORK `leshchenko1979/opencrabs` (the single
 binary tracker since the owner's 2026-10-09 fork-first order) or a FACTORY issue on
-`leshchenko1979/opencrabs-dev-factory`. Upstream `opencrabs/opencrabs` receives PULL REQUESTS ONLY.
+`leshchenko1979/opencrabs-dev-factory`.
 Fix the code in a
 worktree, SIGN every commit with the session trailer, push the branch, watch the gate, and
 land it on green (§Phase 5 — Ship, below). The SHIPPER takes it from there.
@@ -17,8 +17,7 @@ watches build runs, and NEVER touches binaries — all automation territory, and
 territory is the SHIPPER's (`shipper.md`; BUILD TRIGGERS = exactly TWO — SKILL.md §Hard rules).
 The Editor also owns CI/workflow config on the fork: changing the shipped feature
 set = one-line commit to `quick-build-linux.yml`'s `features:` input `default:`
-(the single source of truth — skills never copy it). A feature is COMPLETE only when demonstrated against the live binary with its verdict row recorded (Phase 6; `§Completion Definition`). Posting that evidence and handing the feature to the HARVEST lane — which owns the port, the upstream
-gate, the filing and the PR lifecycle (`harvest.md`; owner order 2026-09-24). An editor lane NEVER files an upstream PR.
+(the single source of truth — skills never copy it). A feature is COMPLETE only when demonstrated against the live binary with its verdict row recorded (Phase 6; `§Completion Definition`). A fix landed and smoked on the fork is the finished state: the HARVEST lane and upstream porting are RETIRED (2026-12-09, standalone), so there is no port, no upstream gate, no filing and no PR lifecycle to hand off to.
 
 **PRIORITY & SEQUENCING AUTHORITY (owner order 2026-09-15):** The Editor has complete authority over task selection and operational priority within its assigned domain and workflow phases — never ask the human operator about priorities.
 
@@ -28,7 +27,7 @@ cargo/rustc/clippy are FORBIDDEN in ANY form — PATH prepends, explicit paths (
 
 **One sanctioned exception — `rustfmt`, pinned to the gate's own release (v0.4.315, owner order 2026-11-19).** Installed at `/opt/rustfmt-1.100.0`, Rust **1.100.0 / commit `0ef1bc3860`** — the release `channel-rust-stable.toml` resolved on install day, so local output and CI output agree byte-for-byte (verified: both name `Diff in …/src/a2a/handler/notify.rs:31` first). It carries **no compiler**: only `librustc_driver` + `libLLVM` were extracted from the rustc tarball, so `rustc`/`cargo`/`clippy` stay impossible — the pin is re-verified on every call by `/usr/local/bin/rustfmt` (`--pin` prints it; a mismatch exits 3). **Invoke it through `oc-fmt`, never directly.** `oc-fmt` scopes to the files a lane actually changed (vs merge-base with `origin/main`, plus untracked), reads the edition from `Cargo.toml`, and refuses to sweep: `oc-fmt --check` reports, `oc-fmt` applies, `oc-fmt --all` is the repo-wide sweep and is **not** per-lane work. **Edition is load-bearing:** the crate is `edition = "2024"` while `.rustfmt.toml` still says `2021`, and under 2021 rustfmt SKIPS files containing let-chains while reporting **zero diffs** — a false clean (measured 2026-11-19: 0 vs the true 589 diffs across 215 files). `oc-fmt` therefore takes the edition from `Cargo.toml`; never hand-run `rustfmt --edition 2021` and read its silence as a pass.
 
-CODE TESTS = the CI gate (`pr-checks.yml`, fired by the PUSH — Phase 5 is push → watch → fix → land and the editor arms no chain; `harvest.md §Phase 7 step 2c` reuses the same workflow on upstream PR heads). Everything else — build, test, clippy — is CI: need `cargo test`? Push and read the run. Iterating clippy? Edit, PUSH — the gate re-fires on the new head and the `gate-${{ github.ref }}` concurrency group cancels the superseded run. Never compile locally.
+CODE TESTS = the CI gate (`pr-checks.yml`, fired by the PUSH — Phase 5 is push → watch → fix → land and the editor arms no chain). Everything else — build, test, clippy — is CI: need `cargo test`? Push and read the run. Iterating clippy? Edit, PUSH — the gate re-fires on the new head and the `gate-${{ github.ref }}` concurrency group cancels the superseded run. Never compile locally.
 
 **`#[cfg(test)]` boundary — both directions, and the cost asymmetry is the point.** A test-only fn must never be called from production code: it reads as the production API and, with no local cargo, fails only at CI as `error[E0599]` — one ~30 min gate cycle. Mirror: a fn used ONLY by `src/tests` needs a `#[cfg(test)]` gate, not deletion (clippy `dead_code` fires in the non-test lib target). Incidents: `war-stories.md §OpenCrabs fork ops — tooling lessons` (brain dir — `load_brain_file`).
 
@@ -66,8 +65,8 @@ editor-facing duties:
   `session_notify` (target resolved dynamically — `oc-ledger roster --live --role toolsmith`, never a uuid from memory),
   format `QUIRK: <tool> <observed behavior> BECAUSE <what you expected>` + evidence.
   Never retry-around silently, never self-patch — Toolsmith owns `tools/**/oc-*` tool code.
-  Core daemon bugs are BINARY defects → file on the FORK `leshchenko1979/opencrabs`, never upstream
-  (upstream takes no new issues; see `SKILL.md` §Hard rules — ISSUE ROUTING).
+  Core daemon bugs are BINARY defects → file on `leshchenko1979/opencrabs`, the single binary
+  tracker (see `SKILL.md` §Hard rules — ISSUE ROUTING).
   Fallback target if Toolsmith
   is unreachable: the HQ lane; never sit on a broken tool.
 
@@ -152,7 +151,7 @@ Canonical descriptions + selftest contracts: `tools/docs/RC-CONTRACT.md` (full i
 | `oc-smoke` | `tools/smoke/oc-smoke <issue-N> [--probe "<cmd>"] [--no-close] [--close-repo <owner/repo>]` | Milestone 3: unified 4-leg smoke verification & verdict logging; **closes the issue on PASS by default** |
 | `oc-commit` | `tools/git/oc-commit -m "<msg>" [--issue N]` | Gated SIGNED commit: Session-Id + Issue-Ref trailers derived from session ID + ledger claim |
 | `oc-drift-check` | `tools/state/oc-drift-check <your-uuid> [--ack]` | §Mid-cycle skill drift pull-check on detached resume |
-| `oc-issue-sweep` | `tools/issue/oc-issue-sweep '<query>' [--fork R]` | Phase 1 uniqueness gate (fork open+closed + upstream closed) |
+| `oc-issue-sweep` | `tools/issue/oc-issue-sweep '<query>' [--fork R]` | Phase 1 uniqueness gate (open+closed on the owning tracker) |
 | `oc-ledger` | `stamp claim --what "…"` · `ack <uuid> <0.N.N>` | Roster receipts + version ack |
 
 *Plumbing (`oc-wt`, `oc-build`, `oc-gate`, `oc-issue-log`, `oc-attrib`, `oc-pr-fault-scope`) is orchestrated internally by `oc-start`, `oc-smoke` and — on the SHIPPER's side only — `oc-ship`.*
@@ -161,11 +160,11 @@ Rules that outlive any table: journal read-back after every `oc-ledger` claim/st
 
 ## Phase 0 — Fresh base
 
-Fetch both remotes: `git -C ~/opencrabs fetch origin && git -C ~/opencrabs fetch adolfousier`.
+Fetch the remote: `git -C ~/opencrabs fetch origin`.
 
-- Branch off fresh `origin/main`; merge-sync RETIRED (canonical REBASE model 2026-09-11 — SKILL.md §Upstream relations): NEVER `merge --ff-only adolfousier/main` into the shared checkout.
+- Branch off fresh `origin/main`.
 - **The shared `~/opencrabs` checkout is NEVER evidence** (v0.4.5): it may sit on any session's leftover branch — verify shipped behavior against `origin/main` explicitly (`git fetch origin && git show origin/main:<path>`) or in a fresh worktree cut from `origin/main`. Before building on an existing branch, diff it against its merge-base to confirm no foreign WIP rode along, and take a backup ref before any `rebase --onto` (SKILL.md §Shared war stories).
-- **Checkable Completion Formula**: DONE = origin and adolfousier fetched + `origin/main` tip verified.
+- **Checkable Completion Formula**: DONE = origin fetched + `origin/main` tip verified.
 
 ## Phase 1 — Claim & Worktree Setup (`oc-start`)
 
@@ -182,9 +181,9 @@ Fetch both remotes: `git -C ~/opencrabs fetch origin && git -C ~/opencrabs fetch
    - **Checkable Completion Formula**: DONE = **every file in the reload set above** re-read THIS turn — `SKILL.md`, `editor.md`, `editor-smoke.md` in full and `fleet-directives.md` at thematic-index minimum with every `[LANE]` section in full. The set is NAMED, never counted: a numeral is what left this formula certifying three files under a five-file step.
    - **Goal mandate**: design → owner confirms → `/goal follow the skill until the smoke test phase` → continuous execution through Phase 6 — MUST NOT halt after Phase 4 or after an intermediate ship leg. Full law (design-gate precondition, design-gated write scope): `§Autonomous Editor Goal & Continuous Phase Execution Law` (this file).
 
-1. **Uniqueness Gate**: Search existing issues first via `tools/issue/oc-issue-sweep '<query>'` (sweeps fork open/closed + upstream closed).
-2. **Issue Creation & Continuous Relationship Linking**: file a `fix(`/`bug(`-titled issue via `tools/issue/oc-issue-create` declaring its origin ON the creating command -- `--parent <N>` for a fork feature issue, `--root upstream:<sha|PR|path>` where the surface is upstream-inherited (`upstream-rooted`), `--no-parent "<reason>"` as the last resort. `--assignee leshchenko1979` (the ONLY assignable account on both live trackers — an `--add-assignee adolfousier` silently no-ops on the fork), and the **native parent link** where the origin resolves to a same-tracker issue. A declared root or orphan is legal; a SILENT one is a violation. Full law (three legs, per-tracker assignee, `Closes #N` parent derivation): `SKILL.md` §Hard rules — Continuous Issue Relationship Linking.
-   - If no issue fits, open ONE issue on the tracker that OWNS the surface: binary behaviour (runtime, channels, providers, TUI, memory, tools) → `gh issue create -R leshchenko1979/opencrabs` (the fork is the binary tracker since 2026-10-09); factory tooling/CI/process → `-R leshchenko1979/opencrabs-dev-factory`. Upstream `opencrabs/opencrabs` takes NO new issues. Canonical routing: `SKILL.md` §Hard rules — ISSUE ROUTING.
+1. **Uniqueness Gate**: Search existing issues first via `tools/issue/oc-issue-sweep '<query>'` (sweeps open/closed on the owning tracker).
+2. **Issue Creation & Continuous Relationship Linking**: file a `fix(`/`bug(`-titled issue via `tools/issue/oc-issue-create` declaring its origin ON the creating command -- `--parent <N>` for a fork feature issue, `--no-parent "<reason>"` where the issue has no same-tracker parent (declared orphan). `--assignee leshchenko1979` (the ONLY assignable account on both live trackers — any other assignee silently no-ops), and the **native parent link** where the origin resolves to a same-tracker issue. A declared root or orphan is legal; a SILENT one is a violation. Full law (three legs, per-tracker assignee, `Closes #N` parent derivation): `SKILL.md` §Hard rules — Continuous Issue Relationship Linking.
+   - If no issue fits, open ONE issue on the tracker that OWNS the surface: binary behaviour (runtime, channels, providers, TUI, memory, tools) → `gh issue create -R leshchenko1979/opencrabs` (the fork is the binary tracker since 2026-10-09); factory tooling/CI/process → `-R leshchenko1979/opencrabs-dev-factory`. There is no third tracker. Canonical routing: `SKILL.md` §Hard rules — ISSUE ROUTING.
    - **Continuous Relationship Linking Mandate (owner order 2026-09-16)**: establish native links in the same turn a relationship is known or discovered — `gh issue edit <issue> --parent <parent-issue>` and/or `--add-blocked-by <blocker-issue>`.
 3. **Atomic Claim & Worktree (Milestone 1 — `oc-start`)**:
    ```bash
@@ -210,7 +209,6 @@ Fetch both remotes: `git -C ~/opencrabs fetch origin && git -C ~/opencrabs fetch
   ```bash
   tools/git/oc-wt remove <task>
   ```
-- **Teardown exemption — a fork-only unit KEEPS its worktree (q48 → A / q49 → C; owner-approved design [#761](https://github.com/leshchenko1979/opencrabs/issues/761) step 4).** A unit carrying an **OPEN `not-upstreamable` row** in `harvest-registry.json` (`manual_records`) is **EXEMPT** from the post-ship worktree removal. Its worktree is the **local anchor** for a declaration whose entire premise is *upstream lacks the surface this repairs* — and the sync's force-push rewrites `origin/main`, the one event that can invalidate that premise — so removing the worktree erases the local state the re-verification leg (`upstream-merge-runbook.md` §Process step 12) re-reads. **RELEASE CONDITION (either):** the row is **CLOSED** — re-recorded OUT of `not-upstreamable`, since the register carries exactly two statuses (`filed` / `not-upstreamable`) and `purge` refuses by design ([leshchenko1979/opencrabs#707](https://github.com/leshchenko1979/opencrabs/issues/707)), so a declaration leaves the walked set by being re-recorded as `filed` with its `reason` naming whether the unit now travels or was retired — or it is re-verified as **now-TRAVELLING** (upstream has taken the surface, so the work is no longer fork-only). Until then the worktree stays mounted and `oc-wt remove` is NOT owed. **Scope: the WORKTREE only** — every other Phase-5 obligation (push → watch → fix → land, §Phase 5) is unchanged. Swap and smoke are not yours: the SHIPPER ships the landed sha, and smoke is Phase 6, on the notify.
 - **Checkable Completion Formula**: DONE = Worktree exclusivity maintained, edits isolated to `~/opencrabs-wt/<task>`.
 
 ## Phase 3 — Explore before writing (Imperative `memory_search` & DRY Gate)
@@ -223,7 +221,7 @@ Fetch both remotes: `git -C ~/opencrabs fetch origin && git -C ~/opencrabs fetch
 - **Issue provenance — blame it, then believe it (owner order 2026-09-30)**:
    - `git log -L` / `git blame` the line to the commit that INTRODUCED it, and read that commit's body, not just its diff.
    - Read the connected issues and PRs that commit cites (`Issue-Ref:` / `Closes #` / `Original issue:`), and search the tracker for the defect class.
-   - **Scope every `gh` call `-R leshchenko1979/opencrabs`**: inside this repo `gh` defaults to UPSTREAM, where the same number is a DIFFERENT issue.
+   - **Scope every `gh` call `-R leshchenko1979/opencrabs`**: the single remote is `origin`, so `-R` guards against a stale `gh-resolved` key pointing at a REMOVED remote — where the same number resolves to a DIFFERENT issue.
    - State WHY the code was introduced before proposing to change it. A guard, cap or band that looks wrong is often a deliberate trade against a named incident — the rationale lives in the commit body, the doc comment or the cited issue, NEVER in the numbers alone.
    - An issue TITLE is a claim, not a finding: a stale-open issue asserting an unfixed defect makes a lane re-implement landed work. Reproduce at HEAD before believing it.
 
@@ -233,7 +231,7 @@ Fetch both remotes: `git -C ~/opencrabs fetch origin && git -C ~/opencrabs fetch
 
 - One logical change per branch; drive-by refactors go to their own branch + issue.
 - Stage only paths YOU changed: `git add <paths>`. Never `git add -A`, never `commit -a`.
-- **A redirect into a TRACKED file destroys it before the command can fail (v0.4.267, lane 42a44908).** `cmd > tracked_file` truncates the target at open time, so a command that then fails leaves an EMPTY tracked file — and `git checkout -- <path>` is the only repair, since the content is gone. Redirect to a scratch path (`/tmp/...`) and move it into place only on success, or use `git show <sha>:<path> > /tmp/x` then compare before writing. Measured 2026-09-27 while rebuilding an upstream worktree.
+- **A redirect into a TRACKED file destroys it before the command can fail (v0.4.267, lane 42a44908).** `cmd > tracked_file` truncates the target at open time, so a command that then fails leaves an EMPTY tracked file — and `git checkout -- <path>` is the only repair, since the content is gone. Redirect to a scratch path (`/tmp/...`) and move it into place only on success, or use `git show <sha>:<path> > /tmp/x` then compare before writing. Measured 2026-09-27 while rebuilding a worktree.
 - **A zero-match `grep -c` exits 1, and inside an `&&` chain it silently CANCELS the next command (v0.4.267, lane 2ed8adeb).** `grep -c PAT f && next` does not run `next` when the count is 0 — the chain short-circuits on a result that is a legitimate answer, not an error. So a verification step written this way reports nothing and looks like it passed. Use `grep -c PAT f; rc=$?` and branch on the COUNT, or `|| true` when the zero is expected. The same holds for `[ ... ]` tests whose false branch is not a failure.
 - Never revert/reset/amend commits you did not write — report and wait, or branch off.
 - **New enum variant → grep ALL matches on it before committing** (v0.4.71,
@@ -262,7 +260,7 @@ touches the trailer area** (v0.4.71, Duty-4 P2). `tools/state/oc-attrib --repo <
 --trailers-only --range <A..B>` must show every expected trailer before the sha enters
 any gate or push (a hand-rolled `git interpret-trailers --parse` is agent-memory-as-gate-input; c27 J-5).
 
-**Test placement & upstream coding standards** — the register is `fleet-directives.md §Upstream Coding & Testing Standards` (items 1–3, 5–6: no inline `#[cfg(test)]` in `src/`, `mod.rs` declarations-only, zero `Co-Authored-By`, zero `#[allow(dead_code)]`/`#[allow(unused)]`, `ONTOLOGY.md` sync). Two fork-discipline nuances are NOT CI gates and must not be cited as one: the `mod.rs` zero-`fn` rule, and the `ONTOLOGY.md` sync (v0.4.211/v0.4.213).
+**Test placement & coding standards** — the register is `fleet-directives.md §Coding & Testing Standards` (items 1–3, 5–6: no inline `#[cfg(test)]` in `src/`, `mod.rs` declarations-only, zero `Co-Authored-By`, zero `#[allow(dead_code)]`/`#[allow(unused)]`, `ONTOLOGY.md` sync). Two fork-discipline nuances are NOT CI gates and must not be cited as one: the `mod.rs` zero-`fn` rule, and the `ONTOLOGY.md` sync (v0.4.211/v0.4.213).
 
 **Local fmt EXISTS and is pinned (v0.4.315) — use `oc-fmt --check` before you chain.** The formatter matches the gate's release byte-for-byte (§Box law), so a clean local check IS the verdict the gate will print — one 45-minute dispatch saved per formatting slip. **A green fmt leg is NOT evidence of a formatted tree:** `pr-checks.yml` runs fmt with `continue-on-error: true`, and its step reads `success` while the log prints the diffs. So never cite that leg as proof, and never read its greenness as "nothing to fix". What is still absent is a local **compile** path: the first real COMPILE check of a change remains the CI gate. A formatting-only diff on code that was already green stays **KEEP AS-IS; fix only what you introduced yourself**.
 
@@ -391,14 +389,13 @@ Your answer is always the SAME sequence:
    the rc register is `reference-ship-traps.md`.
 
 **Per-commit laws live in their phases:** branch-attached HEAD + signing → §Phase 4; worktree-writer exclusivity → §Phase 2. They bind EVERY commit in ANY phase — read them there.
-- **Checkable Completion Formula**: DONE = Bug reproduced + memory_search caller check performed + fix committed with trailers + the fix sha is on `origin/main` and the shipper reports it DEPLOYED + **Phase 6 smoke re-test PASSED on the swapped binary** + worktree removed — **UNLESS the unit carries an open `not-upstreamable` row, in which case the worktree is RETAINED (§Phase 2 teardown exemption) and the row's release condition is the remaining gate.**
+- **Checkable Completion Formula**: DONE = Bug reproduced + memory_search caller check performed + fix committed with trailers + the fix sha is on `origin/main` and the shipper reports it DEPLOYED + **Phase 6 smoke re-test PASSED on the swapped binary** + worktree removed.
 
+## Phase 7 + 7b — RETIRED (2026-12-09, standalone)
 
-## Phase 7 + 7b — NOT the editor's → `harvest.md` (HARVEST lane)
-
-Upstream PR filing (7) and PR lifecycle / blocker routing (7b) left the editor role
-(owner order 2026-09-24 centralising harvest); single home **`harvest.md`**. The editor's
-part ends at smoke evidence — post it and hand the feature over.
+Upstream PR filing (7) and PR lifecycle / blocker routing (7b) are RETIRED with the HARVEST
+role. The editor's obligation ends at the behavioural PASS on the running binary, recorded in
+`smoke-verdicts.log` (§Completion Definition).
 
 ## Autonomous Editor Goal & Continuous Phase Execution Law (v0.4.149, owner order 2026-09-12) [LANE]
 

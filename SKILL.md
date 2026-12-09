@@ -5,8 +5,8 @@ description: >
   worktrees, CI gate (pr-checks), signed commits, push + sha hand-off, smoke-test-on-notify),
   SHIPPER (the trunk: landing → DEPLOYED — arms `oc-ship --from-main`, reads reds, stamps COVERED), HQ (skill set + worker ledger),
   TRIAGE (interrupt lane: fix routing, enforcement),
-  TOOLSMITH (CLI tool lane: owns tools/ — makes and fixes the CLI tools every other role uses),
-  HARVEST (upstream contribution lane: ports a READY cluster, gates it, files the upstream PR and owns its lifecycle); Compiler role RETIRED 2026-08-28).
+  TOOLSMITH (CLI tool lane: owns tools/ — makes and fixes the CLI tools every other role uses);
+  HARVEST and Compiler roles RETIRED 2026-12-09 and 2026-08-28).
   Use when editing/fixing OpenCrabs Rust code, debugging quick-build-linux carrier or other CI runs, fetching CI artifacts, or swapping /usr/local/bin/opencrabs.
   (/opencrabs-dev)
 globs:
@@ -15,12 +15,11 @@ globs:
   - ~/.opencrabs/profiles/*/skills/opencrabs-dev/**
   - ~/.opencrabs/profiles/*/opencrabs-dev/**
   - ~/.opencrabs/profiles/*/projects/opencrabs-dev/**
-version: 0.4.375
+version: 0.4.376
 author: leshchenko1979
 metadata:
   tags: [opencrabs, rust, ci, quick-build, binary-swap, worktree, session-notify]
   references:
-    - https://github.com/opencrabs/opencrabs (upstream — PULL REQUESTS ONLY; never an issue home — owner order 2026-10-09)
     - https://github.com/leshchenko1979/opencrabs-dev-factory (dev-factory issues — tooling, CI, release automation, process)
     - https://github.com/leshchenko1979/opencrabs (fork — push target + the BINARY issue tracker; ALL opencrabs binary issues live here since 2026-10-09)
   provenance:
@@ -31,16 +30,14 @@ metadata:
 
 **Owns:** everything touching `~/opencrabs` source, its GitHub Actions runs, or the
 installed `opencrabs` binary. This file = shared facts + role router only. Actual
-procedures live in SIX role files (`editor.md` / `hq.md` / `triage.md` / `toolsmith.md` / `harvest.md` / `shipper.md`),
+procedures live in FIVE role files (`editor.md` / `hq.md` / `triage.md` / `toolsmith.md` / `shipper.md`),
 with the editor's Phase 6 body split out as `editor-smoke.md`; the ship chain's trap stack is
 `reference-ship-traps.md` (reference, not a role file); load ONLY the one matching the session's role.
 
-**Binding owner directives** (sync policy, upstream PR law, carriers/builds, cargo
-prohibition, telegram surface law, gates, editor creation, tool-problem triage (Triage lane),
-cadence) live in `fleet-directives.md` — re-homed from ops AGENTS.md/MEMORY.md per
-owner order 2026-09-02. Load it before ANY opencrabs-dev work. Executing procedure for the sync
-policy's rebase procedure: `upstream-merge-runbook.md` (freeze gate, roles, conflict
-classes, migration-union rule, semantic-triage defaults).
+**Binding owner directives** (standalone policy, carriers/builds, cargo prohibition, telegram
+surface law, gates, editor creation, tool-problem triage (Triage lane), cadence) live in
+`fleet-directives.md` — re-homed from ops AGENTS.md/MEMORY.md per owner order 2026-09-02.
+Load it before ANY opencrabs-dev work.
 
 ## STEP ZERO — establish the role (mandatory on every load)
 
@@ -50,10 +47,9 @@ Ask the operator which role this session employs.
 |------|------|----------------|
 | **EDITOR** | Commits + error fixes: claim issue → worktree → code → CI gate → sign → push → ff-merge into fork `main` → **stop** (the SHIPPER ships it) → smoke on notify | `editor.md` |
 | **HQ** | Skill set maintenance, worker ledger, Duty 4 worker polls, Duty 6 periodic lens reviews — count derived from the catalog at gate time (details in `hq.md` and `review-lenses.md`) | `hq.md` |
-| **TRIAGE** | Intake & hygiene: issue assignment, repo hygiene patrols, rebase/merge execution delegated from HQ, upstream lifecycle tracking (delta watch, PR census, dependency tracking folded from Harvester v0.4.176) | `triage.md` |
+| **TRIAGE** | Intake & hygiene: issue assignment, repo hygiene patrols, rebase/merge execution delegated from HQ, fork branch lifecycle | `triage.md` |
 | **TOOLSMITH** | CLI tools author & maintainer: owns `tools/` code, test battery stewardship, direct recipient of tool quirks/defects (v0.4.176). **Authors the ship chain's code; never RUNS it** — a tool fix lands as a pushed commit and the SHIPPER ships it | `toolsmith.md` |
-| **HARVEST** | Upstream contribution: port → CI gate → file → follow. Consumes a cluster Triage surfaced and marked READY; owns the harvest branch, the gate dispatch, the upstream PR and its lifecycle (v0.4.250, owner order 2026-09-24 centralising harvest) | `harvest.md` |
-| **SHIPPER** | The trunk: owns the Manifest from landing on `main` to `DEPLOYED`; finds work in the trunk delta, so no editor calls it; drives swap + fan-out as one call, stamps `COVERED`. Never edits code, never files upstream PRs | `shipper.md` |
+| **SHIPPER** | The trunk: owns the Manifest from landing on `main` to `DEPLOYED`; finds work in the trunk delta, so no editor calls it; drives swap + fan-out as one call, stamps `COVERED`. Never edits code | `shipper.md` |
 
 Roles **DO NOT intersect**:
 
@@ -72,11 +68,9 @@ No lane settles protocol disputes — rulings are HQ Duty 5.
 |---|---|
 | TRIAGE | edits skill files (single-writer law: HQ is the sole author) · executes builds/swaps (strict routing) |
 | TOOLSMITH (`tools/` CODE only) | skill markdown + `fleet-directives` (HQ-only) · daemon/carrier source (Editor territory) · **running the ship chain** (SHIPPER's) · swapping binaries |
-| HARVEST (upstream PR lifecycle only) | edits skill markdown (HQ-only) · installs/swaps binaries · restarts daemons · dispatches builds |
-| SHIPPER (the trunk: landing → `DEPLOYED`) | edits code · files upstream PRs · fixes a red it hands back · acks an editor (acknowledgement is a ledger state transition, never a message) |
-- **The EDITOR's obligation ends at a behavioural PASS on the running binary.** Harvest census, porting, upstream branch creation, PR filing and upstream lifecycle belong to the HARVEST lane — an editor lane that finds itself harvesting has taken work it does not own.
-  - **CARVE-OUT — an editor MAY execute a `[HARVEST DISPATCH]` envelope** (2026-11-19, Duty-4 1a63f103 P2): receive the unit, prepare and validate the branch, push it, and run the CI gate. What stays HARVEST-only is **port SELECTION, upstream PR filing, and PR lifecycle**. This is what the dispatch tool actually enforces — `oc-harvest-dispatch`'s `OC_HARVEST_ROLES` default (`editor,harvest`) is the accepted pool — and the tool's own comment on that default records why the pool was widened. Refusing a `[HARVEST DISPATCH]` on the strength of the sentence above is a wrong answer to a legitimate dispatch; the boundary that matters is selection and filing, not execution.
-- **PRIORITY AUTHORITY (owner order 2026-09-15):** every lane (Editor, HQ, Triage, Toolsmith, Harvest, Shipper) owns priorities, sequencing and task ordering within its codified scope — never ask the operator about priorities (`fleet-directives.md` §Autonomous Priority Authority Law).
+| SHIPPER (the trunk: landing → `DEPLOYED`) | edits code · fixes a red it hands back · acks an editor (acknowledgement is a ledger state transition, never a message) |
+- **The EDITOR's obligation ends at a behavioural PASS on the running binary** — code gated, landed and smoke-verified. Nothing ports and nothing is filed elsewhere (HARVEST retired 2026-12-09).
+- **PRIORITY AUTHORITY (owner order 2026-09-15):** every lane (Editor, HQ, Triage, Toolsmith, Shipper) owns priorities, sequencing and task ordering within its codified scope — never ask the operator about priorities (`fleet-directives.md` §Autonomous Priority Authority Law).
 
 If the request mixes roles (e.g. "fix X and deploy it"), split into separate
 role loads — do not fuse the roles in one pass without Alexey saying so explicitly.
@@ -95,8 +89,7 @@ fills. Load it when you need a tool's exact form, or when adding one. rc semanti
 sole register is `tools/docs/RC-CONTRACT.md`.
 
 **Instrument references** — the WHY behind a law's mechanism, loaded on demand: `reference-glossary.md`
-(the official vocabulary), `reference-upstream-refs.md` (the fork-ref lint's precision requirements,
-measured corpus, and the refusal that killed the qualifier remedy — load before changing the lint).
+(the official vocabulary).
 
 Tests: `python3 -m pytest` from `tools/tests/pytest/` — one command, exit 0 only if all pass (the SELFTEST BATTERY — tool
 selftests, distinct from the CI-gate CODE TESTS cargo triad). Must stay green before any version
@@ -174,7 +167,7 @@ to another session, another role's topic, the forum General area, an unrelated c
 |---|---|---|---|
 | Answers | does my feature WORK for a user right now? | is the code correct by analysis standards? | is the feature actually INSIDE the artifact we are about to deploy? |
 | What | behavioral drive of ONE shipped feature | compile/run verification: cargo fmt, clippy, cargo test | static markers: binary strings/symbols, sha256 identity vs artifact, source-tree grep |
-| Where | live `opencrabs-ops` unit, its real surfaces (Telegram, cron, MCP) | GitHub Actions ONLY — the CI gate (`pr-checks.yml`; upstream's own checks on PRs). Carrier build COMPILES the artifact but runs NO test leg (removed 2026-08-31, `e71dba58`) | this box, against the DOWNLOADED artifact + its source tree — nothing running |
+| Where | live `opencrabs-ops` unit, its real surfaces (Telegram, cron, MCP) | GitHub Actions ONLY — the CI gate (`pr-checks.yml`). Carrier build COMPILES the artifact but runs NO test leg (removed 2026-08-31, `e71dba58`) | this box, against the DOWNLOADED artifact + its source tree — nothing running |
 | When | after a swap notify (`editor-smoke.md`) | pre-flight gate before PRs/ff-merge (Phase 7 step 2c) — `pr-checks.yml` is the ONLY CODE-TESTS locus | pre-swap, every cycle — inside the SHIPPER's chain (`oc-swap` swap path) |
 | Who | owning Editor | Editor dispatches the gate and reads conclusions; `oc-build` reads build conclusions | nobody in this factory: the SHIPPER's `oc-ship --from-main` runs it |
 | Toolchain | none — local cargo FORBIDDEN in any form (binaries disabled 2026-08-28; editor.md §Box law) | CI's own — never local | `strings`, `sha256sum`, `git grep` — none compile anything |
@@ -199,26 +192,20 @@ HQ in RED triage. No second copy here.
 
 **Full text: `environment.md`** — the skill glob gate's matching semantics, branch namespaces,
 the carrier/feature-set/dispatch rules, **which workflow files exist on which branch (fork CI lives
-on `ci/quick-build-linux`; `main` carries upstream's plus the post-merge verdict, which is the
-CARRIER's own `quick-build-linux.yml` run for the landed sha)**, the daemon facts, the cargo ban, the `origin`/`adolfousier` split and actor
+on `ci/quick-build-linux`; `main` carries the post-merge verdict, which is the CARRIER's own
+`quick-build-linux.yml` run for the landed sha)**, the daemon facts, the cargo ban and actor
 attribution. One fact is inlined, because no §Hard rules bullet carries it:
 
-- **`gh` in `~/opencrabs` defaults to UPSTREAM.** `-R`/`--repo` is MANDATORY for any
-  fork-targeted read or write; an unscoped call returns a real but WRONG issue or 404s.
+- **`gh` in `~/opencrabs` has exactly one remote (`origin` → `leshchenko1979/opencrabs`).** `-R`/`--repo`
+  is still MANDATORY on every call: an unscoped call relies on the default and 404s on a typo.
 
-## Upstream relations (v0.4.0, owner-approved 2026-08-26)
+## Standalone — no upstream, no sync (owner order 2026-12-09)
 
-Upstream movement is WATCHED and ABSORBED on a schedule per the matrix below:
-
-| Lifecycle Area | Owning Role | Key Tool / Procedure | Canonical Home |
-|---|---|---|---|
-| **1. Upstream Delta Watch** | Triage | `./tools/harvest/oc-upstream-delta` | `triage.md §Duty T4` |
-| **2. Sync Model (REBASE)** | Triage | `upstream-merge-runbook.md` | `upstream-merge-runbook.md §Remotes & sync` |
-| **3. Absorption & Dropping** | Triage / HQ | Auto-classify DROPPABLE patch-ids | `upstream-merge-runbook.md` |
-| **4. Upstream PR Lifecycle** | HARVEST | Phase 7b / Phase 7c (`oc-harvest-dispatch`) | `harvest.md` |
-| **5. Maintainer Interaction** | HQ / Alexey | Track PR comments via gh API & OC Dev chat heads-up | `harvest.md §Deep Core Advance Heads-Up Gate` |
-| **6. Fork-local CI (`ci/*`)** | HQ | Carrier namespace `ci/quick-build-linux` | `hq.md §Upstream sync — watch & governance` |
-| **7. Fork Branch Lifecycle** | Triage | `./tools/git/oc-branch-sweep` (archive before delete) | `triage.md §Duty T4` |
+The factory syncs with nobody. `opencrabs/opencrabs` takes neither issues nor pull requests from
+us; no lane watches, rebases onto, ports to, or files against it, and the `adolfousier` remote is
+gone. The fork `leshchenko1979/opencrabs` is the whole world — code, tracker, CI, deploys. The
+HARVEST role is RETIRED. Fork branch lifecycle is still Triage's
+(`./tools/git/oc-branch-sweep`, archive before delete, `triage.md §Duty T4`).
 
 ## Hard rules (all roles)
 
@@ -227,17 +214,17 @@ Upstream movement is WATCHED and ABSORBED on a schedule per the matrix below:
 - Reports to Alexey: every issue/PR reference
   carries the LINK behind the number (binary issues: `https://github.com/leshchenko1979/opencrabs/issues/N`;
   factory issues: `https://github.com/leshchenko1979/opencrabs-dev-factory/issues/N`;
-  PRs: `https://github.com/opencrabs/opencrabs/pull/N`) — a bare `#N` is never enough.
+  PRs: `https://github.com/leshchenko1979/opencrabs/pull/N`) — a bare `#N` is never enough.
 - Refer to workers by TOPIC/CHAT NAME only (owner 2026-08-31) — NEVER by session uuid, on EVERY
   surface (owner reports, inter-lane advisories, session_notify text, verdict tables, ledger
   commentary). Uuids are for ROUTING fields only (`target_session`, `OC_ACTOR`, `Session-Id`
   trailers, tool arguments). Test: the owner must know WHICH chat to open without a lookup.
 - Stick to the OFFICIAL ONTOLOGY (owner 2026-08-31): all roles use the vocabulary this SKILL
   defines — test ontology (§Test ontology), infra terms (`reference-glossary.md`), roles
-  (Editor/HQ/Triage/Toolsmith/Harvest/Reviewer lenses), gate colors (GREEN/RED with run
+  (Editor/HQ/Triage/Toolsmith/Shipper/Reviewer lenses), gate colors (GREEN/RED with run
   receipt), phases, tool names. No ad-hoc synonyms; a NEW concept is proposed via the poll
   format and named on owner word. Reviewer A (REDUNDANCY + ONTOLOGY) enforces this lens-side.
-- **Context Manifest Curation:** on compaction the manifest MUST retain this skill, `fleet-directives.md` and the active role file (plus BOTH editor phase appendices for an editor lane) — the set, its reasoning and the measured caveat are `fleet-directives.md §Post-compaction skill reload & context manifest curation`. **The retention is INTENT, not a guarantee: no layer enforces it** ([opencrabs/opencrabs#1960](https://github.com/opencrabs/opencrabs/issues/1960)), so reload with `load_brain_file` when a compaction drops a skill.
+- **Context Manifest Curation:** on compaction the manifest MUST retain this skill, `fleet-directives.md` and the active role file (plus BOTH editor phase appendices for an editor lane) — the set, its reasoning and the measured caveat are `fleet-directives.md §Post-compaction skill reload & context manifest curation`. **The retention is INTENT, not a guarantee: no layer enforces it**, so reload with `load_brain_file` when a compaction drops a skill.
 - ONLY HQ edits skill files. **The set is DERIVED, never enumerated:** every `*.md` in the skill
   directory, plus `war-stories.md` at the profile root. A hand-maintained list goes stale silently —
   **the enumeration below is a convenience INDEX, never the authority**: a file on disk is HQ-only
@@ -258,25 +245,22 @@ Upstream movement is WATCHED and ABSORBED on a schedule per the matrix below:
 
 | Rule | Applies to | Gate |
 |---|---|---|
-| **TWO-STREAM: a BINARY issue (runtime behaviour, channels, providers, TUI, memory, tools) is filed on the FORK `leshchenko1979/opencrabs` — the single binary tracker; a FACTORY issue (tooling, CI, release automation, process) on `leshchenko1979/opencrabs-dev-factory`. UPSTREAM `opencrabs/opencrabs` takes PULL REQUESTS ONLY — no new upstream issues.** The fork takes EVERY binary issue; there is no "fork-only defect" class. Do not conflate this with the harvest boundary register ([#761](https://github.com/leshchenko1979/opencrabs/issues/761) — `harvest-registry.json` → `manual_records`, `not-upstreamable` rows) or the census `FORK_ONLY_SURFACE` predicate (`tools/harvest/oc-harvest-census`): those decide whether a COMMIT can be ported upstream, never which tracker an issue goes to, and they survive unchanged. Mandatory duplicate sweep (open+closed, issues+PRs) BEFORE filing; core-surface changes carry `fix core` / `feat core` in the title | `leshchenko1979/opencrabs` (all binary) · `leshchenko1979/opencrabs-dev-factory` (factory) | owner 2026-10-09 |
-| PR body = detailed what/why. `Closes #N` is **VALID same-repo** and **FORBIDDEN across trackers** (a fork or factory issue has no upstream number space) — the upstream PR body ends `Original issue: <full URL>` naming the FORK issue, EXACTLY one | `opencrabs/opencrabs` PR bodies | owner 2026-10-09 |
+| **TWO TRACKERS, BOTH OURS: a BINARY issue (runtime behaviour, channels, providers, TUI, memory, tools) is filed on the FORK `leshchenko1979/opencrabs` — the single binary tracker; a FACTORY issue (tooling, CI, release automation, process) on `leshchenko1979/opencrabs-dev-factory`.** The fork takes EVERY binary issue; there is no "fork-only defect" class, and there is no third tracker. Mandatory duplicate sweep (open+closed, issues+PRs) BEFORE filing; core-surface changes carry `fix core` / `feat core` in the title | `leshchenko1979/opencrabs` (all binary) · `leshchenko1979/opencrabs-dev-factory` (factory) | owner 2026-10-09, revised 2026-12-09 |
+| PR body = detailed what/why. `Closes #N` is **VALID same-repo** and **FORBIDDEN across trackers** (a fork or factory issue has no number space in the other) | fork and factory PRs | owner 2026-10-09 |
 | A binary issue on the FORK closes via `Closes #N` on the fork commit that fixes it; the fork is a LIVE tracker — never READ-ONLY, never a historical portfolio | trackers | owner 2026-10-09 |
-| Claiming = **assignment on the tracker** (the PUBLIC claim signal, owner 2026-10-03) **plus** the internal `Issue-Ref` trailer + workers-ledger `claim` row. **THE ASSIGNMENT LEG IS ATTEMPTED AND VERIFIED, NEVER ASSUMED:** both live trackers (fork + factory) assign to `leshchenko1979`, each tracker's ONLY assignable account. Where the platform denies it, RECORD the denial and let the `claim` row + `Issue-Ref` trailer BE the claim — a SILENT skip is a violation, because it is indistinguishable from a permission limit. The upstream TRIAGE grant (2026-10-04) is HISTORICAL: upstream takes PRs only. NO tackling/status comments or labels; uniqueness sweeps stay read-only. **CARVE-OUT:** the item-7 approved-design comment and `oc-issue-log`'s per-commit note (owner 2026-08-28) are sanctioned — the prohibition governs CLAIMING chatter, not the design/implementation record | tracker assignment (attempted + verified) + ledger | owner 2026-10-03 |
-| **PR SHIPMENT LAW (single home): the feature BEHAVES CORRECTLY on the live binary with a smoke PASS (v0.4.104 4-Leg Smoke Rubric) → the EDITOR records that evidence AND CLOSES THE FORK ISSUE on it (owner 2026-11-15; `triage.md §Autonomous closure` class (d)) — that IS the finish line. Upstream filing happens only for groups the owner names and is never the terminus of any lane's work. All other references point HERE** — procedure: `harvest.md` Phase 7; `upstream-merge-runbook.md §Upstream-merge cadence`; `triage.md` T4 | mechanical gates | standing process |
+| Claiming = **assignment on the tracker** (the PUBLIC claim signal, owner 2026-10-03) **plus** the internal `Issue-Ref` trailer + workers-ledger `claim` row. **THE ASSIGNMENT LEG IS ATTEMPTED AND VERIFIED, NEVER ASSUMED:** both live trackers (fork + factory) assign to `leshchenko1979`, each tracker's ONLY assignable account. Where the platform denies it, RECORD the denial and let the `claim` row + `Issue-Ref` trailer BE the claim — a SILENT skip is a violation, because it is indistinguishable from a permission limit. NO tackling/status comments or labels; uniqueness sweeps stay read-only. **CARVE-OUT:** the item-7 approved-design comment and `oc-issue-log`'s per-commit note (owner 2026-08-28) are sanctioned — the prohibition governs CLAIMING chatter, not the design/implementation record | tracker assignment (attempted + verified) + ledger | owner 2026-10-03 |
+| **PR SHIPMENT LAW (single home): the feature BEHAVES CORRECTLY on the live binary with a smoke PASS (v0.4.104 4-Leg Smoke Rubric) → the EDITOR records that evidence AND CLOSES THE FORK ISSUE on it (owner 2026-11-15; `triage.md §Autonomous closure` class (d)) — that IS the finish line. Nothing is filed elsewhere — there is no upstream channel. All other references point HERE** — procedure: `editor.md`; `triage.md` T4 | mechanical gates | standing process |
 | APPROVAL = Alexey's reply or a positive Telegram reaction to the explicit request in the forum topic; silence is NOT consent; spontaneous / ad-hoc PRs remain forbidden | owner word | v0.4.1 |
 
-*Pre-2026-08-27 upstream issues stay readable for uniqueness sweeps and legacy links; development-time upstream contact is PR-comments only.*
 - CONSENT REGISTER — **Never rule from codified memory — grep the live record (chat / ledger) before denying any permission** (v0.4.17, 2026-08-26). Deploy consent RETIRED 2026-08-28: GREEN carrier run + artifact verify IS the authorization. APPROVAL above governs everything owner-gated.
-  - **UPSTREAM FILING IS AN EXCEPTION, NEVER A GOAL (owner 2026-11-12).** The fork has diverged and will keep diverging: **keeping a change on the fork is the normal, finished state** — not "degraded", not a backlog, not debt. **The retired vocabulary (`DEGRADED` / `HIGH-TRUST`) must not be reintroduced** in a report, a ruling or a commit message.
-    Two states, ONE declared current, switchable by the OWNER's word alone: **FORK-STANDING** (default — nothing is filed; not filing is normal) or **UPSTREAM-ON-REQUEST** (only the NAMED groups are filed; the owner's request names the group, reply or positive reaction; silence is NOT consent; an unnamed change is never filed). CI gate, smoke rubric, atomicity and rollback are unchanged in both.
-    **CURRENT STATE: FORK-STANDING.** Resolution is LIVE — the newest `MODE:` row **stamped for THIS factory** is the authority: read it with `oc-ledger mode --factory <key>`, which REFUSES an unscoped read (rc 2) because a foreign factory's row outranks yours on recency alone. **A `MODE:`-prefixed note that names no filing state is NOT a mode declaration** — the meta-factory's `MODE: FACTORY-PAUSED` row (a CRON-PAUSE order, owner 2026-11-17; the verb NAMES it in its NOTE and lists the unscoped rows it declines to count — `oc-ledger events` alone will not reach it, defaulting to a 20-row window) is the live example: it declares no filing state, so it resolves to FORK-STANDING exactly like any other unrecognised value, and the append-only row is NAMED and left unaltered — never re-stamped to fit a grammar it was not written in. **No `MODE:` row ⇒ FORK-STANDING** — fail closed, because the closed direction is "nothing is filed" and an unapproved filing is a public act. **A legacy `MODE:` row reads FORWARD, never backwards** — an unrecognised or retired value is interpreted in the direction that files NOTHING (fail closed), never as a standing permission to file. **The read form and the switch stamp are `harvest.md` §Phase 7 step 0a's** — it is the procedure, this is the law. **The ONE resolver is that verb; no tool re-implements the register.** A second reader that scans the event tail for the four known tokens walks PAST a newer out-of-grammar row and answers from an older one — right by accident, from the wrong mechanism (factory #185). `tools/harvest/oc-harvest-dispatch` now defers to the verb and maps its rc (0 = the declaration · any non-zero = FORK-STANDING), so the dispatch envelope and the procedure cannot disagree.
+  - **THE MODE REGISTER IS RETIRED (owner order 2026-12-09 — "we are now standalone and don't sync with opencrabs/opencrabs anymore").** There is no filing state to resolve: nothing is ever filed outside our own two trackers, so `FORK-STANDING` is not a policy choice but a platform fact. The `MODE:` resolver (`oc-ledger mode --factory`) and its fail-closed grammar are gone with it — no lane reads, stamps or re-implements one. **The retired vocabulary (`DEGRADED` / `HIGH-TRUST` / `FORK-STANDING` as a state) must not be reintroduced** in a report, a ruling or a commit message: keeping a change in the fork is not a state, it is the only thing there is.
 - ROLE-SCOPED BROADCASTS: messages reach non-owning roles ONLY when tagged
   [ALL]; otherwise send strictly to the owning role. CC-everyone is noise.
 - ONE formal SMOKE verdict per editor-feature lane: exactly one PASS/FAIL;
   duplicate confirmations are noise (#1227 lane double-report, 2026-08-26).
 - SMOKE-EVIDENCE PRECEDENCE (v0.4.18): prefer smoke tests verifiable from LOGS over those requiring human verification. A machine-checkable verdict — CI run conclusion via API, parsed build/test logs, captured runtime or endpoint output — outranks "a human said it passed"; request human confirmation ONLY where logs genuinely cannot cover the claim (visual rendering, interactive UX), and then name EXACTLY what to observe. Design smoke captures to be self-sufficient: every claim cites run id + sha + step evidence, so any verdict is re-derivable from logs alone. Source-precedence ranks EVIDENCE quality only — it never conflates kinds: a green CI/build log stays CODE-TEST/build evidence and substitutes nothing for a behavioral SMOKE pass.
-- UPSTREAM CI GATE (v0.4.22): NO upstream PR leaves a lane until the owning worktree passed the CI gate — and CI is the only executor, never local (Box law; local cargo in ANY form is a violation; Compiler role RETIRED 2026-08-28). The evidence is the GREEN `pr-checks.yml` run on the PR head branch. One red = fix cycle, not a filed PR ("PRs that fail CI will not be reviewed" — their words). Receipts ride the PR prep beside smoke evidence. Gate covers shipworthiness only; the SMOKE pass remains a required condition in BOTH states, and a filing happens ONLY on the owner's explicit request naming the group (§CONSENT REGISTER, above). **The triad's flags, the `pr-gates` / `pr-gates-nextest` split and the DELETED `--all-features` test leg are `harvest.md` §Phase 7 step 2c's** — one copy, there.
-- Issue-first, no exceptions (2026-08-25; routing revised 2026-10-09): a DISCOVERED problem gets its issue FILED before any fix work starts — tracker per ISSUE ROUTING above (upstream PRs ONLY). Discoverer files it (symptom + evidence) after the duplicate sweep above; fixer claims per the ISSUE ROUTING claiming row above (assignment + `Issue-Ref` trailer + ledger `claim` row); sanctioned carve-outs are named there. Covers task starts (`editor.md` Phase 1) AND mid-loop finds: red-build bugs, failed smoke tests, defects in another editor's feature.
+- **CI GATE (v0.4.22, re-scoped 2026-12-09): no commit leaves a lane for `main` until its worktree passed the CI gate** — and CI is the only executor, never local (Box law; local cargo in ANY form is a violation; Compiler role RETIRED 2026-08-28). The evidence is the GREEN `pr-checks.yml` run on the head branch. One red = fix cycle, not a landing. Gate covers shipworthiness only; the SMOKE pass remains a required condition, and the editor closes the fork issue on it (§PR SHIPMENT LAW). **The triad's flags, the `pr-gates` / `pr-gates-nextest` split and the DELETED `--all-features` test leg are `editor.md`'s** — one copy, there.
+- Issue-first, no exceptions (2026-08-25; routing revised 2026-10-09): a DISCOVERED problem gets its issue FILED before any fix work starts — tracker per ISSUE ROUTING above (our own two trackers). Discoverer files it (symptom + evidence) after the duplicate sweep above; fixer claims per the ISSUE ROUTING claiming row above (assignment + `Issue-Ref` trailer + ledger `claim` row); sanctioned carve-outs are named there. Covers task starts (`editor.md` Phase 1) AND mid-loop finds: red-build bugs, failed smoke tests, defects in another editor's feature.
 - Continuous Issue Relationship Linking (owner 2026-09-16; creation gate 2026-09-25; `--root` 2026-09-26): whenever a parent subsystem relationship, blocker dependency, or child sub-issue is established or discovered at ANY point in the lifecycle, the lane identifying it MUST establish native links in the same turn via `gh issue edit <issue> --parent <parent-issue>` and/or `--add-blocked-by <blocker-issue>`.
   **CREATION-TIME PARENT GATE (three legs) — `triage.md` §Duty T5 owns the duty and its predicates; `reference-backstops.md` carries the legs. This is the LAW, the table is the sweep:** a `fix(`/`bug(`-titled issue MUST declare its origin, its assignee and (where one exists) its native parent ON or IMMEDIATELY AFTER the creating command. **A DECLARED root or orphan is legal; a SILENT one is the violation.** A `--root` object must RESOLVE, or the flag is `--no-parent` in better clothes; and a lane that delegates the ARGUMENT to the tool still owns the VERIFICATION — read the created issue back and confirm the assignee and the native parent actually landed (`gh issue view <N> --json assignees,parent`), because a no-op that returns rc 0 is exactly the failure the assignment leg exists to catch.
   **READ a relation with `gh issue view <N> --json parent,subIssues,blockedBy,blocking` — NEVER the issue object's `.parent` projection.** `gh api ... --jq '.parent.number'` returns a confident **null for every issue**, since the REST issue object omits the field; the same call returns a real title, so the null reads as "no parent". A recorded false negative defeated a GUARD that skipped on "already parented" — a guard and a verifier need the same authority (`war-stories.md`, brain dir).

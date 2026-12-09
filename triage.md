@@ -4,10 +4,7 @@
 TRIAGE session's standing role — carved out of the HQ lane at v0.4.86
 (owner word "Go with Option A" 2026-09-06). Interrupt-shaped duties moved HERE
 so HQ keeps uninterrupted deep-work windows: skill
-authoring, procedure rulings, review batteries. **Upstream sync: delegated to
-Triage (owner order 2026-09-11 "You should not do these merges - delegate to triage") —
-Triage executes the rebase sync, resolves textual conflicts per upstream-merge-runbook.md,
-and coordinates seam adaptation passes. HQ does NOT execute these syncs.**
+authoring, procedure rulings, review batteries.
 
 **RELOAD LAW & MANIFEST CURATION (Section 10):** Canonical procedure lives in `fleet-directives.md §Post-compaction skill reload & context manifest curation` (keep `opencrabs-dev`, `triage.md`, `fleet-directives.md` in `active_skills`; re-read on compaction/spawn).
 
@@ -24,7 +21,6 @@ deputization. Expected reply shape: "routed to <lane>", not done-work.
 - **Skill file authoring**: Exclusively owned by HQ (SKILL.md §Hard rules (all roles)).
 - **Task execution**: Feature coding, CI gate dispatches, and binary deployments are routed directly to assigned worker lanes.
 - **Protocol governance**: Binding protocol rulings are owned by HQ (hq.md Duty 5); protocol disputes escalate to HQ.
-- **Upstream lifecycle tracking**: Harvester role RETIRED v0.4.176; its lifecycle duties are consolidated in Triage (upstream delta watch, upstream PR census, maintainer dependency tracking). **Triage SURFACES, COUNTS and PRIORITISES, and owns the tier/cluster surfacer (`tools/harvest/oc-harvest-census`) — it NEVER ports, NEVER files an upstream PR, and NEVER follows one.** Editors end at smoke evidence; the HARVEST lane ports, gates and files per `harvest.md` Phase 7 (owner order 2026-09-24 centralising harvest).
 - **Priority authority (owner order 2026-09-15)**: Triage has complete, independent authority over intake triage, patrol sequence, and backlog sorting — never ask the human operator about priorities.
 
 ## Duty T3 — Create a new editor (standing authority, transferred from HQ at v0.4.86)
@@ -38,41 +34,16 @@ roster row per that section. Owner veto overrides retroactively, as with rulings
 
 ## Duty T4 — Enforcement patrols
 
-### PHOP & Pre-Dispatch Vetting (v0.4.136, 2026-09-10; Native GitHub Protection 2026-09-16)
-  When orchestrating harvest work, Triage MUST mechanically vet candidate packages before dispatching harvest work orders to editor lanes:
-  1. Run `tools/harvest/oc-harvest-dispatch vet <issue-or-commits>` to verify upstream absence (tree-diff non-empty, patch-id unmerged, not already merged upstream, not superseded). **A `#N` named in a commit subject or a PR title is a REFERENCE, not identity** (v0.4.218, filing `530c29ec` P1): the naming commit's changed files must intersect the issue's own surface, or the verdict is poisoned — a `(#N)` corrupted in a squash subject maps a DIFFERENT subsystem's work onto this issue, and the refusal is then PERMANENT because the squash sits in upstream history forever. Canon: `§Dispatch Eligibility D1` (this file) (IDENTITY leg); live case `#199`.
-  2. **Native Sub-Issues & Blockers Check (owner order 2026-09-16; strengthened v0.4.198):** `vet` (item 1) already evaluates BOTH legs and returns the verdict code — read that code; do NOT re-derive either by hand (a hand re-check of a tool verdict is the agent-memory-as-gate-input defect, lens J / F24).
-     - Sub-issues / child cleanups → `HELD_PARENT_UNHARVESTED`: parent unmerged, or a touched path introduced by an unharvested fork issue. Issue #188 unharvested-parent refusal.
-     - Blockers declared via `gh issue edit <issue> --add-blocked-by <blocker-issue>` → `HELD_BLOCKED_BY_DEPENDENCY` until blockers land upstream.
-     - Upstream baseline (path already clean, or differently structured on `adolfousier/main`) is `vet`'s own tree-diff leg — item 1, not a separate manual check.
-  3. Verify target editor lane availability using `tools/harvest/oc-harvest-dispatch dispatch <issue> <commits> [--to <uuid>]`. If target lane is busy with an active claim, the tool refuses dispatch (rc 4); Triage must select an idle editor or commission a dedicated harvest worker.
-  4. **Landed-term gate (v0.4.204, HQ ruling 2026-09-18):** before wiring, confirm the issue is NOT already landed — a `done`/`close` row addressing it, or a commit referencing it on fork `main`. A landed-but-unharvested issue is HARVEST-queue work, never a fresh editor dispatch (the cron that wired #302 on a stale `done` row: §D3). Canon: `§Dispatch Eligibility — the 4-bucket predicate` (this file).
-  5. Never dispatch unvetted candidates or busy editors. (Worktree creation belongs to the Editor lane per `upstream-merge-runbook.md §PHOP`).
-  6. **Authorship gate (§D4, owner order 2026-10-04):** before wiring, confirm the defect is **OURS to fix**. A defect in a feature or fix we did not author is **reported, never dispatched for implementation** on our fork — the fix belongs to its author. `oc-issue-dispatch` does NOT implement this leg, so it is applied by hand. → `§D4 — AUTHORSHIP`.
+### Pre-Dispatch Vetting (v0.4.136, 2026-09-10)
+  Before wiring a candidate to an editor lane, Triage MUST apply these gates mechanically:
+  1. **Landed-term gate (v0.4.204, HQ ruling 2026-09-18):** before wiring, confirm the issue is NOT already landed — a `done`/`close` row addressing it, or a commit referencing it on fork `main`. An already-landed issue is never a fresh editor dispatch (the cron that wired #302 on a stale `done` row: §D3). Canon: `§Dispatch Eligibility — the 4-bucket predicate` (this file).
+  2. Never dispatch unvetted candidates or busy editors. (Worktree creation belongs to the Editor lane — `editor.md §Phase 1`.)
+  3. **Authorship gate (§D4, owner order 2026-10-04):** before wiring, confirm the defect is **OURS to fix**. A defect in a feature or fix we did not author is **reported, never dispatched for implementation** on our fork — the fix belongs to its author. `oc-issue-dispatch` does NOT implement this leg, so it is applied by hand. → `§D4 — AUTHORSHIP`.
 
 ### Factory-scoped patrol — SCOPE IS A FILE-SURFACE TEST, NEVER A TITLE-PREFIX TEST (v0.4.236, HQ ruling 2026-09-22; raised self-caught by the Triage lane)
 
-The patrol triages **EVERY open fork issue** (owner order 2026-09-26: coverage 19 → 181) and buckets each by **the file surface its FIX lands on, read out of the issue BODY, per-issue, BEFORE any dispatch** — never by the `fix(...)` scope in its title. **THE PATROL'S POPULATION IS TWO SETS, NOT ONE (owner order 2026-10-04):** the fork's open issues, as just described, **AND every OPEN issue on the binary tracker assigned to us** — `gh issue list -R opencrabs/opencrabs --state open --assignee leshchenko1979`. The second set is **NOT** bucketed by the P1/P2/P3 surface tiers below (those are a fork-dispatch priority order); it is dispositioned **DISPATCH-or-REPORT** by **§Upstream-assigned patrol** (next section), which owns that population. `fix(tools):` is a **LABEL the owner applies to every tool-related issue, and it spans TWO repositories and therefore two buckets**: a fix landing in `tools/**` (skill repo, harvest-exempt) is the **FACTORY bucket**, while a fix landing in `src/brain/tools/**` or any other `src/**` path (the daemon binary, harvestable) is the **BINARY bucket**. **THE BUCKET IS A PRIORITY TIER, NOT AN INCLUSION GATE (owner order 2026-09-26 21:22Z; v0.4.266).** The owner replaces the binary IN/OUT exclusion with a three-tier priority order: **P1 — FIX THE FACTORY** (fix-typed, fix lands on the factory surface: `tools/**` or `.github/workflows`) · **P2 — FIX THE BINARY** (fix-typed, fix lands on `src/**`) · **P3 — NEW FEATURES** (`feat`-typed, ANY surface). A non-fix/non-feat type (docs/chore/test/refactor/ci/style/perf) follows the SURFACE rule: factory → P1, else P2. **A `feat`-typed issue on the factory surface is P3, not P1** — priority 1 is *fix* the factory, and a new factory feature is a new feature. **Work P1 first; P2 only when P1 has no dispatchable residue; P3 last. A lower tier is DEPRIORISED, never excluded** — that is the whole difference from the rule this replaces, which excluded `src/**` outright and held the patrol's remit at 19 issues instead of 181. Measured 2026-09-26 (181 open): **P1 16 · P2 149 · P3 16**. **UNPINNED TAKES THE TIER ITS TYPE IMPLIES — IT IS NEVER EXCLUDED (v0.4.269, HQ ruling 2026-09-28).** An unresolvable surface is a flag for the body's author, never a licence to drop the issue: a `fix`-typed UNPINNED reads **P2** and a `feat`-typed UNPINNED reads **P3** — the conservative tier, which is what *deprioritised, never excluded* means for an issue whose surface cannot be resolved. `bucket` stays the surface FACT; `title_disagrees` carries the flag. **Measured 2026-09-28 (212 open): P1 48 · P2 148 · P3 16**, of which UNPINNED 42 → **P2 39 · P3 3**; resolvable (IN+OUT) = 170. Reading the old *“UNPINNED takes NO tier”* literally computes **P2 = 109 and strands 42 issues** — the tool's rule IS the law. **`oc-issue-scope` emits `priority` on every row: read it from the tool, never re-derive it.** The title is the most AVAILABLE signal, so a classifier defaulting to it returns exactly the answer it wants — and it is wrong on **both inversions, silently**: a `fix(tools):` issue whose fix is `src/**` reads as in-scope, and a `fix(src):`-prefixed issue whose fix is a `tools/` path reads as out-of-scope, with no signal in either direction. This is the identity requirement Duty T4 item 1 states for the VET leg (a `#N` is a REFERENCE, not identity) and §Internal-factory closure states for the carrying repo — **carried onto the SCOPE leg**, where it was missing; the criterion is never the path string. **Live case (2026-09-22T00:14Z):** the patrol dispatched #419 and #471 to the Toolsmith as internal backlog on the strength of their titles alone; #419's fix lands in `src/brain/tools/subagent/notify.rs` + `src/cli/args.rs` and #471 names no `tools/` path at all (its mechanism is the daemon's tool-result spill read-back), so both are `src/**` and both dispatches were withdrawn (correction ledger n=10302). **Prior art for the CORRECT treatment, in this same patrol's own history:** n=10254 classified *"#418/#419 (src/**, daemon/CLI surface)"* out-of-scope **by reading the body**. A `fix(...)` prefix ambiguous between the two buckets is therefore a reason to READ THE BODY, never a licence to guess — and where the body names no path at all, the bucket is decided by the fix MECHANISM, not by the prefix. **The path test is a PREFIX test, and the path is EXISTENCE-TESTED (v0.4.246, HQ ruling 2026-09-24, raised by Triage).** `tools/**` means ANY path under `tools/` — `tools/lib/oc-notify.sh` is exactly as in-scope as `tools/ship/oc-build`, so a reader who tests only for the `tools/**/oc-*` shape buckets a genuine `tools/**` fix OUT. And a `tools/` string in prose is not a fix surface: a body that NAMES a path which `git ls-files` resolves IS the surface, while a mention that resolves to nothing is not. **Live case (2026-09-24 06:00Z cycle):** the patrol listed #433 among *"OUT-OF-SCOPE INVERSIONS"* as *"surface not pinned in the body"* — but #433's body names `tools/lib/oc-notify.sh`, which exists (7034 B) and is tracked in the skill repo (`git ls-files` rc=0), so #433 is IN scope; of that cycle's *"three out-of-scope wires"* only TWO (#419, #471) were out of scope. **A NEGATED TOKEN IS NOT A SURFACE CLAIM, AND THE TEST IS MECHANIZED — DO NOT RE-IMPLEMENT IT (HQ ruling 2026-09-26, #608).** The clause above carries **no polarity requirement**, and that is a hole in the LAW and not only in a hand-run regex: a body writing `tools/**` inside a negation yields the token `tools/`, and existence-testing `tools/` returns TRUE because the directory exists — so **the negated mention PASSES the test the law prescribes**. Live case: #531's body reads *"Surface: `src/tests/**` — Editor territory, NOT `tools/**`"* — the sentence RULES THE SURFACE OUT, and a prefix-plus-existence test matches the thing being excluded. Two rules close it: **(a) POLARITY** — a token that is the direct object of a negation on the same line is not a claim, which is why the guard requires ADJACENCE (negation word last before the token, at most an article between): `NOT (tools):` suppresses, while `do not touch tools/lib/oc-notify.sh` still FIRES, because an instruction that names the surface is a claim about it; **(b) RESOLVE** — the token must resolve to a tracked PATH, so a bare directory prefix is evidence of nothing.
+The patrol triages **EVERY open fork issue** (owner order 2026-09-26: coverage 19 → 181) and buckets each by **the file surface its FIX lands on, read out of the issue BODY, per-issue, BEFORE any dispatch** — never by the `fix(...)` scope in its title. `fix(tools):` is a **LABEL the owner applies to every tool-related issue, and it spans TWO repositories and therefore two buckets**: a fix landing in `tools/**` (skill repo) is the **FACTORY bucket**, while a fix landing in `src/brain/tools/**` or any other `src/**` path (the daemon binary) is the **BINARY bucket**. **THE BUCKET IS A PRIORITY TIER, NOT AN INCLUSION GATE (owner order 2026-09-26 21:22Z; v0.4.266).** The owner replaces the binary IN/OUT exclusion with a three-tier priority order: **P1 — FIX THE FACTORY** (fix-typed, fix lands on the factory surface: `tools/**` or `.github/workflows`) · **P2 — FIX THE BINARY** (fix-typed, fix lands on `src/**`) · **P3 — NEW FEATURES** (`feat`-typed, ANY surface). A non-fix/non-feat type (docs/chore/test/refactor/ci/style/perf) follows the SURFACE rule: factory → P1, else P2. **A `feat`-typed issue on the factory surface is P3, not P1** — priority 1 is *fix* the factory, and a new factory feature is a new feature. **Work P1 first; P2 only when P1 has no dispatchable residue; P3 last. A lower tier is DEPRIORISED, never excluded** — that is the whole difference from the rule this replaces, which excluded `src/**` outright and held the patrol's remit at 19 issues instead of 181. Measured 2026-09-26 (181 open): **P1 16 · P2 149 · P3 16**. **UNPINNED TAKES THE TIER ITS TYPE IMPLIES — IT IS NEVER EXCLUDED (v0.4.269, HQ ruling 2026-09-28).** An unresolvable surface is a flag for the body's author, never a licence to drop the issue: a `fix`-typed UNPINNED reads **P2** and a `feat`-typed UNPINNED reads **P3** — the conservative tier, which is what *deprioritised, never excluded* means for an issue whose surface cannot be resolved. `bucket` stays the surface FACT; `title_disagrees` carries the flag. **Measured 2026-09-28 (212 open): P1 48 · P2 148 · P3 16**, of which UNPINNED 42 → **P2 39 · P3 3**; resolvable (IN+OUT) = 170. Reading the old *“UNPINNED takes NO tier”* literally computes **P2 = 109 and strands 42 issues** — the tool's rule IS the law. **`oc-issue-scope` emits `priority` on every row: read it from the tool, never re-derive it.** The title is the most AVAILABLE signal, so a classifier defaulting to it returns exactly the answer it wants — and it is wrong on **both inversions, silently**: a `fix(tools):` issue whose fix is `src/**` reads as in-scope, and a `fix(src):`-prefixed issue whose fix is a `tools/` path reads as out-of-scope, with no signal in either direction. This is the identity requirement `§Dispatch Eligibility D1` states (a `#N` is a REFERENCE, not identity) — **carried onto the SCOPE leg**, where it was missing; the criterion is never the path string. **Live case (2026-09-22T00:14Z):** the patrol dispatched #419 and #471 to the Toolsmith as internal backlog on the strength of their titles alone; #419's fix lands in `src/brain/tools/subagent/notify.rs` + `src/cli/args.rs` and #471 names no `tools/` path at all (its mechanism is the daemon's tool-result spill read-back), so both are `src/**` and both dispatches were withdrawn (correction ledger n=10302). **Prior art for the CORRECT treatment, in this same patrol's own history:** n=10254 classified *"#418/#419 (src/**, daemon/CLI surface)"* out-of-scope **by reading the body**. A `fix(...)` prefix ambiguous between the two buckets is therefore a reason to READ THE BODY, never a licence to guess — and where the body names no path at all, the bucket is decided by the fix MECHANISM, not by the prefix. **The path test is a PREFIX test, and the path is EXISTENCE-TESTED (v0.4.246, HQ ruling 2026-09-24, raised by Triage).** `tools/**` means ANY path under `tools/` — `tools/lib/oc-notify.sh` is exactly as in-scope as `tools/ship/oc-build`, so a reader who tests only for the `tools/**/oc-*` shape buckets a genuine `tools/**` fix OUT. And a `tools/` string in prose is not a fix surface: a body that NAMES a path which `git ls-files` resolves IS the surface, while a mention that resolves to nothing is not. **Live case (2026-09-24 06:00Z cycle):** the patrol listed #433 among *"OUT-OF-SCOPE INVERSIONS"* as *"surface not pinned in the body"* — but #433's body names `tools/lib/oc-notify.sh`, which exists (7034 B) and is tracked in the skill repo (`git ls-files` rc=0), so #433 is IN scope; of that cycle's *"three out-of-scope wires"* only TWO (#419, #471) were out of scope. **A NEGATED TOKEN IS NOT A SURFACE CLAIM, AND THE TEST IS MECHANIZED — DO NOT RE-IMPLEMENT IT (HQ ruling 2026-09-26, #608).** The clause above carries **no polarity requirement**, and that is a hole in the LAW and not only in a hand-run regex: a body writing `tools/**` inside a negation yields the token `tools/`, and existence-testing `tools/` returns TRUE because the directory exists — so **the negated mention PASSES the test the law prescribes**. Live case: #531's body reads *"Surface: `src/tests/**` — Editor territory, NOT `tools/**`"* — the sentence RULES THE SURFACE OUT, and a prefix-plus-existence test matches the thing being excluded. Two rules close it: **(a) POLARITY** — a token that is the direct object of a negation on the same line is not a claim, which is why the guard requires ADJACENCE (negation word last before the token, at most an article between): `NOT (tools):` suppresses, while `do not touch tools/lib/oc-notify.sh` still FIRES, because an instruction that names the surface is a claim about it; **(b) RESOLVE** — the token must resolve to a tracked PATH, so a bare directory prefix is evidence of nothing.
   Both are executed by **`tools/issue/oc-issue-scope <N> [--json]`** — `bucket` is `IN` / `OUT` / `UNPINNED`, `resolved` names the surface it actually resolved, `title_disagrees` flags a body whose surface contradicts its title prefix, and rc 1 means UNPINNED (no resolvable surface claim), which is a question for the body's author, not a licence to fall back to the title. **A patrol that hand-rolls this regex WILL drift**: three variants of the same test failed in one session and every one was caught by a human reading a specimen rather than by the procedure — title-prefix (#419/#471, v0.4.236), bare-prefix negation (#531, this ruling), and the #439 substring trap where `tools/` matches inside `src/brain/tools/`. Verified on those specimens 2026-09-26: #531 → OUT (`src/channels/telegram/await_sweep.rs`), #419 → OUT (`src/brain/tools/subagent/notify.rs`, not fooled by the substring), #471 → UNPINNED with `title_disagrees`, #433 → IN (`tools/lib/oc-notify.sh`).
-
-### Legacy upstream-assigned patrol — MIGRATION ONLY since the fork-first order (owner order 2026-10-04; SUPERSEDED 2026-10-09)
-
-The fork-first order (owner 2026-10-09) makes the FORK `leshchenko1979/opencrabs` the binary tracker and sends upstream `opencrabs/opencrabs` no new issues; the two open upstream issues we authored (#2003, #2004) are closed with a pointer and reopened at the fork. So the set below is **read once per cycle ONLY until it empties**, each member being closed-with-pointer and reborn at the fork — it is never replenished. **Legacy population, read LIVE every cycle — never a remembered count:** `gh issue list -R opencrabs/opencrabs --state open --assignee leshchenko1979`. Measured 2026-10-04: exactly **4** — #1916, #1917, #1918, #1921, all authored by the owner, all OPEN.
-
-**Why they were invisible — two INDEPENDENT blind spots, both measured 2026-10-04:**
-1. **LAW SCOPE** — the patrol's written population was *"EVERY open fork issue"*, drafted before the two-stream routing (owner order 2026-10-03) and before the binary-tracker TRIAGE grant (2026-10-04). Upstream issues were outside the remit, so **no sweep ever visited them**.
-2. **TOOL** — `tools/issue/oc-issue-dispatch` **cannot filter by assignee at all**: `grep -c assignee` → **0**; `ISSUE_JSON_FIELDS` omits the field entirely — it is not even FETCHED; and `DEFAULT_TRACKER` is `factory`, so a bare `--auto` never looks upstream. **Precision, so the tool is not over-read:** `--tracker binary` IS supported (`--tracker` takes `factory|binary|fork`) — what is missing is the *assignee* filter and an upstream read that does not have to be asked for. **Measured consequence:** `--auto --tracker binary --dry-run` reported 7 dispatched / 14 queued — the 7 were issues assigned to **upstream's own maintainer**, while **all four of ours stayed QUEUED**. The tool dispatches issues that are not ours and cannot see the ones that are. **The tool leg is the TOOLSMITH lane's (their carve-out); the law leg is this section.**
-
-**An upstream assignment is a SIGNAL, not a work order.** The maintainer assigning us an issue puts it on us to *disposition* it — never to build it. **Every issue in this population takes one of TWO dispositions, and a silent skip is the violation:**
-
-| Disposition | Condition | What it means |
-|---|---|---|
-| **DISPATCH** | the defective surface is **OURS** — §D4 AUTHORSHIP passes (fork work, absent from upstream `main`) | wire it to the owning lane by the normal path (`oc-issue-dispatch`, claim row, `Issue-Ref` trailer). The fix lands on our fork. **A wire is COMPLETE only on the TARGET's CLAIM ROW — a send returning rc=0 is NOT a delivery, and a target REFUSAL leaves the dispatcher's dedup row standing, so `--auto` will not re-send and `--redispatch` is required** (both halves measured 2026-10-04 on #1921). Zero-ack law: `fleet-directives.md §Cross-lane message delivery discipline`. |
-| **REPORT** | the surface is **upstream's own** — §D4 fails | the issue is a defect report; its fix belongs to its author and **nothing is built here**. Record the disposition **on the issue itself** (a comment), so a later reader cannot find it standing silently against an owner ruling. |
-
-**A REPORT whose fork fix the owner has DECLINED is PARKED on his word** — not re-dispatched, not withdrawn; it waits, and the wait is stated. (Live case: `opencrabs/opencrabs#1917` §1, declined in q41 on 2026-10-01; its §2 stands on its own merits.)
-
-**§D4 is applied BY HAND on this population too** — the tool does not implement it. Read the surface from the **ARTIFACT** (is the defective code fork work absent from upstream `main`?), never from the tracker the issue happens to live on: an issue on the binary tracker whose surface is OURS is dispatchable, and one on our own fork whose surface is upstream's is not.
 
 ### Stuck-lane routing — a stuck lane REGISTERS, it does not re-ask (owner order 2026-09-25)
 
@@ -98,40 +69,10 @@ the violation
   review-toggle decision (sanctioned-sender judgment stays HIS).
 ### Delivery-cadence patrol — lanes using the `interrupt` tier for receipts/ACKs violate the cadence law; flag with evidence, route the correction to the offending lane, escalate repeat offenders to HQ.
 
-### Harvest backlog patrol (owner 2026-09-08 "Go", v0.4.97 — DAILY; census TARGET RE-SCOPED by owner ruling 2026-09-19, v0.4.225)
-
-run
-  `./tools/harvest/oc-upstream-delta` and post the tiered backlog census (Tier-1/2/3
-  candidates + counter line: fork-only commit count + open upstream PR count)
-  **on this lane's OWN topic** — one line even on zero-change days (heartbeat).
-  The harvest backlog IS Triage subject matter (Duty T4 owns upstream lifecycle
-  tracking — `triage.md` §Role boundary), so no dimension of this census is
-  board-wired — it posts on this lane's own topic only. Notify HQ via
-  `session_notify` ONLY when a dimension is genuinely HQ-specific — a
-  harvest-lifecycle decision, an upstream PR state needing a ruling, or anything
-  requiring HQ authorship. The heartbeat duty is unchanged in SUBSTANCE: still
-  one line on zero-change days, still the patrol-alive signal.
-  **Autonomous Harvest Dispatch via PHOP (owner order 2026-09-16):** The previous
-  operator-command-only restriction is RETIRED. The patrol identifies fully-soaked
-  (≥24h post-swap for features anchored to latest swap timestamp across relationship graph — parent, sub-issues, and blockers; immediate for
-  standalone fixes) candidates and autonomously dispatches eligible harvest work orders
-  to idle editor lanes via PHOP (`oc-harvest-dispatch vet` & `dispatch`) on all T4 cycles
-  without holding for manual operator commands. Port WORK is commissioned to editor
-### Upstream PR-state patrol (owner 2026-09-08 "Go then duty 4+6", v0.4.108 — DAILY, rides the T4 census turn)
-
-On each harvest census,
-  re-verify the state of every OPEN upstream PR of ours
-  (`gh pr list -R opencrabs/opencrabs --state open --json number,state,mergeable` —
-  one command for the whole set, fresh receipt, never memory; a fleet census verb is
-  ROUTED to Toolsmith, c27 J-6) and post the states in the census line.
-  Closes the ownerless gap that let #1451's CONFLICTING sit undiscovered
-  for hours (found ad hoc 2026-09-08 16:48Z). Base-freshness law extends
-  to filing-time: census CLEAN results must name the upstream sha tested
-  against (Triage lesson, ledger n=2083).
 ### Cron liveness patrol (owner 2026-09-08 "Go then duty 4+6", v0.4.108 — DAILY, rides the T4 census turn)
 
 Verify the law-carrying
-  crons are enabled and have recent last-run rows (e.g. oc-harvest-dispatch-4h —
+  crons are enabled and have recent last-run rows (e.g. the T4 census cron —
   via the cron tool, fresh receipt); a dead patrol cron posts no census and
   trips no alarm, so the liveness check IS the heartbeat for the heartbeat.
   **TWO standing orders, TWO independent end conditions.** The `2026-09-18T20:41:30Z` freeze
@@ -144,7 +85,7 @@ Verify the law-carrying
   cron an owner order disabled is re-armed only by that order lifting, never by a lane
   that judges it overdue.
 
-- **Checkable Completion Formula**: `DONE = all patrol dimensions checked with tool receipts (or explicit zero-event statement) + census posted on this lane's OWN topic.` Board topic 30220 is RETIRED as the census target (see the Harvest backlog patrol bullet above); the post is still part of DONE and a patrol that cannot post is NOT dimensions-complete — only its surface changed. HQ is `session_notify`d only when a dimension is HQ-specific.
+- **Checkable Completion Formula**: `DONE = all patrol dimensions checked with tool receipts (or explicit zero-event statement) + census posted on this lane's OWN topic.` Board topic 30220 is RETIRED as the census target; the post is still part of DONE and a patrol that cannot post is NOT dimensions-complete — only its surface changed. HQ is `session_notify`d only when a dimension is HQ-specific.
 
 ## Duty T5 — Post-compaction + daily issue sweep (owner order 2026-09-07
 17:23Z, v0.4.92; daily cadence added owner order 2026-09-08 20:0xZ, v0.4.112)
@@ -160,14 +101,8 @@ below needs a regular cadence to be worth anything.
 **Procedure:**
 1. Load this skill (post-compaction law) — then, in the same turn:
 2. `gh issue list -R leshchenko1979/opencrabs --state open` — fresh receipt,
-   never from memory. **THE SWEEP'S POPULATION IS THE UNION, NOT THE FORK ALONE
-   (owner order 2026-10-04):** also enumerate
-   `gh issue list -R opencrabs/opencrabs --state open --assignee leshchenko1979`
-   (**LEGACY, migration-only since the fork-first order 2026-10-09 — it only shrinks**).
-   Those issues are **DISPOSITIONED** by §Legacy upstream-assigned patrol (T4) — DISPATCH
-   or REPORT, or (for the two we authored, #2003/#2004) closed-with-pointer and reborn at the fork —
-   and **this sweep never closes them unilaterally**: its closure authority is
-   fork-only, and a legacy upstream issue is closed by its author, by our PR filing, or by the migration.
+   never from memory. The fork is the sole binary tracker; the sweep's population
+   is the fork's open issues, and its closure authority is fork-only.
 3. Diff the OPEN set against the workers-ledger claim ROWS — the canonical read is
    `oc_claims.open_claims` (`tools/state/oc-ledger claims <N>` for ONE issue; the `claims`
    projection for the whole set). NEVER the `grep -c '"issue'` scalar: a count over the
@@ -183,10 +118,10 @@ below needs a regular cadence to be worth anything.
      must conclude with: `Ack contract: NONE — claim on ledger (oc-ledger claim) and proceed.`
      Triage verifies delivery by polling the ledger record `events.jsonl` (`oc-ledger events --kind claim`),
      NEVER by expecting, requesting, or processing `session_notify` conversational acks.
-   - **Smoke-ceiling label on wire (HQ ruling 2026-09-18, v0.4.202)**: before wiring an issue, read the live carrier set (`oc-build features`). When the deliverable's feature-gated modules are OUTSIDE that set, the wire MUST carry `SMOKE CEILING: UNPROVEN (structural N/A) — <feature> absent from carrier set`, and the issue MUST be linked `--add-blocked-by` the carrier-set-widening issue. Such issues ARE dispatchable under the 4-bucket predicate (`§Dispatch Eligibility`): the CI gate compiles `--all-features`, so the code is verifiable — only the HARVEST is blocked. Never park or block an out-of-feature-set issue for that reason alone. Canon: `§Out-of-Feature-Set Issues — Dispatchable, Ceiling Labeled` (this file).
+   - **Smoke-ceiling label on wire (HQ ruling 2026-09-18, v0.4.202)**: before wiring an issue, read the live carrier set (`oc-build features`). When the deliverable's feature-gated modules are OUTSIDE that set, the wire MUST carry `SMOKE CEILING: UNPROVEN (structural N/A) — <feature> absent from carrier set`, and the issue MUST be linked `--add-blocked-by` the carrier-set-widening issue. Such issues ARE dispatchable under the 4-bucket predicate (`§Dispatch Eligibility`): the CI gate compiles `--all-features`, so the code is verifiable — only the live behavioural probe is blocked. Never park or block an out-of-feature-set issue for that reason alone. Canon: `§Out-of-Feature-Set Issues — Dispatchable, Ceiling Labeled` (this file).
 5. Already-claimed issues:
    - Normal progression: no action; the owning editor's chain owns them.
-   - **Continuous Relationship Linking Mandate (owner order 2026-09-16; creation gate + backstop added 2026-09-25)**: During triage sweeps, if Triage discovers open issues that depend on in-flight features or unharvested subsystems, Triage MUST establish native links in the same turn via `gh issue edit <issue> --parent <parent-issue>` and/or `gh issue edit <issue> --add-blocked-by <blocker-issue>`.
+   - **Continuous Relationship Linking Mandate (owner order 2026-09-16; creation gate + backstop added 2026-09-25)**: During triage sweeps, if Triage discovers open issues that depend on in-flight features or unbuilt subsystems, Triage MUST establish native links in the same turn via `gh issue edit <issue> --parent <parent-issue>` and/or `gh issue edit <issue> --add-blocked-by <blocker-issue>`.
      - **REGISTRANT — one rule for every leg below: the flag is registered by the cron's DELIVERY lane, never the executing session.** The T5 executor is UNBOUND, so `tools/state/oc-questions ask` refuses it `rc=2` BY CONSTRUCTION and a flag assigned to it can never be filed; the cron's `deliver_to` target IS bound and is the lane that registers — the executor hands its flag list over.
      - **THE THREE BACKSTOP LEGS — the table below is the sweep surface.** The reasoning, the calibrating measurements and the exact predicate literals are in `reference-backstops.md`; read that page when changing a predicate or adjudicating a disputed flag.
 
@@ -255,107 +190,34 @@ ONLY when it meets one of:
     leg cannot be met retroactively, the issue closes BY HAND on the evidence written out
     in the comment (battery receipt + fix sha + the arms it carries).
 Everything else stays open: closure is gated on a behavioural receipt
-(done-work issues close on the smoke verdict; an upstream PR never gates it). Every autonomous close:
+(done-work issues close on the smoke verdict). Every autonomous close:
 one ledger stamp per issue (`oc-ledger stamp note "T5 auto-close #N <test>"
 `), and the close comment names the test class (a)/(b)/(c)/(d)/(e). Reversible by
 owner word (reopen + note).
 
 **Closure predicate for fork-only base-fault fixes (HQ ruling 2026-09-18,
 v0.4.201).** When the candidate is a *fix* whose reconcile target may itself be
-fork-only, the operative question is **NOT** "do the fix's target FILES exist
-upstream" — that is exactly the test that made #253 look standalone — but
-**"does the fix's SUBJECT exist upstream"**. Mechanical form:
+fork-only, the operative question is **NOT** "do the fix's target FILES exist"
+— that is exactly the test that made #253 look standalone — but **"is the fix's
+SUBJECT fork-only"**, read from the artifact's own history
+(`git grep -c "<S>" origin/main -- src/`: empty ⇒ the subject is fork-only).
 
-```
-S = the feature symbol/behaviour the fix reconciles against
-git grep -c "<S>" adolfousier/main        # 0  =>  the subject is fork-only
-```
-
-- **Subject PRESENT upstream** → standalone `fix/*`; zero soak per HARVEST LAW
-  (`upstream-merge-runbook.md §Upstream-merge cadence · HARVEST LAW · NO-HOLD`); the
-  fork issue closes on its own behavioural receipt — no upstream PR is owed.
-- **Subject ABSENT upstream** → the fix is a **CHILD** of the fork-only parent:
-  link it (`gh issue edit <n> --parent <parent>`), it is barred from standalone
-  harvest by the Native Sub-Issue Pre-flight Gate (issue #188 refusal); it closes
-  on its own behavioural receipt like any other fix — a parent's PR status neither
-  gates nor delays that close.
+- **Subject fork-only** → the fix is a **CHILD** of the fork-only parent: link it
+  (`gh issue edit <n> --parent <parent>`) so a later reader sees the dependency;
+  it closes on its own behavioural receipt like any other fix — a parent's state
+  neither gates nor delays that close.
+- **Subject not fork-only** → standalone `fix/*`; it closes on its own behavioural
+  receipt like any other fix.
 - **Corollary, both branches: THE CLOSE TRIGGER IS BEHAVIOUR VERIFIED ON THE LIVE
-  BINARY**, receipted in `smoke-verdicts.log`. An upstream PR, when the owner asks
-  for one, is a handoff that does not gate closure — keeping the fix on the fork is
+  BINARY**, receipted in `smoke-verdicts.log`. Keeping the fix on the fork is
   the normal, finished state.
 
 This is a **clarification of the closure law**, not a fourth
 autonomous-close class: neither branch satisfies (a) superseded-by,
 (b) duplicate, or (c) owner-confirmed-withdrawn. Receipts for the ruling:
-#253 **reopened** (child of unharvested #246 — `FlowEvent` is fork-only:
-`git grep -c FlowEvent origin/main -- src/` → `src/channels/telegram/flow.rs:10`,
-`git grep -c FlowEvent adolfousier/main -- src/` → empty; no upstream PR carries
-#253's work) and #324 **reopen stands** (child of fork-only #286, OPEN).
-
-**Internal-factory closure — the harvest gate is VACUOUS on a harvest-exempt
-surface (HQ ruling 2026-09-20, v0.4.232).** The harvest gate exists to make work
-reach UPSTREAM, so it has nothing to gate on when the repo CARRYING the fix has
-no upstream counterpart. The criterion is the **carrying repo**, never the path
-string: the fork repo `leshchenko1979/opencrabs` HAS an upstream
-(`opencrabs/opencrabs`), so `src/**` AND `.github/**` stay harvestable
-(upstream carries `.github/workflows/{auto-assign,ci,prerelease,release}.yml`),
-while the skill repo `leshchenko1979/opencrabs-dev-factory` has NONE, so everything it
-carries — `tools/**` and every skill markdown file — is **harvest-exempt**. An
-open fork issue MAY be closed autonomously when BOTH hold: (1) `landed` on its OWN
-surface (the SKILL repo for `tools/**`, per the LANDED TERM surface-scoping),
-recorded by a ledger row of kind `done`/`close` addressing the issue
-(`oc_claims.LANDED_KINDS`), AND (2) its entire landed surface is carried by a repo
-with no upstream counterpart. The close comment names the ledger row(s) and the
-commit sha(s); the close identity guard below applies unchanged. If ANY part of the
-surface is harvestable, the harvest gate STANDS unchanged.
-
-This is an **exemption on the harvest gate, not a fourth autonomous-close class**:
-(a)/(b)/(c) dispose of issues whose work is NOT done, whereas this closes an issue
-whose work IS done AND recorded on a surface where no PR can ever exist — the same
-framing as the fork-only predicate above.
-
-**Fork-identity exemption — the harvest gate is vacuous when the CHANGE has no
-upstream referent (HQ ruling 2026-09-29).** The v0.4.232 exemption above is
-vacuity of the *carrying repo*; this is vacuity of the *change*. A defect may be
-**fork-only BY CONSTRUCTION** — an artifact of the fork carrying a parallel issue
-tracker whose numbering COLLIDES with upstream's. Such an issue fits NONE of the
-three branches: branch 1 can never fire (no upstream PR can carry a change
-upstream does not want), branch 2 has no fork-only parent subsystem to hang on
-(the subject is tracker hygiene, not a feature symbol), and branch 3 does not
-apply because `src/**` is harvestable. Measured instance: #683 — and its residual
-#705 — qualify INHERITED comments that cite bare `#679` meaning **upstream's**
-#679, in a tree where bare `#679` now resolves to the **fork's** #679: fork #679
-is "quiet mode for groups", upstream #679 is "tables render as bare HTML". Two
-issues, one number, and the fix is meaningful only inside the fork.
-
-**The bar is FALSE-UPSTREAM, not merely UNNECESSARY-UPSTREAM.** State the
-post-fix text in the upstream tree and evaluate its truth. Inside upstream, a
-citation qualified `ex-upstream opencrabs/opencrabs#679` asserts a falsehood —
-upstream's bare `#679` already resolves correctly — so the change is not
-redundant there, it is WRONG there. That is what makes the referent absent: no
-upstream object exists for the change to attach to. A fix that would be merely
-redundant-but-TRUE upstream stays in branch 1 or 2; this exemption does not reach
-it, and it must never be cited for one.
-
-An open fork issue MAY be closed autonomously when ALL hold: (1) it is `landed`
-on its OWN fork surface, recorded by a ledger row of kind `done`/`close`
-addressing the issue (`oc_claims.LANDED_KINDS`); (2) the fork-only determination
-is recorded AND names the colliding-number pair (fork #N and upstream #N, both
-titles) and shows the post-fix state FALSE upstream; (3) NO fork-only parent
-subsystem exists that branch 2 could hang the close on — if one does, branch 2
-STANDS and this exemption is refused. The close comment names the shipped sha(s),
-the smoke row and the fork-only determination; the close identity guard below
-applies unchanged. The LANDING-never-the-trigger corollary is satisfied rather
-than waived: the trigger here is the fork-only determination itself, which IS the
-statement that no PR can ever file.
-
-Receipt: #683
-(deployed.sha = 4ab5e66f7a933df1d5c111edc610bc16faa97e88, smoke row
-2026-09-29T10:12:54Z PASS run=36552264061, ledger `done` n=13662). The residual
-#705 is the same CLASS but **not yet an instance** — it is OPEN on ordinary
-grounds (0 smoke rows, 0 `Issue-Ref` commits, its nine sites unfixed), so
-condition (1) FAILS for it; it enters this exemption only when its own work lands
-and smokes. Raised to HQ by the Lifecycle: Restarts lane 2026-09-29.
+#253 **reopened** (child of fork-only #246 — `FlowEvent` exists only on the fork:
+`git grep -c FlowEvent origin/main -- src/` → `src/channels/telegram/flow.rs:10`)
+and #324 **reopen stands** (child of fork-only #286, OPEN).
 
 **Close identity guard — the cited artifact must touch the issue's own surface
 (HQ ruling 2026-09-19, v0.4.216).** Every close resting on a commit or PR
@@ -449,7 +311,7 @@ re-carries them.
 
 WHAT escalates: ACCEPT-MECHANICAL batch items, KERNEL-SEMANTIC verdicts,
 protocol disputes, skill-edit requests, semantic questions, sanctioned-sender
-judgments, upstream matters, owner-verdict-table material.
+judgments, owner-verdict-table material.
 
 HOW: same escalation mechanics as toolsmith.md §Escalation (canonical HOW —
 session_notify to HQ session).
@@ -459,7 +321,8 @@ WHAT comes back: see `toolsmith.md` §Escalation — disk absorption
 
 ## Retired Duties & Forwarding Pointers
 
-- **ai-antispam / Outreach lane — RETIRED from the opencrabs-dev team (owner order 2026-09-12).** Chat `-1003993000918`, topic `10780`. Send it **no** board updates, dispatches, briefs, drift-check requests, ledger expectations or status nudges — it is not a board target and owes the process nothing. Its Triage-assigned batch (#3, #6, #8, #9, #10, #11, #12) is complete and all 12 issues on `leshchenko1979/ai-antispam-outreach` are closed. **The retired lane and this one share the `ai-antispam` roster label — read the TOPIC, not the label, before treating a directive as yours.** A fork-rebase FREEZE or other opencrabs-dev fork/ship directive arriving in a topic that is actually an ai-antispam topic is not yours: check scope before stopping work, and do not send the worktree/dirty-count reply. (BS-5, c27 — moved here from the passive store; re-finding of c26 BS-8(b).)
+- **HARVEST role — RETIRED (owner order 2026-12-09, standalone).** The factory no longer syncs with, ports to, or files PRs against upstream `opencrabs/opencrabs`; `harvest.md`, `upstream-merge-runbook.md` and `reference-upstream-refs.md` are retired with the role. The fork `leshchenko1979/opencrabs` is the binary tracker, and a fix landed and smoked on the fork is the finished state.
+- **ai-antispam / Outreach lane — RETIRED from the opencrabs-dev team (owner order 2026-09-12).** Chat `-1003993000918`, topic `10780`. Send it **no** board updates, dispatches, briefs, drift-check requests, ledger expectations or status nudges — it is not a board target and owes the process nothing. Its Triage-assigned batch (#3, #6, #8, #9, #10, #11, #12) is complete and all 12 issues on `leshchenko1979/ai-antispam-outreach` are closed. **The retired lane and this one share the `ai-antispam` roster label — read the TOPIC, not the label, before treating a directive as yours.** A fork/ship FREEZE or other opencrabs-dev fork/ship directive arriving in a topic that is actually an ai-antispam topic is not yours: check scope before stopping work, and do not send the worktree/dirty-count reply. (BS-5, c27 — moved here from the passive store; re-finding of c26 BS-8(b).)
 - **Duty T1 (Idea box intake)**: Retired v0.4.176 per direct process-owner routing. **Successor: `fleet-directives.md §Direct dispatch`** — ideas route DIRECTLY to the owning lane (HQ for skill/governance, Toolsmith for CLI tools, Editors for code features). There is no intake lane to send them to, so a pointer here is a routing dead end, not a hand-off.
 - **Duty T2 (Quirk intake & relay)**: Retired v0.4.176 per the Direct Dispatch Law. **Successor: `fleet-directives.md §Direct dispatch`** — tool anomalies route directly to Toolsmith; daemon faults route directly to GitHub fork issues.
 
@@ -482,7 +345,7 @@ Trigger: a NEW area is discussed and a research/code task needs doing, and NO ex
 <!-- source: MEMORY parked-issues -->
 ## Parked issues — owner standdown (2026-08-28 16:17Z)
 
-Fork issues [leshchenko1979/opencrabs#20](https://github.com/leshchenko1979/opencrabs/issues/20) (plan auto-approve under `approval_policy=auto-always` — 638µs `created_at`→`approved_at`, design-track promise broken, restart resumes unapproved plans as Active) and [leshchenko1979/opencrabs#16](https://github.com/leshchenko1979/opencrabs/issues/16) (plan-card footer lost in 429 flood) are **PARKED**: owner stood the editor lane down ("It's not your concern anymore — stand down", relayed via ops 329bf3a3). No implementation approval will arrive via ops. Gate stays: no code, no branch, no claim-comment on either issue unless Alexey himself explicitly re-opens and approves the solution+diagram. Do NOT re-ignite these on seeing them open in the fork issue list — filed state IS the deliverable; fixing upstream-reported defects is adolfo's lane.
+Fork issues [leshchenko1979/opencrabs#20](https://github.com/leshchenko1979/opencrabs/issues/20) (plan auto-approve under `approval_policy=auto-always` — 638µs `created_at`→`approved_at`, design-track promise broken, restart resumes unapproved plans as Active) and [leshchenko1979/opencrabs#16](https://github.com/leshchenko1979/opencrabs/issues/16) (plan-card footer lost in 429 flood) are **PARKED**: owner stood the editor lane down ("It's not your concern anymore — stand down", relayed via ops 329bf3a3). No implementation approval will arrive via ops. Gate stays: no code, no branch, no claim-comment on either issue unless Alexey himself explicitly re-opens and approves the solution+diagram. Do NOT re-ignite these on seeing them open in the fork issue list — filed state IS the deliverable; a defect in another's surface is reported, never fixed here (`§D4 — AUTHORSHIP`).
 
 ## Out-of-Feature-Set Issues — Dispatchable, Ceiling Labeled (v0.4.202, HQ ruling 2026-09-18) [LANE]
 
@@ -494,9 +357,9 @@ The existing classification bucket governs — `DISPATCHABLE = unclaimed AND vet
 
 Leg 4 (behavioral probe) is unreachable when the deliverable's modules are absent from the shipped set. `structural N/A` is a legal leg-4 substitute under the 4-Leg Smoke Rubric — but per the corrected-code presence rule, presence is not behavioral proof: the verdict reads **`UNPROVEN (structural N/A)`** and is **NEVER GREEN**. The ceiling is determined mechanically, not by judgment: read the live set with `oc-build features` and compare it against the deliverable's feature-gated modules.
 
-### F3 — Harvest stays blocked; the lane parks and releases
+### F3 — The ceiling stands; the lane parks and releases
 
-A smoke PASS is required to file upstream (PR shipment law). `UNPROVEN (structural N/A)` is not a PASS for a live-testable UX feature, so the issue **stays OPEN** — waiting on a behavioural verdict it cannot yet reach, not on a filing. Its upstream filing, if the owner ever orders one, is separately blocked on the carrier set. **The set stays as-is — owner ruling 2026-09-18 ("Leave the carrier set as-is")**: the ceiling is **permanent and intentional**, not a pending decision. A lane therefore NEVER chases a widening request or re-raises the question — the blocker is a STANDING CONSTRAINT. The lane stamps the legs it can prove, names the blocker, and **RELEASES** (`editor-smoke.md` §Owner-Dependent Smoke Legs L1, applied to a non-owner blocker). It never idles on the blocker.
+`UNPROVEN (structural N/A)` is not a PASS for a live-testable UX feature, so the issue **stays OPEN** — waiting on a behavioural verdict it cannot yet reach. **The set stays as-is — owner ruling 2026-09-18 ("Leave the carrier set as-is")**: the ceiling is **permanent and intentional**, not a pending decision. A lane therefore NEVER chases a widening request or re-raises the question — the blocker is a STANDING CONSTRAINT. The lane stamps the legs it can prove, names the blocker, and **RELEASES** (`editor-smoke.md` §Owner-Dependent Smoke Legs L1, applied to a non-owner blocker). It never idles on the blocker.
 
 ### F4 — Dispatch carries the ceiling label and the native blocker link
 
@@ -523,7 +386,7 @@ The churn cure — both operational (Triage-owned; no new tooling, no new class)
 
 `landed` := a ledger row of kind `done` or `close` addressing the issue, **OR** a fork-space commit on `main` (fork-space = carries a `Session-Id` trailer) naming the issue by EITHER an `Issue-Ref: #N` trailer OR a trailing `(#N)` in the subject — the git arm has TWO ref forms, both fork-scoped by the `Session-Id` discriminator, and NEITHER is commit-message prose. Either arm marks it landed. Implementation: `tools/issue/oc-issue-dispatch` — `ledger_landed_issues()` (imports `oc_claims.LANDED_KINDS`) + `fetch_landed_issues()` (git arm). Tool side: leshchenko1979/opencrabs#337.
 
-**IDENTITY — a number is a REFERENCE, not evidence; the naming commit's changed files must intersect the issue's own surface (v0.4.218, filed by Triage lane `530c29ec`).** A commit can name `#N` in its subject while implementing a different subsystem entirely, and every landed/merged inference downstream then reads N as done. `landed` therefore ALSO requires identity. A commit naming `#N` whose changed files do not touch N's subsystem is NOT evidence that N landed — and the bare-reference form is not a rare edge: over 17 unclaimed in-scope issues it returned a "LANDED-REF" commit for **14 (82.4 %)**. The same leg applies on the HARVEST arm (`tools/harvest/oc-harvest-census check` / `oc-harvest-dispatch vet`), where the issue→PR map is built from the title's trailing `(#N)` and the head branch name — so a corrupted `(#N)` poisons the map, and the refusal is PERMANENT because the squash sits in upstream history forever. A REOPENED issue overrides the merged inference (the #414 override, which today reaches `oc-issue-dispatch` only).
+**IDENTITY — a number is a REFERENCE, not evidence; the naming commit's changed files must intersect the issue's own surface (v0.4.218, filed by Triage lane `530c29ec`).** A commit can name `#N` in its subject while implementing a different subsystem entirely, and every landed/merged inference downstream then reads N as done. `landed` therefore ALSO requires identity. A commit naming `#N` whose changed files do not touch N's subsystem is NOT evidence that N landed — and the bare-reference form is not a rare edge: over 17 unclaimed in-scope issues it returned a "LANDED-REF" commit for **14 (82.4 %)**. A REOPENED issue overrides the merged inference (the #414 override, which today reaches `oc-issue-dispatch` only).
 
 **LEG-SCOPE — both landed arms are ISSUE-scoped by implementation, so ONE leg's `done` marks the WHOLE issue landed (v0.4.247, filed by Triage lane `530c29ec`, 2026-09-24).** Both arms ask only *"did anything land for #N"* — neither asks *"did EVERY declared leg land"*. On an issue whose **scope split names more than one owner/surface**, a `done` row stamped for ONE leg closes the claim (`oc_claims.open_claims(#N)` returns **empty** — `done` is a `LANDED_KIND`, so `claim_is_closed` fires) and simultaneously satisfies the ledger arm *and* the git arm, so the issue reads LANDED and every remaining leg becomes **undispatchable AND invisible**: the normal path refuses it (`RC_TARGETED_LANDED = 8`; `--allow-landed` is the escape hatch on `tools/issue/oc-issue-dispatch`), and **no sweep can see the gap, because every sweep consumes the same predicate.** Note the arms are not fixable one at a time: a leg-aware ledger arm alone changes nothing, because the git arm still vetoes on the same issue number.
 
@@ -543,11 +406,11 @@ Discipline this clause adds:
 
 **Using `CLOSING_KINDS` as the landing test STARVES real work** — the two sets are not interchangeable, and `tools/lib/oc_claims.py`'s own docstring carries the measurement and the per-kind rationale. A `confirm` row flips a bookkeeping flag and ships nothing; an `unclaim` row returns the issue to the pool, unbuilt; a `reject` row means no work was done at all. **None of the three is evidence the work shipped**, and a released-but-unbuilt issue is legitimately re-dispatchable.
 
-### D2 — Landed-but-unharvested issues are HARVEST QUEUE, not editor dispatch
+### D2 — Landed-but-unverified issues are a SMOKE queue, not editor dispatch
 
 The landed term exists to keep **already-built** work out of editor dispatch — NOT to gate closure on a filing. Without it every such issue reads `unclaimed AND vetted` → DISPATCHABLE, and the sweep re-wires work that is already built. **With the term present the two sets are disjoint by construction:** an issue whose work already landed in fork `main` is never dispatched for implementation.
 
-**What closes it (owner ruling 2026-11-12):** behaviour verified on the live binary — the same finish line as everywhere else (`editor.md §Completion Definition`). A landed-but-**unverified** issue is a **SMOKE queue** item: it waits on a behavioural probe, never on an editor lane and never on an upstream PR. **And the moment that probe PASSES it is CLOSED under class (d)** — the SMOKE queue drains by probe, never by filing, and a probe that passed without a close leaves the item in the queue it just proved empty. Fork-standing is the normal finished state; an upstream merge is an exception the owner names explicitly (`SKILL.md` §CONSENT REGISTER), so it is never a closure precondition and never a reason an issue reads OPEN.
+**What closes it (owner ruling 2026-11-12):** behaviour verified on the live binary — the same finish line as everywhere else (`editor.md §Completion Definition`). A landed-but-**unverified** issue is a **SMOKE queue** item: it waits on a behavioural probe, never on an editor lane. **And the moment that probe PASSES it is CLOSED under class (d)** — the SMOKE queue drains by probe, and a probe that passed without a close leaves the item in the queue it just proved empty. Fork-standing is the normal finished state, so it is never a closure precondition and never a reason an issue reads OPEN.
 
 ### D3 — Why the landed term exists
 
@@ -557,14 +420,12 @@ Without the term, a `done` row plus zero open claims satisfies the predicate and
 
 **Canonical owner-order record:** `fleet-directives.md §Contributor ownership — defects in others' features/fixes`. This subsection is the **operative dispatch law** — the gate the Triage lane applies when it decides what is wired for implementation.
 
-Owner, verbatim: *"if we are about to file an upstream issue about a defect in a feature that was not implemented by us or in a fix that was not ours, we expect the owner of that fix/feature to fix it instead of fixing it ourselves unless I want to have an urgent fix on our fork only. This is to respect contributor ownership and to preserve their motivation and to foster their learning."*
+Owner, verbatim: *"if we are about to file an upstream issue about a defect in a feature that was not implemented by us or in a fix that was not ours, we expect the owner of that fix/feature to fix it instead of fixing it ourselves unless I want to have an urgent fix on our fork only. This is to respect contributor ownership and to preserve their motivation and to foster their learning."* (The upstream-filing premise of this order is RETIRED — 2026-12-09, standalone; the ownership gate it states binds every fork/factory surface.)
 
-**The gate.** An issue whose defect lies in a feature or fix **we did not author** — an upstream contributor's, another lane's, any author that is not us — is **NOT dispatchable for implementation** on our fork. It is **reported** (BINARY → the FORK `leshchenko1979/opencrabs`, FACTORY → `leshchenko1979/opencrabs-dev-factory`, per two-stream routing) and the fix belongs to **the owner of that feature/fix**. The report is the whole deliverable: **no fork fix branch, no fix PR, no editor work order** against a surface we did not author.
+**The gate.** An issue whose defect lies in a feature or fix **we did not author** — another lane's, any author that is not us — is **NOT dispatchable for implementation** on our fork. It is **reported** (BINARY → the FORK `leshchenko1979/opencrabs`, FACTORY → `leshchenko1979/opencrabs-dev-factory`, per two-stream routing) and the fix belongs to **the owner of that feature/fix**. The report is the whole deliverable: **no fork fix branch, no fix PR, no editor work order** against a surface we did not author.
 
-**Authorship is read from the artifact, never assumed from the tracker.** The defective surface's own history decides — who wrote the code (upstream vs fork), and who filed the issue. Where the surface is OURS, the normal dispatch path applies unchanged; this gate never blocks our own work.
+**Authorship is read from the artifact, never assumed from the tracker.** The defective surface's own history decides — who wrote the code, and who filed the issue. Where the surface is OURS, the normal dispatch path applies unchanged; this gate never blocks our own work.
 
 **The one exception, and it is the OWNER's alone.** *"unless I want to have an urgent fix on our fork only"* — an urgent fork-only fix is ordered by the owner, per case. A lane never assumes it because the defect blocks us, degrades us, or looks trivial. Absent his word, the report stands alone and the fix waits on its author.
 
 **Not mechanized: `oc-issue-dispatch` does NOT implement this gate.** The tool's predicate stays `unclaimed AND vetted AND NOT landed` (D1/D2 above); AUTHORSHIP is a **dispatcher-side gate applied BEFORE wiring**, so a dispatch that skips it is a **lane defect, not a tool defect**. Whether it becomes a tool leg is a `tools/**` decision (Toolsmith carve-out), not a law edit.
-
-**Population note — the LEGACY upstream assigned-to-us set (owner order 2026-10-04; migration-only since 2026-10-09).** This gate is applied by hand to every still-OPEN issue on `opencrabs/opencrabs` assigned to us, and it is what separates that population's two dispositions: §D4 passes → **DISPATCH**; §D4 fails → **REPORT**. That population, its live enumeration and its specimen are owned by **§Legacy upstream-assigned patrol** (T4).

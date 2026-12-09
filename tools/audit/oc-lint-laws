@@ -123,7 +123,7 @@ host_tool_path() {
 # file and the selftest's live-corpus leg caught it -- which is the leg working:
 # a corpus entry is a claim that the file is live law, and a claim about a
 # deleted file is false whether or not the main loop happens to survive it.
-DEFAULT_CORPUS="SKILL.md README.md fleet-directives.md editor.md editor-smoke.md harvest.md hq.md triage.md toolsmith.md review-lenses.md upstream-merge-runbook.md s2-swap-journal-spec.md session-notify.md environment.md reference-glossary.md reference-tools.md tools/docs/RC-CONTRACT.md reference-backstops.md reference-upstream-refs.md tools/docs/HEALTH-CHECKS.md tools/docs/HEALTH-CLASSES.md tools/docs/TRACKER-ROUTING.md"
+DEFAULT_CORPUS="SKILL.md README.md fleet-directives.md editor.md editor-smoke.md hq.md triage.md toolsmith.md review-lenses.md s2-swap-journal-spec.md session-notify.md environment.md reference-glossary.md reference-tools.md tools/docs/RC-CONTRACT.md reference-backstops.md tools/docs/HEALTH-CHECKS.md tools/docs/HEALTH-CLASSES.md tools/docs/TRACKER-ROUTING.md"
 
 usage() { awk 'NR>2 && /^#/ { sub(/^# ?/, ""); print; next } NR>2 { exit }' "$SELF"; exit 0; }
 

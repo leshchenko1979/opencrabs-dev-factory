@@ -140,7 +140,7 @@ change only on census evidence + owner word (ship-time fold, §FAMILY: META).
 
    - **Reviewer J — MECHANICAL ENFORCEMENT (law that should be a tool):** the LAW
      CORPUS itself — `SKILL.md`, `fleet-directives.md`, `editor.md`,
-     `harvest.md`, `hq.md`, `triage.md`, `toolsmith.md`,
+     `hq.md`, `triage.md`, `toolsmith.md`,
      `tools/docs/RC-CONTRACT.md` — read as a specification of WHO DECIDES, and asked of
      every rule: **is this decision a pure function of state on disk?** If it is, the
      rule is a TOOL SPEC THAT HAS NOT BEEN WRITTEN YET and the finding names the tool
@@ -248,9 +248,6 @@ change only on census evidence + owner word (ship-time fold, §FAMILY: META).
      Each finding names the merge/verb-move + its single-command shape.
      EXCLUDES: one-off chains, anything with an approval gate between the
      steps (a gate is human judgment — never merged away).
-     STANDING EXTRA: E also reviews the
-     upstream-drift census surface (`oc-upstream-delta` patrol output) for
-     silent drift — the next merge window must never start blind.
    - **Reviewer F — TOOL CODE REVIEW:** the tools/ implementations themselves
      — shell correctness (quoting, set -e gaps, rc collisions with the
      documented rc register), journaling completeness (every state-changing
@@ -264,8 +261,8 @@ change only on census evidence + owner word (ship-time fold, §FAMILY: META).
 #### RULE BLOCK: SKILL.md size budget — NOT a family (no lens of its own; Reviewer B enforces it)
 
    - **SKILL.md BUDGET RULE:** SKILL.md is the always-loaded router — every
-     line costs Nx, where N is the role count in the STEP ZERO table — five since
-     the v0.4.250 harvest carve-out — and each role re-reads it IN FULL under the RELOAD LAW.
+     line costs Nx, where N is the role count in the STEP ZERO table — and each
+     role re-reads it IN FULL under the RELOAD LAW.
      It carries: hard rules, ontology/glossary, tool-table PURPOSE-only rows,
      role routing, load paths. Executable procedure, verb vocabularies, and
      step-by-step mechanics belong in the owning role file or reference page

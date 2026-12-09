@@ -14,7 +14,7 @@ since v0.4.37; `[session-notify from=<uuid>]` header) means your
 commits are in it — prove the FEATURE works. This phase produces SMOKE TEST
 evidence (SKILL.md Test ontology): behavioral, against the RUNNING binary,
 zero cargo. CODE TESTS (fmt/clippy/cargo test) are a different kind, CI-only —
-Phase 5 (`harvest.md §Phase 7 step 2c` reuses it on upstream PR heads). The binary is live
+Phase 5. The binary is live
 right here (`opencrabs-ops` user unit).
 
 ```bash
@@ -49,32 +49,25 @@ right here (`opencrabs-ops` user unit).
    header): feature OK + one line of evidence + the oc-smoke IDENTITY-MATCH receipt.
    Running `oc-smoke <issue-N>` on PASS executes `oc-ledger stamp done` (suppressible
    via `--no-ledger`), mechanically closing the worker's in-flight claim in
-   `events.jsonl` and unblocking `oc-harvest-census` and Triage intake, **and
+   `events.jsonl` and unblocking Triage intake, **and
    closes the ISSUE itself** (default `--close`; suppress with `--no-close`) — the
    `done` row plus the PASS row in `smoke-verdicts.log` are the closure authority
    (`triage.md §Autonomous closure`, class (d)), so the lane **VERIFIES THE CLOSE
    rather than re-doing it: an issue left OPEN behind a recorded PASS is an
    UNFINISHED task** (owner order 2026-11-15) — close by hand only where the tool
-   skipped (a `--no-ledger` run, an unreadable tracker, or a non-numeric ref). Then
-   hand the port to HARVEST, the last *editor* step, though the lane's obligation is
-   discharged by the recorded behavioural verdict, not by the post and not by any
-   filing (SKILL.md §Hard rules — ISSUE ROUTING bullet, PR SHIPMENT row).
+   skipped (a `--no-ledger` run, an unreadable tracker, or a non-numeric ref). The lane's
+   obligation is discharged by the recorded behavioural verdict on the running binary — not by
+   any post, filing or hand-off (SKILL.md §Hard rules — ISSUE ROUTING bullet).
    **A factory issue should pass
    `--close-repo leshchenko1979/opencrabs-dev-factory`.** There is no constant
    default (#154): the flag wins, then `OC_SMOKE_CLOSE_REPO`; without either,
    `oc-smoke` probes both boards and selects the sole OPEN copy. Ambiguous or
-   unreadable probes refuse to close. Nothing is ever waiting
-   on an upstream PR.
+   unreadable probes refuse to close.
 5. FAIL → FILE THE ISSUE FIRST (Phase 1 procedure: symptom + evidence — you
    found it, you file it). Then send raw evidence + the issue link directly to
    the owning editor or Triage lane (`session_notify`) — do NOT attribute, do NOT fix another
    editor's feature; attribution via Session-Id trailers is MECHANICAL
    (`oc-attrib`; decision 2026-08-25 2a, mechanical fan-out above).
-6. SHIPPED UPSTREAM notice (v0.4.0): if HQ (or the post-swap
-   fan-out) reports your feature was
-   absorbed by upstream (maintainer merged or reimplemented it), your fork-side
-   duty for it ENDS — no further fork maintenance, no fix rounds. Future work
-   on that feature happens upstream only: new claim via Phase 1, normal rules.
 
 **Presence and bookkeeping legs are never a smoke PASS (owner order 2026-09-08):**
 lineage (is-ancestor), identity (`oc-smoke-evidence` MATCH / artifact==exe sha) and CI gate
@@ -109,8 +102,8 @@ FAIL.
 The ontology (the three kinds + the sanity signal) stays in `SKILL.md §Test ontology`; what remains
 here, on the load path of the role that actually produces smoke evidence, is the verdict law:
 
-- **SMOKE TEST** is the ONLY evidence that may back an upstream PR approval
-  request (hard rule + `harvest.md` Phase 7 step 0).
+- **SMOKE TEST** is the ONLY evidence that may back a PASS verdict on a shipped
+  fix (hard rule + SKILL.md §Test ontology).
 - **EXECUTION SANITY SIGNAL** — the swap-path `--version` run (`oc-swap` swap
   path; archived anchor: `tools/archive/compiler.md` Step 3) — is NONE of the three kinds: it proves only "this file is a
   runnable opencrabs binary". Not behavioral, not analytical, not presence
@@ -211,7 +204,7 @@ A smoke leg that only the OWNER can satisfy (a visual pass, a tap, an eye-confir
 2. appends a **`PARKED-OWNER-EYE`** row to `smoke-verdicts.log` naming the exact owner action required AND the packaging sha;
 3. **RELEASES the lane** and moves to its next task.
 
-`PARKED-OWNER-EYE` is a lane-release, NOT a hold: the lane goes idle and claimable, the candidate is deferred. This does not contradict the NO-HOLD law (`upstream-merge-runbook.md §Upstream-merge cadence`) — NO-HOLD forbids a *waiting state*; parking is the mechanism that keeps a lane OUT of one. A lane idling on an owner leg is in violation; a lane that parks and moves on is compliant.
+`PARKED-OWNER-EYE` is a lane-release, NOT a hold: the lane goes idle and claimable, the candidate is deferred. NO-HOLD forbids a *waiting state*; parking is the mechanism that keeps a lane OUT of one. A lane idling on an owner leg is in violation; a lane that parks and moves on is compliant.
 
 ### L2 — Shift exit condition: receipts or an explicit park
 
@@ -235,6 +228,6 @@ Worked example (row 87 → row 90, 2026-09-12): the owner's "Smoke passed" lande
 
 ### L4 — Smoke stamps cite the PACKAGING sha
 
-Every `smoke-verdicts.log` verdict row's `sha=` MUST be the sha actually under test — for a harvest candidate that is the **packaging tip** (the branch head being filed), never an ancestor it was built from. A row citing an ancestor does not cover the packaging sha and cannot back a PR filing. For `CORRECTION` or `RETRACTION` rows (proposal n=4175), `sha=` names the sha of the row under correction/retraction (or the refreshed packaging sha if a fresh smoke was performed), and the retracted row identity is documented explicitly in `evidence=`.
+Every `smoke-verdicts.log` verdict row's `sha=` MUST be the sha actually under test — the **packaging sha** (the deployed tip of the branch that shipped), never an ancestor it was built from. A row citing an ancestor does not cover the packaging sha. For `CORRECTION` or `RETRACTION` rows (proposal n=4175), `sha=` names the sha of the row under correction/retraction (or the refreshed packaging sha if a fresh smoke was performed), and the retracted row identity is documented explicitly in `evidence=`.
 
 When the packaging sha moves, the row is SUPERSEDED: append a new row, never edit the old one.

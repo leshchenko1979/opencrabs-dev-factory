@@ -2365,11 +2365,11 @@ EOF
 # above by design.
 LAW_FILES=(
   SKILL.md editor.md editor-smoke.md hq.md triage.md
-  toolsmith.md harvest.md
-  fleet-directives.md upstream-merge-runbook.md review-lenses.md
+  toolsmith.md
+  fleet-directives.md review-lenses.md
   session-notify.md environment.md s2-swap-journal-spec.md
   reference-glossary.md reference-tools.md
-  reference-backstops.md reference-upstream-refs.md
+  reference-backstops.md
   shipper.md reference-ship-traps.md
 )
 law_digest() {

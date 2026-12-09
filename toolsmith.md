@@ -28,18 +28,16 @@ toolsmith" 2026-09-06), promoted from the carrier-tools editor row (topic
 
 - **Never read `$?` after a pipeline** (c29 2026-11-19). `cmd | tail` reports **`tail`'s** status, so a failing tool piped into a pager reads as success. Capture the tool's own rc — run it without a pipe and read `$?` immediately, or read `${PIPESTATUS[0]}` in bash — and when a receipt exists (a ledger row, a JSON status field, a tool's own summary line), **read the RECEIPT rather than any process exit code**. Measured: `bash -c 'false | tail -1; echo $?'` → `0`; `bash -c 'false >/dev/null; echo $?'` → `1`; and `python3 tools/publish.py --apply --wait 2>&1 | tail -5; echo "rc=$?"` printed `rc=0` while the `timeout 560` wrapper had killed the publish. `grep -n 'PIPESTATUS'` over the seven law files returned nothing.
 
-- **Cron liveness audit ownership:** law-carrying crons
-  (such as oc-harvest-dispatch-4h) plus any
-  future law-carrying cron are TOOLSMITH's to keep alive — the lane audits
-  cron health on its own cadence and repairs/re-arms a dead one with a
-  ledger stamp.
+- **Cron liveness audit ownership:** law-carrying crons (any cron whose run
+  carries a law obligation) plus any future law-carrying cron are TOOLSMITH's
+  to keep alive — the lane audits cron health on its own cadence and
+  repairs/re-arms a dead one with a ledger stamp.
   **CARVE-OUT — an owner-ordered disable is NOT a dead cron (2026-09-19).** While
-  the owner's `2026-09-18T20:41:30Z` pacemakers-off order stands, the four ops
-  patrols are off BY ORDER; re-arming `oc-harvest-dispatch-4h` or its three siblings
-  is a VIOLATION, not a repair. Read the state dir's `pacemakers-off` marker before
-  re-arming any law-carrying cron: present means an ordered stop, absent means a
-  genuine death that IS yours to fix. Triage's daily liveness patrol (Duty T4) is the check;
-  this lane is the fixer.
+  an owner `pacemakers-off` order stands, the patrols it names are off BY ORDER;
+  re-arming one is a VIOLATION, not a repair. Read the state dir's
+  `pacemakers-off` marker before re-arming any law-carrying cron: present means
+  an ordered stop, absent means a genuine death that IS yours to fix. Triage's
+  daily liveness patrol (Duty T4) is the check; this lane is the fixer.
 - **Rollback drills: RETIRED as scheduled duty (owner ruling 2026-09-08,
   "do we need rollback at all?" — v0.4.110).** Rollback readiness is
   verified on every ship instead: the swap journal + `/proc/<pid>/exe`
@@ -108,7 +106,6 @@ and it is still mandatory:
    inventing a new code; a changed rc needs its RC-CONTRACT row updated in the
    same commit.
 6. **A predicate duplicated across SIBLING tools is ONE change surface — enumerate copies by the predicate's own STRING or marker, never by the tool name (v0.4.218, filed by lane `40427d4f`).** Items 2 and 3 above miss this case in opposite directions: item 2's `grep -rn 'oc-<tool>'` finds CALLERS of a tool, not sibling tools carrying a COPY of its predicate, and item 3's DRY gate is scoped to `tools/lib/` helpers, not to logic copy-pasted between two tools. When you correct a filter, a classifier, or any predicate, grep its distinctive literal (a marker string, a tuple like `('D','M')`, an rc token) across `tools/` and land the change in EVERY carrying tool in the SAME commit — or extract it to `tools/lib/` if the two call sites genuinely share it. A fix landed in one of two carriers is not a partial fix, it is a live CONTRADICTION: the two tools then return different answers about the same input.
-   - **Live case (2026-09-19, lane `40427d4f`, harvesting #352):** `oc-harvest-census check 352` → rc 0 ELIGIBLE while `oc-harvest-dispatch vet 352` → rc 1 `UPSTREAM_VOID`, on the SAME issue. Root cause at source level: `src/logging/crash.rs` is ADDED by `5075b059c` and MODIFIED by the later fix `84b93ebab`, so its action set is `{A, M}`; both filters test `if any(a in ('D','M') …)`, census fell through to an ADVISORY, dispatch to an unconditional `UPSTREAM_VOID` reject with no advisory branch. The corrected predicate had ALREADY been authored for #365 in `88eb9fd3` — `tools/harvest/oc-harvest-census | 330 ++++`, **1 file changed** — with `tools/harvest/oc-harvest-dispatch` untouched. The paired pattern was already on record: `84013db7` (#375) landed its shared change in BOTH tools plus a negative control (`tools/tests/negctl-307-mutation-guard`). Cost of the miss: a full root-cause cycle for a one-file diff the second carrier needed from the start.
 
 DONE = the tool read in full, its consumers enumerated by grep, SIBLING carriers of any predicate you touch enumerated by the predicate's own string (item 6), and reuse of
 `tools/lib/` checked before the first edit.
@@ -146,7 +143,7 @@ zero-ping (hq.md Duty 3).
 
 ## Tool-problem reports: direct to TOOLSMITH for tools, issues for core (owner order 2026-09-10 ~02:4xZ & 14:3xZ; v0.4.130 Direct Dispatch Law; Finding BS-01 fix v0.4.133)
 
-**Work orders and anomaly reports follow Direct Dispatch — no relay hops.** Tool-use anomaly reports (failed invocations, wrong args, false journal rows, unbacked persistence claims, CLI quirks) in `tools/**/oc-*` MUST be dispatched directly to the active **TOOLSMITH** lane (`session_notify`; resolve target dynamically via `oc-ledger roster --live --role <role>` — never hardcode ephemeral UUIDs). Core daemon anomalies (e.g. panic, binary faults) go directly to GitHub issues on the BINARY tracker — the FORK `leshchenko1979/opencrabs` since the 2026-10-09 fork-first order (upstream `opencrabs/opencrabs` takes no new issues). **Role resolution verb (corrected 2026-09-19, TOOLSMITH report):** `oc-ledger roster --live --role <role>` is canonical, and `oc-roster --role <role>` is a SUPPORTED delegation to it — byte-identical output (verified 2026-09-19, `cmp` rc=0). Only the BARE `--role` with no value answers rc 2. Never hardcode an ephemeral UUID.
+**Work orders and anomaly reports follow Direct Dispatch — no relay hops.** Tool-use anomaly reports (failed invocations, wrong args, false journal rows, unbacked persistence claims, CLI quirks) in `tools/**/oc-*` MUST be dispatched directly to the active **TOOLSMITH** lane (`session_notify`; resolve target dynamically via `oc-ledger roster --live --role <role>` — never hardcode ephemeral UUIDs). Core daemon anomalies (e.g. panic, binary faults) go directly to GitHub issues on the BINARY tracker — the FORK `leshchenko1979/opencrabs`, the single binary tracker. **Role resolution verb (corrected 2026-09-19, TOOLSMITH report):** `oc-ledger roster --live --role <role>` is canonical, and `oc-roster --role <role>` is a SUPPORTED delegation to it — byte-identical output (verified 2026-09-19, `cmp` rc=0). Only the BARE `--role` with no value answers rc 2. Never hardcode an ephemeral UUID.
 
 Triage is an AUDITOR, not a relay hub. Lanes do NOT route tool anomalies through Triage to have Triage forward them to Toolsmith. The HQ of record for semantic rulings and escalating blockers remains **OC DEV HQ**, but executing fixes on CLI tools belongs directly to Toolsmith.
 

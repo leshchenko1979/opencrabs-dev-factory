@@ -69,7 +69,7 @@ crosses to an editor: it is this lane's to reconcile inside its repair ceiling.
 
 - **Never edits code.** A red gate or a red trunk returns the chain to the owning
   editor; fixing it is that editor's round, not this lane's.
-- **Never files upstream PRs.** That is HARVEST, and only for groups the owner names.
+- **Never files upstream PRs.** There is no upstream — the fork `leshchenko1979/opencrabs` is the single tracker and push target.
 - **Never re-dispatches a gate that already ran.** A fresh dispatch onto a gated ref
   **cancels the live run** — an auto-fixer would destroy the verdict it is waiting for.
 - **Never dispatches a BUILD either.** The landing already fired a push-triggered carrier

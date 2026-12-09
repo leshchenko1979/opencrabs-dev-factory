@@ -2,6 +2,64 @@
 
 # Changelog — opencrabs-dev
 
+## v0.4.376 — standalone: the upstream lane amputated, HARVEST retired
+
+**Change.** The factory no longer syncs with, rebases onto, ports to, or files anything against
+`opencrabs/opencrabs`. Three upstream-only law files are DELETED — `harvest.md`,
+`upstream-merge-runbook.md`, `reference-upstream-refs.md` — and the HARVEST role is retired in
+full: its row is gone from `SKILL.md`'s role table and lane table, and the `LAW_FILES` roster in
+`tools/state/oc-ledger` drops all three names in the same commit (an absent name would otherwise
+make `law_digest` refuse, rc 1). The `adolfousier` remote is removed from `~/opencrabs`, so one
+remote remains: `origin` = `leshchenko1979/opencrabs`, the push target and the binary tracker.
+
+**Why.** Owner order 2026-12-09, verbatim: *"we are now standalone and don't sync with
+opencrabs/opencrabs anymore"* and *"also retire the harvest role"*. The corpus had drifted into
+describing a relationship that no longer exists: the `adolfousier` remote's last upstream-touching
+activity was 2026-11-25, while 100+ law lines still described a sync model, a delta watch, a
+harvest branch namespace, a `--root upstream:<sha|PR|path>` origin class and a MODE register for
+deciding whether to file upstream. A law that describes a retired channel is worse than silent:
+a lane following it looks for a workflow that will never run, and an auditor reading it cannot
+tell policy from history.
+
+**What is NOT removed.** Every rule that binds the fork stays: the CI gate (re-scoped to "no
+commit lands on `main` without a green run"), the 4-Leg smoke rubric, strict atomicity, issue
+routing to our two trackers, the claiming triad, ledger order legs, worktree discipline, landing
+and daemon sync. `tools/harvest/` still exists on disk and still holds live fork-PR tools
+(`oc-gate`, `oc-pr-atomicity`, `oc-pr-fault-scope`) plus four `oc-harvest-*` binaries — the
+directory is code, not law, and deleting it is TOOLSMITH's call.
+
+**LOC delta.**
+
+| file | before | after | delta |
+|---|---|---|---|
+| `SKILL.md` | 290 | 274 | −16 |
+| `editor.md` | 421 | 414 | −7 |
+| `editor-smoke.md` | 233 | 233 | 0 |
+| `hq.md` | 459 | 455 | −4 |
+| `triage.md` | 437 | 431 | −6 |
+| `fleet-directives.md` | 700 | 697 | −3 |
+| `review-lenses.md` | 385 | 385 | 0 |
+| `environment.md` | 302 | 299 | −3 |
+| `reference-tools.md` | 66 | 63 | −3 |
+| `reference-glossary.md` | 154 | 151 | −3 |
+| `reference-ship-traps.md` | 137 | 134 | −3 |
+| `reference-backstops.md` | 25 | 25 | 0 |
+| `toolsmith.md` | 163 | 160 | −3 |
+| `shipper.md` | 169 | 169 | 0 |
+| `s2-swap-journal-spec.md` | 126 | 126 | 0 |
+| `harvest.md` | 113 | **deleted** | −113 |
+| `upstream-merge-runbook.md` | 123 | **deleted** | −123 |
+| `reference-upstream-refs.md` | 5 | **deleted** | −5 |
+
+**Deliberate keeps.** Retirement stubs (`fleet-directives.md` §EXCEPTION 4, `SKILL.md` §Standalone,
+`hq.md`/`triage.md` retired-duty entries) name what was removed so the next reader does not
+re-invent it. Verbatim owner quotes keep their original wording, including the word "upstream" in
+the contributor-ownership order, with a dated note that its filing premise is retired. Two senses
+of "harvest" survive untouched because they are unrelated: `environment.md`'s harvested
+path-token keys and `editor-smoke.md`'s spill-only harvest. `tools/harvest/` tool paths stay
+because the tools exist. `review-lenses.md`'s "upstream writing-for-agents" names a skill
+library, not a repo.
+
 ## v0.4.375 — the law stops describing the fan-out as pending
 
 **Change.** Two sentences that still said the code half had not landed, both false since `fbfa93b83`:

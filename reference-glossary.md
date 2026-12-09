@@ -24,7 +24,7 @@
     ledger-tracked-names helper) · `journal/` · `oc-deploy/` incl. its `journal/` (the deploy
     audit trail the recover-receipt verb reads) · the lane `*-state.md` records (the glob
     variable) · `reviews/` · `evidence/` · `runs/` · `reports/` · `questions/` ·
-    `harvest-registry.json` · `orders.json` · `health-rotation.json` · `smoke-verdicts.log` ·
+    `orders.json` · `health-rotation.json` · `smoke-verdicts.log` ·
     `deployed.sha`/`.meta.json` · `baseline.json` · `fanout.state` · `base-red.json` (the
     BASE-RED marker store, #630) · `oc-deploy-shadow.log` · `oc-deploy-shadow.archive.log` ·
     markers (`pacemakers-off`).
@@ -56,14 +56,12 @@
   file's own-prefix alias. Contention is a QUEUE condition, not a fault: it
   exits **rc 9 SHIP-LOCK-TIMEOUT**, and the chain re-arms that class itself
   (`OC_SHIPCHAIN_REARM_MAX`, default 2).
-- **CI gate** — the `pr-checks.yml` dispatch on a worktree/PR head branch:
-  fmt (soft-fail) + clippy (`--all-features`) + the blocking verdict `pr-gates-nextest`
-  (`cargo nextest run --cargo-profile ci --features <shipped set>`) plus a SEPARATE
-  `cargo test --doc` step, because nextest never runs doctests. The ONLY code-test locus.
-  The gate is four jobs — `fmt` + `clippy --all-features` + the nextest verdict
-  (`--features <shipped set>`) + a separate `cargo test --doc` step — and legacy synonyms
-  "CI lint gate" / "lint gate" / "UPSTREAM CI TRIAD GATE" all mean THIS gate; the named rule
-  UPSTREAM CI GATE (SKILL.md) is this gate run before any upstream PR.
+- **CI gate** — the `pr-checks.yml` dispatch on a worktree/PR head branch: four jobs —
+  `fmt` (soft-fail) + `clippy --all-features` + the blocking verdict `pr-gates-nextest`
+  (`cargo nextest run --cargo-profile ci --features <shipped set>`) + a SEPARATE
+  `cargo test --doc` step, because nextest never runs doctests. The ONLY code-test locus,
+  and it gates the way IN to a landing. Legacy synonyms "CI lint gate" / "lint gate" mean
+  THIS gate.
 - **ORDER gates** — the 4 pure-git pre-dispatch checks inside
   `oc-build ship` (SHAPE / EXISTENCE / CONTAINMENT / SIGNATURE); no cargo.
 - **S2 / S3** — deploy pipeline stages: S2 = sha-bound poll + auto-swap on
@@ -102,29 +100,7 @@
   shipping candidates: (1) Lineage (`git merge-base --is-ancestor`), (2) Identity
   (`oc-smoke-evidence` artifact checksum), (3) CI Gate (GREEN run on head sha),
   (4) Behavioral Probe (executing live binary path or structural N/A). All four
-  must pass before an upstream PR leaves a lane.
-- **issue cluster** — the harvest unit: fork-only commits grouped by their
-  canonical issue ref, filtered on the ISSUE TITLE for fix-type. The dependency
-  leg is the **UNION of TWO graphs** (owner ruling 2026-09-25) — the COMMIT/FILE
-  graph AND the gh relationship graph — and they do NOT behave alike: only
-  **1-HOP** file overlap is usable as a leg, because transitive closure collapses
-  the whole delta; the gh graph is sparse and semantic but structurally weak while
-  parent-linking is unenforced (13 of 55 open fix-titled clusters carry a parent).
-  A set is **READY** iff (a) the most recent swap among its ready members is >24h
-  ago AND (b) it has **no unready members**, where ready = swapped + smoked +
-  **closed**. **THE TARGET IS EXCLUDED FROM ITS OWN READINESS SET** (HQ ruling
-  2026-09-26, `n=11674`): the issue BEING harvested never gates itself; its **gh
-  relatives** do. Including it was **circular** — closure is the harvest's OUTPUT
-  (`triage.md §Autonomous closure`), never its precondition. Residual (mutually-linked pair): `upstream-merge-runbook.md §Cluster readiness`.
-  Defined by `tools/harvest/oc-harvest-census clusters`, which derives it and emits
-  every cluster (never pages silently); the soak gate keys on it and Triage surfaces
-  by it. NOT "convergence cluster" (a Duty-4/6 group of rule proposals merged
-  into one law change) and NOT a retired freeze T-group (the register was
-  removed 2026-09-24); the bare word "cluster" in harvest law always means
-  this one.
-
-- **upstream-rooted** — a fix whose surface upstream shipped and we inherited; its ROOT is an upstream object
-  (`--root upstream:<sha|PR|path>`, which must resolve), not a fork feature issue. Declared, never "an orphan".
+  must pass before the lane lands.
 
 ## Ship ontology — the manifest vocabulary (2026-11-30)
 
@@ -173,4 +149,3 @@
   moved trunk does not send it back.
 - **Editor passivity (owner ruling):** NO editor lane polls GitHub. The shipping agent watches; a
   red leg notifies the culprit lane. An editor's obligation ends when it supplies a fix commit.
-

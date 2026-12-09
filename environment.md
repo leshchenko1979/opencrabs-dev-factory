@@ -1,7 +1,7 @@
 # Environment facts (split out of SKILL.md, v0.4.262)
 
 **Owns:** the shared environment facts every role needs when working in `~/opencrabs` —
-repo topology, the `gh` default-repo trap, the skill glob gate, branch namespaces, the
+repo topology, the `gh` repo-resolution trap, the skill glob gate, branch namespaces, the
 build/carrier surface, and the daemon facts.
 
 **The hard rules among them — the local-cargo ban and `gh -R` — are stated in
@@ -47,33 +47,21 @@ build/carrier surface, and the daemon facts.
 - **A tool whose import path is derived from `__file__` cannot be run from a copy outside its tree.**
   Copy one to `/tmp` and the import resolves under `/tmp/...` and fails with no hint that the
   location is the problem. Run it from a checkout — with the skill dir as cwd.
-- Checkout `~/opencrabs`: remote **`origin`** = fork `leshchenko1979/opencrabs`
-  (push target) · remote **`adolfousier`** = sync source, whose URL points at the REAL
-  upstream **`opencrabs/opencrabs`**. The remote NAME is historical and deliberately
-  kept: 71 tracking branches and `tools/harvest/oc-upstream-delta`'s `UP_REMOTE`
-  constant bind it, so the name is load-bearing and the URL is the part that must be
-  right. **The old repo MOVED to the `opencrabs` org, and a fork reclaimed the name
-  `adolfousier/opencrabs` on 2026-10-26, which broke GitHub's redirect** — until
-  2026-11-29 that remote answered with the FORK (frozen 2026-11-17 at `6cf615f9`,
-  641 commits behind) while every lane believed it was fetching upstream. Repointed
-  and verified: `adolfousier/main` = `216e7f92b` = the org's own head, and the fork's
-  `main` is a strict ANCESTOR of it, so nothing was ever lost by ignoring the fork.
-- **`gh` in `~/opencrabs` defaults to UPSTREAM — `-R` is MANDATORY (2026-09-22).**
-  The fork remote carries NO `gh-resolved` key while `remote.adolfousier.gh-resolved
-  base` does, so gh's resolver selects upstream for ANY command run from that
-  directory without `-R` / `--repo`. **What "upstream" RESOLVES to changed on
-  2026-11-29, and the failure mode changed with it:** it used to be the dead fork, so
-  an unscoped `gh issue list` returned **0** — a SILENT FALSE NEGATIVE that read as
-  "there are no issues", not as "wrong repo". It now resolves to the real
-  `opencrabs/opencrabs`, whose open issues are a REAL but WRONG answer for fork work.
-  Both are the wrong repo, so the RULE is unchanged: a write (`gh issue close` /
-  `comment` / `edit`) lands on the OWNER'S UPSTREAM REPO. Measured 2026-09-22 from
-  that cwd: unscoped `gh issue list --state open` → 9 (upstream),
-  `-R leshchenko1979/opencrabs` → 144; `gh issue view 340` 404s unscoped and resolves
-  scoped. Every prescribed `gh` command in this corpus already carries `-R` (14 sites)
-  — this bullet states the RULE they follow. The environment fix (`gh repo
-  set-default`) rewrites shared repo config and
-  is the OWNER's call, never a lane's.
+- Checkout `~/opencrabs`: ONE remote — **`origin`** = fork `leshchenko1979/opencrabs`, the
+  push target AND the binary issue tracker. The factory is **STANDALONE** (owner order
+  2026-12-09): it does not sync with, rebase onto, or file PRs against any other repo, and
+  the former `adolfousier` remote (which pointed at the old upstream) is REMOVED — nothing
+  binds a second remote any more.
+- **`gh` — ALWAYS pass `-R <owner/repo>` (2026-09-22).** gh resolves the repo from the
+  checkout's git config, and a `gh-resolved` key left behind by a removed or repointed
+  remote can still send a command to the WRONG repo — a silent false negative on a read
+  (`gh issue list` returning 0) or, worse, a write (`gh issue close` / `comment` / `edit`)
+  landing where no lane meant it to. Name the repo on every call:
+  `-R leshchenko1979/opencrabs` for the binary tracker,
+  `-R leshchenko1979/opencrabs-dev-factory` for the factory. Every prescribed `gh` command
+  in this corpus already carries `-R` — this bullet states the RULE they follow. The
+  environment fix (`gh repo set-default`) rewrites shared repo config and is the OWNER's
+  call, never a lane's.
 - **A `--branch` filter and a `headSha` scan are BLIND to a PR-lane sha BY
   CONSTRUCTION (editor lane 95bec69b + triage, 2026-09-27 — three lanes, one day,
   two of them reaching the same false "never gated").** `pr-checks.yml` is
@@ -89,7 +77,7 @@ build/carrier surface, and the daemon facts.
 - **Before quoting ANY counter as a clearing receipt, state the mechanism by which
   the alleged event would REACH it.** A `workflow_dispatch` run's `headSha` cannot
   carry a PR-lane sha at all, so its zero is structural, not exculpatory — the same
-  trap as the `gh` default-repo bullet above.
+  trap as the `gh` repo-resolution bullet above.
 - **The skill glob GATE matches PATHS, not intent (v0.4.243, cycle
   `20260922-c22`).** A skill whose `SKILL.md` declares a `globs:` frontmatter key
   guards its own topic: any tool call whose harvested path tokens match one of
@@ -116,16 +104,12 @@ build/carrier surface, and the daemon facts.
 - BUILD SOURCE = fork `main`. Editors fast-forward their signed commits into
   `leshchenko1979/opencrabs@main`; `oc-build ship` dispatches THAT ref — every
   artifact compiles all editors' merged changes TOGETHER (decision 2026-08-25).
-  Building upstream/adolfousier refs is the exception, explicit ask only.
-- Branch NAMESPACES are reserved so any role can tell development from upstream
-  PR heads at a glance (decision 2026-08-25): `<type>/<slug>` with type ∈
+- Branch NAMESPACES (decision 2026-08-25): `<type>/<slug>` with type ∈
   `feat|fix|ci|chore` = DEVELOPMENT — fork-only, ff-merged into fork `main`
   by the editor's own landing (`git push origin <sha>:main`, `editor.md` Phase 5); the editor does
   not ship and never invokes `oc-ship` — the SHIPPER discovers the landed delta and runs
-  `oc-ship --from-main <sha>`), archived after merge · `leshchenko1979/<slug>` = UPSTREAM PR HEADS ONLY (renamed from `up/*`, decision 2026-08-27)
-  — created solely in harvest Phase 7 off `adolfousier/main`, never merged into
-  fork `main`, never a dispatch source. Any lane reads the prefix and knows
-  what it is looking at.
+  `oc-ship --from-main <sha>`), archived after merge. The former `leshchenko1979/<slug>`
+  upstream-PR-head namespace is RETIRED (2026-12-09, standalone) — nothing creates it.
 - This box has **no sanctioned Rust toolchain** — CI is the only sanctioned
   compile/test executor (Compiler role RETIRED 2026-08-28). No cargo/rustc/clippy in ANY form —
   install, PATH-prepend, explicit path, even an invocation that exits 0 is a
@@ -149,8 +133,7 @@ build/carrier surface, and the daemon facts.
   PID comes only from `systemctl --user show opencrabs-ops -p MainPID --value`.
 - Builds are MINIMAL-FEATURE by design: `cargo build --locked --profile ci
   --no-default-features --features "<set>"` *(profile ci = thin LTO /
-codegen-units=16 — carrier yml since fork 8994be14)*. Upstream #1186 (missing #[cfg]
-  gates) CLOSED 2026-08-25 — feature subsets compile clean.
+codegen-units=16 — carrier yml since fork 8994be14)*. Feature subsets compile clean.
 - The feature set is PARAMETRIZED (`ebf44f69`, 2026-08-25): a workflow_dispatch
   input `features` (comma-separated). Its **`default:` in the workflow yml on the
   CARRIER branch `ci/quick-build-linux` is the SINGLE SOURCE OF TRUTH** for what we
@@ -184,27 +167,25 @@ codegen-units=16 — carrier yml since fork 8994be14)*. Upstream #1186 (missing 
   trailer). The carrier is green-capable on hosted runners, unlike `main`'s `ci.yml`
   (see below).
 - The workflow lives ONLY on the carrier branch `ci/quick-build-linux` (moved off
-  fork `main` 2026-08-26, Alexey's call — mirrors upstream dropping it from theirs).
+  fork `main` 2026-08-26, Alexey's call).
   Dispatch adds `--ref ci/quick-build-linux`; the run object's `headSha` reports the
   CARRIER tip, and the built commit is verified via the JOB NAME, which embeds
-  `(source_ref, features)`. Carrier branches NEVER merge to `main` (same reservation
-  discipline as `leshchenko1979/*`).
-- **ALL fork CI lives on the carrier branch — `main` carries UPSTREAM's workflows, not ours**
+  `(source_ref, features)`. Carrier branches NEVER merge to `main`.
+- **ALL fork CI lives on the carrier branch — `main` carries the inherited workflow files, not ours**
   (owner correction 2026-10-01T01:11Z: *"the forks ci files live on a special branch"*).
   Measured 2026-11-29: `origin/main` carries **five** workflow files — `auto-assign.yml` `ci.yml`
   `prerelease.yml` `release.yml` (all four `disabled_manually`) **plus `fork-fmt-net.yml`, which
   declares `on: push: branches: [main]`** (added 2026-11-21, one fmt-check job, seconds of runner
   time). The fork's OWN CI — `pr-checks.yml` (the PR-lane gate), `ci-lane-impl.yml` (the shared
   body) and `quick-build-linux.yml` (the carrier build) — exists ONLY on `ci/quick-build-linux`,
-  which after `926ba669e` carries **exactly those three** (the four inherited copies were deleted
+  which after `926ba669e` carries **exactly those three** (the four stale copies were deleted
   there; 1103 lines removed).
   **DISABLE, never EDIT, a main-resident workflow:** disabling leaves the blob untouched and adds
-  no divergence to absorb on every upstream sync; editing one does. Workflow IDs: `ci.yml`
+  no divergence to absorb; editing one does. Workflow IDs: `ci.yml`
   279870630 · `auto-assign.yml` 279870629 · `release.yml` 279870631 · `prerelease.yml` 340793217 ·
   `lock-regen.yml` 344261038 · `verify-anchor.yml` 406520527 · `fork-fmt-net.yml` 425715839 (ACTIVE —
   the only one on `main` that is not `disabled_manually`).
-  `main`'s `ci.yml` is **no longer upstream's blob**: fork blob `628b6957e` (upstream's was
-  `66213a97` at upstream `878c4af5c`), fork-edited at `2cc9f9123` (2026-11-02) to run
+  `main`'s `ci.yml` is a fork-edited blob (`628b6957e`), edited at `2cc9f9123` (2026-11-02) to run
   lint/test/audit on `ubuntu-latest` because the fork has **0 registered self-hosted runners** and
   every `self-hosted` job sat `queued` until `concurrency` cancelled it. **Do NOT re-flip
   lint/test/audit back to `self-hosted`** — the `if: runner.environment == 'self-hosted'` steps
