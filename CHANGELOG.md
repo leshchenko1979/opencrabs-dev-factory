@@ -2,10 +2,11 @@
 
 # Changelog — opencrabs-dev
 
-## v0.4.379 — the MODE register's two stale surfaces: one live reference, one false claim
+## v0.4.379 — three laws naming subjects the world does not contain
 
-Two lanes reported the same retired subject from opposite ends. Both findings were real;
-one report's evidence was **inverted**, and that inversion is the more dangerous half.
+Three reports in one hour, one defect class: a law surface asserting something the artifact
+tree contradicts. Two were stale references; one was a **false claim about a live tool**, and
+that inversion is the dangerous half because it makes a correct grep look conclusive.
 
 **Finding 1 (Editor lane, `fleet-directives.md:136`).** §EXCEPTION 3's scope sentence still
 enumerated the owner-gated actions as *"daemon restarts, pushes, binary swaps, the MODE
