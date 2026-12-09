@@ -2,6 +2,18 @@
 
 # Changelog — opencrabs-dev
 
+## v0.4.374 — ruling 1273 retired: every daemon rides the swap
+
+**Owner order 2026-12-09:** *"yes, simplify it all"* — after the fan-out gap was explained as an opt-in gate behind a standing ruling.
+
+**Change.** Ruling 1273 (2026-09-03) held that a green ops swap restarts `opencrabs-ops` ONLY, and that a default/family daemon on an old binary is EXPECTED. That is retired: a swap now brings all three daemons to the deployed sha.
+
+**Why.** The ruling cost a manual step on every landing and delivered nothing. Measured 2026-12-09: `opencrabs.service` and `opencrabs-family.service` sat on `d3848a2b` (Dec 8 13:22) through **11 landed commits**, including the whole subagent finish-evidence feature (#1205/#1206), while `opencrabs-ops` ran `70e93ab0`. Family serves a live bot on that binary. Three separate pieces of machinery existed to protect the stale state — the `OC_SWAP_SIDECARS` opt-in in `oc-swap`, the "stale is expected" clause in the law, and the journal-sequence sidecar exception in SKILL.md — and their only product was the manual step.
+
+**Files.** `fleet-directives.md` §Daemon sync (was §Daemon no-reap) · `SKILL.md` §Hard rules restart-scope bullet. Two law files, hence the version bump — `check-version` would otherwise read `UNBUMPED-LAW`.
+
+**Code lands separately.** `sidecar_sync()` in `tools/ship/oc-swap` is TOOLSMITH's surface. It still gates on `OC_SWAP_SIDECARS` (unset = off) and its lister glob `opencrabs-*.service` cannot match the hyphen-less `opencrabs.service`. Both are folded into **factory#345**, whose scope is widened from "fix the glob" to "fix the glob AND remove the opt-in gate". Until that lands, the law above is POLICY and the pair is restarted by hand on the owner's word — measured this turn: both restarted at 10:28:4x UTC, both now on `0f021af5` (= the deployed sha).
+
 ## v0.4.373 — the post-merge verdict is the CARRIER's run; the trunk gate is retired
 
 **Owner order 2026-12-07:** *repoint the ship chain's post-merge verdict at the carrier and retire the trunk gate.*

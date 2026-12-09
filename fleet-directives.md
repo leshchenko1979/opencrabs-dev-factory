@@ -577,11 +577,24 @@ upstream; restoration shipped E0432, retracted same day).
 - **The operative procedure, so a hit can be trusted.** (1) After any grep against the ops log, EXCLUDE stream noise before believing a hit — `grep <term> <log> | grep -v 'TEXT_ACCUM\|TEXT_TAIL\|custom_openai_compatible'`: `mermaid.rs`/`telemetry.rs`/`handler.rs` source-path lines are real, provider-stream lines are noise. (2) Cross-check a claimed timestamp/id against a SECOND field (the telemetry `Telegram send ok` line carries the msg id and length). (3) If a "correction stamped" / "note written" claim matters, `tail` the file and READ the line back in the same turn. (4) A symptom-based verdict (the owner saw a raw fence) can be REAL while your log reconstruction is fake — separate the trusted symptom from the suspect reconstruction. **Ledger/log lines beat narration; a written record beats memory.**
 - **Tool-call ARGUMENTS do not survive a compaction, so read them back before citing any of them.** A `session_notify` recorded as `mode: now` in a report had actually run `delivery.mode=turn-end` — the value was written from memory, not from a receipt (measured 2026-09-12, inferhub ledger). The daemon's `[TOOL_ACCUM]` row for that call id carries `args_len` + `args_tail`: grep the call id, take the largest `args_len`, read the tail (the trailing JSON keys sit there). **But that row is `tracing::trace!` and the profile runs at `info`** — at the current level it is NEVER emitted (verified 2026-09-18: 0 genuine rows; last real emission 2026-09-15 under trace). When it is absent, read the DELIVERED ARTIFACT instead (for a notify, the target session's `messages` row in `opencrabs.db`), and **never claim a parameter you could not read back.**
 
-## Daemon no-reap — ruling 1273
+## Daemon sync — ruling 1273 SUPERSEDED (owner, 2026-12-09)
 
-Ops-unit (`opencrabs-ops`) restarts/reaps ONLY that unit — family and default
-daemons are never touched by ops/dev work. Default-profile `opencrabs.service`
-running an old binary is EXPECTED, not an incident (ruling 1273, owner).
+A green ops swap brings **every** daemon to the deployed binary: `opencrabs-ops`,
+`opencrabs-family` and the default-profile `opencrabs.service` all run the same sha
+afterwards. No opt-in switch, no per-unit carve-out, no "expected to be stale" clause.
+
+The retired ruling (1273, 2026-09-03) held that a swap restarts `opencrabs-ops` ONLY
+and that a stale default/family pair is EXPECTED. Its cost was measured on 2026-12-09:
+the pair sat on a Dec-8 binary through 11 landed commits — including a whole subagent
+feature — and every landing produced a manual step that needed the owner's word. Three
+pieces of machinery existed to protect that state (the `OC_SWAP_SIDECARS` opt-in, the
+"stale is expected" clause, and the journal-sequence sidecar exception); their only
+product was the manual step.
+
+**Code lands separately:** `sidecar_sync()` in `tools/ship/oc-swap` is TOOLSMITH's
+surface and still carries the opt-in — factory#345 removes it and fixes the lister
+glob, which cannot see a unit without a hyphen (`opencrabs.service`). Until that
+lands, this section is POLICY and the pair is synced by hand on the owner's word.
 
 ## telegram_send addressing rule (owner ruling 2026-09-07, telegram_send error audit) — AS-IS law [LANE]
 
