@@ -4020,8 +4020,21 @@ echo "$SHIP_OUT" | tail -5
 # keeps rc 5 — only a genuine budget expiry gets rc 8.
 case "$SHIP_RC" in
   0) journal "LEG4 ship GREEN" ;;
-  6) journal "LEG4 carrier RED"
-     die "CARRIER-RED: the carrier build concluded RED — read the failure log (gh run view <id> --log-failed), fix, push, re-run the chain" 4 ;;
+  6)
+    # #344: rc 6 is NOT one death any more. oc-build's own classifier splits
+    # the terminal-RED family; the chain must not overwrite a
+    # CARRIER-SUPERSEDED / CANCELLED-UNKNOWN verdict with "fix, push, re-run"
+    # — that remedy is correct ONLY for a tree the carrier actually rejected.
+    case "$SHIP_OUT" in
+      *CARRIER-SUPERSEDED*)
+        journal "LEG4 carrier SUPERSEDED"
+        die "CARRIER-SUPERSEDED: the carrier build was CANCELLED because a later push superseded it — the tree is fine and a descendant is already building. Do NOT fix and do NOT re-push; re-arm on the newer tip (oc-status poll --sha <descendant sha> --execute) or re-run the chain there (#344)" 4 ;;
+      *CARRIER-CANCELLED-UNKNOWN*)
+        journal "LEG4 carrier CANCELLED-UNKNOWN"
+        die "CARRIER-CANCELLED-UNKNOWN: the carrier build was CANCELLED and oc-build could not establish the canceller — this is NOT a verdict on the tree. Read the run before touching code (gh run view <id>); do NOT re-push a tree that was never rejected (#344)" 4 ;;
+    esac
+    journal "LEG4 carrier RED"
+    die "CARRIER-RED: the carrier build concluded RED — read the failure log (gh run view <id> --log-failed), fix, push, re-run the chain" 4 ;;
   5)
     REBASE_CAUSE=""
     case "$SHIP_OUT" in

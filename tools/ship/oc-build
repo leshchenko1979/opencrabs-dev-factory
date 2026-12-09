@@ -121,13 +121,18 @@ oc_deploy_same_patch() {
 #              non-success run seen ("" when no such row). A GLOBAL, not a
 #              local — the caller must read it to tell "no run" (dispatch)
 #              from "a run already failed" (refuse, #1167 row 2).
+#   ADOPT_LAST_RID  rc 1 only: the ID of that same terminal run. ADOPT_RID is
+#              cleared before rc 1 returns (there is nothing to ADOPT), so
+#              without this the caller could name a conclusion but not the run
+#              it belongs to — and #344's carrier diagnosis needs the id to
+#              ask whether a descendant push superseded it.
 #   rc 0 adopted | 1 read OK, nothing adoptable | 2 could NOT be verified
 #              | 3 read OK, a push run of $WF on $sha is STILL IN FLIGHT
 adoptable_push_run_for_sha() { # $1=repo $2=sha
   local repo="${1:-}" sha="${2:-}" rows="" rc=0 id hs status concl path base malformed=0
   local INFLOW_RC=0
   local TAB; TAB="$(printf '\t')"
-  ADOPT_RID=""; ADOPT_WHY=""; ADOPT_LAST_CONCL=""
+  ADOPT_RID=""; ADOPT_WHY=""; ADOPT_LAST_CONCL=""; ADOPT_LAST_RID=""
   if [ -z "$repo" ] || [ -z "$sha" ]; then ADOPT_WHY="no repo or sha to query"; return 2; fi
   # A key that is not 40-hex cannot be compared exactly, so it cannot be
   # verified — refuse the probe rather than run a weaker comparison.
@@ -180,7 +185,7 @@ adoptable_push_run_for_sha() { # $1=repo $2=sha
       *)
         # terminal and NOT success (failure/cancelled/timed_out/startup_failure):
         # remembered so the caller can say WHAT happened instead of "no run".
-        ADOPT_RID="$id"; ADOPT_LAST_CONCL="$concl" ;;
+        ADOPT_RID="$id"; ADOPT_LAST_CONCL="$concl"; ADOPT_LAST_RID="$id" ;;
     esac
   done <<< "$rows"
   if [ "$malformed" -ne 0 ]; then
@@ -263,6 +268,67 @@ shipwait_candidate_built_sha() { # $1=run id -> echo the built sha; rc 0 decodab
   [ "${#cand}" -eq 40 ] || return 1
   printf '%s' "$cand"
   return 0
+}
+
+# ---- #344: a CANCELLED carrier is a SUPERSEDE, not a broken tree ------------
+# The carrier workflow sets `cancel-in-progress: ${{ github.event_name == 'push' }}`
+# (verified against fork main 2026-12-09), so a PUSH run is cancelled by exactly
+# one thing: a later push whose build superseded it. A DISPATCH run gets its own
+# concurrency group (`quick-build-linux-<run_id>`) and is therefore never
+# cancelled by a peer — a cancelled dispatch is a human/caller cancel.
+#
+# So `cancelled` on a push run is positive evidence that the tree is FINE: the
+# commit built, the newer tree is the one that ships, and a build of it is
+# already running. Reporting that as CARRIER-RED with the remedy "fix, push,
+# re-run" sends a lane to repair a tree that already landed — the exact defect
+# #292 fixed one layer up in the trunk gate, never applied to the carrier leg.
+#
+# Three classes, and the middle one is the whole point:
+#   failure/timed_out/startup_failure  -> CARRIER-RED              (fix the tree)
+#   cancelled + a descendant push run  -> CARRIER-SUPERSEDED       (re-arm, do not fix)
+#   cancelled, no superseder found     -> CARRIER-CANCELLED-UNKNOWN (read the canceller)
+shipwait_superseder_for_sha() { # $1=sha $2=the cancelled run id -> echo superseder id; rc 1 none
+  local sha="${1:-}" dead="${2:-}" json="" rows="" id hs
+  local TAB; TAB="$(printf '\t')"
+  [ -n "$sha" ] || return 1
+  # Scoped to PUSH runs of THIS carrier workflow on fork main: the only runs the
+  # concurrency group can cancel. An unreadable listing is rc 1 (no superseder
+  # FOUND) rather than a claim either way — the caller's CANCELLED-UNKNOWN
+  # message says the canceller was not established, which is exactly true then.
+  json="$("$GH" api "repos/$FORK/actions/workflows/$WF/runs?branch=main&per_page=30" 2>/dev/null)" || return 1
+  rows="$(printf '%s' "$json" | jq -r '.workflow_runs[]? | select(.event=="push") | "\(.id)\t\(.head_sha // "")"' 2>/dev/null)" || return 1
+  while IFS="$TAB" read -r id hs; do
+    [ -n "$id" ] || continue
+    case "$id" in *[!0-9]*) continue ;; esac
+    [ "$id" = "$dead" ] && continue          # the dead run is not its own superseder
+    [ -n "$hs" ] || continue
+    [ "$hs" = "$sha" ] && continue           # same commit is not a NEWER tree
+    # A DESCENDANT: our sha is a strict ancestor of the candidate's head. This is
+    # the same predicate the coalesced-run matcher below uses, pointed the other
+    # way — the run that superseded us is by definition a build of a later tree.
+    git -C "${OC_DEPLOY_REPO:-${HOME:-/root}/opencrabs}" merge-base --is-ancestor "$sha" "$hs" 2>/dev/null || continue
+    printf '%s' "$id"
+    return 0
+  done <<< "$rows"
+  return 1
+}
+
+# The ONE place a terminal non-success conclusion is turned into a death, shared
+# by the pre-dispatch adoption arm and the ship-wait poll so the two can never
+# drift into different vocabulary for the same fact.
+shipwait_terminal_die() { # $1=conclusion $2=run id $3=the RED message body (no prefix)
+  local concl="${1:-}" rid="${2:-}" red_msg="${3:-}" sup=""
+  if [ "$concl" = cancelled ]; then
+    sup="$(shipwait_superseder_for_sha "$SHA" "$rid" || true)"
+    if [ -n "$sup" ]; then
+      shadow_log ship "$SHA" "$FEATURES" "carrier-superseded:$rid:by:$sup"
+      die 6 "CARRIER-SUPERSEDED: run $rid was CANCELLED by a later push that superseded it — run $sup is the carrier build of a DESCENDANT of $SHA and it is ALREADY RUNNING. Nothing is wrong with the tree: do NOT fix it and do NOT re-push. Re-arm for the newer tip (oc-status poll --sha <descendant sha> --execute) or re-run the chain on that descendant (#344)."
+    fi
+    shadow_log ship "$SHA" "$FEATURES" "carrier-cancelled-unknown:$rid"
+    die 6 "CARRIER-CANCELLED-UNKNOWN: run $rid was CANCELLED and no newer push run of a descendant of $SHA was found, so the canceller is NOT established. This is not a verdict on the tree — read the run before changing any code (gh run view $rid), and do NOT re-push a tree that was never rejected (#344)."
+  fi
+  shadow_log ship "$SHA" "$FEATURES" "carrier-red:$rid:$concl"
+  die 6 "$red_msg"
 }
 
 # Pin the id of the run `gh workflow run` just created, into ADOPT_WAIT_RID.
@@ -802,7 +868,7 @@ case "$MODE" in
       # The probe is deliberately ahead of the fork_version block: an adopted
       # run needs no dispatch inputs, so a carrier contract that cannot be read
       # must not refuse (die 2) a ship that was never going to dispatch.
-      ADOPT_RID=""; ADOPT_WHY=""; ADOPT_LAST_CONCL=""; ADOPT_RC=0
+      ADOPT_RID=""; ADOPT_WHY=""; ADOPT_LAST_CONCL=""; ADOPT_LAST_RID=""; ADOPT_RC=0
       # The run this ship ADOPTED and must poll BY ID. Set on BOTH adoption
       # arms — a completed-success adoption (#312) and an in-flight one
       # (#1167) alike — because the poll loop below must never re-derive a run
@@ -852,9 +918,12 @@ case "$MODE" in
           # rebuild a tree the carrier already rejected — the same duplicate
           # the in-flight arm refuses, one state later. Hand it back: the
           # owning editor fixes the tree and re-lands, which re-fires the
-          # push trigger. rc 6 is the register's "terminal RED" code
-          # (RC-CONTRACT.md, oc-build row).
-          die 6 "CARRIER-RED: $ADOPT_WHY — NOT dispatching a duplicate build of a tree the carrier already rejected (#1167). The owning editor fixes the tree and re-lands; the push re-fires the build."
+          # push trigger. rc 6 is the register's "terminal RED" code.
+          # #344: `cancelled` is NOT a rejection — routed through the shared
+          # classifier, which asks whether a descendant push superseded it and
+          # says so instead of sending the lane to repair a landed tree.
+          shipwait_terminal_die "$ADOPT_LAST_CONCL" "$ADOPT_LAST_RID" \
+            "CARRIER-RED: $ADOPT_WHY — NOT dispatching a duplicate build of a tree the carrier already rejected (#1167). The owning editor fixes the tree and re-lands; the push re-fires the build."
         fi
         DISPATCH_HOW="dispatched"
         # #72: inject the fork release identity so the built binary reports the SAME
@@ -1007,8 +1076,7 @@ case "$MODE" in
                     "$OC_DEPLOY_PROG" "${B_SHA:-$SHA}" "$SWAP_PENDING" >&2
                   exit 0
                 fi
-                shadow_log ship "$SHA" "$FEATURES" "ship-wait-red:$RID:$CONCL"
-                die 6 "SHIP-WAIT: run $RID terminal-$CONCL within --wait ${WAIT_SECS}s — RED, no swap leg"
+                shipwait_terminal_die "$CONCL" "$RID" "SHIP-WAIT: run $RID terminal-$CONCL within --wait ${WAIT_SECS}s — RED, no swap leg"
                 ;;
               queued|in_progress|waiting|pending) : ;;   # keep polling
               *) echo "$OC_DEPLOY_PROG ship-wait: odd run status '$CONCL' — keep polling until deadline" >&2 ;;
@@ -1046,7 +1114,7 @@ case "$MODE" in
       # spend CI minutes. If a push-triggered run is already GREEN for this sha,
       # the plan says ADOPT — printing the dispatch line instead would tell the
       # operator a run is about to be created when none will be.
-      ADOPT_RID=""; ADOPT_WHY=""; ADOPT_LAST_CONCL=""; ADOPT_RC=0
+      ADOPT_RID=""; ADOPT_WHY=""; ADOPT_LAST_CONCL=""; ADOPT_LAST_RID=""; ADOPT_RC=0
       adoptable_push_run_for_sha "$FORK" "$SHA" || ADOPT_RC=$?
       if [ "$ADOPT_RC" -eq 0 ] && [ -n "$ADOPT_RID" ]; then
         plan "would: adopt existing push-triggered carrier run $ADOPT_RID for $SHA — no gh workflow run issued"
@@ -1067,7 +1135,19 @@ case "$MODE" in
           # that it will dispatch — a plan that prints the dispatch line for a
           # tree the carrier already rejected tells the lane the opposite of
           # what --execute does.
-          plan "would: REFUSE — the push-triggered carrier run for $SHA already concluded $ADOPT_LAST_CONCL; no gh workflow run issued (the owning editor fixes the tree and re-lands, #1167)"
+          # #344: and for a `cancelled` run the execute arm does NOT refuse —
+          # it classifies (SUPERSEDED / CANCELLED-UNKNOWN). A rehearsal that
+          # says REFUSE here would describe a death the execute arm will not
+          # take, so the wording branches on the same predicate.
+          if [ "$ADOPT_LAST_CONCL" = cancelled ]; then
+            if _sup="$(shipwait_superseder_for_sha "$SHA" "$ADOPT_LAST_RID")"; then
+              plan "would: SUPERSEDED — the push-triggered carrier run $ADOPT_LAST_RID for $SHA was CANCELLED by a later push; run $_sup builds a DESCENDANT and is the one to follow. Nothing to fix: re-arm for the newer tip, no gh workflow run issued (#344)"
+            else
+              plan "would: CANCELLED-UNKNOWN — the push-triggered carrier run $ADOPT_LAST_RID for $SHA was CANCELLED and no newer push run of a descendant was found; read the run before changing code, no gh workflow run issued (#344)"
+            fi
+          else
+            plan "would: REFUSE — the push-triggered carrier run for $SHA already concluded $ADOPT_LAST_CONCL; no gh workflow run issued (the owning editor fixes the tree and re-lands, #1167)"
+          fi
         else
           plan "would: $GH workflow run $WF --repo $FORK --ref $CARRIER_REF -f source_ref=$SHA -f features=$FEATURES -f fork_version=$(_fork_release_name "$SHA" 1) (only if the carrier declares the input, #72)"
         fi

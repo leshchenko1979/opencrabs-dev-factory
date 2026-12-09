@@ -257,6 +257,27 @@ if [ -n "${OC_TEST_PIN_OWN:-}" ]; then
       echo '{"status":"completed","conclusion":"success","created_at":"'"${OC_TEST_PIN_STAMP:-2099-01-01T00:00:00Z}"'","head_sha":"'"${OC_TEST_PIN_TIP:-}"'"}'; exit 0 ;;
   esac
 fi
+# factory #344: THE SUPERSEDER LISTING, as a PRE-EMPT block in the same shape as
+# #312's and #331's above. When a carrier run concludes `cancelled`, oc-build
+# asks this listing whether a LATER push run built a DESCENDANT of the shipped
+# sha — that run is the one that superseded us, and its presence is what turns
+# "CARRIER-RED, fix your tree" into "CARRIER-SUPERSEDED, re-arm".
+#   OC_TEST_SUP_ROWS   the run id the listing answers with
+#   OC_TEST_SUP_SHA    that run's head_sha. A DESCENDANT of the shipped sha
+#                      => superseded; EQUAL to it => not a newer tree (skipped);
+#                      unset => a row with no readable head_sha (skipped)
+#   OC_TEST_SUP_EVENT  that run's event (default push — the only event the
+#                      concurrency group can cancel). Set to workflow_dispatch
+#                      to prove a dispatch run is never taken as a superseder.
+# Every URL this block does not own FALLS THROUGH to the main case below, for
+# the reason #312's comment gives: a catch-all would swallow the adoption probe.
+if [ -n "${OC_TEST_SUP_ROWS:-}" ]; then
+  case "$*" in
+    *workflows/quick-build-linux.yml/runs*branch=main*)
+      printf '{"workflow_runs":[{"id":%s,"head_sha":"%s","event":"%s"}]}\n' \
+        "$OC_TEST_SUP_ROWS" "${OC_TEST_SUP_SHA:-}" "${OC_TEST_SUP_EVENT:-push}"; exit 0 ;;
+  esac
+fi
 case "$*" in
   # ---- factory #290 / task 15: THE EXACT-SHA PUSH-RUN PROBE ----------------
   # oc-build's dispatch leg now asks whether the push that just landed the sha
@@ -1188,6 +1209,90 @@ CYML
     *) pass=$((pass+1)) ;;
   esac
 
+  # 6v-344a..e. factory #344 — `cancelled` IS NOT A REJECTION.
+  #     A push run cancelled by the concurrency group means a LATER push
+  #     superseded it: the tree is fine and a build of a descendant is already
+  #     running. The old code called that CARRIER-RED with the remedy "fix,
+  #     push, re-run", sending a lane to repair a tree that already landed.
+  #     The classifier asks the run listing whether a descendant push run
+  #     exists; only its answer separates SUPERSEDED from CANCELLED-UNKNOWN.
+  _desc344="$(git -C "$T/repo" commit-tree "$SHA2^{tree}" -p "$SHA2" -m "fixture: descendant of the shipped sha (the push that superseded it)")"
+
+  # 6v-344a. cancelled + a DESCENDANT push run => CARRIER-SUPERSEDED, no dispatch.
+  : > "$GH_LOG"
+  out="$(cd "$T/repo" && OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_REMOTE="$T/remote.git" \
+    OC_DEPLOY_REPO="$T/repo" OC_DEPLOY_VALIDATE="$SD/tools/val-ok" OC_DEPLOY_GH="$SD/gh" OC_DEPLOY_CARRIER="$SD/tools/carrier" \
+    OC_TEST_PUSH_ROWS=777006 OC_TEST_PUSH_STATUS=completed OC_TEST_PUSH_CONCL=cancelled \
+    OC_TEST_SUP_ROWS=777007 OC_TEST_SUP_SHA="$_desc344" \
+    "$BUILD_BIN" ship --sha "$SHA2" --allow-ungated-push "selftest fixture: local temp repo, no live gate exists" --execute --wait 0 2>&1)"; rc=$?
+  check_rc "344-superseded-rc" "$rc" 6
+  check_has "344-superseded-token" "$out" "CARRIER-SUPERSEDED"
+  check_has "344-superseded-names-superseder" "$out" "run 777007"
+  case "$out" in
+    *CARRIER-RED*) fail=$((fail+1)); echo "SELFTEST FAIL: 344-superseded a CANCELLED-and-superseded carrier was still reported CARRIER-RED (#344)" ;;
+    *) pass=$((pass+1)) ;;
+  esac
+  grep -q "workflow run" "$GH_LOG" \
+    && { fail=$((fail+1)); echo "SELFTEST FAIL: 344-superseded a superseded tree STILL dispatched a duplicate build: $(grep 'workflow run' "$GH_LOG")"; } \
+    || pass=$((pass+1))
+
+  # 6v-344b. cancelled with NO descendant push run => CANCELLED-UNKNOWN: the
+  #     canceller is not established, so the message must not claim a supersede.
+  out="$(cd "$T/repo" && OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_REMOTE="$T/remote.git" \
+    OC_DEPLOY_REPO="$T/repo" OC_DEPLOY_VALIDATE="$SD/tools/val-ok" OC_DEPLOY_GH="$SD/gh" OC_DEPLOY_CARRIER="$SD/tools/carrier" \
+    OC_TEST_PUSH_ROWS=777006 OC_TEST_PUSH_STATUS=completed OC_TEST_PUSH_CONCL=cancelled \
+    OC_TEST_SUP_ROWS=777008 OC_TEST_SUP_SHA="$SHA2" \
+    "$BUILD_BIN" ship --sha "$SHA2" --allow-ungated-push "selftest fixture: local temp repo, no live gate exists" --execute --wait 0 2>&1)"; rc=$?
+  check_rc "344-unknown-rc" "$rc" 6
+  check_has "344-unknown-token" "$out" "CARRIER-CANCELLED-UNKNOWN"
+  case "$out" in
+    *CARRIER-SUPERSEDED*) fail=$((fail+1)); echo "SELFTEST FAIL: 344-unknown claimed a SUPERSEDE from a run on the SAME sha (not a newer tree)" ;;
+    *) pass=$((pass+1)) ;;
+  esac
+
+  # 6v-344c. THE DISPATCH-EVENT CONTROL. A run of the same workflow on a
+  #     descendant, but triggered by workflow_dispatch, CANNOT be a superseder:
+  #     dispatch runs get their own concurrency group and never cancel a peer.
+  #     Only the push scoping makes this arm answer CANCELLED-UNKNOWN.
+  out="$(cd "$T/repo" && OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_REMOTE="$T/remote.git" \
+    OC_DEPLOY_REPO="$T/repo" OC_DEPLOY_VALIDATE="$SD/tools/val-ok" OC_DEPLOY_GH="$SD/gh" OC_DEPLOY_CARRIER="$SD/tools/carrier" \
+    OC_TEST_PUSH_ROWS=777006 OC_TEST_PUSH_STATUS=completed OC_TEST_PUSH_CONCL=cancelled \
+    OC_TEST_SUP_ROWS=777009 OC_TEST_SUP_SHA="$_desc344" OC_TEST_SUP_EVENT=workflow_dispatch \
+    "$BUILD_BIN" ship --sha "$SHA2" --allow-ungated-push "selftest fixture: local temp repo, no live gate exists" --execute --wait 0 2>&1)"; rc=$?
+  check_rc "344-dispatch-event-rc" "$rc" 6
+  check_has "344-dispatch-event-token" "$out" "CARRIER-CANCELLED-UNKNOWN"
+
+  # 6v-344d. THE OTHER DIRECTION: a `failure` conclusion with a descendant run
+  #     present must STILL be CARRIER-RED. This is what keeps the classifier
+  #     from becoming a blanket "carrier said no, but never mind".
+  out="$(cd "$T/repo" && OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_REMOTE="$T/remote.git" \
+    OC_DEPLOY_REPO="$T/repo" OC_DEPLOY_VALIDATE="$SD/tools/val-ok" OC_DEPLOY_GH="$SD/gh" OC_DEPLOY_CARRIER="$SD/tools/carrier" \
+    OC_TEST_PUSH_ROWS=777005 OC_TEST_PUSH_STATUS=completed OC_TEST_PUSH_CONCL=failure \
+    OC_TEST_SUP_ROWS=777007 OC_TEST_SUP_SHA="$_desc344" \
+    "$BUILD_BIN" ship --sha "$SHA2" --allow-ungated-push "selftest fixture: local temp repo, no live gate exists" --execute --wait 0 2>&1)"; rc=$?
+  check_rc "344-failure-stays-red-rc" "$rc" 6
+  check_has "344-failure-stays-red-token" "$out" "CARRIER-RED"
+  case "$out" in
+    *CARRIER-SUPERSEDED*|*CARRIER-CANCELLED-UNKNOWN*)
+      fail=$((fail+1)); echo "SELFTEST FAIL: 344-failure a FAILED carrier run was excused as cancelled/superseded" ;;
+    *) pass=$((pass+1)) ;;
+  esac
+
+  # 6v-344e. THE REHEARSAL must describe the SAME death the execute arm takes:
+  #     SUPERSEDED wording, and NO dispatch line.
+  out="$(cd "$T/repo" && OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_REMOTE="$T/remote.git" \
+    OC_DEPLOY_REPO="$T/repo" OC_DEPLOY_VALIDATE="$SD/tools/val-ok" OC_DEPLOY_GH="$SD/gh" OC_DEPLOY_CARRIER="$SD/tools/carrier" \
+    OC_TEST_PUSH_ROWS=777006 OC_TEST_PUSH_STATUS=completed OC_TEST_PUSH_CONCL=cancelled \
+    OC_TEST_SUP_ROWS=777007 OC_TEST_SUP_SHA="$_desc344" \
+    "$BUILD_BIN" ship --sha "$SHA2" --allow-ungated-push "selftest fixture: local temp repo, no live gate exists" --dry-run 2>&1)"; rc=$?
+  check_rc "344-plan-rc" "$rc" 0
+  check_has "344-plan-superseded" "$out" "would: SUPERSEDED"
+  case "$out" in
+    *"would: REFUSE"*) fail=$((fail+1)); echo "SELFTEST FAIL: 344-plan the rehearsal said REFUSE for a CANCELLED run the execute arm calls SUPERSEDED" ;;
+    *"would: $SD/gh workflow run"*) fail=$((fail+1)); echo "SELFTEST FAIL: 344-plan the rehearsal printed the DISPATCH line for a superseded tree" ;;
+    *) pass=$((pass+1)) ;;
+  esac
+
   # 6w-6x. factory #312 — A COMPLETED-SUCCESS ADOPTION IS POLLED BY ID, NEVER
   #     RE-DERIVED. The rc-0 (completed-success) arm set RID but left
   #     ADOPT_WAIT_RID empty, and the poll loop opens with
@@ -1438,7 +1543,9 @@ CYML
     "$BUILD_BIN" ship --sha "$SHA2" --allow-ungated-push "selftest fixture: local temp repo, no live gate exists" --execute --wait 5 2>&1)"; rc=$?
   check_rc "shipwait-red-rc" $rc 6
   check_has "shipwait-red-line" "$out" "terminal-failure"
-  grep -q "ship-wait-red:555:failure" "$SD/oc-deploy-shadow.log" && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: no ship-wait-red shadow row"; }
+  # #344: the classifier journals the same RED under its own class token
+  # (carrier-red:555:failure); the old ship-wait-red token is retired.
+  grep -q "carrier-red:555:failure" "$SD/oc-deploy-shadow.log" && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: no carrier-red shadow row (#344 retired ship-wait-red)"; }
   # 6d. timeout: run never terminal within --wait 2 -> rc 5.
   out="$(cd "$T/repo" && OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_REMOTE="$T/remote.git" \
     OC_DEPLOY_VALIDATE="$SD/tools/val-ok" OC_DEPLOY_GH="$SD/gh" OC_DEPLOY_CARRIER="$SD/tools/carrier" \
