@@ -293,6 +293,9 @@ EOF
   lawmk() { # $1 = skill dir
     local d="$1" n
     for n in $_lawnames; do
+      # #351: a declared name may carry a directory (tools/docs/*.md) — create
+      # the parent, or the stub write fails and the corpus reads incomplete.
+      case "$n" in */*) mkdir -p "$d/${n%/*}" ;; esac
       [ -e "$d/$n" ] || printf '# fixture law: %s\n' "$n" > "$d/$n"
     done
   }
