@@ -143,7 +143,7 @@
 #                                          to NO fork issue is reported as
 #                                          UNRESOLVED and the clean verdict is
 #                                          withheld (see cmd_sweep_closed_claims).
-#                                          #38: the three home trackers have
+#                                          #38: the home trackers have
 #                                          OVERLAPPING number spaces and a claim
 #                                          token is a bare integer, so a title is
 #                                          printed only when the number was seen
@@ -247,12 +247,17 @@ KINDS=" ruling idea idea-verdict design-feedback design-locked review-battery in
 STATE_RE='^(OPEN|OPENED|ACCUMULATING|CLEARED|QUEUED|BUILT|LANDED|DEPLOYED|COVERED|COMPLETED|FAILED|CANCELLED|ABANDONED|PENDING|SUPERSEDED)$|^FAILED_[A-Z_]+$'
 
 # Two-stream issue routing (SKILL.md; owner order 2026-10-09 -- fork-first binary
-# issues): the fleet files issues on TWO live trackers, so an issue number is
-# probed against all home repos. BINARY = the FORK (leshchenko1979/opencrabs);
-# FACTORY = leshchenko1979/opencrabs-dev-factory; UPSTREAM (opencrabs/opencrabs)
-# takes no new issues but is probed for its legacy number space. A bare `#N` is
-# still fork space (that is the space the ledger's own rows were written in).
-HOME_REPOS=( leshchenko1979/opencrabs leshchenko1979/opencrabs-dev-factory opencrabs/opencrabs )
+# issues, amended by the owner order 2026-12-09 -- the factory is STANDALONE):
+# the fleet files issues on TWO live trackers, so an issue number is probed
+# against both. BINARY = the FORK (leshchenko1979/opencrabs); FACTORY =
+# leshchenko1979/opencrabs-dev-factory. `opencrabs/opencrabs` is NOT probed: it
+# receives nothing since 2026-12-09, and a probe of it spent two API reads per
+# run on a dead stream (#349). A bare `#N` is still fork space (that is the space
+# the ledger's own rows were written in). NOTE the DIFFERENT tuple in
+# tools/lib/oc_claims.py -- `HOME_REPO_SLUGS` KEEPS both upstream slugs as
+# LEGACY ANCHORS so pre-rename `Issue-Ref` trailers still resolve (#379); that
+# is an anchor SET, this is a live QUERY list. They must not be conflated.
+HOME_REPOS=( leshchenko1979/opencrabs leshchenko1979/opencrabs-dev-factory )
 
 # #149 spawn reduction: `date` costs one execve per call and now_iso sits on
 # every stamp's hot path. bash's %()T strftime builtin is byte-identical to
@@ -6085,21 +6090,44 @@ AMBEOF
   chk "confirm-event" "true" "$(jq -r --arg u "$W2" '[.workers[] | select(.uuid==$u)][0].events[-1].kind == "confirm"' "$OC_LEDGER")"
   jq --arg u "$W2" '(.workers[] | select(.uuid==$u) | .confirmed) = false' "$OC_LEDGER" > "$T/tmp.json" && mv "$T/tmp.json" "$OC_LEDGER"
   bash "$ME" confirm "$W2" --gh "$T/gh-fail.sh" >/dev/null 2>&1; chk "confirm-gh-fail-rc3" 3 $?
-  # v0.4.284: the tracker probe walks ALL THREE home trackers, so the shim below
+  # v0.4.284: the tracker probe walks every home tracker, so the shim below
   # answers for exactly ONE of them and fails the others. These two legs are the
-  # DISCRIMINATING control for that change -- a probe that still asked only the
-  # fork fails both, and a `_found` hardwired to 1 fails the fail-all leg below.
+  # DISCRIMINATING control for the SET of probed trackers -- the factory leg
+  # proves a non-fork LIVE tracker still resolves, and the retired-upstream leg
+  # proves the probe no longer asks opencrabs/opencrabs (#349): a probe that
+  # still asked it answers rc 0 there and reddens that leg, while a `_found`
+  # hardwired to 1 fails the fail-all leg below.
   # The leg that used to sit here ran the REAL gh and relied on the fork having
   # no #999: non-hermetic, and now simply false -- opencrabs/opencrabs#999
-  # EXISTS, so under the new law confirming it is correct, not an error.
+  # EXISTS, so under the pre-#349 law confirming it was correct, not an error.
+  # (#349: opencrabs/opencrabs was the BINARY tracker until the 2026-10-09
+  # fork-first order; it is a legacy ANCHOR only -- see oc_claims.HOME_REPO_SLUGS
+  # -- and this leg pins its retirement from the live probe.)
   printf '#!/bin/sh\ncase "$*" in *"opencrabs-dev-factory"*) exit 0 ;; *) exit 1 ;; esac\n' > "$T/gh-factory-only.sh"; chmod +x "$T/gh-factory-only.sh"
-  printf '#!/bin/sh\ncase "$*" in *"opencrabs/opencrabs"*) exit 0 ;; *) exit 1 ;; esac\n' > "$T/gh-binary-only.sh"; chmod +x "$T/gh-binary-only.sh"
+  printf '#!/bin/sh\ncase "$*" in *"opencrabs/opencrabs"*) exit 0 ;; *) exit 1 ;; esac\n' > "$T/gh-retired-upstream-only.sh"; chmod +x "$T/gh-retired-upstream-only.sh"
   jq --arg u "$W2" '(.workers[] | select(.uuid==$u) | .confirmed) = false' "$OC_LEDGER" > "$T/tmp.json" && mv "$T/tmp.json" "$OC_LEDGER"
   bash "$ME" confirm "$W2" --gh "$T/gh-factory-only.sh" >/dev/null 2>&1; chk "confirm-probes-factory-tracker-rc0" 0 $?
   jq --arg u "$W2" '(.workers[] | select(.uuid==$u) | .confirmed) = false' "$OC_LEDGER" > "$T/tmp.json" && mv "$T/tmp.json" "$OC_LEDGER"
-  bash "$ME" confirm "$W2" --gh "$T/gh-binary-only.sh" >/dev/null 2>&1; chk "confirm-probes-binary-tracker-rc0" 0 $?
+  bash "$ME" confirm "$W2" --gh "$T/gh-retired-upstream-only.sh" >/dev/null 2>&1; chk "confirm-does-not-probe-retired-upstream-rc3" 3 $?
   GH_BIN="$T/no-such-gh-binary" bash "$ME" confirm "$W2" >/dev/null 2>&1  # gh unavailable -> refuse, never take
   chk "confirm-no-github-rc3" 3 $?
+  # #349: HOME_REPOS is the live QUERY list and now names EXACTLY the two live
+  # trackers. Pinned structurally as well as behaviourally (the mock above fails
+  # loudly on an upstream probe), because an entry that is declared but never
+  # queried is still a lie in the source -- and this ticket's subject is a
+  # declaration outliving its tracker. BOTH literals are pinned: the shell list
+  # `confirm` walks, and the python tuple the sweep probe walks (two separate
+  # declarations in one file, so one can drift while the other is correct).
+  chkeq "home-repos-two-live-trackers" "2" \
+    "$(sed -n 's/^HOME_REPOS=( *\([^)]*\) *)$/\1/p' "$ME" | tr -s ' ' '\n' | grep -c .)"
+  chkeq "sweep-probe-two-live-trackers" "2" \
+    "$(awk '/^HOME_REPOS = \(/ {f=1} f {print} f && /\)$/ {exit}' "$ME" | grep -o '"[^"]*"' | wc -l | tr -d ' ')"
+  # ...and neither of them names the retired tracker any more. A count of two
+  # with the WRONG two entries would satisfy the legs above, not these.
+  chk "home-repos-names-no-retired-tracker" "0" \
+    "$(sed -n 's/^HOME_REPOS=( *\([^)]*\) *)$/\1/p' "$ME" | grep -c 'opencrabs/opencrabs')"
+  chk "sweep-probe-names-no-retired-tracker" "0" \
+    "$(awk '/^HOME_REPOS = \(/ {f=1} f {print} f && /\)$/ {exit}' "$ME" | grep -o '"[^"]*"' | grep -c 'opencrabs/opencrabs')"
   # 41-45 (v0.4.77 F-M4): claim-ref — the oc-commit Issue-Ref backend
   bash "$ME" claim-ref "$W2" >/dev/null 2>&1; chk "claim-ref-after-claim" 0 $?
   chk "claim-ref-value" "999" "$(bash "$ME" claim-ref "$W2" 2>/dev/null)"
@@ -6117,11 +6145,15 @@ AMBEOF
   # a row is a dead letter that cmd_claims cannot see (it answered CLEAN).
   OC_ACTOR="$W3" bash "$ME" stamp claim "CLAIM without issue ref" >/dev/null 2>&1; chk "stamp-claim-no-ref-refused" 2 $?
   # #379 + v0.4.284: the dead-letter rule covers a claim naming ONLY a repository
-  # we do not own. The v0.4.284 change is that `opencrabs/opencrabs` is now one
-  # OF OURS (the binary tracker), so a claim on it ANCHORS -- the second leg
-  # proves that -- while a genuinely FOREIGN slug is still REFUSED. Without the
-  # foreign leg a predicate that accepted EVERY slug would pass the anchor leg
-  # vacuously, so this pair is a CONTROL, not a restatement.
+  # we do not own. `opencrabs/opencrabs` is a LEGACY ANCHOR in
+  # oc_claims.HOME_REPO_SLUGS (it was the binary tracker before the 2026-10-09
+  # fork-first order and takes nothing since 2026-12-09), so a claim on it still
+  # ANCHORS -- the second leg proves that -- while a genuinely FOREIGN slug is
+  # still REFUSED. Without the foreign leg a predicate that accepted EVERY slug
+  # would pass the anchor leg vacuously, so this pair is a CONTROL, not a
+  # restatement. NOTE: this leg exercises the ANCHOR SET, not `HOME_REPOS` --
+  # #349 dropped upstream from the live QUERY list and this leg is untouched by
+  # that, which is exactly why the two tuples must stay separate.
   OC_ACTOR="$W3" bash "$ME" stamp claim "CLAIM third-party acme/widgets#7 only" >/dev/null 2>&1; chk "stamp-claim-foreign-only-refused" 2 $?
   OC_ACTOR="$W3" bash "$ME" stamp claim "CLAIM upstream opencrabs/opencrabs#1419 only" >/dev/null 2>&1; chk "stamp-claim-binary-tracker-anchors" 0 $?
   chk "stamp-claim-binary-tracker-ref-value" "1419" "$(bash "$ME" claim-ref "$W3" 2>/dev/null)"
@@ -6505,13 +6537,15 @@ JSON
   mkdir -p "$T/mock_bin"
   cat << 'EOF' > "$T/mock_bin/gh"
 #!/bin/sh
-# REPO-AWARE + STATE-AWARE (v0.4.284): the sweep now probes THREE trackers in
+# REPO-AWARE + STATE-AWARE (v0.4.284): the sweep probes every home tracker in
 # both states, so a mock that ignores --repo makes every repo answer alike and
 # a mock that ignores --state cannot distinguish OPEN from CLOSED. The data per
 # repo is deliberate:
 #   FORK    closed {29,49,52,55,126,80,64}  open {38,63}
 #   FACTORY closed {77,64}                  open {55}
-#   BINARY  (none)
+#   RETIRED UPSTREAM: NOT ANSWERED AT ALL (#349) — a probe there now fails
+#   loudly, so a tool that goes back to querying opencrabs/opencrabs reddens
+#   every leg below instead of quietly reading an empty dead stream.
 # #55 is the fail-safe discriminator: CLOSED on the fork, OPEN on the factory.
 # #64 is the OVERLAP discriminator (#38): CLOSED on BOTH, with a DIFFERENT title
 # on each. Its release verdict is unambiguous (closed everywhere, open nowhere)
@@ -6519,7 +6553,9 @@ JSON
 # printed. A tool that prints the first-probed title fails the overlap legs.
 if [ "$1" = "issue" ] && [ "$2" = "list" ]; then
   case "$*" in
-    *"opencrabs/opencrabs"*) echo '[]' ;;
+    *"opencrabs/opencrabs"*)
+      echo "mock: RETIRED upstream tracker was probed (#349)" >&2
+      exit 1 ;;
     *"opencrabs-dev-factory"*)
       case "$*" in
         *"--state closed"*) echo '[{"number":77,"title":"factory-closed"},{"number":64,"title":"factory-sixtyfour"}]' ;;
@@ -6643,12 +6679,12 @@ EOF
   OC_LEDGER="$SW" bash "$ME" claims 63 > "$T/sweep-c63.out" 2>/dev/null
   grep -q "33333333" "$T/sweep-c63.out" && ok || bad "sweep-open-issue-claim-released"
 
-  # 54e (v0.4.284, toolsmith 2fae1230): THREE trackers, OVERLAPPING number
-  # spaces. The sweep must (a) RELEASE a claim whose issue is closed on a home
+  # 54e (v0.4.284, toolsmith 2fae1230; #349 retired the third): TWO LIVE
+  # trackers, OVERLAPPING number spaces. The sweep must (a) RELEASE a claim whose issue is closed on a home
   # tracker other than the fork, and (b) NEVER release one that is open on ANY
   # home tracker -- even when a same-numbered issue is closed elsewhere. (b) is
   # the direction that matters: the pre-split probe only ever asked the fork, so
-  # a claim whose issue moved to the factory/upstream tracker read "still open"
+  # a claim whose issue moved to the factory tracker read "still open"
   # forever; the naive repair ("closed on any tracker") is WORSE, because it
   # releases a live claim on the strength of an unrelated repo's issue number.
   # #77 is the (a) leg; #55 -- CLOSED on the fork, OPEN on the factory -- is the
@@ -8318,10 +8354,15 @@ cmd_confirm() { # oc-ledger confirm <uuid> [--gh <cmd>] — verify the worker's
   local out issue
   out="$(_latest_claim_issue "$uuid")" || die 3 "confirm: $out"
   issue="$out"
-  # live issue existence check, against ALL home trackers (injectable gh shim
-  # keeps selftest offline). v0.4.284: a claim may name any of the three, so
-  # resolvable in ANY passes. Fail-safe in the direction that matters -- a
+  # live issue existence check, against BOTH live home trackers (injectable gh
+  # shim keeps selftest offline). v0.4.284: a claim may name either, so
+  # resolvable on ANY passes. Fail-safe in the direction that matters -- a
   # confirm that cannot find the issue ANYWHERE is still refused, never taken.
+  # #349 dropped the retired `opencrabs/opencrabs` entry from HOME_REPOS: it
+  # receives nothing since 2026-12-09, so a confirm can no longer be satisfied
+  # by a lookup on a dead tracker. Pre-retirement claims still resolve through
+  # `Issue-Ref` anchoring (tools/lib/oc_claims.py HOME_REPO_SLUGS, unchanged),
+  # which is a different question from "does this issue exist live".
   local _r _found=0
   for _r in ${HOME_REPOS[@]+"${HOME_REPOS[@]}"}; do
     "$gh" issue view "$issue" --repo "$_r" --json number >/dev/null 2>&1 \
@@ -8522,7 +8563,7 @@ sys.exit(0)
 }
 cmd_sweep_closed_claims() { # oc-ledger sweep-closed-claims [--dry-run]
   # Release OPEN claim rows whose issue is CLOSED on a home tracker and OPEN on
-  # none (v0.4.284 -- three trackers, overlapping number spaces; see the probe
+  # none (v0.4.284 -- two live trackers, overlapping number spaces; see the probe
   # below for the fail-safe rule).
   #
   # #485: the verdict is a claim about a POPULATION, so the population is read in
@@ -8591,19 +8632,20 @@ if not open_claims:
 # token lands in exactly one of three classes: CLOSED (release), OPEN (the
 # intended clean case), or UNRESOLVED (report it -- never silently count it as
 # open).
-# v0.4.284: THREE home trackers, and their number spaces OVERLAP. Probe all
-# three in both states. A token is CLOSED only when it is closed on a home repo
-# and OPEN ON NONE; if ANY home repo has it open it stays OPEN, so the ambiguity
-# can only resolve toward "still open" -- the direction that never writes a
-# false unclaim.
+# v0.4.284: TWO home trackers, and their number spaces OVERLAP. Probe both in
+# both states. A token is CLOSED only when it is closed on a home repo and OPEN
+# ON NONE; if ANY home repo has it open it stays OPEN, so the ambiguity can only
+# resolve toward "still open" -- the direction that never writes a false
+# unclaim. #349 dropped the retired `opencrabs/opencrabs` entry: it takes
+# nothing since 2026-12-09, and its removal can only ADD tokens to the
+# UNRESOLVED class (reported, never released), never release one wrongly.
 HOME_REPOS = ("leshchenko1979/opencrabs",
-              "leshchenko1979/opencrabs-dev-factory",
-              "opencrabs/opencrabs")
+              "leshchenko1979/opencrabs-dev-factory")
 
 def probe(state):
     """number -> {"title": str, "repos": [repo, ...]}
 
-    #38: the three home trackers have OVERLAPPING number spaces, so one number
+    #38: the home trackers have OVERLAPPING number spaces, so one number
     can exist on more than one of them with a DIFFERENT title on each. The
     claim token it is matched against is a bare integer -- parse_issue_ref_value
     (tools/lib/oc_claims.py) keeps the number and DISCARDS the slug -- so the
