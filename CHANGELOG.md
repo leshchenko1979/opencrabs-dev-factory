@@ -26,6 +26,12 @@ ever ADDED (one documented demotion, one deletion), so the diff is +380/-48 acro
 v0.4.366 entry — the ABSENT-LAW_FILES defect it reported was fixed in v0.4.367 by `676739aed`,
 which refuses rc 1 on an absent name; history is annotated, never rewritten).
 
+**Bundled in this bump.** `d53650bbb` (this landing) · `807c5cf1b` (battery receipt for the
+#357/#358 tip) · `29f8edd71` (`oc-ledger`: the retired `mode` verb removed, its absence pinned —
+this is the tool-side half of the v0.4.379 law correction that said "gone" while the verb was
+live) · `4b5033c81` (`oc-ledger` cadence: rc 0 on every successful read — FIRE is DATA, not a
+failure status) · `1d4e24a07` (v0.4.380 C8 WARN: names `99da5b17c` + `a0e242872`).
+
 **Highlights.** `reference-backstops.md` gains a whole `## Container liveness` section (#9/#10/#11)
 — the file previously carried only the T5 legs, so there was no law at all for "the container is
 up but the profile app log is not moving". `fleet-directives.md` #92 is the one DEMOTION in this
