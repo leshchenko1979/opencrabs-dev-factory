@@ -14,6 +14,9 @@
 
 **Code lands separately.** `sidecar_sync()` in `tools/ship/oc-swap` is TOOLSMITH's surface. It still gates on `OC_SWAP_SIDECARS` (unset = off) and its lister glob `opencrabs-*.service` cannot match the hyphen-less `opencrabs.service`. Both are folded into **factory#345**, whose scope is widened from "fix the glob" to "fix the glob AND remove the opt-in gate". Until that lands, the law above is POLICY and the pair is restarted by hand on the owner's word — measured this turn: both restarted at 10:28:4x UTC, both now on `0f021af5` (= the deployed sha).
 
+**Bundled commits in the `v0.4.373..v0.4.374` range** (named per the sync's C8 WARN — other lanes' work landed under this window):
+`86fbe79b5` refactor(gate): delete the wrapper cost-table scheduler · `1c679d820` fix(ship-watch): join the detached dispatch · `8d24501df` + `2998381ea` + `d03db7510` fix(gate): raise oc-ship-watch bounds on measured loaded cost · `60c56a362` + `dc1a1445d` fix(ship): a fixture chain may never wake a human (#336) · `d3e8adbc2` + `5b0f9a7b4` fix(gate): reap dead scratch roots from pytest_configure · `e01d40f3f` test(tools): fail when two worktrees check out the same branch (#337) · `6268cafe3` fix(battery): reap dead oc-snap mirrors (#52, #53) · `36cf28298` + `2f2849902` perf(battery): deal the heaviest legs first · `45439866d` + `0ab3c8745` fix(oc-gate,oc-build): a CANCELLED-superseded carrier is not CARRIER-RED · `039d43527`..`60a7f2fb0` (#343) fix/refactor: resolve a child Session-Id to its lane before the roster reads (`oc-land` P4, `oc-ship` LEG3, `oc-verify-order`, `oc-notify-fanout`) · `05d7c2aa2` chore(battery): PASS receipt for the #343 patch set.
+
 ## v0.4.373 — the post-merge verdict is the CARRIER's run; the trunk gate is retired
 
 **Owner order 2026-12-07:** *repoint the ship chain's post-merge verdict at the carrier and retire the trunk gate.*
