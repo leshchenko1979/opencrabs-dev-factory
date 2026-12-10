@@ -3353,6 +3353,20 @@ NSTUB3
     && { fail=$((fail+1)); echo "SELFTEST FAIL: immutable tag re-created on republish"; } || pass=$((pass+1))
   grep -q "release upload fork-latest" "$GH_LOG" \
     && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: rolling tag not re-uploaded"; }
+  # 17s-bis. #362 — the EDIT path must RE-POINT target_commitish. `gh release
+  #      edit` is the only call that writes the release OBJECT's target field;
+  #      the tag-ref PATCH above moves the REF and leaves the object naming the
+  #      sha it was CREATED at (measured live 2026-12-10: target_commitish
+  #      b7470b56 from October under assets minutes old). Because the field is
+  #      written at creation only, --target must be passed on EVERY re-publish.
+  #
+  #      The pattern is anchored on `release edit fork-latest` on purpose: the
+  #      tag-move PATCH line ALREADY carries `sha=e2222…`, so a bare
+  #      `grep e2222 "$GH_LOG"` would pass with the flag missing and the defect
+  #      intact. This leg reds if --target is dropped from the edit (verified by
+  #      the mutation control: removing it from a copy of the tree fails here).
+  grep -q 'release edit fork-latest .*--target e222222222222222222222222222222222222222' "$GH_LOG" \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: #362 release edit fork-latest did not carry --target <deployed sha> — target_commitish stays frozen at creation"; }
   # 17t. FAILURE TOLERATED (operative rule): gh release fails -> ship STILL rc 0,
   #      the failure is RECORDED, and the swap is NOT rolled back.
   : > "$GH_LOG"

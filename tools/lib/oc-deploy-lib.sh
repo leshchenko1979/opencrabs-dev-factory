@@ -814,7 +814,18 @@ publish_fork_release() { # $1=sha $2=run_id $3=features $4=binary-path $5=artifa
     # the download URL resolves by tag NAME, so the release survives a ref move.
     "$GH" api -X PATCH "repos/$FORK/git/refs/tags/fork-latest" -f sha="$SHA" -F force=true >/dev/null 2>&1 \
       || echo "publish: fork-latest tag move skipped (assets still current)" >&2
-    "$GH" release edit "fork-latest" --repo "$FORK" --title "$NAME" --notes "$NOTES" >/dev/null 2>&1 || true
+    # #362: --target is REQUIRED on this edit, not cosmetic. Moving the tag REF
+    # (the PATCH above) does NOT update the RELEASE OBJECT's target_commitish:
+    # that field is written only when the object is CREATED, so a rolling
+    # release keeps naming the sha it was born at while its tag and assets move
+    # under it — measured live 2026-12-10: target_commitish b7470b56 (October)
+    # on a release whose assets were minutes old. Both CREATE paths above and
+    # below pass --target; only this EDIT path omitted it, so the object was
+    # right at first publish and drifted from the first re-publish onward.
+    # --target is what re-points the field, and it must be passed on EVERY
+    # re-publish for the same reason: the field is set at creation only, so
+    # omitting it here freezes it again at whatever this edit last wrote.
+    "$GH" release edit "fork-latest" --repo "$FORK" --target "$SHA" --title "$NAME" --notes "$NOTES" >/dev/null 2>&1 || true
   else
     "$GH" release create "fork-latest" --repo "$FORK" --target "$SHA" \
       --title "$NAME" --notes "$NOTES" \
