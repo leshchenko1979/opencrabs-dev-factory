@@ -1,5 +1,16 @@
 # fork-version-provenance — child agent f65cc0c2
 
+> **⚠ STALE CITATIONS — added 2026-12-10, HQ lane.** Every `oc-deploy-lib.sh:NNN`
+> line reference below is stale; the file has grown from ~880 to 1219 lines.
+> Measured shifts: cited `:864` → `:802`, `:876` → `:815`, `:878` → `:817`,
+> `:881` → `:819`. The cited `:876` now reads `return 0` inside an unrelated
+> `BC_RC` block, so a reader following it lands in the wrong code entirely.
+> **The PROSE remains sound** — the mechanism it describes (one function
+> `_fork_release_name` evaluated at two times against a mutable counter) is
+> still accurate; only the locators rotted. Grep the quoted line, never the
+> number. This note exists because the doc was cited as live authority on
+> 2026-12-10 and its numbers silently pointed elsewhere.
+
 (read-only child spawned by HQ lane 0117dd29, completed 2026-11-23T10:42:29.719278917+00:00; report verbatim)
 
 ---
