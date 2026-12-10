@@ -27,7 +27,9 @@
     `orders.json` · `health-rotation.json` · `smoke-verdicts.log` ·
     `deployed.sha`/`.meta.json` · `baseline.json` · `fanout.state` · `base-red.json` (the
     BASE-RED marker store, #630) · `oc-deploy-shadow.log` · `oc-deploy-shadow.archive.log` ·
-    markers (`pacemakers-off`).
+    markers (`pacemakers-off`) ·
+    `.gitignore` (the state repo's standing law — its own comment blocks are the
+    #80 / #540-class / #149 remediation records; TRACKED and swept since #360).
   - **GENERATED-IGNORED** — the generated class: `.bak`/`.bak-*` sidecars ·
     `.ledger.*` temps · `__pycache__/` · `*.pyc` · `*.lock`. Never committed,
     reaped on the hygiene cadence WITH a keep-window (a sidecar taken while its

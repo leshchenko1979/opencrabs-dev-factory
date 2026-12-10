@@ -1,5 +1,31 @@
 <!-- rotation: entries older than v0.4.354 are in tools/docs/archive/CHANGELOG-pre-v0.4.354.md -->
 
+## v0.4.385 — the declaration the machine could not see
+
+One commit, one file, +2 lines. `reference-glossary.md`'s TRACKED bullet did not name `.gitignore`,
+although `STATE_TRACKED_PATHS` has carried it since `001beae56` (#360, landed as `165514dba`).
+
+**The reason it was owed is not the reason it was requested.** The routing claimed a missing
+declaration makes `state_tracked_audit` report the gap at the next sync. It does not: that function
+runs declaration→mechanism — it walks the bullet's backticked tokens and WARNs when a DECLARED token
+is not carried. A mechanism entry absent from the bullet produces nothing. The inverse leg,
+`state_out_of_scope_audit`, builds its `mech` from the two list variables plus
+`_ledger_tracked_names` and never reads the glossary at all, and `.gitignore` is in that list, so it
+is `hit=1` and skipped. Verified live: the real `state_tracked_audit` over the unedited tree reports
+*every name declared TRACKED … is carried by the sweep list* — no warning was firing. The edit is a
+REGRESSION GUARD, not the cure for a live complaint.
+
+**The placement is load-bearing, and the suggested line was wrong.** The audit extracts the bullet
+with an `awk` range that TERMINATES on any line beginning `  - `. Adding `.gitignore` as a new
+two-space `- ` item makes the token list read `journal/` alone — the declaration would sit in the
+file looking declared and be invisible to the machine, the #514/#701 class. Probed both ways on
+fixtures: as a `  - ` item the token is absent from the extracted set; as a 4-space continuation of
+the last line it is present. Written as a continuation.
+
+Both legs verified after the edit: the extractor returns `.gitignore`, the audit stays clean against
+the live mechanism, and removing `.gitignore` from `STATE_TRACKED_PATHS` makes the guard WARN —
+which is the whole point of adding it.
+
 ## v0.4.384 — the cap the previous batch put over
 
 One commit. `editor-smoke.md` was 32748 B at baseline `2b5ced084` — twenty bytes of headroom under
