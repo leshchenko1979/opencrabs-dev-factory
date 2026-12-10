@@ -143,7 +143,10 @@
 # Exit (FULL register: tools/docs/RC-CONTRACT.md — `oc-ship` row in the rc table):
 #   0 SWAPPED · 2 usage · 3 precondition not met (fork checkout ABSENT or not a git
 #   checkout — a LINKED WORKTREE is accepted, #69; dirty checkout; or $BRANCH absent
-#   from the fork remote. Lane fix, NEVER infra) · 4 STRUCTURED VERDICT — the
+#   from the fork remote; or NO SYSTEMD USER BUS — `systemd-run --user` cannot
+#   reach the user manager from this process, so LEG5 could never complete and
+#   the chain refuses at ARM instead of burning a gate to learn it, #369.
+#   Lane fix, NEVER infra) · 4 STRUCTURED VERDICT — the
 #   gate/carrier went RED, or a #158 binding refused: BUILD-IDENTITY-UNBOUND
 #   (the GREEN run did not build $SHA — nothing was swapped) /
 #   ARTIFACT-IDENTITY-UNBOUND (the host is swapped but no verdict ties the
@@ -174,6 +177,8 @@
 #   fresh chain from the EXIT handler, so the wake below it is unreachable and the
 #   suppression is structural, not a flag to remember.
 #     rc 3/4/5  NO   a lane fix or a verdict; a restart reproduces it exactly
+#                     (the #369 bus refusal is rc 3 for this reason: a re-arm
+#                     from the same busless cgroup would refuse identically)
 #     rc 6      YES  ONLY when GATE_RUN_ID is empty (nothing external happened yet)
 #     rc 7/8    NO   the gate/build is still running — a re-dispatch destroys it
 #     rc 9      YES  the lock holder is another real ship; wait-and-retry in-tool
@@ -212,6 +217,13 @@
 #                    probe cannot decide -- prefer --issue-repo on the CLI.
 #   OC_SHIPCHAIN_NO_ISSUE_PROBE=1  skip the LEG2 tracker probe (hermetic
 #                    tests / offline); the chain then defaults to the fork.
+#   OC_SHIPCHAIN_BUS_PROBE_CMD  the command the ARM-TIME user-bus probe runs
+#                    (default `systemd-run --user --scope --collect`, the same
+#                    instrument oc-status uses at its own pre-flight). Test seam
+#                    for the #369 refusal: a command that exits non-zero makes
+#                    the chain refuse rc 3 at arm. Under OC_SHIPCHAIN_SELFTEST
+#                    the probe answers PASS unless this is set, so no fixture
+#                    chain depends on the host's bus.
 #   OC_SHIPCHAIN_PROBE_GH  the gh binary the tracker probe uses (default: gh);
 #                    a selftest hook, so the probe never reaches the network.
 #   OC_SHIPCHAIN_LEDGER  path for chain journal lines (default: oc-ledger)
@@ -2231,11 +2243,60 @@ shipchain_in_bounce_cgroup() { # rc 0 = this process sits in a cgroup a launcher
   return 1
 }
 
+# factory #369 (Facet B): CAN THIS PROCESS ACTUALLY REACH THE USER MANAGER?
+# Every recovery this file offers for the cgroup class — the detach re-exec, and
+# the `oc-status poll --execute` the LEG5 failures name — is spelled with
+# `systemd-run --user` / `systemctl --user`. A process inside a SYSTEM unit
+# carries no XDG_RUNTIME_DIR and no DBUS_SESSION_BUS_ADDRESS, so those commands
+# CANNOT run there: the advice is unrunnable by construction, and a chain that
+# printed it burned on to LEG5 to discover the same fact 90 s later (the shadow
+# archive records the class: `launch-preflight-no-user-bus` x5 against 969
+# `handed-off:`).
+#
+# THE PROBE IS THE INSTRUMENT oc-status ALREADY USES at its own pre-flight
+# (:788-792, #48 defect 3): `$LAUNCH --scope --collect /bin/true`. Same command,
+# same question, asked at ARM TIME instead of after the gate. Probing with a
+# DIFFERENT construct would be a second model of the bus that can disagree with
+# the one that decides the swap.
+#
+# HERMETICITY (the same law as shipchain_in_bounce_cgroup above): under
+# OC_SHIPCHAIN_SELFTEST=1 this answers PASS without touching the host, because
+# otherwise all ~700 fixture chains would depend on where the suite ran and a
+# busless CI box would redden arms that have nothing to do with the bus. The
+# legs that test the refusal set OC_SHIPCHAIN_BUS_PROBE_CMD explicitly.
+shipchain_user_bus_probe() { # rc 0 = `systemd-run --user` works from HERE
+  local probe="${OC_SHIPCHAIN_BUS_PROBE_CMD:-}"
+  if [ -z "$probe" ]; then
+    [ "${OC_SHIPCHAIN_SELFTEST:-0}" = "1" ] && return 0
+    probe="systemd-run --user --scope --collect"
+  fi
+  # shellcheck disable=SC2086  # the seam is a command + args by design
+  $probe /bin/true >/dev/null 2>&1
+}
+
 shipchain_ensure_detached() { # re-exec outside the bounce cgroup (argv from ORIG_ARGS)
   [ "${OC_SHIPCHAIN_DETACHED:-0}" = "1" ] && return 0   # already detached (loop guard)
   shipchain_in_bounce_cgroup || return 0
   local cmd="${OC_SHIPCHAIN_DETACH_CMD:-systemd-run --user --scope --collect}"
-  echo "oc-ship: chain is INSIDE a cgroup its launcher owns (${OC_SHIPCHAIN_UNIT:-opencrabs-ops.service}, or a transient run-*.scope) — that cgroup's teardown SIGKILLs the chain mid-leg, truncating the run with NO failure report (LAW 17, defects #21/#211). Re-executing outside it via: $cmd" >&2
+  local _why="that cgroup's teardown SIGKILLs the chain mid-leg, truncating the run with NO failure report (LAW 17, defects #21/#211)"
+  # #369 Facet B: THE ADVICE MUST BE RUNNABLE FROM HERE. `cmd` is a
+  # `systemd-run --user` invocation, and a process with no user bus cannot run
+  # one — so promising it is the defect, not the cure. Probe FIRST and print the
+  # claim the probe licenses; when it fails, say what is true instead and do NOT
+  # exec into a launcher that cannot exist.
+  if shipchain_user_bus_probe; then
+    echo "oc-ship: chain is INSIDE a cgroup its launcher owns (${OC_SHIPCHAIN_UNIT:-opencrabs-ops.service}, or a transient run-*.scope) — $_why. Re-executing outside it via: $cmd" >&2
+  else
+    # DO NOT EXEC. The re-exec is the ONE thing this function exists to do, and
+    # a `systemd-run --user` invocation from a busless process does not fail
+    # loudly — it fails into a log the launcher owns, so the chain would
+    # disappear with no report, which is the exact truncation LAW 17 is here to
+    # prevent. Staying put is the smaller harm and the honest one: the arm-time
+    # guard (#369 Facet A, below) then refuses this chain rc 3 with the real
+    # reason, before a gate is spent.
+    echo "oc-ship: chain is INSIDE a cgroup its launcher owns (${OC_SHIPCHAIN_UNIT:-opencrabs-ops.service}, or a transient run-*.scope) — $_why. The detach CANNOT be performed: '$cmd' needs the systemd USER manager and this process has none (XDG_RUNTIME_DIR='${XDG_RUNTIME_DIR:-<unset>}', DBUS_SESSION_BUS_ADDRESS='${DBUS_SESSION_BUS_ADDRESS:-<unset>}'). Continuing IN PLACE — the arm-time bus guard below will refuse this chain before any gate is spent, so do not read this as a repair. Re-arm from a shell that HAS the user bus (#369)." >&2
+    return 0
+  fi
   # Bind stdio to a FILE. The scope is what survives the cgroup teardown; the
   # launching tool call still owns the pipes, so an unredirected re-exec dies
   # EPIPE on its first stderr write (see the block comment above).
@@ -3038,6 +3099,48 @@ if [ "$FROM_MAIN" = "1" ]; then
   fi
   journal "LEG3 SKIPPED (--from-main): $SHA already in origin/main — no ff-merge, no tip pin, no landing lock; entering at LEG4" LANDED
   MERGED="$(git -C "$FORK_REPO" rev-parse --short origin/main)"
+fi
+
+# ---- factory #369 (Facet A): REFUSE A BUSLESS CHAIN AT ARM TIME ------------
+# LEG5 is the leg that INSTALLS, and it reaches the host through the systemd
+# USER manager twice: `oc-status poll --execute` hands off to a transient unit
+# via `systemd-run --user`, and the swap itself restarts the daemon with
+# `systemctl --user`. A chain armed as a SYSTEM unit inherits no
+# XDG_RUNTIME_DIR and no DBUS_SESSION_BUS_ADDRESS, so it can NEVER pass LEG5 —
+# the only question was WHEN it finds out. It used to be at the END: oc-status
+# probes the bus at its own pre-flight (:788-792, #48 defect 3) and refuses
+# rc 4, which this chain surfaced as infra rc 6 roughly 90 s after arm, with
+# the gate already spent and nothing else to show for it. The shadow archive
+# counts the class: `launch-preflight-no-user-bus` x5 (10-25, 11-14, 12-03,
+# 12-04, 12-09) against 969 `handed-off:`.
+#
+# SO THE PROBE RUNS HERE, before any leg dispatches anything, with the SAME
+# instrument oc-status uses — one model of the bus, not two. A deterministic
+# environmental precondition belongs at arm time: the refusal costs no gate, no
+# wait and no dispatch, and the lane gets the real reason in one line instead
+# of a 90-second burn that ends in a message about infrastructure.
+#
+# PLACEMENT: this sits after the `--from-main` block closes, which is arm time
+# for the ONLY blessed acting form (LEG1-3 are skipped as a unit there, so the
+# next thing after this guard is the LEG4 dispatch). The retired `--sha
+# --branch` form dies rc 2 far above (:2126) and never reaches here.
+#
+# rc 3, NOT rc 6: this is the precondition class ("nothing has been
+# dispatched"), which the rc table already defines as a LANE fix and never
+# infra — and rc 3 is not re-armed, so the chain cannot loop on a bus it will
+# never have.
+#
+# THE GUARD DEFERS TO THE OPERATOR, exactly as oc-status does: an explicit
+# OC_SWAP_LAUNCH is not ours to model, and every selftest stub takes that path.
+# Under OC_SHIPCHAIN_SELFTEST the probe answers PASS by construction, so no
+# fixture chain depends on the host's bus.
+if [ -z "${OC_SWAP_LAUNCH:-}" ] && ! shipchain_user_bus_probe; then
+  # NO --state here on purpose: oc-ledger's STATE_RE has no refusal vocabulary
+  # (#369 does not invent one), and the EXIT trap already stamps this exit
+  # FAILED rc=3 with its own typed row. The PROSE is the greppable record — a
+  # `--state REFUSED` would die rc 2 on the vocabulary and lose the line.
+  journal "ARM REFUSED: no systemd user bus — the swap leg cannot be reached from this process (#369)"
+  die "no systemd user bus: XDG_RUNTIME_DIR='${XDG_RUNTIME_DIR:-<unset>}', DBUS_SESSION_BUS_ADDRESS='${DBUS_SESSION_BUS_ADDRESS:-<unset>}' — 'systemd-run --user' cannot reach the user manager from here, so this chain could never complete LEG5 (the swap is handed off with systemd-run --user and the bounce restarts the daemon with systemctl --user). REFUSED AT ARM: nothing was dispatched, nothing was gated, nothing was touched. This is the environmental precondition oc-status names at its own pre-flight (#48 defect 3), moved to arm time (#369) so it costs no gate. Re-arm from a shell that HAS the user bus — an interactive or agent shell on this box does — with the same command: oc-ship --from-main <sha>. If the bus is genuinely down, start it (loginctl enable-linger / a session) before arming; do NOT read this as a broken gate or a broken carrier." 3
 fi
 
 # ---- docs-only gate skip (#20, owner ruling 2026-09-12 11:04Z) -------------
