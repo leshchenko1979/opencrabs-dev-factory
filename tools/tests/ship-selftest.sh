@@ -4749,6 +4749,205 @@ SWDRIVER
   fi
 
 
+  # ======================================================================
+  # factory #359 — A NON-ZERO EXIT IS NOT YET AN OUTCOME.
+  #
+  # The EXIT trap's non-signal arm stamped FAILED on ONE fact — "rc is non-zero"
+  # — without re-reading the marker the chain had itself dispatched. Measured:
+  # CHAIN-90d08db1-20261209T182305Z recorded FAIL rc=6 at 18:24:45Z for a sha
+  # whose swap-result row read DEPLOYED and whose deployed.sha carried
+  # 90d08db1… at 18:28:43Z. The record contradicted the host.
+  #
+  # These arms drive the REAL handler text (extracted from $SELF, exactly as the
+  # #324 block above does) with journal()/manifest_stamp() stubbed to RECORD
+  # their argv, so the assertions are on the DECISION the handler makes, not on a
+  # re-implementation of it. The in-flight question is answered by the PRODUCTION
+  # leg5_swap_inflight — also extracted from $SELF, driven through its hermetic
+  # shim OC_SWAP_INFLIGHT_LISTER (the idiom oc-status and oc-ship-watch share) —
+  # so the discriminator under test is the tool's, never the fixture's.
+  # ======================================================================
+  sed -n '/^leg5_swap_inflight()/,/^}/p' "$SELF" > "$T/l5-inflight.sh"
+  if [ ! -s "$T/ceh.sh" ] || [ ! -s "$T/l5-inflight.sh" ]; then
+    bad "359-fixture-extract: the handler or leg5_swap_inflight is missing from \$SELF (ceh=$(wc -c <"$T/ceh.sh" 2>/dev/null || echo 0)B l5=$(wc -c <"$T/l5-inflight.sh" 2>/dev/null || echo 0)B)"
+  else
+    cat > "$T/ceh359-probe.sh" <<'PROBE359'
+#!/usr/bin/env bash
+# $1=handler text $2=leg5_swap_inflight text $3=SWAP_DISPATCHED $4=rc
+# $5=state dir $6=sha $7=OC_SWAP_INFLIGHT_LISTER (empty = unset)
+set -u
+. "$1"
+. "$2"
+# The two writers the handler calls, stubbed to RECORD. The arms assert on the
+# ARGUMENTS the real handler passes, which no later rewording can satisfy.
+journal()        { printf 'JOURNAL|%s|%s\n' "${2:-}" "$1"; }
+manifest_stamp() { printf 'MANIFEST|%s|%s|%s|%s\n' "$1" "$2" "${4:-}" "${5:-}"
+                   printf 'WHAT|%s\n' "${3:-}"; }
+# Everything else the trap reaches by `command -v`, so its guards no-op.
+release_ship_lock() { :; }; journal_summary() { :; }
+_chain_rearm_supervise() { :; }; _chain_wake_arming_lane() { :; }
+chain_refusal_class() { printf ''; }; chain_cancel_class() { printf ''; }
+oc_log_finish() { :; }; oc_log_extra() { :; }
+CHAIN="CHAIN-359-probe"; JOURNAL_FAILS=0; CHAIN_DIE_MSG=""
+# NOT a signal: the non-signal arm is the one under test here.
+CHAIN_SIGNALLED=0; CHAIN_SIGNAL_NAME=""; CHAIN_TERMINAL=0
+SWAP_DISPATCHED="$3"; SWAPPED=0
+SHA="$6"; BRANCH="feat"; STATE_DIR="$5"
+OC_SWAP_INFLIGHT_LISTER="$7"
+( exit "$4" )          # the handler reads $? on entry — that IS its rc argument
+_chain_exit_handler
+printf 'TERMINAL|%s\n' "${CHAIN_TERMINAL:-0}"
+PROBE359
+    _359sha="0123456789abcdef0123456789abcdef01234567"
+    _359other="fedcba9876543210fedcba9876543210fedcba98"
+    _359s8="$(printf '%s' "$_359sha" | cut -c1-8)"
+    # _c359 <arm> <dispatched> <rc> <marker sha|""> <lister body|"">
+    _c359() {
+      local arm="$1" sd="$T/359-$1" lister=""
+      rm -rf "$sd"; mkdir -p "$sd"
+      [ -n "${4:-}" ] && printf '%s\n' "$4" > "$sd/deployed.sha"
+      if [ -n "${5:-}" ]; then
+        printf '%s\n' "$5" > "$T/359-lister-$arm"; chmod +x "$T/359-lister-$arm"
+        lister="$T/359-lister-$arm"
+      fi
+      bash "$T/ceh359-probe.sh" "$T/ceh.sh" "$T/l5-inflight.sh" "$2" "$3" "$sd" \
+        "$_359sha" "$lister" > "$T/359-$arm.out" 2>"$T/359-$arm.err"
+      _c359_rc=$?
+    }
+    _359mstate() { sed -n 's/^MANIFEST|\([A-Z_]*\)|.*/\1/p' "$T/359-$1.out" | tr '\n' ' '; }
+    _359mwhat()  { sed -n 's/^WHAT|//p' "$T/359-$1.out"; }
+    _359jstate() { sed -n 's/^JOURNAL|\([A-Z_]*\)|.*/\1/p' "$T/359-$1.out" | tr '\n' ' '; }
+    _359jwhat()  { sed -n 's/^JOURNAL|[A-Z_]*|//p' "$T/359-$1.out"; }
+    _359term()   { sed -n 's/^TERMINAL|//p' "$T/359-$1.out"; }
+
+    # ---- A. THE FIX: dispatched + marker carries THIS sha + non-zero rc -----
+    # The exact shape of the measured incident. The state must be the MEASURED
+    # one (DEPLOYED), the row must still carry the non-zero rc (a reader needs
+    # to know the chain exited badly), and the chain keeps ONE terminal row.
+    _c359 swapped-then-failed 1 6 "$_359sha" ""
+    check_rc "359-swapped-then-failed-probe-rc" "$_c359_rc" 0
+    [ "$(_359mstate swapped-then-failed)" = "DEPLOYED " ] \
+      && ok "359-swapped-then-failed-stamps-DEPLOYED" \
+      || bad "359-swapped-then-failed-stamps-DEPLOYED (got '$(_359mstate swapped-then-failed)')"
+    [ "$(_359jstate swapped-then-failed)" = "DEPLOYED " ] \
+      && ok "359-swapped-then-failed-journal-state-DEPLOYED" \
+      || bad "359-swapped-then-failed-journal-state-DEPLOYED (got '$(_359jstate swapped-then-failed)')"
+    grep -q 'SWAPPED-THEN-FAILED' "$T/359-swapped-then-failed.out" \
+      && ok "359-swapped-then-failed-journal-names-the-shape" \
+      || bad "359-swapped-then-failed-journal-names-the-shape (got: $(_359jwhat swapped-then-failed | cut -c1-140))"
+    grep -q 'rc=6' "$T/359-swapped-then-failed.out" \
+      && ok "359-swapped-then-failed-preserves-the-rc" \
+      || bad "359-swapped-then-failed-preserves-the-rc (the non-zero rc must survive in the row)"
+    [ "$(_359term swapped-then-failed)" = "1" ] \
+      && ok "359-swapped-then-failed-one-terminal-row" \
+      || bad "359-swapped-then-failed-one-terminal-row (CHAIN_TERMINAL=$(_359term swapped-then-failed))"
+
+    # ---- B. UNFINISHED: marker does NOT carry the sha, a swap for it RUNS ---
+    # Neither a failure nor an absence: the honest state is "no outcome yet".
+    # The unit must be NAMED, in the prose and in the row, so a reader re-reads
+    # the host instead of re-running the chain (a re-run would double-swap).
+    _c359 in-flight 1 6 "$_359other" "echo oc-swap-${_359s8}-abcdef.service"
+    [ "$(_359mstate in-flight)" = "ABANDONED " ] \
+      && ok "359-in-flight-stamps-ABANDONED" \
+      || bad "359-in-flight-stamps-ABANDONED (got '$(_359mstate in-flight)')"
+    case "$(_359mwhat in-flight)" in
+      *"oc-swap-${_359s8}-abcdef.service"*) ok "359-in-flight-prose-names-the-unit" ;;
+      *) bad "359-in-flight-prose-names-the-unit (got: $(_359mwhat in-flight | cut -c1-200))" ;;
+    esac
+    grep -q "oc-swap-${_359s8}-abcdef.service" "$T/359-in-flight.out" \
+      && ok "359-in-flight-row-names-the-unit" \
+      || bad "359-in-flight-row-names-the-unit (got: $(_359jwhat in-flight | cut -c1-160))"
+    case "$(_359mwhat in-flight)" in
+      *"nothing REFUSED"*) ok "359-in-flight-says-nothing-refused" ;;
+      *) bad "359-in-flight-says-nothing-refused (got: $(_359mwhat in-flight | cut -c1-200))" ;;
+    esac
+    [ "$(_359term in-flight)" = "1" ] \
+      && ok "359-in-flight-one-terminal-row" \
+      || bad "359-in-flight-one-terminal-row (CHAIN_TERMINAL=$(_359term in-flight))"
+    # ...and the marker it DID read is reported, so the row is not silent about
+    # the measurement that failed to match.
+    grep -q "$_359other" "$T/359-in-flight.out" \
+      && ok "359-in-flight-reports-the-marker-it-read" \
+      || bad "359-in-flight-reports-the-marker-it-read"
+
+    # ---- C. THE OLD BEHAVIOUR MUST SURVIVE: nothing in flight, no marker ----
+    # A genuinely-refused chain still gets the plain FAILED stamp. Without this
+    # arm a fix that stamped DEPLOYED/ABANDONED unconditionally would pass A+B.
+    #
+    # NOTE ON WHAT "UNCHANGED" MEANS HERE: the old arm wrote a JOURNAL row and
+    # NO manifest row at all, and this arm keeps that exactly. So the assertion
+    # is not "the manifest says FAILED" (it was never written) but the stronger
+    # pair: the journal says FAILED, and NO manifest terminal was minted — in
+    # particular no DEPLOYED/ABANDONED one, which is the contradiction under fix.
+    _c359 nothing-in-flight 1 6 "$_359other" "exit 0"
+    [ -z "$(_359mstate nothing-in-flight)" ] \
+      && ok "359-nothing-in-flight-writes-no-manifest-row" \
+      || bad "359-nothing-in-flight-writes-no-manifest-row (got '$(_359mstate nothing-in-flight)'): the pre-existing FAILED arm stamps no manifest, and a DEPLOYED/ABANDONED row here would be the contradiction under fix"
+    [ "$(_359jstate nothing-in-flight)" = "FAILED " ] \
+      && ok "359-nothing-in-flight-journal-state-FAILED" \
+      || bad "359-nothing-in-flight-journal-state-FAILED (got '$(_359jstate nothing-in-flight)')"
+    case "$(_359mwhat nothing-in-flight)$(_359jwhat nothing-in-flight)" in
+      *"IN FLIGHT"*|*"SWAPPED-THEN"*) bad "359-nothing-in-flight-is-not-unfinished: nothing was running yet the row read as live" ;;
+      *) ok "359-nothing-in-flight-is-not-unfinished" ;;
+    esac
+    [ "$(_359term nothing-in-flight)" = "0" ] \
+      && ok "359-nothing-in-flight-no-extra-terminal" \
+      || bad "359-nothing-in-flight-no-extra-terminal (CHAIN_TERMINAL=$(_359term nothing-in-flight) must stay 0)"
+
+    # ---- D. UNREADABLE: the lister FAILED — neither verdict is honest ------
+    # rc 2 must NOT collapse into "nothing in flight" (the false-absence bug
+    # #323 fixed one layer down). The FAIL stamp stays, and the row SAYS the
+    # state was unreadable so no reader infers an absence nobody observed.
+    _c359 unreadable 1 6 "$_359other" "exit 3"
+    [ -z "$(_359mstate unreadable)" ] \
+      && ok "359-unreadable-writes-no-manifest-row" \
+      || bad "359-unreadable-writes-no-manifest-row (got '$(_359mstate unreadable)')"
+    [ "$(_359jstate unreadable)" = "FAILED " ] \
+      && ok "359-unreadable-still-journals-FAILED" \
+      || bad "359-unreadable-still-journals-FAILED (got '$(_359jstate unreadable)')"
+    case "$(_359jwhat unreadable)" in
+      *UNREADABLE*) ok "359-unreadable-says-so-in-the-row" ;;
+      *) bad "359-unreadable-says-so-in-the-row (got: $(_359jwhat unreadable | cut -c1-200))" ;;
+    esac
+    case "$(_359jwhat unreadable)" in
+      *"in flight"*|*"IN FLIGHT"*) bad "359-unreadable-does-not-claim-absence: an unreadable list was reported as a verdict about the swap" ;;
+      *) ok "359-unreadable-does-not-claim-absence" ;;
+    esac
+    # THE DISCRIMINATOR: this arm differs from C only in the lister's rc, so if
+    # rc 2 were collapsed into "nothing in flight" the two rows would be BYTE-
+    # IDENTICAL and the prose assertion above would be the only thing standing.
+    [ "$(_359jwhat unreadable)" != "$(_359jwhat nothing-in-flight)" ] \
+      && ok "359-unreadable-is-distinguishable-from-absence" \
+      || bad "359-unreadable-is-distinguishable-from-absence: an unreadable list produced the same row as an empty one"
+
+    # ---- E. CONTROL: NOT dispatched + marker carries this sha ---------------
+    # deployed.sha is a GLOBAL host marker, so it equals $SHA for any chain
+    # handed a sha an EARLIER chain deployed. Without the SWAP_DISPATCHED half of
+    # the predicate this arm reads DEPLOYED and the chain claims credit for
+    # someone else's deploy — the #137/#138 trap, one layer down.
+    _c359 not-dispatched 0 6 "$_359sha" "exit 0"
+    [ -z "$(_359mstate not-dispatched)" ] \
+      && ok "359-not-dispatched-marker-sha-is-not-DEPLOYED" \
+      || bad "359-not-dispatched-marker-sha-is-not-DEPLOYED (got '$(_359mstate not-dispatched)'): an earlier chain's deploy was claimed as this run's"
+
+    # ---- F. The trap contract: no arm may write to stderr or change rc -----
+    # This block runs INSIDE an EXIT trap, where an unguarded failure REPLACES
+    # the chain's own rc. A probe that errors is a probe whose verdict is noise.
+    _359_noisy=""
+    for _a359 in swapped-then-failed in-flight nothing-in-flight unreadable not-dispatched; do
+      [ -s "$T/359-$_a359.err" ] && _359_noisy="$_359_noisy $_a359"
+    done
+    [ -z "$_359_noisy" ] \
+      && ok "359-ladder-is-silent-on-every-arm" \
+      || bad "359-ladder-is-silent-on-every-arm (stderr from:$_359_noisy)"
+    # EXACTLY ONE journal row per arm: two endings in one trap run is the
+    # duplicate-terminal defect the #324 arms count against.
+    for _a359 in swapped-then-failed in-flight nothing-in-flight unreadable; do
+      _n359="$(grep -c '^JOURNAL|' "$T/359-$_a359.out" 2>/dev/null || echo 0)"
+      [ "$_n359" = "1" ] && ok "359-one-journal-row-$_a359" \
+        || bad "359-one-journal-row-$_a359 (got $_n359 journal rows)"
+    done
+  fi
+
   # ---- #78: the re-arm classifier.
   #
   # The predicate under test is "did anything external happen", NOT "which leg
