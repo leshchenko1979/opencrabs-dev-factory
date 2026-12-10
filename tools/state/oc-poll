@@ -69,6 +69,11 @@ set -u
 set -o pipefail
 
 PROG="oc-poll"
+# The skill tree this script lives in (tools/state/oc-poll -> two levels up).
+# Derived from the script's own path, never hardcoded and never from cwd: the
+# fanout's default RUN_DIR is $SKILL_DIR/run, and `status` must read the SAME
+# store the writer wrote to (#43).
+SKILL_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
 die() { echo "$PROG: $2" >&2; exit "$1"; }
 sha() { sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }
 json_esc() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'; }
@@ -217,11 +222,20 @@ cmd_status() {
   local dir="$1"
   [ -n "$dir" ] || die 2 "status: missing <dir> (usage: oc-poll status <dir>)"
   [ -d "$dir" ] || die 2 "status: poll dir not found: $dir"
+  # A directory with no targets.txt is not a poll directory, and printing
+  # targeted=0 for it is a clean, confident, FALSE zero at rc 0 (#74). The
+  # caller almost always passed the CYCLE dir where the POLL dir was meant.
+  [ -f "$dir/targets.txt" ] || die 2 "status: no targets.txt in $dir — not a poll directory (pass the poll/ subdirectory written by \`oc-poll open\`)"
 
   # W is GLOBAL on purpose: the EXIT trap fires after this function returns, and
   # a `local` would be unbound by then (set -u aborts the cleanup, leaving the
   # scratch dir behind).
-  local nt nd na ntu nun nant nand ndnt f delivery_recorded=0
+  local nt nd na ntu nun nant nand ndnt f delivery_recorded=0 fanout_run
+  # oc-notify-fanout's default wave store is $SKILL_DIR/run, NOT the poll dir —
+  # the writer and this reader disagreed on where the manifests live, so a poll
+  # whose waves went to the default read delivered=0 while 37 targets had in
+  # fact been sent (#43). Read the writer's own root, and honour its override.
+  fanout_run="${OC_FANOUT_RUN_DIR:-$SKILL_DIR/run}"
   W="$(mktemp -d)" || die 4 "status: cannot create scratch dir"
   trap 'rm -rf "${W:-}"; W=""' EXIT
   : > "$W/targeted"; : > "$W/sent"; : > "$W/answered_raw"
@@ -233,10 +247,27 @@ cmd_status() {
   for f in "$dir/targets.txt" "$dir"/wave-*.targets "$dir"/run/wave-*.targets; do
     [ -f "$f" ] && sed -e 's/[[:space:]]*$//' -e '/^[[:space:]]*$/d' -e '/^[[:space:]]*#/d' "$f" >> "$W/targeted"
   done
+  sort -u "$W/targeted" -o "$W/targeted"
   for f in "$dir"/wave-*.sent "$dir"/run/wave-*.sent; do
     [ -f "$f" ] || continue
     delivery_recorded=1
     sed -e 's/[[:space:]]*$//' -e '/^[[:space:]]*$/d' "$f" >> "$W/sent"
+  done
+  # The fanout's DEFAULT wave store is $SKILL_DIR/run, not the poll dir — writer
+  # and reader disagreed on where manifests live, so a poll whose waves landed
+  # there read delivered=0 while 37 targets had in fact been sent (#43).
+  # The store is SHARED by every poll on the box and carries no cycle id, so a
+  # bare glob would import other polls' uuids. A wave belongs to THIS poll only
+  # if its own .targets sibling is a subset of this poll's frozen target list —
+  # that is the fence, and it is why the denominator above is built FIRST.
+  for f in "$fanout_run"/wave-*.sent; do
+    [ -f "$f" ] || continue
+    sib="${f%.sent}.targets"
+    [ -f "$sib" ] || continue
+    if [ -z "$(sed -e 's/[[:space:]]*$//' -e '/^[[:space:]]*$/d' -e '/^[[:space:]]*#/d' "$sib" | sort -u | comm -23 - "$W/targeted")" ]; then
+      delivery_recorded=1
+      sed -e 's/[[:space:]]*$//' -e '/^[[:space:]]*$/d' "$f" >> "$W/sent"
+    fi
   done
   # answered comes from index.log ONLY. An answer-shaped file with no receipt is
   # not an answer — reading the directory would make the rate 100% by construction.
@@ -244,7 +275,6 @@ cmd_status() {
     awk -F'|' 'NF >= 2 && $2 != "" { print $2 }' "$dir/index.log" >> "$W/answered_raw"
   fi
 
-  sort -u "$W/targeted"     -o "$W/targeted"
   sort -u "$W/sent"         -o "$W/sent"
   sort -u "$W/answered_raw" -o "$W/answered_raw"
   # #163: the frozen target list is the denominator, so it is ALSO the fence on
@@ -282,6 +312,25 @@ cmd_status() {
   nand="$(wc -l < "$W/answered_not_delivered" | tr -d ' ')"
   ndnt="$(wc -l < "$W/delivered_not_targeted" | tr -d ' ')"
 
+  # #73: the poll text tells lanes to WRITE A FILE; `answer` is what writes a
+  # receipt, and no lane calls it. So the answer directory routinely holds real
+  # answers that `answered` cannot see — and reporting only `answered=0` made a
+  # poll with 35 filed answers read as a poll nobody answered. The fix is NAMING,
+  # never counting: this set is disjoint from `answered` by construction (it is
+  # the complement of index.log), so answered ⊆ delivered ⊆ targeted still holds.
+  : > "$W/unreceipted"
+  # The poll TEXT declares `reviews/<cycle>/proposals/<uuid>.md` — a SIBLING of
+  # the poll dir, not a child — while `answer` writes `$dir/<uuid>.md`. Both are
+  # read, because both shapes are real: one from the broadcast, one from the verb.
+  for f in "$dir"/*.md "$dir"/proposals/*.md "$dir"/../proposals/*.md; do
+    [ -f "$f" ] || continue
+    case "$(basename "$f")" in poll-text.md|index.md|census.md|targets.md) continue ;; esac
+    b="$(basename "$f" .md)"
+    grep -qxF "$b" "$W/answered_raw" 2>/dev/null || printf '%s\n' "$b" >> "$W/unreceipted"
+  done
+  sort -u "$W/unreceipted" -o "$W/unreceipted"
+  nur="$(wc -l < "$W/unreceipted" | tr -d ' ')"
+
   echo "targeted=$nt delivered=$nd answered=$na"
   # The difference sections print a count ALWAYS and a uuid only when there is
   # one: an empty difference must read as empty, not as "all fine, trust me".
@@ -298,6 +347,11 @@ cmd_status() {
   if [ "$nand" -gt 0 ]; then sed 's/^/  /' "$W/answered_not_delivered"; fi
   echo "delivered-but-not-targeted ($ndnt):"
   if [ "$ndnt" -gt 0 ]; then sed 's/^/  /' "$W/delivered_not_targeted"; fi
+  # Always printed, always a NAMING section: these files carry no index.log row,
+  # so none of them is in `answered` and none can move the rate. A close read
+  # that quotes `answered=N` alone is quoting the RECEIPT count, never the intake.
+  echo "unreceipted-answers ($nur):"
+  if [ "$nur" -gt 0 ]; then sed 's/^/  /' "$W/unreceipted"; fi
 }
 
 # ---- selftest -----------------------------------------------------------------
