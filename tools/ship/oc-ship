@@ -539,8 +539,37 @@ _chain_wake_arming_lane() { # $1 = exit code
   # inherited from an earlier chain, which is precisely the defect. A genuine
   # post-swap death (the #695 shape: swap confirmed, then a signal) still carries
   # SWAPPED=1, so the positive control survives.
+  #
+  # #370: SWAPPED is NOT the only receipt, and it must not be widened to cover
+  # the case below. SWAPPED means "this chain's own poll CONFIRMED the swap".
+  # A chain that stops before the poll can confirm it -- signalled in the window,
+  # or a poll that exits non-zero over a swap still landing -- leaves the marker
+  # carrying the sha while SWAPPED stays 0. The EXIT trap MEASURES that state,
+  # journals it ("SWAPPED-THEN-SIGNALLED" / "SWAPPED-THEN-FAILED") and stamps the
+  # manifest DEPLOYED, and it records the measurement in SWAPPED_LANDED. Setting
+  # SWAPPED in the trap instead would claim a poll confirmation that never
+  # happened, trading one false verdict for another and destroying the receipt
+  # the #695 arm depends on. One variable, one meaning: SWAPPED_LANDED is the
+  # trap's POST-MORTEM observation, SWAPPED is the poll's own confirmation.
+  #
+  # #370 BRANCH ORDER, deliberate and load-bearing:
+  #   1. SWAPPED_LANDED (and NOT SWAPPED)  -- the trap measured the landing
+  #   2. SWAPPED                           -- the poll confirmed it (#695 control)
+  #   3. SWAP_DISPATCHED                   -- dispatched, never confirmed (#324)
+  # Branch 1 is checked FIRST because it is the newest and weakest receipt and
+  # must not be shadowed by the dispatch claim in branch 3 -- the exact defect
+  # #370 filed, where a DEPLOYED row woke as "POST-SWAP failure". It carries an
+  # explicit `SWAPPED != 1` clause because the trap sets SWAPPED_LANDED in its
+  # DEPLOYED arm even when the poll had ALREADY confirmed (a signal that arrives
+  # after confirmation): a chain holding both receipts holds the STRONGER one,
+  # and its text must stay byte-identical to what #695 shipped.
   if [ -n "${SHA:-}" ] && [ -n "$_dep" ] && [ "$_dep" = "$SHA" ]; then
-    if [ "${SWAPPED:-0}" = "1" ]; then
+    if [ "${SWAPPED_LANDED:-0}" = "1" ] && [ "${SWAPPED:-0}" != "1" ]; then
+      # The text quotes the SAME measurement the durable row stamps: the swap
+      # completed AFTER the chain stopped, the marker carries THIS sha, and this
+      # chain did NOT poll-confirm it. It claims no poll confirmation.
+      _state="the swap LANDED for this sha AFTER this chain stopped -- deployed.sha carries this sha, which this chain MEASURED post-mortem in its own EXIT trap (SWAPPED_LANDED=1), so the host is ALREADY swapped. The chain did NOT poll-confirm it: its LEG5 poll never saw the marker before the exit, because the swap completed after the chain stopped. Do NOT re-run the swap, and do not read this exit as the ship having failed"
+    elif [ "${SWAPPED:-0}" = "1" ]; then
       _state="the ship LANDED for this sha IN THIS CHAIN -- its own LEG5 poll confirmed the swap (SWAPPED=1) before the failure, so the failure is in a POST-SWAP step and the host is ALREADY swapped; do NOT re-run the swap"
     elif [ "${SWAP_DISPATCHED:-0}" = "1" ]; then
       # #324: the window this whole issue is about. This chain DISPATCHED the
@@ -800,6 +829,16 @@ _chain_exit_handler() {
         manifest_stamp DEPLOYED "$SHA" \
           "manifest DEPLOYED for sha=$SHA on branch=$BRANCH: the chain was terminated by ${CHAIN_SIGNAL_NAME:-TERM} (rc=$rc) AFTER it dispatched the swap, and the host's deployed.sha now carries this sha — the swap completed after the chain stopped, so this manifest landed. Recorded post-mortem by the chain's EXIT trap; oc-swap stamps its own DEPLOYED terminal on the verified path, and a duplicate terminal is harmless because readers key on the NEWEST row." \
           "" "oc-ship (swap completed after the chain stopped)"
+        # factory #370: the wake-visible half of THIS row. The row above is the
+        # durable surface; the arming lane acts on the WAKE. Without this
+        # assignment the wake read ${SWAPPED:-0}=0 (the poll never confirmed --
+        # it could not, the chain was signalled first) and fell to the
+        # SWAP_DISPATCHED arm, telling the lane "POST-SWAP failure" over a row
+        # that says DEPLOYED. SWAPPED_LANDED records the MEASUREMENT this arm
+        # just made (marker carries THIS sha) and claims NO poll confirmation;
+        # it is set beside the journal call, in the same arm, so the two
+        # surfaces cannot drift apart again.
+        SWAPPED_LANDED=1
         # The chain's terminal row is now written, exactly as the success path
         # does it: one ending, one row.
         CHAIN_TERMINAL=1
@@ -872,6 +911,14 @@ _chain_exit_handler() {
         manifest_stamp DEPLOYED "$SHA" \
           "manifest DEPLOYED for sha=$SHA on branch=$BRANCH: the chain exited rc=$rc AFTER it dispatched the swap, and the host's deployed.sha now carries this sha — the swap completed despite the non-zero exit, so this manifest landed. Recorded post-mortem by the chain's EXIT trap; oc-swap stamps its own DEPLOYED terminal on the verified path, and a duplicate terminal is harmless because readers key on the NEWEST row." \
           "" "oc-ship (swap landed after a non-signal failure)"
+        # factory #370: the wake-visible half of THIS row, for the SAME reason
+        # as the signal arm above. This arm was added by #359 and had the
+        # identical gap: it stamped the manifest DEPLOYED and left the wake to
+        # read ${SWAPPED:-0}=0, which fell through to the SWAP_DISPATCHED arm
+        # and reported a "POST-SWAP failure" over a durable row saying DEPLOYED.
+        # A fix covering only the signal arm would leave #359's own arm
+        # half-blind — the exact asymmetry #370 is about.
+        SWAPPED_LANDED=1
         CHAIN_TERMINAL=1
       else
         # ---- 2. is a swap for THIS sha STILL RUNNING? ----------------------
@@ -1011,6 +1058,27 @@ SWAPPED=0
 # exactly the window a signal lands in, and it is the window in which the old
 # trap stamped ABANDONED over a swap that was still landing.
 SWAP_DISPATCHED=0
+# factory #370: DID THE EXIT TRAP *MEASURE* THIS SHIP AS LANDED? A THIRD fact,
+# and it must stay distinct from both facts above or the wake trades one false
+# verdict for another.
+#   SWAP_DISPATCHED -- this chain ASKED for the swap (set before the poll call).
+#   SWAPPED         -- this chain's OWN LEG5 poll CONFIRMED the host carries the
+#                      sha. Set ONLY inside the poll loop; it is the run-scoped
+#                      receipt the #695 positive control reads, and faking it
+#                      would claim a confirmation that never happened.
+#   SWAPPED_LANDED  -- the EXIT TRAP re-read deployed.sha at stamp time, found it
+#                      carrying THIS sha, and journalled + stamped the manifest
+#                      DEPLOYED from that measurement. It is a POST-MORTEM
+#                      observation, never a poll confirmation: the swap landed
+#                      AFTER (or during) the chain's stop.
+# The durable row and the operator-facing wake are two surfaces of ONE event.
+# Before #370 the trap wrote DEPLOYED to the ledger and left no wake-visible
+# discriminator, so the wake fell through to the SWAP_DISPATCHED arm and told
+# the lane "POST-SWAP failure" over a row that said DEPLOYED.
+# DECLARED HERE, in the SAME block as the two above, so the #137/#92/#695
+# anti-inheritance guard covers it: a wrapper exporting SWAPPED_LANDED=1 must
+# not make a chain that measured nothing claim it measured a landing.
+SWAPPED_LANDED=0
 PRCHECKS_BIN="${OC_PRCHECKS_BIN:-$TOOLS_DIR/harvest/oc-gate}"
 # #168 cut 5: the dispatcher is GONE, so LEG4 and LEG5 name their OWN tools.
 # ONE env override (`OC_DEPLOY_BIN`) still drives both, because the fixtures need

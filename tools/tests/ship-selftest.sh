@@ -2796,6 +2796,107 @@ EOF
   case "$(cat "$T/wake.log" 2>/dev/null)" in *"deployed.sha is ABSENT"*) ok "wake-reads-marker-no-swap" ;;
     *) bad "wake-reads-marker-no-swap: [$(cat "$T/wake.log" 2>/dev/null)]" ;; esac
 
+  # 11d2g. factory #370: THE TRAP'S MEASUREMENT MUST REACH THE WAKE.
+  # The #695/#137 arms above all drive the wake with SWAPPED / SWAP_DISPATCHED
+  # only -- i.e. they model a chain that has NOT re-read the marker post-mortem.
+  # #370's shape is the one they cannot see: the EXIT trap DID re-read it, found
+  # THIS sha, journalled DEPLOYED and stamped the manifest DEPLOYED, and set no
+  # wake-visible discriminator -- so the wake fell through to the
+  # SWAP_DISPATCHED arm and told the arming lane "POST-SWAP failure" over a row
+  # that said DEPLOYED. Two surfaces, one event, opposite verdicts, and the wake
+  # is the one a lane acts on.
+  #
+  # These arms drive the REAL wake function against the REAL marker, exactly as
+  # the #695 arms do, so the assertion is on the sentence the lane RECEIVES.
+  mkdir -p "$T/state"
+  printf '%s\n' "$FSHA" > "$T/state/deployed.sha"
+  # (a) THE FIX: the trap measured the landing, the poll never confirmed it.
+  # This is the exact receipt pair the fixed trap leaves behind on a signal exit
+  # (SWAP_DISPATCHED=1 from the dispatch, SWAPPED=0 because the chain died before
+  # LEG5 could confirm, SWAPPED_LANDED=1 from the trap's own re-read).
+  rm -f "$T/wake.log"
+  ( SHA="$FSHA" STATE_DIR="$T/state" CHAIN="c-370" SWAPPED=0 \
+    SWAP_DISPATCHED=1 SWAPPED_LANDED=1 \
+    OPENCRABS_SESSION_ID="$LEG_UUID" OC_SHIPCHAIN_WAKE_ALLOW_SELFTEST=1 \
+    OC_NOTIFY_BIN="$T/bin/opencrabs" WAKELOG="$T/wake.log" \
+    CHAIN_INTENT=1 _chain_wake_arming_lane 143 ) >/dev/null 2>&1 || true
+  _W_370="$(cat "$T/wake.log" 2>/dev/null)"
+  # POSITIVE CONTROL: the wake must have FIRED, or every MUST-NOT below passes
+  # vacuously on an empty log.
+  [ -s "$T/wake.log" ] && ok "wake-370-fired" || bad "wake-370-fired: no wake log"
+  case "$_W_370" in *"AFTER this chain stopped"*) ok "wake-370-says-the-swap-landed-after-the-stop" ;;
+    *) bad "wake-370-says-the-swap-landed-after-the-stop: [$_W_370]" ;; esac
+  case "$_W_370" in *"ALREADY swapped"*) ok "wake-370-says-the-host-is-already-swapped" ;;
+    *) bad "wake-370-says-the-host-is-already-swapped: [$_W_370]" ;; esac
+  case "$_W_370" in *"Do NOT re-run the swap"*) ok "wake-370-tells-the-lane-not-to-re-run" ;;
+    *) bad "wake-370-tells-the-lane-not-to-re-run: [$_W_370]" ;; esac
+  # THE DEFECT ITSELF, asserted as a MUST-NOT: this is the exact string the
+  # measured incident delivered over a DEPLOYED row.
+  case "$_W_370" in *"POST-SWAP failure"*) bad "wake-370-must-not-call-it-a-post-swap-failure: [$_W_370]" ;;
+    *) ok "wake-370-must-not-call-it-a-post-swap-failure" ;; esac
+  # ...and it must not claim a POLL confirmation, which never happened. Both the
+  # poll's own marker phrase and the SWAP_DISPATCHED arm's wording are forbidden.
+  case "$_W_370" in *"LEG5 poll confirmed"*|*"SWAP_DISPATCHED=1"*)
+      bad "wake-370-must-not-claim-a-poll-confirmation: [$_W_370]" ;;
+    *) ok "wake-370-must-not-claim-a-poll-confirmation" ;; esac
+  case "$_W_370" in *"did NOT poll-confirm it"*|*"did NOT confirm it"*)
+      ok "wake-370-states-the-poll-did-not-confirm" ;;
+    *) bad "wake-370-states-the-poll-did-not-confirm: [$_W_370]" ;; esac
+  # (b) THE POSITIVE CONTROL FOR THE OLD MEANING: a chain whose own LEG5 poll
+  # DID confirm (SWAPPED=1) must keep the #695 text BYTE-IDENTICAL, including
+  # when the trap also measured the landing (both receipts held). This is the
+  # leg that proves #370 did not overwrite SWAPPED's meaning -- if the fix had
+  # been the obvious `SWAPPED=1` in the trap, or if the new branch did not
+  # exclude SWAPPED=1, this arm would go red.
+  rm -f "$T/wake.log"
+  ( SHA="$FSHA" STATE_DIR="$T/state" CHAIN="c-370b" SWAPPED=1 \
+    SWAP_DISPATCHED=1 SWAPPED_LANDED=1 \
+    OPENCRABS_SESSION_ID="$LEG_UUID" OC_SHIPCHAIN_WAKE_ALLOW_SELFTEST=1 \
+    OC_NOTIFY_BIN="$T/bin/opencrabs" WAKELOG="$T/wake.log" \
+    CHAIN_INTENT=1 _chain_wake_arming_lane 141 ) >/dev/null 2>&1 || true
+  _W_370B="$(cat "$T/wake.log" 2>/dev/null)"
+  case "$_W_370B" in *"LANDED for this sha IN THIS CHAIN"*) ok "wake-370-poll-confirmed-keeps-its-own-text" ;;
+    *) bad "wake-370-poll-confirmed-keeps-its-own-text: [$_W_370B]" ;; esac
+  case "$_W_370B" in *"LEG5 poll confirmed the swap (SWAPPED=1)"*)
+      ok "wake-370-poll-confirmed-keeps-the-swapped-1-receipt-text" ;;
+    *) bad "wake-370-poll-confirmed-keeps-the-swapped-1-receipt-text: [$_W_370B]" ;; esac
+  case "$_W_370B" in *"AFTER this chain stopped"*)
+      bad "wake-370-poll-confirmed-must-not-take-the-post-mortem-branch: [$_W_370B]" ;;
+    *) ok "wake-370-poll-confirmed-must-not-take-the-post-mortem-branch" ;; esac
+  # (c) NEGATIVE: the receipt ALONE cannot license a landing when the marker
+  # carries a DIFFERENT sha. Same guard as arm (d) above, one receipt over: the
+  # new branch sits INSIDE the `_dep = $SHA` predicate, so it must be.
+  printf '%s\n' "1111111111111111111111111111111111111111" > "$T/state/deployed.sha"
+  rm -f "$T/wake.log"
+  ( SHA="$FSHA" STATE_DIR="$T/state" CHAIN="c-370c" SWAPPED=0 \
+    SWAP_DISPATCHED=1 SWAPPED_LANDED=1 \
+    OPENCRABS_SESSION_ID="$LEG_UUID" OC_SHIPCHAIN_WAKE_ALLOW_SELFTEST=1 \
+    OC_NOTIFY_BIN="$T/bin/opencrabs" WAKELOG="$T/wake.log" \
+    CHAIN_INTENT=1 _chain_wake_arming_lane 143 ) >/dev/null 2>&1 || true
+  _W_370C="$(cat "$T/wake.log" 2>/dev/null)"
+  case "$_W_370C" in *"ALREADY swapped"*|*"AFTER this chain stopped"*)
+      bad "wake-370-receipt-cannot-outrun-the-marker: [$_W_370C]" ;;
+    *) ok "wake-370-receipt-cannot-outrun-the-marker" ;; esac
+  case "$_W_370C" in *"UNSHIPPED"*) ok "wake-370-receipt-other-sha-reads-the-marker" ;;
+    *) bad "wake-370-receipt-other-sha-reads-the-marker: [$_W_370C]" ;; esac
+  printf '%s\n' "$FSHA" > "$T/state/deployed.sha"
+  rm -f "$T/wake.log"
+  ( SHA="$FSHA" STATE_DIR="$T/state" CHAIN="c-370d" SWAPPED=0 \
+    SWAP_DISPATCHED=0 SWAPPED_LANDED=0 \
+    OPENCRABS_SESSION_ID="$LEG_UUID" OC_SHIPCHAIN_WAKE_ALLOW_SELFTEST=1 \
+    OC_NOTIFY_BIN="$T/bin/opencrabs" WAKELOG="$T/wake.log" \
+    CHAIN_INTENT=1 _chain_wake_arming_lane 141 ) >/dev/null 2>&1 || true
+  # (d) NEGATIVE: the receipt is UNSET (a chain that measured nothing) -> the
+  # pre-#370 text. Without this arm a branch that fired on the MARKER ALONE --
+  # ignoring the receipt -- would pass (a) and re-create the #137 defect.
+  _W_370D="$(cat "$T/wake.log" 2>/dev/null)"
+  case "$_W_370D" in *"ALREADY swapped"*|*"AFTER this chain stopped"*)
+      bad "wake-370-unset-receipt-must-not-claim-a-landing: [$_W_370D]" ;;
+    *) ok "wake-370-unset-receipt-must-not-claim-a-landing" ;; esac
+  case "$_W_370D" in *"THIS chain recorded NO swap"*) ok "wake-370-unset-receipt-names-the-real-state" ;;
+    *) bad "wake-370-unset-receipt-names-the-real-state: [$_W_370D]" ;; esac
+  rm -f "$T/state/deployed.sha" "$T/wake.log"
+
   # 11d2f. #336: HERMETICITY IS NOT OPT-IN. Every arm above opts in with
   # OC_SHIPCHAIN_WAKE_ALLOW_SELFTEST=1 AND supplies a stub binary, so all of them
   # pass whether the guard keys on the marker or on the state dir. These four
@@ -4631,6 +4732,10 @@ SHA="$6"; BRANCH="feat"; STATE_DIR="$5"
 ( exit "$4" )          # the handler reads $? on entry — that IS its rc argument
 _chain_exit_handler
 printf 'TERMINAL|%s\n' "${CHAIN_TERMINAL:-0}"
+# factory #370: the WAKE-VISIBLE receipt the arm left behind. Read with an
+# `unset` default and NEVER pre-declared in this probe, so an arm proves the
+# TRAP assigned it rather than the harness having supplied it.
+printf 'LANDED|%s\n' "${SWAPPED_LANDED:-unset}"
 PROBE
     _324sha="0123456789abcdef0123456789abcdef01234567"
     _324other="fedcba9876543210fedcba9876543210fedcba98"
@@ -4649,6 +4754,7 @@ PROBE
     _jstate() { sed -n 's/^JOURNAL|\([A-Z_]*\)|.*/\1/p' "$T/324-$1.out" | tr '\n' ' '; }
     _jwhat()  { sed -n 's/^JOURNAL|[A-Z_]*|//p' "$T/324-$1.out"; }
     _nterm()  { sed -n 's/^TERMINAL|//p' "$T/324-$1.out"; }
+    _nland()  { sed -n 's/^LANDED|//p' "$T/324-$1.out"; }
 
     # ---- A. THE FIX: dispatched + marker carries THIS sha -> DEPLOYED ------
     # This is the exact shape of both measured incidents. The row must say the
@@ -4676,6 +4782,15 @@ PROBE
     grep -q "$_324sha" "$T/324-swapped-then-signalled.out" \
       && ok "324-swapped-then-signalled-names-sha" \
       || bad "324-swapped-then-signalled-names-sha"
+    # factory #370: the row above is the DURABLE surface; the wake is the one a
+    # lane ACTS on. This arm must leave the wake-visible receipt SET, or the
+    # wake falls through to SWAP_DISPATCHED and reports a "POST-SWAP failure"
+    # over a row that says DEPLOYED -- the two-surfaces-one-event defect #370
+    # filed. The assertion is on the VARIABLE, not on any prose, so a reworded
+    # journal row cannot satisfy it.
+    [ "$(_nland swapped-then-signalled)" = "1" ] \
+      && ok "324-swapped-then-signalled-sets-the-wake-receipt" \
+      || bad "324-swapped-then-signalled-sets-the-wake-receipt (SWAPPED_LANDED='$(_nland swapped-then-signalled)'; the wake would fall through to the POST-SWAP-failure text over a DEPLOYED row)"
 
     # ---- B. NEGATIVE CONTROL 1: dispatched, marker carries ANOTHER sha -----
     # The swap this chain asked for did NOT land (someone else's did). ABANDONED
@@ -4710,6 +4825,21 @@ PROBE
     [ ! -s "$T/324-no-marker.err" ] \
       && ok "324-no-marker-no-error" \
       || bad "324-no-marker-no-error (stderr: $(tr '\n' ' ' < "$T/324-no-marker.err" | cut -c1-200))"
+
+    # ---- D2. #370 MUST-NOT: NO ABANDONED arm may claim a landing ----------
+    # The receipt added in #370 is the wake's licence to say "the host is
+    # ALREADY swapped". An arm that stamps ABANDONED is a chain that measured
+    # NO landing, so it must leave the receipt UNSET -- otherwise the wake
+    # would tell the lane "do NOT re-run the swap" over a row that says the
+    # ship was never measured to have landed. Asserted over every ABANDONED
+    # arm, because the assignment can be misplaced onto any one of them.
+    _landed_claim=""
+    for _a in dispatched-other-sha not-dispatched-marker-sha no-marker; do
+      [ "$(_nland "$_a")" = "1" ] && _landed_claim="$_a"
+    done
+    [ -z "$_landed_claim" ] \
+      && ok "324-abandoned-arms-set-no-wake-receipt" \
+      || bad "324-abandoned-arms-set-no-wake-receipt (arm '$_landed_claim' set SWAPPED_LANDED=1 while stamping ABANDONED: the wake would claim a landing this arm did not measure)"
 
     # ---- E. THE PROSE MAY NOT NAME A SENDER IT CANNOT SEE -----------------
     # The old row said "the author closed it" and stamped `--by "oc-ship
@@ -4782,7 +4912,9 @@ SWAPWIN
     cat > "$T/swapwin-driver.sh" <<'SWDRIVER'
 #!/usr/bin/env bash
 # $1=T $2=SELF $3=SHA $4=THE LEDGER TOOL (an absolute path to oc-ledger)
+# $5=WAKE STUB BINARY $6=WAKELOG $7=the lane uuid the wake must target
 T="$1"; SELF="$2"; SHA="$3"; LEDGER_TOOL="$4"
+WAKE_BIN="$5"; WAKE_LOG="$6"; LANE_UUID="$7"
 SD="$T/state-swapwin"
 rm -rf "$SD"; mkdir -p "$SD"
 # A VALID first row: oc-ledger REFUSES a zero-byte or unparseable record
@@ -4809,6 +4941,8 @@ env -u OC_LEDGER -u OC_SHIPCHAIN_LEDGER \
   OC_FORK_REPO="$T/clone" OC_TOOLS_NOLOG=0 OC_TOOLS_LOG="$T/tools-swapwin.log" \
   OC_SHIPCHAIN_NO_ISSUE_PROBE=1 OC_SHIPCHAIN_FREEZE_OVERRIDE=1 \
   OC_DEPLOY_STATE_DIR="$SD" OC_SHIPCHAIN_IN_UNIT_CGROUP=0 \
+  OPENCRABS_SESSION_ID="$LANE_UUID" \
+  OC_SHIPCHAIN_WAKE_ALLOW_SELFTEST=1 OC_NOTIFY_BIN="$WAKE_BIN" WAKELOG="$WAKE_LOG" \
   bash "$SELF" --sha "$SHA" --branch swapwin-fixture --wait 5 >"$T/swapwin.out" 2>&1 &
 pid=$!
 # Wait for the WINDOW ITSELF, not for a guess: deployed.sha appearing means the
@@ -4833,7 +4967,9 @@ SWDRIVER
     WINSHA="$(git -C "$T/clone" rev-parse HEAD)"
     git -C "$T/clone" push -q -f origin swapwin-fixture
     git -C "$T/clone" checkout -q main; git -C "$T/clone" reset -q --hard origin/main
-    _swall="$(bash "$T/swapwin-driver.sh" "$T" "$SELF" "$WINSHA" "$TOOLS_DIR/state/oc-ledger" 2>/dev/null)"
+    rm -f "$T/wake-swapwin.log"
+    _swall="$(bash "$T/swapwin-driver.sh" "$T" "$SELF" "$WINSHA" "$TOOLS_DIR/state/oc-ledger" \
+                "$T/bin/opencrabs" "$T/wake-swapwin.log" "$LEG_UUID" 2>/dev/null)"
     _swline="$(printf '%s\n' "$_swall" | tail -1)"
     # THE FIXTURE'S OWN PRECONDITION, asserted before anything is concluded from
     # the chain's rc. Without this a broken roster reads as a broken signal.
@@ -4892,6 +5028,42 @@ SWDRIVER
       '[.[] | select(.state=="DEPLOYED" and .tip==$s)][0] | (.what | test("TERM"))' >/dev/null 2>&1 \
       && ok "324-real-signal-DEPLOYED-row-preserves-signal" \
       || bad "324-real-signal-DEPLOYED-row-preserves-signal"
+    # ---- factory #370: THE WAKE THIS REAL KILL DELIVERED -------------------
+    # Everything above asserts the DURABLE row. #370 is about the OTHER surface:
+    # the wake the arming lane actually received. On the measured incident the
+    # row said "SWAPPED-THEN-SIGNALLED … DEPLOYED" and the wake said
+    # "SWAP_DISPATCHED=1 … POST-SWAP failure" -- two verdicts, one event, and
+    # the wake is the one a lane acts on.
+    #
+    # This is the leg the issue body demanded and no probe can substitute for:
+    # the signal arm is reachable ONLY through a real SIGTERM, so the wake is
+    # read from a real kill-after-swap chain. The stub binary records the
+    # delivered text; the chain is the production one.
+    _swwake="$(cat "$T/wake-swapwin.log" 2>/dev/null)"
+    # POSITIVE CONTROL: the wake FIRED at all. Without it every MUST-NOT below
+    # would pass on an empty log -- the vacuity this suite keeps paying for.
+    [ -s "$T/wake-swapwin.log" ] \
+      && ok "370-real-signal-wake-fired" \
+      || bad "370-real-signal-wake-fired (no wake recorded; the kill may have landed outside the window or the wake guard suppressed it)"
+    case "$_swwake" in *"AFTER this chain stopped"*)
+        ok "370-real-signal-wake-says-the-swap-landed-after-the-stop" ;;
+      *) bad "370-real-signal-wake-says-the-swap-landed-after-the-stop: [$_swwake]" ;; esac
+    case "$_swwake" in *"ALREADY swapped"*)
+        ok "370-real-signal-wake-says-the-host-is-already-swapped" ;;
+      *) bad "370-real-signal-wake-says-the-host-is-already-swapped: [$_swwake]" ;; esac
+    # THE DEFECT, verbatim: this is the exact string the incident delivered over
+    # a DEPLOYED row. A fix that only fixed the row leaves this leg red.
+    case "$_swwake" in *"POST-SWAP failure"*)
+        bad "370-real-signal-wake-must-not-call-it-a-post-swap-failure: [$_swwake]" ;;
+      *) ok "370-real-signal-wake-must-not-call-it-a-post-swap-failure" ;; esac
+    # ...and it may not claim the poll confirmed it: the chain was killed in the
+    # window BEFORE the loop could read the marker back.
+    case "$_swwake" in *"LEG5 poll confirmed"*)
+        bad "370-real-signal-wake-must-not-claim-a-poll-confirmation: [$_swwake]" ;;
+      *) ok "370-real-signal-wake-must-not-claim-a-poll-confirmation" ;; esac
+    case "$_swwake" in *"did NOT poll-confirm it"*)
+        ok "370-real-signal-wake-states-the-poll-did-not-confirm" ;;
+      *) bad "370-real-signal-wake-states-the-poll-did-not-confirm: [$_swwake]" ;; esac
     git -C "$T/clone" checkout -q main; git -C "$T/clone" reset -q --hard origin/main
   fi
 
@@ -4943,6 +5115,9 @@ OC_SWAP_INFLIGHT_LISTER="$7"
 ( exit "$4" )          # the handler reads $? on entry — that IS its rc argument
 _chain_exit_handler
 printf 'TERMINAL|%s\n' "${CHAIN_TERMINAL:-0}"
+# factory #370: same receipt read-out as the #324 probe, for the SAME reason --
+# this is the NON-SIGNAL measured arm (#359), the second surface of one event.
+printf 'LANDED|%s\n' "${SWAPPED_LANDED:-unset}"
 PROBE359
     _359sha="0123456789abcdef0123456789abcdef01234567"
     _359other="fedcba9876543210fedcba9876543210fedcba98"
@@ -4965,6 +5140,7 @@ PROBE359
     _359jstate() { sed -n 's/^JOURNAL|\([A-Z_]*\)|.*/\1/p' "$T/359-$1.out" | tr '\n' ' '; }
     _359jwhat()  { sed -n 's/^JOURNAL|[A-Z_]*|//p' "$T/359-$1.out"; }
     _359term()   { sed -n 's/^TERMINAL|//p' "$T/359-$1.out"; }
+    _359land()   { sed -n 's/^LANDED|//p' "$T/359-$1.out"; }
 
     # ---- A. THE FIX: dispatched + marker carries THIS sha + non-zero rc -----
     # The exact shape of the measured incident. The state must be the MEASURED
@@ -4987,6 +5163,14 @@ PROBE359
     [ "$(_359term swapped-then-failed)" = "1" ] \
       && ok "359-swapped-then-failed-one-terminal-row" \
       || bad "359-swapped-then-failed-one-terminal-row (CHAIN_TERMINAL=$(_359term swapped-then-failed))"
+    # factory #370: #359's arm is the NON-SIGNAL surface of the SAME event, and
+    # it had the identical gap -- DEPLOYED in the ledger, no wake-visible
+    # discriminator, so the wake reported a "POST-SWAP failure". A fix covering
+    # only the signal arm would leave this one half-blind, which is precisely
+    # the asymmetry #370 is about.
+    [ "$(_359land swapped-then-failed)" = "1" ] \
+      && ok "359-swapped-then-failed-sets-the-wake-receipt" \
+      || bad "359-swapped-then-failed-sets-the-wake-receipt (SWAPPED_LANDED='$(_359land swapped-then-failed)'; the wake would fall through to the POST-SWAP-failure text over a DEPLOYED row)"
 
     # ---- B. UNFINISHED: marker does NOT carry the sha, a swap for it RUNS ---
     # Neither a failure nor an absence: the honest state is "no outcome yet".
@@ -5039,6 +5223,17 @@ PROBE359
     [ "$(_359term nothing-in-flight)" = "0" ] \
       && ok "359-nothing-in-flight-no-extra-terminal" \
       || bad "359-nothing-in-flight-no-extra-terminal (CHAIN_TERMINAL=$(_359term nothing-in-flight) must stay 0)"
+    # factory #370 MUST-NOT: none of the non-DEPLOYED arms may set the wake
+    # receipt. Same reasoning as the #324 D2 arm -- the receipt is the wake's
+    # licence to say "ALREADY swapped, do NOT re-run", and an arm that measured
+    # no landing must not hand out that licence.
+    _359landed_claim=""
+    for _a359l in in-flight nothing-in-flight unreadable not-dispatched; do
+      [ "$(_359land "$_a359l")" = "1" ] && _359landed_claim="$_a359l"
+    done
+    [ -z "$_359landed_claim" ] \
+      && ok "359-non-deployed-arms-set-no-wake-receipt" \
+      || bad "359-non-deployed-arms-set-no-wake-receipt (arm '$_359landed_claim' set SWAPPED_LANDED=1 without stamping DEPLOYED)"
 
     # ---- D. UNREADABLE: the lister FAILED — neither verdict is honest ------
     # rc 2 must NOT collapse into "nothing in flight" (the false-absence bug
