@@ -26,6 +26,12 @@ until PR is pushed under current laws" — while the shipment law demanded a beh
 the two could not both be true. Recording the ruling here ends that contradiction. The register has
 no standalone row for this decision; the ruling text itself is the record.
 
+Bundled in this version (the sync range, named per the C8 rule — this entry is the only place their
+ship date exists): `2a16016e0` oc-poll wave attribution by time and ownership, never list
+containment (#365, TOOLSMITH — the fix for the review of `262c11da8`); `d70e6447f` negctl-163 probes
+write headered target lists again; `77ff3aa28` its battery receipt at that tip; `51551bcfd` this
+ruling; `64945e6e1` the battery receipt at this tip.
+
 ## v0.4.385 — the declaration the machine could not see
 
 One commit, one file, +2 lines. `reference-glossary.md`'s TRACKED bullet did not name `.gitignore`,
