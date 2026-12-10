@@ -1,5 +1,31 @@
 <!-- rotation: entries older than v0.4.354 are in tools/docs/archive/CHANGELOG-pre-v0.4.354.md -->
 
+## v0.4.386 — closure is never a side effect of a push
+
+One content commit. Owner ruling **2026-12-10 07:47Z ("Go your rec")** on the `Closes #N` dilemma
+that v0.4.383 had SKIPPED-with-receipt: the finish line is the smoke pass, and GitHub's push-side
+auto-close is the mechanism that kept silently closing issues at LANDING instead. **`Closes #N` is
+retired everywhere** — same-repo included, both trackers, commits and PR bodies. `Fixes #N` falls
+with it (same keyword class, same mechanism).
+
+What replaced it: **ISSUE CLOSURE IS A DELIBERATE ACT, NEVER AUTO-CLOSE** — closure happens only
+after the behavioural PASS, as its own recorded step with its own receipt (`oc-smoke` closes on PASS
+by default; `--no-close` for a verdict that must not close). A landed-but-open issue is now an
+INTERMEDIATE state, not a defect. A commit may still name the issue it fixes in prose (`… for #N`) —
+a pointer, not a close keyword.
+
+Edits: `SKILL.md` ISSUE ROUTING — the PR-body row's `VALID same-repo` half retired and a new
+ISSUE CLOSURE row added (supersedes the 2026-10-09 fork-closure row); `editor.md` oc-commit row
+rewritten — the tracker rule's premise was that a close keyword exists to be qualified, which is no
+longer true, so the row now forbids the keyword outright and keeps `--tracker` for any prose issue
+reference. The parsing legs in `oc-issue-create`/`oc-pr-atomicity` that read `Closes #N` from
+HISTORICAL commits are untouched — they read history, they do not write it.
+
+Basis: q17 (2026-09-26) already recorded the inconsistency this closes — "all our issues remain open
+until PR is pushed under current laws" — while the shipment law demanded a behavioural finish line;
+the two could not both be true. Recording the ruling here ends that contradiction. The register has
+no standalone row for this decision; the ruling text itself is the record.
+
 ## v0.4.385 — the declaration the machine could not see
 
 One commit, one file, +2 lines. `reference-glossary.md`'s TRACKED bullet did not name `.gitignore`,
