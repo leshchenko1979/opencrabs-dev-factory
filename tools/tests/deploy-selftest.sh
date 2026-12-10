@@ -4072,14 +4072,18 @@ Session-Id: $suid"
   # 21l. THE RECEIPT NAMES ITS CONTRIBUTORS — the whole point of the ordering.
   jq -e 'select(.step=="receipt") | .contributors == 1' "$LJF" >/dev/null 2>&1 \
     && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: #223 receipt does not carry contributors=1"; }
-  case "$(cat "$A2A_LOG")" in
-    *"aaaaaaaa-1111-2222-3333-444444444444"*) pass=$((pass+1)) ;;
-    *) fail=$((fail+1)); echo "SELFTEST FAIL: #223 receipt payload does not name the contributing lane" ;;
-  esac
-  case "$(cat "$A2A_LOG")" in
-    *"Contributors (1): aaaaaaaa-1111-2222-3333-444444444444"*) pass=$((pass+1)) ;;
-    *) fail=$((fail+1)); echo "SELFTEST FAIL: #223 receipt payload does not say Contributors (1) with the lane" ;;
-  esac
+  # (#372) THE SEND IS GONE, and this is where it is pinned with a REAL
+  # oc-attrib and a REAL contributor: a clean, fully-attributed swap addresses
+  # NOBODY. Before the fix this leg's transport log held exactly one POST, to the
+  # fixed receipt topic, carrying the lane uuid and operator internals — the
+  # defect. The contributor is reached by the fan-out's green_leg (21p below
+  # counts those wakes); the operator hears nothing because nothing is owed.
+  # These two arms replace the pre-#372 ones that asserted the deleted payload:
+  # they pinned a SEND, and the send is what the issue removed.
+  [ ! -s "$A2A_LOG" ] && pass=$((pass+1)) \
+    || { fail=$((fail+1)); echo "SELFTEST FAIL: #372 a clean attributed swap still posted to the fixed receipt topic: $(head -c 300 "$A2A_LOG")"; }
+  jq -e 'select(.step=="receipt") | .notify == "conditional"' "$LJF" >/dev/null 2>&1 \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: #372 receipt row does not mark its send conditional"; }
   # 21m. A FAN-OUT-CLASS FAILURE MUST NOT SUPPRESS THE RECEIPT. The attrib
   #      invocation is made to fail (rc 5, the shape oc-attrib uses for a bad
   #      range); the receipt still fires and SAYS attribution was unavailable —
@@ -4131,6 +4135,151 @@ Session-Id: $suid"
   # attribution range), so the 22 section sees the repo it has always seen.
   git -C "$LREPO" checkout -q main
   git -C "$LREPO" reset -q --hard "$LNEW"
+  # ---------------------------------------------------------------------
+  # 21o-21t. (#372) WHO A GREEN SWAP ADDRESSES, AND WITH WHAT.
+  #
+  #     DEFECT (owner report 2026-12-10). The PHASE B receipt posted to a FIXED
+  #     topic — RECEIPT_TOPIC, 30220 — on EVERY swap, whoever contributed. On
+  #     swap-1525033f-… the journal read seq14 contributors=3
+  #     [4b4463d5, 63d775f9, bc383b27], seq15 receipt topics:[30220] delivered,
+  #     and the topic's holder 0117dd29 appears ZERO times in the deployed range.
+  #     The text it received was operator internals: raw uuids, sha, run id,
+  #     backup path, journal path.
+  #
+  #     THE FIX, and what these arms pin: the receipt ROW is unconditional (it is
+  #     the durable record), the SEND is not. Contributors are told by the
+  #     fan-out's green_leg, in their own lane, about their own work; the
+  #     operator is told ONLY when one must act — contributors=0,
+  #     attribution-unavailable*, unowned>0, unresolved>0, or a ROLLBACK.
+  #
+  #     COUNT SENDS THROUGH THE TRANSPORT STUB, NEVER ASSERT ON PROSE. The
+  #     operator leg and the old receipt leg both POST through a2a_notify, so a
+  #     fixed-topic send is one line in $OPLOG and a contributor wake is one line
+  #     in $NOTIFY_LOG — two different streams, two different questions, neither
+  #     answerable by grepping a sentence.
+  # ---------------------------------------------------------------------
+  local SD9="$T/state9" OPLOG="$T/op372-a2a.log" O372 ORC372 OFJ
+  mkdir -p "$SD9/tools/ship" "$SD9/backups" "$T/art372" "$T/crepo372"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$SD9/tools/ship/oc-verify-artifact"; chmod +x "$SD9/tools/ship/oc-verify-artifact"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$SD9/tools/ship/oc-seal";     chmod +x "$SD9/tools/ship/oc-seal"
+  printf 'v1-artifact-372' > "$T/art372/opencrabs"; chmod +x "$T/art372/opencrabs"
+  printf 'v0-current' > "$T/bin/oc-fake9"; chmod +x "$T/bin/oc-fake9"
+  # The operator transport. It answers `delivered` so no retry loop runs, and it
+  # records EVERY POST: this log IS the "how many fixed-topic sends" counter.
+  cat > "$T/op372-a2a-stub" <<'OP372STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${OPLOG:?}"
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"outcome":"delivered"}}'
+OP372STUB
+  chmod +x "$T/op372-a2a-stub"
+  export OPLOG
+  # Attribution fixtures. attrib372_3 names THREE lanes that all exist in the
+  # fixture session store, so the fan-out really wakes three; attrib372_0 exits 0
+  # with NO rows (the contributors=0 shape, which #407 makes a legitimate green);
+  # attrib372_ghost names a uuid the store has never heard of (unresolved).
+  printf '#!/usr/bin/env bash\nprintf "aaaaaaaa-1111-2222-3333-444444444444\\t#99\\tabc1234\\ncccccccc-1111-2222-3333-444444444444\\t-\\tdef5678\\ndddddddd-1111-2222-3333-444444444444\\t-\\taaa9999\\n"\n' > "$T/attrib372_3"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$T/attrib372_0"
+  printf '#!/usr/bin/env bash\nprintf "12345678-1234-4234-8234-123456789abc\\t#99\\tabc1234\\n"\n' > "$T/attrib372_ghost"
+  chmod +x "$T/attrib372_3" "$T/attrib372_0" "$T/attrib372_ghost"
+  # The HQ uuid the fixed-topic send used to address — the one that was woken by
+  # a range it contributed nothing to.
+  local HQ372="0117dd29-5f4b-4184-9bf4-d19dc74ac266" SHA372="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  _372_swap() { # $1=sdir $2=prev $3=sha $4=run $5=attrib [extra...] -> O372/ORC372/OFJ
+    local sdir="$1" prev="$2" sha="$3" run="$4" attrib="$5"; shift 5
+    printf '{"meta":{"oc_deploy_stage":"S2"},"events":[]}' > "$sdir/workers-ledger.json"
+    printf '%s\n' "$prev" > "$sdir/deployed.sha"
+    printf 'v0-current' > "$T/bin/oc-fake9"
+    # EVERY ARM MUST RE-DRIVE THE FAN-OUT. fanout.state is keyed by RUN ID and
+    # this fixture reuses 777, so without this the second arm onwards is skipped
+    # as `done` — and swap_fanout_gap would then read the FIRST arm's journal and
+    # report its 0/0 as this arm's answer. That is exactly how 21s read
+    # unresolved=0 from a clean run: a stale journal disarming the very leg.
+    rm -f "$sdir/fanout.state"
+    : > "$OPLOG"; : > "$NOTIFY_LOG"
+    O372="$(OC_DEPLOY_STATE_DIR="$sdir" OC_SWAP_TARGET="$T/bin/oc-fake9" \
+      OC_SWAP_BACKUP_DIR="$sdir/backups" OC_SWAP_RESTART_CMD=true \
+      OC_SWAP_ACTIVE_CMD="echo active" OC_SWAP_SKIP_PROC=1 OC_SWAP_SETTLE=0 OC_SWAP_TRIES=1 \
+      OC_A2A_URL="http://127.0.0.1:1/a2a/v1" OC_A2A_CURL="$T/op372-a2a-stub" \
+      OC_A2A_BOOT_WAIT=0 OC_A2A_TRIES=1 OC_A2A_RETRY_SLEEP=0 \
+      OC_DEPLOY_RECEIPT_SESSION="$HQ372" \
+      OC_DEPLOY_NOTIFY="$SD/notify" OC_DEPLOY_GH="$SD/gh" \
+      OC_DEPLOY_ATTRIB="$attrib" OC_DEPLOY_REPO="$T/crepo372" \
+      OC_DEPLOY_SEAL="$sdir/tools/ship/oc-seal" \
+      OC_DEPLOY_ARTVERIFY="$sdir/tools/ship/oc-verify-artifact" \
+      "$SWAP_BIN" swap-execute --sha "$sha" --run "$run" --features telegram \
+      --artifact-dir "$T/art372" "$@" 2>&1)"
+    ORC372=$?
+    OFJ="$(ls -t "$sdir/oc-deploy/journal/"swap-"${sha:0:8}"-*.jsonl 2>/dev/null | head -1)"
+  }
+  _op_count() { wc -l < "$OPLOG" 2>/dev/null | tr -dc '0-9'; }
+  _wake_count() { wc -l < "$NOTIFY_LOG" 2>/dev/null | tr -dc '0-9'; }
+
+  # 21o. THE TRIGGER SET ITSELF, asserted directly with synthetic counts. The
+  #      behavioural legs below drive real swaps, but a trigger is a PREDICATE
+  #      and its negative case (a clean swap) is the one that matters most; a
+  #      function-level leg states all five answers in one place instead of
+  #      needing five contrived swaps.
+  local _tr_ok=1
+  swap_op_trigger "contributors=3" 0 0; [ -z "${OP_WHY:-}" ] || { _tr_ok=0; echo "SELFTEST FAIL: #372 a CLEAN swap owes the operator a message ('${OP_WHY}')"; }
+  swap_op_trigger "contributors=0" 0 0; case "${OP_WHY:-}" in *contributors=0*) ;; *) _tr_ok=0; echo "SELFTEST FAIL: #372 contributors=0 did not fire ('${OP_WHY:-}')";; esac
+  swap_op_trigger "attribution-unavailable(rc=5)" 0 0; case "${OP_WHY:-}" in *attribution-unavailable*) ;; *) _tr_ok=0; echo "SELFTEST FAIL: #372 attribution-unavailable did not fire ('${OP_WHY:-}')";; esac
+  swap_op_trigger "contributors=3" 2 0; case "${OP_WHY:-}" in *unowned=2*) ;; *) _tr_ok=0; echo "SELFTEST FAIL: #372 unowned>0 did not fire ('${OP_WHY:-}')";; esac
+  swap_op_trigger "contributors=3" 0 1; case "${OP_WHY:-}" in *unresolved=1*) ;; *) _tr_ok=0; echo "SELFTEST FAIL: #372 unresolved>0 did not fire ('${OP_WHY:-}')";; esac
+  [ "$_tr_ok" = 1 ] && pass=$((pass+1)) || fail=$((fail+1))
+
+  # 21p. A CLEAN 3-CONTRIBUTOR SWAP SENDS THE OPERATOR NOTHING, and wakes all
+  #      three lanes. This is the arm the defect is about: pre-fix, $OPLOG held
+  #      exactly one line addressed to $HQ372.
+  _372_swap "$SD9" "oldprev372" "$SHA372" 777 "$T/attrib372_3"
+  check_rc "372-clean-swap-rc" "$ORC372" 0
+  check_has "372-clean-complete" "$O372" "SWAP COMPLETE"
+  check_rc "372-clean-operator-sends" "$(_op_count)" 0
+  check_rc "372-clean-contributor-wakes" "$(_wake_count)" 3
+  for _u in aaaaaaaa-1111-2222-3333-444444444444 cccccccc-1111-2222-3333-444444444444 dddddddd-1111-2222-3333-444444444444; do
+    grep -q "$_u" "$NOTIFY_LOG" && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: #372 lane $_u was not woken by a clean swap"; }
+  done
+  # THE ROW IS STILL UNCONDITIONAL — that is the guarantee the change must not
+  # break — and it now SAYS it made no delivery claim.
+  jq -e 'select(.step=="receipt") | .contributors == 3' "$OFJ" >/dev/null 2>&1 \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: #372 the receipt row is not unconditional (missing contributors=3)"; }
+  jq -e 'select(.step=="receipt") | .notify == "conditional"' "$OFJ" >/dev/null 2>&1 \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: #372 receipt row does not mark its send conditional"; }
+  jq -e 'select(.step=="receipt") | has("a2a_accepted") | not' "$OFJ" >/dev/null 2>&1 \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: #372 receipt row still claims a delivery (a2a_accepted) it never attempted"; }
+
+  # 21q. contributors=0 -> EXACTLY ONE operator send, and it NAMES the trigger.
+  _372_swap "$SD9" "oldprev372" "$SHA372" 777 "$T/attrib372_0"
+  check_rc "372-contrib0-rc" "$ORC372" 0
+  check_rc "372-contrib0-sends" "$(_op_count)" 1
+  case "$(cat "$OPLOG")" in *"contributors=0"*) pass=$((pass+1)) ;; *) fail=$((fail+1)); echo "SELFTEST FAIL: #372 contributors=0 message does not name its trigger" ;; esac
+  grep -q '"step":"fanout-gap"' "$OFJ" && pass=$((pass+1)) \
+    || { fail=$((fail+1)); echo "SELFTEST FAIL: #372 the operator send was not journaled as fanout-gap"; }
+  jq -e 'select(.step=="fanout-gap") | (.triggers|test("contributors=0"))' "$OFJ" >/dev/null 2>&1 \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: #372 fanout-gap row does not record WHY it fired"; }
+
+  # 21r. attribution-unavailable -> EXACTLY ONE operator send. "Nobody
+  #      contributed" and "we could not find out" are different facts, and the
+  #      fan-out's silence must not be readable as safe in the second.
+  _372_swap "$SD9" "oldprev372" "$SHA372" 777 "$SD6/tools/attrib-fail"
+  check_rc "372-attribfail-rc" "$ORC372" 0
+  check_rc "372-attribfail-sends" "$(_op_count)" 1
+  case "$(cat "$OPLOG")" in *"attribution-unavailable(rc=5)"*) pass=$((pass+1)) ;; *) fail=$((fail+1)); echo "SELFTEST FAIL: #372 attribution-unavailable message does not name the cause" ;; esac
+
+  # 21s. unresolved>0 -> EXACTLY ONE operator send. A trailer naming no session
+  #      on this box leaves real work live with nobody woken; the fan-out still
+  #      exits 0, so this send is the only place a human can learn of it.
+  _372_swap "$SD9" "oldprev372" "$SHA372" 777 "$T/attrib372_ghost"
+  check_rc "372-unresolved-rc" "$ORC372" 0
+  check_rc "372-unresolved-sends" "$(_op_count)" 1
+  case "$(cat "$OPLOG")" in *"unresolved=1"*) pass=$((pass+1)) ;; *) fail=$((fail+1)); echo "SELFTEST FAIL: #372 unresolved>0 message does not name the gap" ;; esac
+
+  # 21t. A ROLLBACK ALWAYS OWNS A MESSAGE (its own send site, untouched by this
+  #      change): prod was just put back, which no contributor can infer.
+  _372_swap "$SD9" "oldprev372" "$SHA372" 777 "$T/attrib372_3" --drill
+  check_rc "372-rollback-rc" "$ORC372" 0
+  check_has "372-rollback-complete" "$O372" "DRILL COMPLETE"
+  check_rc "372-rollback-sends" "$(_op_count)" 1
+  case "$(cat "$OPLOG")" in *"ROLLBACK"*) pass=$((pass+1)) ;; *) fail=$((fail+1)); echo "SELFTEST FAIL: #372 rollback message missing" ;; esac
 
   # ---------------------------------------------------------------------
   # 22. cgroup-kill survival + receipt recovery (v0.4.153)

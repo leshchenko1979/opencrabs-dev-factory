@@ -123,9 +123,14 @@ ACTIVE_CMD="${OC_SWAP_ACTIVE_CMD:-systemctl --user is-active opencrabs-ops.servi
 PID_CMD="${OC_SWAP_PID_CMD:-systemctl --user show -p MainPID --value opencrabs-ops.service}"
 SKIP_PROC="${OC_SWAP_SKIP_PROC:-0}"
 A2A_URL="${OC_A2A_URL-http://127.0.0.1:18791/a2a/v1}"
-# #124: the receipt leg's addressee. The PHASE B receipt announces a landed swap
-# to the OC DEV HQ topic, so its target is the session BOUND to that topic —
-# resolved at send time (a uuid is not durable across session replacement).
+# The addressee of an OPERATOR message — the session BOUND to the OC DEV HQ
+# topic — resolved at send time (a uuid is not durable across session
+# replacement). The name is historical: until #372 this was also the receipt
+# leg's target, and the receipt posted here on EVERY swap, whoever contributed.
+# That send is gone. The only callers left are the two that genuinely owe a
+# human a decision: oc-swap's operator trigger (contributors=0,
+# attribution-unavailable*, unowned>0, unresolved>0) and its ROLLBACK leg. A
+# clean landing now addresses nobody here, which is the point of #372.
 RECEIPT_TOPIC="${OC_DEPLOY_RECEIPT_TOPIC:-30220}"
 A2A_CURL="${OC_A2A_CURL:-curl}"   # test seam: stub the transport
 LAUNCH="${OC_SWAP_LAUNCH:-systemd-run --user}"
@@ -590,7 +595,7 @@ a2a_notify() { # $1=text ; exit 0 ONLY on a parsed delivered/queued outcome
   local body rc payload
   payload="$(jq -cn --arg sid "$uuid" --arg t "$1" \
     '{jsonrpc:"2.0", id:1, method:"session/notify",
-      params:{session_id:$sid, message:$t, title:"oc-swap PHASE B RECEIPT",
+      params:{session_id:$sid, message:$t, title:"oc-swap OPERATOR",
               sender:"oc-swap"}}')" || { A2A_WHY="payload build failed"; return 1; }
   # Body CAPTURED, never discarded — that discard is defect 2.
   body="$("$A2A_CURL" -sS --max-time 15 -X POST "$A2A_URL" \

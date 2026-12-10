@@ -1001,22 +1001,37 @@ swap_execute() {
     fi
     sidecar_sync "$EXPECTED" "$DRILL"
     # --- ATTRIBUTION BEFORE THE RECEIPT (#223) --------------------------------
-    # The receipt is the durable, human-readable announcement of a landed swap;
+    # The receipt row is the durable, machine-readable record of a landed swap;
     # attribution computes which editors contributed to the shipped range. The
-    # ordering used to be receipt(seq12) -> fanout(seq13), so the receipt was
-    # rendered BEFORE anything knew who contributed and could not name them.
+    # ordering used to be receipt(seq12) -> fanout(seq13), so the row was
+    # written BEFORE anything knew who contributed and could not carry the
+    # count.
     # Measured live 2026-11-29 over 80 swap journals: 76 receipt-before-fanout,
     # 0 the reverse, and 14 of those receipts exited 1 — an announcement that
     # named nobody, into a topic wrong for 98% of swaps.
     #
     # So the range is resolved and the contributors are computed HERE, ahead of
-    # the receipt, and the receipt names them. The range is already available:
+    # the receipt, and the row carries them. The range is already available:
     # PREV_SHA is read before install and deployed.meta.json (prev_sha + sha) is
     # written at seq 8, both long before this point.
     #
-    # NOTHING HERE MAY SUPPRESS THE RECEIPT. The receipt is the only record that
-    # the swap landed, so every failure in this block is caught and DEGRADED into
-    # the receipt's own text — never propagated, never allowed to skip the send.
+    # NOTHING HERE MAY SUPPRESS THE RECEIPT. What the receipt OWES is the
+    # durable record — the `jline receipt` row and the `swap-result` ledger stamp
+    # below, NEITHER of which depends on any send. So every failure in this block
+    # is caught and DEGRADED into the receipt's own text, never propagated, and
+    # the row always lands.
+    #
+    # (#372) THE SEND IS A DIFFERENT THING, and it used to be unconditional. This
+    # leg posted that text to a FIXED topic whatever the range contained, so the
+    # HQ session was woken by every swap — including the 98% it contributed
+    # nothing to (measured on swap-1525033f-…: seq14 contributors=3
+    # [4b4463d5, 63d775f9, bc383b27], seq15 receipt topics:[30220] delivered,
+    # and the topic's holder 0117dd29 appears ZERO times in the range). The text
+    # was operator internals — raw uuids, sha, run id, backup path, journal path
+    # — none of it about the reader's work. The contributors are told by the
+    # fan-out's green_leg, which resolves each trailer to its LANE and speaks
+    # about the work; a human is told ONLY when one is owed a decision (the
+    # trigger block after the fan-out). This block's guarantee is about the ROW.
     local ATTRIB_NAMES="" ATTRIB_COUNT=0 ATTRIB_NOTE=""
     _attr_range() { printf '%s..%s' "${PREV_SHA:-?}" "$SHA"; }
     # "none" is oc-swap's own absent marker (PREV_SHA="$(cat ... || echo none)") —
@@ -1058,18 +1073,13 @@ swap_execute() {
       ATTRIB_NOTE="attribution-unavailable(no-prev-sha)"
       jline contributors 0 "$(jq -cn '{note:"attribution-unavailable(no-prev-sha)", pre_receipt:true}')"
     fi
-    # The receipt NAMES its contributors now, which is the point of the ordering:
-    # a receipt rendered after attribution can say who the range touched, so the
-    # reader is not left to infer it from a topic that is wrong for 98% of swaps.
-    _rcpt_text="[oc-swap PHASE B RECEIPT] DEPLOYED sha=$SHA run=$RUN_ID — post-verify match, markers written, backup $BAK."
-    case "$ATTRIB_NOTE" in
-      contributors=0) _rcpt_text="$_rcpt_text Range $(_attr_range) touched no session-attributed commits." ;;
-      contributors=*) _rcpt_text="$_rcpt_text Contributors ($ATTRIB_COUNT): $ATTRIB_NAMES." ;;
-      *)              _rcpt_text="$_rcpt_text $ATTRIB_NOTE." ;;
-    esac
-    _rcpt_text="$_rcpt_text Journal: $JF"
-    A2A_RC=1; a2a_notify_retry "$_rcpt_text" && A2A_RC=0
-    jline receipt "$A2A_RC" "$(jq -cn --argjson a "$A2A_RC" --argjson tp "$RECEIPT_TOPIC" --arg o "${A2A_OUTCOME:-none}" --arg w "${A2A_WHY:-}" --argjson c "${ATTRIB_COUNT:-0}" --arg note "$ATTRIB_NOTE" '{topics:[$tp], a2a_accepted:($a==0), a2a_outcome:$o, a2a_why:$w, contributors:$c, attribution:$note, note:"attribution precedes receipt (#223)"}')"
+    # (#372) NO SEND HERE. The row records the swap's own facts; the reader the
+    # old send addressed is not a party to this swap unless a trigger below says
+    # so, and when one does, that message is the operator's, not this text's.
+    # `notify:"conditional"` is the machine-readable form of exactly that: this
+    # row makes no claim about a delivery because it attempted none.
+    jline receipt 0 "$(jq -cn --argjson c "${ATTRIB_COUNT:-0}" --arg note "$ATTRIB_NOTE" \
+      '{contributors:$c, attribution:$note, notify:"conditional", note:"attribution precedes receipt (#223); send is conditional (#372)"}')"
     # --- GREEN fan-out (issue #24 wiring): notify contributor sessions of the
     #     live swap. Fires AFTER the receipt seal + marker writes (design §5) and
     #     BEFORE the swap-result ledger stamp, so fanout-end is journaled first
@@ -1093,20 +1103,29 @@ swap_execute() {
       jline fanout "$FO_RC" "$(jq -cn --arg r "$RUN_ID" --argjson u "$FO_UN" --argjson ur "$FO_UR" --arg n "$FO_NAMES" \
         '{run:$r, unowned:$u, unresolved:$ur} + (if $n != "" then {unnamed:[$n]} else {} end)')"   # lens F HIGH-2 (v0.4.79): fanout rc in the swap journal — stderr-only surfacing was a silent-loss path
       [ "$FO_RC" = 0 ] || { echo "$OC_DEPLOY_PROG: GREEN fan-out rc=$FO_RC — swap stands; re-run 'oc-fanout --run $RUN_ID'" >&2; printf '%s\n' "$FO_OUT" >&2; }
-      # A NON-ZERO GAP IS ANNOUNCED, on the SAME topic, as a RECEIPT ADDENDUM.
-      # The receipt itself went out BEFORE this leg (a later failure must never
-      # suppress the record that the swap landed), so the counts cannot be
-      # spliced into it — they follow it, and only in the case where somebody's
-      # work is live and nobody was told. Its own rc variable, never A2A_RC:
-      # that one is already journaled against the receipt and reusing it would
-      # make one row's exit code describe a different send.
-      if [ "$FO_UN" -gt 0 ] || [ "$FO_UR" -gt 0 ]; then
-        local _gap_rc=1
-        _gap_rc=1; a2a_notify_retry "[oc-swap RECEIPT ADDENDUM] sha=$SHA run=$RUN_ID — fan-out unowned=$FO_UN unresolved=$FO_UR. Contributors NOT woken: ${FO_NAMES:-<unnamed>}. Their work IS deployed: each needs a manual wake, and an unowned site needs a Session-Id trailer on the culprit commit." && _gap_rc=0
-        jline fanout-gap "$_gap_rc" "$(jq -cn --argjson a "$_gap_rc" --argjson u "$FO_UN" --argjson ur "$FO_UR" --arg n "$FO_NAMES" \
-          '{a2a_accepted:($a==0), unowned:$u, unresolved:$ur, unnamed:$n}')"
-        echo "$OC_DEPLOY_PROG: fan-out gap unowned=$FO_UN unresolved=$FO_UR — announced on the receipt topic; swap stands" >&2
-      fi
+    fi
+    # THE OPERATOR OBLIGATION, GREEN SWAP, ONE SEND SITE (#372). This is now the
+    # ONLY operator-addressed send on a GREEN swap — the unconditional
+    # fixed-topic receipt send is gone — so the trigger set is the whole of
+    # "somebody has to do something about this landing", and it lives in
+    # swap_op_trigger so the four triggers can be asserted with synthetic
+    # counts instead of one contrived fixture each. A CLEAN SWAP SENDS HQ
+    # NOTHING: that is the fix, not a regression. An announcement that fires on
+    # every landing is one nobody reads, and the triggers are exactly the cases
+    # where the SILENCE is the hazard — work is live and its author was never
+    # told. It stays AFTER the fan-out by necessity (the gap counts do not exist
+    # until the fan-out has run) and AFTER the receipt row by design (a later
+    # failure must never suppress the record). Its own rc variable, never
+    # A2A_RC: that one belongs to the receipt row and is not a delivery verdict.
+    local _op_why="" _gap_rc=1
+    swap_op_trigger "${ATTRIB_NOTE:-}" "$FO_UN" "$FO_UR"
+    _op_why="$OP_WHY"
+    if [ -n "$_op_why" ]; then
+      _gap_rc=1
+      a2a_notify_retry "[oc-swap OPERATOR] sha=$SHA run=$RUN_ID — nobody was told about this landing: $_op_why. Contributors NOT woken: ${FO_NAMES:-<none recorded>}. Their work IS deployed: each needs a manual wake, and an unowned site needs a Session-Id trailer on the culprit commit. Journal: $JF" && _gap_rc=0
+      jline fanout-gap "$_gap_rc" "$(jq -cn --argjson a "$_gap_rc" --arg why "$_op_why" --arg note "$ATTRIB_NOTE" --argjson u "$FO_UN" --argjson ur "$FO_UR" --arg n "$FO_NAMES" \
+        '{a2a_accepted:($a==0), triggers:$why, attribution:$note, unowned:$u, unresolved:$ur, unnamed:$n}')"
+      echo "$OC_DEPLOY_PROG: operator notify — $_op_why; swap stands" >&2
     fi
     # --- #766 fork release publish tail — LOGGED AND TOLERATED ----------------
     # Publishes the just-verified binary as fork release assets (design:
@@ -1233,6 +1252,50 @@ swap_fanout_gap() { # $1=run
             | ((.commit // .uuid // "?") + (if .reason then "(" + .reason + ")" else "" end)) ]
       | unique | join(", ")' "$fj" 2>/dev/null || true)"
   fi
+  return 0
+}
+
+# swap_op_trigger <attrib-note> <unowned> <unresolved> -> OP_WHY
+#
+# WHICH GREEN SWAPS OWE THE OPERATOR A MESSAGE (#372). This is the WHOLE trigger
+# set, in one place, because the fixed-topic receipt send that used to fire on
+# every landing is gone: an announcement that arrives every time is one nobody
+# reads, and the party that needed it — the contributors — is now reached by the
+# fan-out, in their own lane, about their own work.
+#
+# What remains is the cases where the fan-out's silence is itself the hazard:
+#
+#   contributors=0            attribution ran and the range touched NO
+#                             session-attributed commit, so the fan-out had
+#                             nobody to wake and nobody learned of the landing
+#   attribution-unavailable*  attribution did not run at all (attrib failed, or
+#                             there is no prev sha). "Nobody contributed" and
+#                             "we could not find out who contributed" are
+#                             DIFFERENT FACTS and the second is not good news:
+#                             the fan-out's silence cannot be read as safe
+#   unowned>0                 a blamed site's culprit commit carries no
+#                             Session-Id trailer: a real author, unwakeable
+#   unresolved>0              a trailer names no session on this box
+#
+# ANY OTHER GREEN SWAP OWES NOTHING. contributors=N>0 with unowned=unresolved=0
+# is the healthy case: green_leg woke each lane and this function returns empty.
+#
+# NO STDOUT, and it is not stylistic: `x="$(swap_op_trigger ...)"` would run it
+# in a SUBSHELL and the caller would read an empty answer — a trigger that looks
+# wired and fires never. It answers in OP_WHY (empty = send nothing).
+swap_op_trigger() { # $1=attrib note $2=unowned $3=unresolved -> OP_WHY
+  local note="${1:-}" un="${2:-0}" ur="${3:-0}"
+  case "$un" in ''|*[!0-9]*) un=0 ;; esac
+  case "$ur" in ''|*[!0-9]*) ur=0 ;; esac
+  OP_WHY=""
+  case "$note" in
+    contributors=0)
+      OP_WHY="contributors=0 (the shipped range touched no session-attributed commit)" ;;
+    attribution-unavailable*)
+      OP_WHY="attribution=$note" ;;
+  esac
+  [ "$un" -gt 0 ] && OP_WHY="${OP_WHY:+$OP_WHY; }unowned=$un"
+  [ "$ur" -gt 0 ] && OP_WHY="${OP_WHY:+$OP_WHY; }unresolved=$ur"
   return 0
 }
 
