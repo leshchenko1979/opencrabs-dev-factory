@@ -1560,6 +1560,10 @@ CYML
     "$BUILD_BIN" ship --sha "$SHA2" --allow-ungated-push "selftest fixture: local temp repo, no live gate exists" --execute --wait 5 2>&1)"; rc=$?
   check_rc "shipwait-green-rc" $rc 0
   check_has "shipwait-green-line" "$out" "SHIP-WAIT: run 555 GREEN"
+  # #371: the heartbeat belongs to the KEEP-POLLING arm ONLY. A run that is
+  # already terminal on the first poll must never emit it — otherwise the
+  # terminal arms would start reporting through a progress line as well.
+  check_lacks "shipwait-green-no-heartbeat" "$out" "ship-wait: run 555 in_progress"
   grep -q "ship-wait-green:555" "$SD/oc-deploy-shadow.log" && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: no ship-wait-green shadow row"; }
   # 6c. RED within the window: terminal failure -> rc 6, no swap leg.
   out="$(cd "$T/repo" && OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_REMOTE="$T/remote.git" \
@@ -1579,6 +1583,37 @@ CYML
   check_rc "shipwait-timeout-rc" $rc 5
   check_has "shipwait-timeout-line" "$out" "never reached a terminal state"
   grep -q "ship-wait-timeout" "$SD/oc-deploy-shadow.log" && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: no ship-wait-timeout shadow row"; }
+  # 6d-hb (#371). THE HEARTBEAT: an IN-FLIGHT wait must say so. The keep-polling
+  #     arm used to emit nothing, so a healthy 13-minute build and a dead runner
+  #     were indistinguishable and the operator re-polled the API by hand. Same
+  #     stub fixture as 6d (OC_TEST_SHIPWAIT_CONCL=in_progress -> run 555 never
+  #     terminal), so the poll arm is exercised for real and the run id comes
+  #     from the stub, not from the assertion.
+  #     TWO things are measured here, deliberately:
+  #       (a) the line EXISTS and names run id + status + elapsed + the --wait
+  #           budget — the fact #371 says was missing;
+  #       (b) it appears EXACTLY ONCE. The poll interval is 1s and the whole
+  #           wait is 2s, so a heartbeat on every iteration would print 2-3
+  #           lines: the 30s rate limit is what keeps this at one. Asserting the
+  #           count is what makes the rate limit testable at all — a presence-only
+  #           check passes for a tool that spams every second.
+  out="$(cd "$T/repo" && OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_REMOTE="$T/remote.git" \
+    OC_DEPLOY_VALIDATE="$SD/tools/val-ok" OC_DEPLOY_GH="$SD/gh" OC_DEPLOY_CARRIER="$SD/tools/carrier" \
+    OC_DEPLOY_POLL_INTERVAL=1 OC_TEST_SHIPWAIT_HEAD="$SHA2" OC_TEST_SHIPWAIT_CONCL=in_progress \
+    "$BUILD_BIN" ship --sha "$SHA2" --allow-ungated-push "selftest fixture: local temp repo, no live gate exists" --execute --wait 2 2>&1)"; rc=$?
+  check_rc "shipwait-hb-rc" $rc 5
+  check_has "shipwait-hb-names-run-and-status" "$out" "ship-wait: run 555 in_progress"
+  check_has "shipwait-hb-names-budget" "$out" "of --wait 2s"
+  check_has "shipwait-hb-prefix" "$out" "oc-build ship-wait:"
+  _hb_n="$(printf '%s\n' "$out" | grep -c 'ship-wait: run 555 in_progress' || true)"
+  if [ "${_hb_n:-0}" = 1 ]; then
+    pass=$((pass+1))
+  else
+    fail=$((fail+1)); echo "SELFTEST FAIL: #371 heartbeat fired ${_hb_n:-0}× in a 2s wait at a 1s poll interval (want exactly 1 — the 30s rate limit is not holding): $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-200)"
+  fi
+  # The heartbeat must NEVER replace the terminal reporting: the same wait still
+  # ends in the timeout death, not in a silent exit.
+  check_has "shipwait-hb-still-dies" "$out" "never reached a terminal state"
   # 6e. wrong-sha run ignored: run head is a DIFFERENT sha -> our run never
   #     "exists" -> rc 5 timeout even though a completed run is visible.
   out="$(cd "$T/repo" && OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_REMOTE="$T/remote.git" \

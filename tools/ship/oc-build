@@ -991,6 +991,16 @@ case "$MODE" in
       if [ "$WAIT_SECS" != 0 ]; then
         POLL_INTERVAL="${OC_DEPLOY_POLL_INTERVAL:-15}"
         SW_DEADLINE=$(( $(date +%s) + WAIT_SECS ))
+        # #371: the keep-polling arm below used to be SILENT, so a healthy
+        # 13-minute build and a dead runner were indistinguishable from the
+        # outside and the operator re-polled the API by hand. The heartbeat is
+        # rate-limited to one line per SW_HB_EVERY seconds so a tight poll
+        # interval cannot spam the log; a poll interval LONGER than SW_HB_EVERY
+        # still reports on every iteration (the limit is a floor on the gap
+        # between lines, never a skip of an iteration that is due).
+        _SW_START="$(date +%s)"
+        SW_HB_EVERY=30
+        _SW_HB_LAST=0
         while :; do
           # #1167: an ADOPTED in-flight run is polled BY ID. Re-deriving it from
           # the workflow listing asked the DISPATCH arm's question (decode job
@@ -1078,7 +1088,26 @@ case "$MODE" in
                 fi
                 shipwait_terminal_die "$CONCL" "$RID" "SHIP-WAIT: run $RID terminal-$CONCL within --wait ${WAIT_SECS}s — RED, no swap leg"
                 ;;
-              queued|in_progress|waiting|pending) : ;;   # keep polling
+              # #371: the KEEP-POLLING arm reports itself. Without this the arm
+              # was silent, so a healthy 13-minute build and a dead runner looked
+              # identical from the outside and the operator re-polled the API by
+              # hand. Rate-limited to one line per SW_HB_EVERY so a tight poll
+              # interval cannot spam the log. The terminal arms above (GREEN, and
+              # shipwait_terminal_die) report through their own paths and never
+              # reach here, so this line can never stand in for a verdict.
+              queued|in_progress|waiting|pending)
+                _SW_NOW="$(date +%s)"
+                if [ $(( _SW_NOW - _SW_HB_LAST )) -ge "$SW_HB_EVERY" ]; then
+                  _SW_HB_LAST="$_SW_NOW"
+                  _SW_EL=$(( _SW_NOW - _SW_START ))
+                  [ "$_SW_EL" -ge 0 ] || _SW_EL=0
+                  if [ "$_SW_EL" -ge 60 ]; then
+                    _SW_EL_FMT="$(( _SW_EL / 60 ))m$(( _SW_EL % 60 ))s"
+                  else
+                    _SW_EL_FMT="${_SW_EL}s"
+                  fi
+                  echo "$OC_DEPLOY_PROG ship-wait: run $RID $CONCL — $_SW_EL_FMT of --wait ${WAIT_SECS}s"
+                fi ;;
               *) echo "$OC_DEPLOY_PROG ship-wait: odd run status '$CONCL' — keep polling until deadline" >&2 ;;
             esac
           fi
