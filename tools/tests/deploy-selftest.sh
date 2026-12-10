@@ -4866,6 +4866,102 @@ U156EOF
     fail=$((fail+1)); echo "SELFTEST FAIL: 23a oc-swap does not capture the attrib rc inline — a failing attribution would abort under errexit"
   fi
 
+  # ---------------------------------------------------------------------
+  # 24. factory #359 — the chain's NON-SIGNAL terminal arm re-measures before
+  #     it stamps. The trap used to write `FAIL ... FAILED` on ONE fact ("rc is
+  #     non-zero"), so CHAIN-90d08db1 recorded FAIL rc=6 at 18:24:45Z for a sha
+  #     that DEPLOYED at 18:28:43Z. The arm now runs a ladder — marker carries
+  #     the sha / a swap for it is still in flight / neither — exactly as the
+  #     SIGNAL arm beside it already did.
+  #
+  #     These legs drive the REAL `_chain_exit_handler` text and the REAL
+  #     `leg5_swap_inflight`, both extracted from the owning tool, with the two
+  #     writers stubbed to RECORD their argv; the in-flight answer comes through
+  #     the tool's own hermetic shim OC_SWAP_INFLIGHT_LISTER. A re-implemented
+  #     stub here would test the stub. The suite's own check_* helpers are used
+  #     so the pass/fail accounting stays this file's.
+  # ---------------------------------------------------------------------
+  _SHIP_SRC="$TOOLS_DIR/ship/oc-ship"
+  sed -n '/^_chain_exit_handler()/,/^}/p' "$_SHIP_SRC" > "$T/d359-ceh.sh"
+  sed -n '/^leg5_swap_inflight()/,/^}/p' "$_SHIP_SRC" > "$T/d359-l5.sh"
+  if [ ! -s "$T/d359-ceh.sh" ] || [ ! -s "$T/d359-l5.sh" ]; then
+    fail=$((fail+1)); echo "SELFTEST FAIL: 359-extract — _chain_exit_handler and/or leg5_swap_inflight not found in $(_SHIP_SRC)"
+  else
+    cat > "$T/d359-probe.sh" <<'D359PROBE'
+#!/usr/bin/env bash
+# $1=handler $2=lister $3=SWAP_DISPATCHED $4=rc $5=state dir $6=sha $7=lister path
+set -u
+. "$1"; . "$2"
+journal()        { printf 'JOURNAL|%s|%s\n' "${2:-}" "$1"; }
+manifest_stamp() { printf 'MANIFEST|%s|%s|%s|%s\n' "$1" "$2" "${4:-}" "${5:-}"
+                   printf 'WHAT|%s\n' "${3:-}"; }
+release_ship_lock() { :; }; journal_summary() { :; }
+_chain_rearm_supervise() { :; }; _chain_wake_arming_lane() { :; }
+chain_refusal_class() { printf ''; }; chain_cancel_class() { printf ''; }
+oc_log_finish() { :; }; oc_log_extra() { :; }
+CHAIN="CHAIN-359-deploy-probe"; JOURNAL_FAILS=0; CHAIN_DIE_MSG=""
+CHAIN_SIGNALLED=0; CHAIN_SIGNAL_NAME=""; CHAIN_TERMINAL=0
+SWAP_DISPATCHED="$3"; SWAPPED=0
+SHA="$6"; BRANCH="feat"; STATE_DIR="$5"
+OC_SWAP_INFLIGHT_LISTER="$7"
+( exit "$4" )
+_chain_exit_handler
+printf 'TERMINAL|%s\n' "${CHAIN_TERMINAL:-0}"
+D359PROBE
+    _d359sha="0123456789abcdef0123456789abcdef01234567"
+    _d359other="fedcba9876543210fedcba9876543210fedcba98"
+    _d359s8="$(printf '%s' "$_d359sha" | cut -c1-8)"
+    _d359() { # <arm> <dispatched> <rc> <marker sha|""> <lister body|"">
+      local arm="$1" sd="$T/d359-$1" L=""
+      rm -rf "$sd"; mkdir -p "$sd"
+      [ -n "${4:-}" ] && printf '%s\n' "$4" > "$sd/deployed.sha"
+      if [ -n "${5:-}" ]; then
+        printf '%s\n' "$5" > "$T/d359-lister-$arm"; chmod +x "$T/d359-lister-$arm"
+        L="$T/d359-lister-$arm"
+      fi
+      bash "$T/d359-probe.sh" "$T/d359-ceh.sh" "$T/d359-l5.sh" "$2" "$3" "$sd" \
+        "$_d359sha" "$L" > "$T/d359-$arm.out" 2>&1
+    }
+    _d359mst() { sed -n 's/^MANIFEST|\([A-Z_]*\)|.*/\1/p' "$T/d359-$1.out" | tr '\n' ' '; }
+    _d359mwh() { sed -n 's/^WHAT|//p' "$T/d359-$1.out"; }
+    _d359jwh() { sed -n 's/^JOURNAL|[A-Z_]*|//p' "$T/d359-$1.out"; }
+
+    # (a) deployed.sha == sha, non-zero exit -> DEPLOYED, row names the shape.
+    _d359 a 1 6 "$_d359sha" ""
+    check_has "359a-journal-names-the-shape" "$(_d359jwh a)" "SWAPPED-THEN-FAILED"
+    check_has "359a-manifest-state-DEPLOYED" "$(_d359mst a)" "DEPLOYED"
+    check_lacks "359a-not-FAILED" "$(_d359mst a)" "FAILED"
+    # (b) marker does NOT carry the sha + a unit for it is live -> ABANDONED,
+    #     and the prose NAMES the unit so a reader re-reads instead of re-running.
+    _d359 b 1 6 "$_d359other" "echo oc-swap-${_d359s8}-abcdef.service"
+    check_has "359b-manifest-state-ABANDONED" "$(_d359mst b)" "ABANDONED"
+    check_has "359b-prose-names-the-unit" "$(_d359mwh b)" "oc-swap-${_d359s8}-abcdef.service"
+    check_lacks "359b-not-FAILED" "$(_d359mst b)" "FAILED"
+    # (c) marker does NOT carry the sha + nothing in flight -> the OLD behaviour
+    #     must survive: FAILED, and no DEPLOYED/ABANDONED manifest minted.
+    _d359 c 1 6 "$_d359other" "exit 0"
+    check_has "359c-journal-still-FAILED" "$(_d359jwh c)" "FAIL rc=6"
+    check_lacks "359c-no-manifest-terminal" "$(_d359mst c)" "DEPLOYED"
+    check_lacks "359c-no-ABANDONED" "$(_d359mst c)" "ABANDONED"
+    # (d) lister rc 2 (unreadable) -> the row SAYS unreadable and does NOT claim
+    #     "nothing in flight". Collapsing that is the false-absence class.
+    _d359 d 1 6 "$_d359other" "exit 3"
+    check_has "359d-says-unreadable" "$(_d359jwh d)" "UNREADABLE"
+    check_lacks "359d-does-not-claim-absence" "$(_d359jwh d)" "in flight"
+    # ...and (c) and (d) must be DISTINGUISHABLE rows: they differ only in the
+    # lister's rc, so a collapse would make them byte-identical.
+    if [ "$(_d359jwh c)" != "$(_d359jwh d)" ]; then
+      pass=$((pass+1))
+    else
+      fail=$((fail+1)); echo "SELFTEST FAIL: 359d-unreadable-indistinguishable-from-absence — rc 2 produced the same row as an empty list"
+    fi
+    # (e) CONTROL: not dispatched + marker carries this sha -> NOT DEPLOYED.
+    #     deployed.sha is a GLOBAL marker, so without the SWAP_DISPATCHED half a
+    #     chain killed in pre-flight would claim an earlier chain's deploy.
+    _d359 e 0 6 "$_d359sha" "exit 0"
+    check_lacks "359e-not-dispatched-is-not-DEPLOYED" "$(_d359mst e)" "DEPLOYED"
+  fi
+
   echo "deploy selftest: $pass pass, $fail fail"
   rm -rf "$T"
   [ "$fail" = 0 ]

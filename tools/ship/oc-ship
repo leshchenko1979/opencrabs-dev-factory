@@ -815,7 +815,90 @@ _chain_exit_handler() {
     elif [ "$rc" -eq 0 ]; then
       journal "DONE rc=0 — chain exited cleanly" COMPLETED || true
     else
-      journal "FAIL rc=$rc — chain exited non-zero" FAILED || true
+      # ---- factory #359: A NON-ZERO EXIT IS NOT YET AN OUTCOME -------------
+      # The old code decided this chain's manifest state from ONE fact — "rc is
+      # non-zero" — and stamped FAILED over it, WITHOUT re-reading the marker it
+      # had itself dispatched. Measured 2026-12-09: CHAIN-90d08db1 stamped FAIL
+      # rc=6 at 18:24:45Z while the SAME sha DEPLOYED at 18:28:43Z (events.jsonl
+      # n=26756-26761, post-verify matched); two earlier chains that day
+      # (a460b232, edde7541) were the same shape. The manifest said FAILED for
+      # work that landed, which is the record contradicting the host.
+      #
+      # The mechanism is the trap family documented at the LEG5 self-race site:
+      # `poll --execute` hands the swap to a transient Phase B unit and returns
+      # PRE-bounce BY DESIGN, so a poll that loses its own race exits non-zero
+      # over a swap that is still landing — or has already landed by the time
+      # this trap runs. So the arm is decided by MEASUREMENT, in the SAME order
+      # and with the SAME guards as the signal arm directly above:
+      #   1. did THIS chain dispatch a swap?      SWAP_DISPATCHED=1
+      #   2. does deployed.sha carry THIS sha?    read from the marker
+      #   3. else, is a swap for THIS sha still in flight?  leg5_swap_inflight
+      # Both reads are run-scoped-or-local and both are guarded for the ERR-EXIT
+      # contract of this trap (an unguarded command substitution here REPLACES
+      # the chain's rc — see the `_dep` guard in _chain_wake_arming_lane, which
+      # this mirrors).
+      #
+      # HONEST LIMIT: this describes the host AT STAMP TIME. A swap that lands
+      # AFTER this trap ran cannot be seen by it. What the fix removes is the
+      # class where the marker ALREADY carried the sha (or a swap for it was
+      # demonstrably still running) and the record still said FAILED. It cannot
+      # see the future, and it must not be read as making that class impossible.
+      local _f_dep="" _l5units="" _l5rc=0 _l5one=""
+      if [ "${SWAP_DISPATCHED:-0}" = "1" ] && [ -n "${STATE_DIR:-}" ] \
+         && [ -r "${STATE_DIR:-}/deployed.sha" ]; then
+        _f_dep="$(cat "${STATE_DIR:-}/deployed.sha" 2>/dev/null)" || _f_dep=""
+      fi
+      _f_dep="$(printf '%s' "$_f_dep" | tr -d ' \n\r\t')" || _f_dep=""
+      if [ -n "$_f_dep" ] && [ "$_f_dep" = "${SHA:-}" ]; then
+        # ---- 1. SWAPPED-THEN-FAILED: the swap landed despite the rc ---------
+        # ONE terminal row, and its state is the measured one. The non-zero rc
+        # is NOT lost — it stays in this row's prose and in the refusal_class
+        # written below — but it is no longer the ANSWER to "what happened to
+        # this manifest". Writing FAILED here was the record contradicting the
+        # host; that is the defect, not the rc.
+        journal "SWAPPED-THEN-FAILED rc=$rc sha=$SHA — the chain exited non-zero but deployed.sha now carries this sha: the swap it dispatched completed, so the ship LANDED and this row records that (post-mortem; the non-zero rc did not undo the deploy)" DEPLOYED || true
+        manifest_stamp DEPLOYED "$SHA" \
+          "manifest DEPLOYED for sha=$SHA on branch=$BRANCH: the chain exited rc=$rc AFTER it dispatched the swap, and the host's deployed.sha now carries this sha — the swap completed despite the non-zero exit, so this manifest landed. Recorded post-mortem by the chain's EXIT trap; oc-swap stamps its own DEPLOYED terminal on the verified path, and a duplicate terminal is harmless because readers key on the NEWEST row." \
+          "" "oc-ship (swap landed after a non-signal failure)"
+        CHAIN_TERMINAL=1
+      else
+        # ---- 2. is a swap for THIS sha STILL RUNNING? ----------------------
+        # rc 0 = yes (unit names on stdout), 1 = nothing in flight, 2 = the list
+        # could not be read. The lister is the ONE at oc-ship:4198 — already
+        # guarded for a trap (it returns 2, never exits) and already scoped to
+        # this sha's 8-hex prefix, so a swap for a DIFFERENT sha cannot be
+        # reported as evidence about this one.
+        if command -v leg5_swap_inflight >/dev/null 2>&1; then
+          _l5units="$(leg5_swap_inflight "${SHA:-}" 2>/dev/null)" || _l5rc=$?
+        else
+          # Not even defined here (a death before the LEG5 block was parsed):
+          # that is UNREADABLE, not "nothing in flight".
+          _l5rc=2
+        fi
+        if [ "$_l5rc" -eq 0 ] && [ -n "$_l5units" ]; then
+          # ---- UNFINISHED: the measurement cannot be closed yet -------------
+          # ABANDONED, not FAILED: nothing REFUSED this order — a swap for this
+          # very sha is running right now, so the honest state is "no outcome
+          # recorded YET". The unit is NAMED so a reader can re-read the host
+          # instead of re-running the chain (a re-run here would double-swap).
+          _l5one="$(printf '%s' "$_l5units" | tr '\n' ' ' | sed 's/ *$//')" || _l5one=""
+          journal "FAIL rc=$rc — UNFINISHED measurement: a swap for this sha is STILL IN FLIGHT (unit $_l5one), so this is not a failed ship — re-read with oc-status poll --execute before re-arming" ABANDONED || true
+          manifest_stamp ABANDONED "$SHA" \
+            "manifest ABANDONED for sha=$SHA on branch=$BRANCH: the chain exited rc=$rc and deployed.sha=${_f_dep:-<absent>} does not carry this sha yet, but a swap for this sha is STILL IN FLIGHT (unit $_l5one) — nothing REFUSED this order and nothing failed: the swap has not finished, so no outcome can be recorded yet. Re-read the host with 'oc-status poll --execute' rather than re-running the chain (a re-run would double-swap). Recorded by the chain's EXIT trap at stamp time." \
+            "" "oc-ship (swap for this sha still in flight)"
+          CHAIN_TERMINAL=1
+        elif [ "$_l5rc" -eq 2 ]; then
+          # ---- UNREADABLE: NEITHER in flight NOR absent --------------------
+          # Collapsing a failed read into "nothing in flight" is the false
+          # absence this whole ladder exists to stop. The FAIL stamp stays (the
+          # chain did exit non-zero and nothing was measured to have landed) but
+          # the row must SAY the state was unreadable, so no reader concludes an
+          # absence that was never observed.
+          journal "FAIL rc=$rc — chain exited non-zero; the swap-unit list was UNREADABLE, so this row reports NO absence — it does not claim the swap was not running (deployed.sha=${_f_dep:-<absent>})" FAILED || true
+        else
+          journal "FAIL rc=$rc — chain exited non-zero" FAILED || true
+        fi
+      fi
     fi
   fi
   if command -v _chain_wake_arming_lane >/dev/null 2>&1; then
