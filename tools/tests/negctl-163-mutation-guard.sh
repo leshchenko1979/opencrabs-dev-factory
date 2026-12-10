@@ -107,6 +107,25 @@ passed_of() {  # passed_of <outfile> -> the N of "oc-poll selftest: PASS=N FAIL=
 
 # --- aimed scenario probes ---------------------------------------------------
 # Both are hand-built and hermetic: nothing touches a live poll dir.
+#
+# THE TARGET LIST MUST CARRY THE BUILDER'S PROVENANCE HEADER (factory #368).
+# `oc-poll open` refuses a headerless list at rc 2 — a uuid list with no
+# provenance is indistinguishable from one typed from memory, and that refusal
+# is load-bearing, not incidental. Every probe below used to write a bare
+# `printf '%s\n' "$A" "$B" > t.txt`, so `open` refused, no poll dir was
+# created, and all 12 baseline probes read "poll dir not found" — the guard was
+# DEAD at HEAD while still reporting its own mutation detection as working
+# (the selftest legs it drives were alive; the probes that name the counts were
+# not). The fixture is repaired HERE, by writing what the builder writes; the
+# refusal is NOT weakened to accommodate it.
+HDR='# since=2026-11-01T00:00:00Z wave_open=2026-11-02T00:00:00Z tool=oc-roster-poll-targets'
+# tlist <file> <uuid>... — a target list in the shape `oc-poll open` accepts.
+tlist() { local f="$1"; shift; { printf '%s\n' "$HDR"; printf '%s\n' "$@"; } > "$f"; }
+# The wave store is ISOLATED per probe: `status` reads `$OC_FANOUT_RUN_DIR` (else
+# `$SKILL_DIR/run`), which on a working box holds every wave the fleet ever sent.
+# A probe measured against live history proves nothing.
+export OC_FANOUT_RUN_DIR="$WORK/run-store"
+mkdir -p "$OC_FANOUT_RUN_DIR"
 # probe_non_target <tools-tree> -> the counts line + the not-targeted section.
 #   targets {A,B,C}, all three sent, ONE target answers and a NON-TARGET answers.
 #   Fix present: `answered=1`. Mutant: `answered=2` — the #163 repro exactly.
@@ -115,7 +134,7 @@ probe_non_target() {
   local A=11111111-1111-4111-8111-111111111111 B=22222222-2222-4222-8222-222222222222
   local C=33333333-3333-4333-8333-333333333333 Z=99999999-9999-4999-8999-999999999999
   rm -rf "$d"; mkdir -p "$d"
-  printf '%s\n' "$A" "$B" "$C" > "$d/t.txt"
+  tlist "$d/t.txt" "$A" "$B" "$C"
   printf 'a\n' > "$d/bodyA.md"; printf 'z\n' > "$d/bodyZ.md"
   bash "$tree/$TOOL_REL" open "$d/p" --targets "$d/t.txt" >/dev/null 2>&1
   printf '%s\n' "$A" "$B" "$C" > "$d/p/wave-001.targets"
@@ -133,7 +152,7 @@ probe_undelivered() {
   local A=11111111-1111-4111-8111-111111111111 B=22222222-2222-4222-8222-222222222222
   local C=33333333-3333-4333-8333-333333333333 D=44444444-4444-4444-8444-444444444444
   rm -rf "$d"; mkdir -p "$d"
-  printf '%s\n' "$A" "$B" "$C" "$D" > "$d/t.txt"
+  tlist "$d/t.txt" "$A" "$B" "$C" "$D"
   local u
   for u in "$A" "$B" "$C" "$D"; do printf 'x\n' > "$d/b.$u.md"; done
   bash "$tree/$TOOL_REL" open "$d/p" --targets "$d/t.txt" >/dev/null 2>&1
@@ -153,7 +172,7 @@ probe_ceiling() {
   local A=11111111-1111-4111-8111-111111111111 B=22222222-2222-4222-8222-222222222222
   local C=33333333-3333-4333-8333-333333333333
   rm -rf "$d"; mkdir -p "$d"
-  printf '%s\n' "$A" "$B" "$C" > "$d/t.txt"
+  tlist "$d/t.txt" "$A" "$B" "$C"
   local u
   for u in "$A" "$B" "$C"; do printf 'x\n' > "$d/b.$u.md"; done
   bash "$tree/$TOOL_REL" open "$d/p" --targets "$d/t.txt" >/dev/null 2>&1
