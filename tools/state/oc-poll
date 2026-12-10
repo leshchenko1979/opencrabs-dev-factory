@@ -47,11 +47,22 @@
 #   answered-but-not-targeted instead, so the rate can never inflate and never
 #   exceed 100%. An ABSENT target (named, never delivered) is targeted-but-
 #   undelivered and is NEVER counted as answered. A file in the answer dir with
-#   no index row is NOT an answer: index.log is the answered set. A poll with
-#   answers but NO wave-*.sent at all has no record of non-delivery, so the
-#   delivery fence is not applied to it (unrecorded ≠ undelivered); the target
-#   fence applies always.
-#   Scans <dir> and <dir>/run (the oc-notify-fanout default RUN_DIR).
+#   no index row is NOT an answer: index.log is the answered set. The delivery
+#   fence applies only when the delivery record names at least one of this poll's
+#   targets: an EMPTY record is no evidence about delivery, so it cannot subtract
+#   answers (unrecorded ≠ undelivered, and an empty set is not a zero). The
+#   target fence applies always.
+#
+#   WHERE DELIVERY COMES FROM (#365). The poll dir's own `wave-*.sent` is
+#   authoritative — the directory IS the attribution, so while one exists the
+#   shared store is not read. Only when the poll dir records NO delivery is the
+#   writer's shared store read (`$OC_FANOUT_RUN_DIR`, else `$SKILL_DIR/run`), and
+#   then only waves whose `.targets` sibling is NON-EMPTY and whose `.targets`
+#   and `.sent` are not older than this poll's `census.json`. A wave in the
+#   shared store contributes ONLY its rows that are also this poll's targets.
+#   Attribution is TIME and OWNERSHIP; it is never list containment, because
+#   every poll shares one roster and every historical wave is therefore a subset
+#   of every new poll's list.
 #
 # Exit codes:
 #   0  success (help, open, answer written + re-read verified, status printed)
@@ -69,14 +80,29 @@ set -u
 set -o pipefail
 
 PROG="oc-poll"
+die() { echo "$PROG: $2" >&2; exit "$1"; }
+sha() { sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }
+json_esc() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'; }
 # The skill tree this script lives in (tools/state/oc-poll -> two levels up).
 # Derived from the script's own path, never hardcoded and never from cwd: the
 # fanout's default RUN_DIR is $SKILL_DIR/run, and `status` must read the SAME
 # store the writer wrote to (#43).
-SKILL_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
-die() { echo "$PROG: $2" >&2; exit "$1"; }
-sha() { sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }
-json_esc() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'; }
+#
+# RESOLVED THROUGH SYMLINKS, exactly as the writer does (oc-notify-fanout
+# `SELF="$(readlink -f "${BASH_SOURCE[0]}")"`). `$0` is the INVOCATION name, so
+# a shim on PATH (`ln -s .../tools/state/oc-poll /usr/local/bin/oc-poll`) made
+# the reader derive the shim's tree while the writer derived the real one — the
+# two then read DIFFERENT stores, and delivered read 0 over a wave that had in
+# fact been sent (#365 V6). A failed derivation must never degrade to `/run`:
+# that is a live directory, so a broken derivation would silently import
+# unrelated state instead of failing.
+_oc_self="$(readlink -f "${BASH_SOURCE[0]:-$0}" 2>/dev/null)" || _oc_self="${BASH_SOURCE[0]:-$0}"
+[ -n "$_oc_self" ] || _oc_self="$0"
+SKILL_DIR="$(cd "$(dirname "$_oc_self")/../.." 2>/dev/null && pwd)" || SKILL_DIR=""
+if [ -z "$SKILL_DIR" ] || [ ! -d "$SKILL_DIR" ]; then
+  die 4 "cannot derive the skill tree from '$_oc_self' — refusing to guess a wave store (a guessed root reads another tree's run/ dir)"
+fi
+unset _oc_self
 
 usage() {
   cat <<'USAGE'
@@ -230,7 +256,7 @@ cmd_status() {
   # W is GLOBAL on purpose: the EXIT trap fires after this function returns, and
   # a `local` would be unbound by then (set -u aborts the cleanup, leaving the
   # scratch dir behind).
-  local nt nd na ntu nun nant nand ndnt f delivery_recorded=0 fanout_run
+  local nt nd na ntu nun nant nand ndnt f fanout_run own_sent=0 _propdir=""
   # oc-notify-fanout's default wave store is $SKILL_DIR/run, NOT the poll dir —
   # the writer and this reader disagreed on where the manifests live, so a poll
   # whose waves went to the default read delivered=0 while 37 targets had in
@@ -248,27 +274,62 @@ cmd_status() {
     [ -f "$f" ] && sed -e 's/[[:space:]]*$//' -e '/^[[:space:]]*$/d' -e '/^[[:space:]]*#/d' "$f" >> "$W/targeted"
   done
   sort -u "$W/targeted" -o "$W/targeted"
+  # ---- delivery evidence: two sources, in order of authority -----------------
+  #
+  # 1. THE POLL DIR IS THIS POLL'S OWN STORE. A `wave-*.sent` sitting beside
+  #    `targets.txt` was written by a fan-out whose RUN_DIR was this poll, so it
+  #    needs no attribution at all — the directory IS the attribution. When any
+  #    such manifest exists it is AUTHORITATIVE and the shared store below is not
+  #    consulted, so a foreign wave can never be counted as this poll's delivery.
+  #
+  # 2. THE SHARED STORE (`$fanout_run`, the writer's own root, honouring its
+  #    override) is read ONLY when the poll dir records no delivery at all — the
+  #    #43 shape, where the writer's default RUN_DIR was `$SKILL_DIR/run` and a
+  #    reader that looked only beside targets.txt read delivered=0 over a wave
+  #    that had in fact been sent. That store is SHARED by every poll on the box
+  #    and carries no cycle id, so a wave there is attributed to THIS poll only by
+  #    TIME: it must have been ATTEMPTED (its `.targets`, written before the
+  #    first send) and last written (its `.sent`) at or after this poll opened.
+  #
+  #    Attribution by LIST CONTAINMENT — the subset fence this replaces — was
+  #    WRONG (#365 V1/V3/V4): every poll shares one roster, so every HISTORICAL
+  #    wave is a subset of every new poll's list and 47 waves of history were
+  #    admitted as one poll's delivery; the test also FAILED OPEN, because
+  #    `[ -z "$(…)" ]` throws away the pipeline's status, so a `sort` failure or
+  #    an empty `.targets` read as "subset, admit it". Time cannot reach
+  #    backwards, and no status is discarded.
+  #
+  #    A store wave contributes ONLY the rows that are also this poll's targets:
+  #    its other rows belong to whoever dispatched it, and naming them here would
+  #    be the same false attribution pointing the other way.
   for f in "$dir"/wave-*.sent "$dir"/run/wave-*.sent; do
     [ -f "$f" ] || continue
-    delivery_recorded=1
+    own_sent=1
     sed -e 's/[[:space:]]*$//' -e '/^[[:space:]]*$/d' "$f" >> "$W/sent"
   done
-  # The fanout's DEFAULT wave store is $SKILL_DIR/run, not the poll dir — writer
-  # and reader disagreed on where manifests live, so a poll whose waves landed
-  # there read delivered=0 while 37 targets had in fact been sent (#43).
-  # The store is SHARED by every poll on the box and carries no cycle id, so a
-  # bare glob would import other polls' uuids. A wave belongs to THIS poll only
-  # if its own .targets sibling is a subset of this poll's frozen target list —
-  # that is the fence, and it is why the denominator above is built FIRST.
-  for f in "$fanout_run"/wave-*.sent; do
-    [ -f "$f" ] || continue
-    sib="${f%.sent}.targets"
-    [ -f "$sib" ] || continue
-    if [ -z "$(sed -e 's/[[:space:]]*$//' -e '/^[[:space:]]*$/d' -e '/^[[:space:]]*#/d' "$sib" | sort -u | comm -23 - "$W/targeted")" ]; then
-      delivery_recorded=1
-      sed -e 's/[[:space:]]*$//' -e '/^[[:space:]]*$/d' "$f" >> "$W/sent"
-    fi
-  done
+  if [ "$own_sent" = 0 ]; then
+    # The reference instant is the poll's OWN record of when it opened, not a
+    # guess: census.json is written once by `open` and never rewritten. A dir
+    # that predates census.json falls back to targets.txt's mtime, which `open`
+    # writes in the same breath.
+    local ref="$dir/census.json"
+    [ -f "$ref" ] || ref="$dir/targets.txt"
+    for f in "$fanout_run"/wave-*.sent; do
+      [ -f "$f" ] || continue
+      sib="${f%.sent}.targets"
+      # -s, not -f: the `.targets` sibling is the wave's ATTEMPT manifest and is
+      # written BEFORE the first send, so an EMPTY one describes a wave that
+      # attempted nothing while claiming deliveries — incoherent, and the exact
+      # shape the old fence admitted (an empty list is a subset of everything).
+      [ -s "$sib" ] || continue
+      # NOT OLDER THAN the poll: `-nt` is strict, and a wave written in the
+      # same second as `open` would be dropped — a false zero is the defect
+      # this whole change exists to remove, so the tie admits the wave.
+      [ ! "$sib" -ot "$ref" ] || continue
+      [ ! "$f"   -ot "$ref" ] || continue
+      sed -e 's/[[:space:]]*$//' -e '/^[[:space:]]*$/d' "$f" | sort -u | comm -12 - "$W/targeted" >> "$W/sent"
+    done
+  fi
   # answered comes from index.log ONLY. An answer-shaped file with no receipt is
   # not an answer — reading the directory would make the rate 100% by construction.
   if [ -f "$dir/index.log" ]; then
@@ -289,13 +350,21 @@ cmd_status() {
   comm -23 "$W/answered_raw" "$W/targeted" > "$W/answered_not_targeted"
   comm -12 "$W/answered_raw" "$W/targeted" > "$W/answered_targeted"
   comm -23 "$W/answered_targeted" "$W/delivered" > "$W/answered_not_delivered"
-  # The delivery fence applies only when delivery was RECORDED (at least one
-  # wave-*.sent on disk). A poll with answers but no sent manifest at all has no
-  # evidence of non-delivery, so subtracting an empty `delivered` would report
-  # answered=0 for a target that demonstrably answered — the tool's own arm 4
-  # (index.log is the answered set) is exactly that fixture. Unrecorded delivery
-  # is not non-delivery; the TARGET fence below applies unconditionally.
-  if [ "$delivery_recorded" = 1 ]; then
+  # The delivery fence applies only when the delivery record actually NAMES one
+  # of this poll's targets. An empty `delivered` set is not evidence about which
+  # targets were delivered — subtracting it asserts "nothing was delivered" from
+  # a record that never mentioned this poll, which is exactly the false zero
+  # #365 V5 reproduced: an empty `.targets`/`.sent` pair flipped a receipted
+  # `answered=1` to `0`. The old flag (`delivery_recorded`) was set by the
+  # MERE PRESENCE of any manifest the fail-open subset fence had admitted, so an
+  # empty pair switched the fence on and erased real answers. Tying the fence to
+  # `delivered` being non-empty makes that shape structurally impossible: an
+  # empty record cannot produce a non-empty `delivered`.
+  # When `delivered` IS non-empty the fence applies and `answered ⊆ delivered`
+  # holds by construction; a poll with answers and NO delivery of its own targets
+  # has no evidence of non-delivery (unrecorded ≠ undelivered), so its answers
+  # stand and the TARGET fence below still applies unconditionally.
+  if [ -s "$W/delivered" ]; then
     comm -12 "$W/answered_targeted" "$W/delivered" > "$W/answered"
   else
     cp "$W/answered_targeted" "$W/answered"
@@ -319,15 +388,47 @@ cmd_status() {
   # never counting: this set is disjoint from `answered` by construction (it is
   # the complement of index.log), so answered ⊆ delivered ⊆ targeted still holds.
   : > "$W/unreceipted"
-  # The poll TEXT declares `reviews/<cycle>/proposals/<uuid>.md` — a SIBLING of
-  # the poll dir, not a child — while `answer` writes `$dir/<uuid>.md`. Both are
-  # read, because both shapes are real: one from the broadcast, one from the verb.
-  for f in "$dir"/*.md "$dir"/proposals/*.md "$dir"/../proposals/*.md; do
+  # WHAT IS NAMED, AND WHY THE SWEEP IS BOUNDED (#365 V8).
+  #
+  # Two shapes are real and both are read:
+  #   * the ANSWER DIR — `answer` writes `$dir/<uuid>.md`, so a `.md` file in the
+  #     poll dir is an answer IF its basename is a uuid. It is NOT "any .md file
+  #     here": when a poll is opened at a CYCLE root, `$dir/*.md` is the cycle's
+  #     own reports (CENSUS.md, DISPOSITIONS.md, ANALYSIS BRIEF.md …) and the
+  #     unbounded glob named 22 documents as unreceipted answers. The answer key
+  #     is a uuid by contract (`answer` refuses path separators, index.log is
+  #     `ts|uuid|…`), so uuid shape is the correct bound, not a heuristic.
+  #   * the PROPOSALS DIR — the poll text declares
+  #     `reviews/<cycle>/proposals/<uuid>.md`. That is `$dir/proposals/` when the
+  #     poll sits at the cycle root, and `$dir/../proposals/` in the shipped
+  #     `poll/` shape. The NEAREST one is read, never both: reading `../` as well
+  #     let a poll in one cycle name another cycle's proposals.
+  #
+  # Basenames are kept as ONE field throughout — `for f in <glob>` does not
+  # word-split its results, and every expansion below is quoted — so a proposal
+  # named `ANALYSIS BRIEF.md` stays one entry instead of splitting in two.
+  if [ -d "$dir/proposals" ]; then
+    _propdir="$dir/proposals"
+  elif [ -d "$dir/../proposals" ]; then
+    _propdir="$dir/../proposals"
+  fi
+  for f in "$dir"/*.md; do
     [ -f "$f" ] || continue
-    case "$(basename "$f")" in poll-text.md|index.md|census.md|targets.md) continue ;; esac
     b="$(basename "$f" .md)"
-    grep -qxF "$b" "$W/answered_raw" 2>/dev/null || printf '%s\n' "$b" >> "$W/unreceipted"
+    # an answer file is uuid-keyed; anything else in the poll dir is not an answer
+    printf '%s\n' "$b" | grep -qE '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' || continue
+    # `--`: a basename such as `--help` is otherwise parsed as an OPTION and
+    # grep prints its usage on STDOUT, which breaks the `targeted=` first-line
+    # contract every caller parses (#365 V7).
+    grep -qxF -- "$b" "$W/answered_raw" 2>/dev/null || printf '%s\n' "$b" >> "$W/unreceipted"
   done
+  if [ -n "$_propdir" ]; then
+    for f in "$_propdir"/*.md; do
+      [ -f "$f" ] || continue
+      b="$(basename "$f" .md)"
+      grep -qxF -- "$b" "$W/answered_raw" 2>/dev/null || printf '%s\n' "$b" >> "$W/unreceipted"
+    done
+  fi
   sort -u "$W/unreceipted" -o "$W/unreceipted"
   nur="$(wc -l < "$W/unreceipted" | tr -d ' ')"
 
@@ -357,6 +458,16 @@ cmd_status() {
 # ---- selftest -----------------------------------------------------------------
 cmd_selftest() {
   T="$(mktemp -d)"; P=0; F=0
+  # ISOLATE THE WAVE STORE (#365 V9). `status` reads `$OC_FANOUT_RUN_DIR` (else
+  # `$SKILL_DIR/run`), which on a working box holds EVERY wave the fleet ever
+  # sent. Without this export the arms below would be measured against live
+  # history: `delivered` would be whatever the box happened to have sent, and a
+  # PASS count taken in that state proves nothing about the code under test. The
+  # fanout's own selftest made the same move for the same reason, after 62 files
+  # leaked into the production run dir. Every arm that cares sets its own dir;
+  # this is the floor that makes the DEFAULT path safe.
+  export OC_FANOUT_RUN_DIR="$T/run-root"
+  mkdir -p "$OC_FANOUT_RUN_DIR"
   A=11111111-1111-4111-8111-111111111111
   B=22222222-2222-4222-8222-222222222222
   C=33333333-3333-4333-8333-333333333333
@@ -551,6 +662,171 @@ cmd_selftest() {
   has "$o" "targeted=3 delivered=3 answered=0" "13-nontarget-delivery-not-counted"
   eqv "13-delivered-not-targeted-named" "$Z" "$(diffuuids "$o" 'delivered-but-not-targeted')"
   eqv "13-unanswered-is-the-targets" "$A $B $C" "$(diffuuids "$o" 'delivered-but-unanswered')"
+
+  # ===========================================================================
+  # #365 — the arms that reach the delivery-attribution, naming and derivation
+  # paths. Before these existed the section was BYTE-IDENTICAL across the patch
+  # that introduced those paths, so deleting any of them left PASS=77 FAIL=0:
+  # zero arms reached any new line. Each arm below is aimed at one site and each
+  # was checked to REDDEN when that site is mutated (the mutation controls are
+  # recorded in the fix's receipt).
+  # ===========================================================================
+
+  # --- arm 14: the POLL DIR is authoritative; a foreign store wave is not read -
+  # #365 V1: every poll shares one roster, so a store wave that merely contains
+  # this poll's uuids was admitted as this poll's delivery. The poll dir's own
+  # manifest needs no attribution, so once one exists the shared store must not
+  # be consulted at all — even a store wave that names a target and is newer.
+  D14="$T/p14"; tlist "$T/t14.txt" "$A" "$B"
+  bash "$ME" open "$D14" --targets "$T/t14.txt" >/dev/null 2>&1; chk "14-open" 0 $?
+  printf '%s\n' "$A"      > "$D14/wave-own.targets"
+  printf '%s\n' "$A"      > "$D14/wave-own.sent"
+  mkdir -p "$T/run14"
+  printf '%s\n' "$A" "$B" > "$T/run14/wave-foreign.targets"
+  printf '%s\n' "$A" "$B" > "$T/run14/wave-foreign.sent"
+  o="$(OC_FANOUT_RUN_DIR="$T/run14" bash "$ME" status "$D14" 2>&1)"; chk "14-status-rc" 0 $?
+  has "$o" "targeted=2 delivered=1 answered=0" "14-own-wave-only-store-ignored"
+  eqv "14-foreign-target-not-delivered" "$B" "$(diffuuids "$o" 'targeted-but-undelivered')"
+
+  # --- arm 15: a HISTORICAL store wave (older than `open`) is NOT admitted ----
+  # #365 V1/V2: 47 waves of history were admitted as one poll's delivery because
+  # list containment cannot tell "sent for this poll" from "sent before it
+  # existed". Attribution is by TIME: a wave last written before the poll opened
+  # belongs to whoever dispatched it.
+  D15="$T/p15"; tlist "$T/t15.txt" "$A" "$B"
+  bash "$ME" open "$D15" --targets "$T/t15.txt" >/dev/null 2>&1; chk "15-open" 0 $?
+  mkdir -p "$T/run15"
+  printf '%s\n' "$A" "$B" > "$T/run15/wave-old.targets"
+  printf '%s\n' "$A" "$B" > "$T/run15/wave-old.sent"
+  touch -d '2020-01-01T00:00:00Z' "$T/run15/wave-old.targets" "$T/run15/wave-old.sent"
+  o="$(OC_FANOUT_RUN_DIR="$T/run15" bash "$ME" status "$D15" 2>&1)"; chk "15-status-rc" 0 $?
+  has "$o" "targeted=2 delivered=0 answered=0" "15-historical-wave-not-admitted"
+
+  # --- arm 16: a store wave written AFTER `open` IS admitted (#43 shape) ------
+  # The poll dir records no delivery, so the writer's own store is read. This is
+  # the #43 defect: a reader that looked only beside targets.txt read delivered=0
+  # over a wave that had in fact been sent.
+  D16="$T/p16"; tlist "$T/t16.txt" "$A" "$B"
+  bash "$ME" open "$D16" --targets "$T/t16.txt" >/dev/null 2>&1; chk "16-open" 0 $?
+  mkdir -p "$T/run16"
+  printf '%s\n' "$A" "$B" > "$T/run16/wave-new.targets"
+  printf '%s\n' "$A"      > "$T/run16/wave-new.sent"
+  touch -d '2030-01-01T00:00:00Z' "$T/run16/wave-new.targets" "$T/run16/wave-new.sent"
+  o="$(OC_FANOUT_RUN_DIR="$T/run16" bash "$ME" status "$D16" 2>&1)"; chk "16-status-rc" 0 $?
+  has "$o" "targeted=2 delivered=1 answered=0" "16-store-wave-after-open-admitted"
+  eqv "16-store-wave-unanswered" "$A" "$(diffuuids "$o" 'delivered-but-unanswered')"
+
+  # --- arm 17: a store wave naming a lane OUTSIDE the targets imports NOTHING -
+  # #365 V3/V4: the subset fence (a) FAILED OPEN — `[ -z "$(…)" ]` discards the
+  # pipeline status, so a broken `sort` or an empty `.targets` read as "subset,
+  # admit it" — and (b) discarded the poll's OWN wave when it named one lane
+  # outside the list. There is no subset test left to fail open; a store wave
+  # contributes only its rows that are ALSO targets, and an EMPTY `.targets`
+  # sibling (which the old fence admitted) is refused outright.
+  D17="$T/p17"; tlist "$T/t17.txt" "$A" "$B"
+  bash "$ME" open "$D17" --targets "$T/t17.txt" >/dev/null 2>&1; chk "17-open" 0 $?
+  mkdir -p "$T/run17"
+  printf '%s\n' "$A" "$Z" > "$T/run17/wave-out.targets"
+  printf '%s\n' "$A" "$Z" > "$T/run17/wave-out.sent"
+  : > "$T/run17/wave-empty.targets"
+  printf '%s\n' "$B"     > "$T/run17/wave-empty.sent"
+  touch -d '2030-01-01T00:00:00Z' "$T/run17"/wave-*
+  o="$(OC_FANOUT_RUN_DIR="$T/run17" bash "$ME" status "$D17" 2>&1)"; chk "17-status-rc" 0 $?
+  # only A (a real target) is delivered; Z is not imported and B is not either
+  has "$o" "targeted=2 delivered=1 answered=0" "17-outside-lane-imports-nothing"
+  eqv "17-outside-lane-not-named" "" "$(diffuuids "$o" 'delivered-but-not-targeted')"
+  hasnt "$o" "$Z" "17-outside-lane-never-printed"
+
+  # --- arm 18: an EMPTY store pair does not erase a receipted answer ---------
+  # #365 V5: any admitted wave set `delivery_recorded=1`, which switched the
+  # delivery fence on; an empty `.targets`/`.sent` pair then subtracted an empty
+  # `delivered` and turned a receipted `answered=1` into `0`. A new false zero in
+  # a patch about false zeros. The fence is now tied to `delivered` being
+  # NON-EMPTY, so an empty record cannot switch it on.
+  # The V5 shape EXACTLY: a poll with a receipted answer and NO delivery record at
+  # all (so the delivery fence is off and answered=1), then an empty `.targets`/
+  # `.sent` pair appears. Under the old flag the pair switched the fence on and
+  # the empty `delivered` erased the answer. Nothing here delivers a target, so
+  # `delivered` stays empty and the fence must stay off.
+  D18="$T/p18"; tlist "$T/t18.txt" "$A" "$B"
+  bash "$ME" open "$D18" --targets "$T/t18.txt" >/dev/null 2>&1; chk "18-open" 0 $?
+  bash "$ME" answer "$D18" "$A" "$T/bodyA.md" >/dev/null 2>&1
+  o="$(bash "$ME" status "$D18" 2>&1)"; has "$o" "answered=1" "18-answered-before"
+  mkdir -p "$T/run18"
+  : > "$T/run18/wave-empty.targets"; : > "$T/run18/wave-empty.sent"
+  touch -d '2030-01-01T00:00:00Z' "$T/run18"/wave-*
+  o="$(OC_FANOUT_RUN_DIR="$T/run18" bash "$ME" status "$D18" 2>&1)"; chk "18-status-rc" 0 $?
+  has "$o" "targeted=2 delivered=0 answered=1" "18-empty-store-pair-cannot-erase-answer"
+  # and the same shape in the POLL DIR: an empty manifest beside targets.txt
+  D18b="$T/p18b"; tlist "$T/t18b.txt" "$A" "$B"
+  bash "$ME" open "$D18b" --targets "$T/t18b.txt" >/dev/null 2>&1
+  bash "$ME" answer "$D18b" "$A" "$T/bodyA.md" >/dev/null 2>&1
+  : > "$D18b/wave-002.targets"; : > "$D18b/wave-002.sent"
+  o="$(bash "$ME" status "$D18b" 2>&1)"; chk "18b-status-rc" 0 $?
+  has "$o" "targeted=2 delivered=0 answered=1" "18b-empty-own-manifest-cannot-erase-answer"
+
+  # --- arm 19: #365 V7 — a proposal named `--help.md` cannot break the contract
+  # `grep -qxF "$b"` with no `--` parsed the basename as an OPTION and printed
+  # grep's usage on STDOUT, so line 1 of `status` was no longer `targeted=`.
+  D19="$T/p19"; tlist "$T/t19.txt" "$A"
+  mkdir -p "$D19/proposals"
+  bash "$ME" open "$D19" --targets "$T/t19.txt" >/dev/null 2>&1; chk "19-open" 0 $?
+  printf 'proposal\n' > "$D19/proposals/--help.md"
+  o="$(bash "$ME" status "$D19" 2>&1)"; chk "19-status-rc" 0 $?
+  eqv "19-first-line-is-the-contract" "targeted=1 delivered=0 answered=0" "$(printf '%s\n' "$o" | sed -n '1p')"
+  hasnt "$o" "Usage:" "19-grep-usage-not-on-stdout"
+  has "$o" "unreceipted-answers (1):" "19-dashfile-still-named"
+
+  # --- arm 20: #365 V8 — the naming sweep is bounded to what it names ---------
+  # At a CYCLE ROOT the old glob `"$dir"/*.md` named the cycle's own reports (22
+  # of them on the live c31 copy) as unreceipted answers, and a basename with a
+  # space split in two. The answer dir is read for UUID-KEYED files only, and the
+  # proposals dir is the NEAREST one — never `../`, which let a poll name another
+  # cycle's proposals.
+  D20="$T/cycle20"; mkdir -p "$D20/proposals"
+  tlist "$T/t20.txt" "$A"
+  printf 'doc\n' > "$D20/CENSUS.md"
+  printf 'doc\n' > "$D20/DISPOSITIONS.md"
+  printf 'doc\n' > "$D20/ANALYSIS BRIEF.md"
+  printf 'proposal\n' > "$D20/proposals/2fae1230-de9e-4fa5-aa24-822cf7188c3e.md"
+  printf 'proposal\n' > "$D20/proposals/7c7844cd-0000-4000-8000-000000000000.md"
+  bash "$ME" open "$D20" --targets "$T/t20.txt" >/dev/null 2>&1; chk "20-open" 0 $?
+  o="$(bash "$ME" status "$D20" 2>&1)"; chk "20-status-rc" 0 $?
+  eqv "20-first-line-is-the-contract" "targeted=1 delivered=0 answered=0" "$(printf '%s\n' "$o" | sed -n '1p')"
+  has "$o" "unreceipted-answers (2):" "20-names-exactly-the-two-proposals"
+  eqv "20-no-cycle-document-named" "" "$(printf '%s\n' "$o" | sed -n '/^unreceipted-answers/,$p' | grep -E 'CENSUS|DISPOSITIONS|ANALYSIS|BRIEF' | tr -d ' ')"
+  has "$o" "2fae1230-de9e-4fa5-aa24-822cf7188c3e" "20-proposal-named"
+  # a spaced basename must stay ONE entry, not split into 'ANALYSIS' and 'BRIEF'
+  hasnt "$o" "  ANALYSIS$" "20-spaced-basename-not-split"
+  # the parent's proposals dir is NOT read: a poll in `poll/` reads `poll/../proposals`
+  # only because it has no `poll/proposals`, and never both
+  D20b="$T/cycle20b"; mkdir -p "$D20b/poll/proposals" "$D20b/proposals"
+  tlist "$T/t20b.txt" "$A"
+  printf 'other cycle\n' > "$D20b/proposals/aaaaaaaa-0000-4000-8000-000000000000.md"
+  printf 'mine\n'        > "$D20b/poll/proposals/bbbbbbbb-0000-4000-8000-000000000000.md"
+  bash "$ME" open "$D20b/poll" --targets "$T/t20b.txt" >/dev/null 2>&1
+  o="$(bash "$ME" status "$D20b/poll" 2>&1)"; chk "20b-status-rc" 0 $?
+  has   "$o" "bbbbbbbb-0000-4000-8000-000000000000" "20b-nearest-proposals-read"
+  hasnt "$o" "aaaaaaaa-0000-4000-8000-000000000000" "20b-parent-proposals-not-read"
+
+  # --- arm 21: #365 V6 — a symlinked invocation reads the SAME store ----------
+  # `SKILL_DIR` was taken from `$0`, so a shim on PATH derived the SHIM's tree
+  # while the writer derived the real one; the two read different stores and
+  # delivered read 0 over a wave that had been sent. The reader now resolves
+  # through symlinks exactly as the writer does.
+  # The wave lives in the SKILL TREE's default store (`<root>/run`), NOT in the
+  # poll dir — the poll dir is authoritative and would need no derivation at all.
+  # So this arm is the only one that can see a wrong SKILL_DIR.
+  SK="$T/sk21"; mkdir -p "$SK/tools/state" "$SK/bin" "$SK/run"
+  cp "$ME" "$SK/tools/state/oc-poll"
+  ln -s "$SK/tools/state/oc-poll" "$SK/bin/oc-poll"
+  tlist "$T/t21.txt" "$A" "$B"
+  bash "$SK/tools/state/oc-poll" open "$SK/p" --targets "$T/t21.txt" >/dev/null 2>&1; chk "21-open" 0 $?
+  printf '%s\n' "$A" "$B" > "$SK/run/wave-001.targets"
+  printf '%s\n' "$A" "$B" > "$SK/run/wave-001.sent"
+  touch -d '2030-01-01T00:00:00Z' "$SK/run"/wave-*
+  o="$(unset OC_FANOUT_RUN_DIR; bash "$SK/bin/oc-poll" status "$SK/p" 2>&1)"; chk "21-status-rc" 0 $?
+  has "$o" "targeted=2 delivered=2 answered=0" "21-symlink-reads-real-store"
 
   # --- rc contract: --help is 0 ----------------------------------------------
   bash "$ME" --help >/dev/null 2>&1; chk "help-rc" 0 $?
