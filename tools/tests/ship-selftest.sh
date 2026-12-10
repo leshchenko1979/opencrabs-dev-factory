@@ -4321,6 +4321,153 @@ DRIVER
   TRUNC="$(bash "$T/survive-driver.sh" "$T" "$SELF" "$DSHA" 0 2>/dev/null | tail -1)"
   [ "$TRUNC" = "TRUNCATED" ] && ok "no-detach-truncates-on-kill" || bad "no-detach-truncates-on-kill (got '$TRUNC')"
 
+  # ---- #369: THE ARM-TIME USER-BUS REFUSAL, AND THE DETACH ADVICE ----------
+  # Facet A: a chain with no systemd user bus can NEVER pass LEG5, so it must be
+  # refused at ARM (before a gate is spent) rather than at the end. Facet B: the
+  # detach's "Re-executing outside it via: systemd-run --user ..." advice is
+  # unrunnable from such a process, so it must not be printed there.
+  #
+  # THE SEAM IS OC_SHIPCHAIN_BUS_PROBE_CMD: under OC_SHIPCHAIN_SELFTEST the
+  # probe answers PASS without touching the host (hermeticity), so these legs
+  # override it explicitly. `false` is a busless process; `true` is a busful one.
+  # Both directions are asserted — a refusal that fires always is as wrong as one
+  # that never fires, and only the pair can tell the two apart.
+  _bus_case() { # $1=probe-cmd $2=want-rc  (asserts the refusal ONLY when busless)
+    local _probe="$1" _want="$2" _rc=0 _o=""
+    git -C "$T/clone" checkout -q main; git -C "$T/clone" reset -q --hard origin/main
+    rm -f "$T/journal.log"
+    _o="$(OC_SHIPCHAIN_IMPL=0 OC_PRCHECKS_BIN="$T/fake-prchecks" OC_DEPLOY_BIN="$T/fake-deploy" \
+      OC_ISSUELOG_BIN="$T/fake-issuelog" OC_FORK_REPO="$T/clone" \
+      OC_TOOLS_NOLOG=1 OC_SHIPCHAIN_LEDGER="$T/journal.log" \
+      OC_SHIPCHAIN_FREEZE_OVERRIDE=1 OC_DEPLOY_STATE_DIR="$T/state" \
+      OC_SHIPCHAIN_NO_ISSUE_PROBE=1 OC_SHIPCHAIN_IN_UNIT_CGROUP=0 \
+      OC_SHIPCHAIN_BUS_PROBE_CMD="$_probe" \
+        bash "$SELF" --sha "$DSHA" --branch detach-fixture --wait 5 2>&1)" || _rc=$?
+    printf '%s' "$_o" > "$T/bus-out.log"
+    printf '%s' "$_rc"
+  }
+  _brc="$(_bus_case false 3)"
+  check_rc "369-busless-refused-at-arm" "$_brc" 3
+  OUT="$(cat "$T/bus-out.log")"
+  # The refusal must name the REAL cause. A lane told "infra" hunts a phantom
+  # (that was the 90-second burn), so the diagnostic is the assertion.
+  case "$OUT" in *"no systemd user bus"*) ok "369-refusal-names-the-bus" ;; *) bad "369-refusal-names-the-bus (got: $(head -c 300 <<< "$OUT"))" ;; esac
+  # ...and it must state that nothing was spent, or a lane cannot tell this
+  # precondition apart from a gate failure.
+  case "$OUT" in *"REFUSED AT ARM"*) ok "369-refusal-says-nothing-dispatched" ;; *) bad "369-refusal-says-nothing-dispatched (got: $(head -c 300 <<< "$OUT"))" ;; esac
+  # THE RESUME THE READER NEEDS: the same verb, from a shell that has the bus.
+  case "$OUT" in *"oc-ship --from-main"*) ok "369-refusal-names-the-resume" ;; *) bad "369-refusal-names-the-resume (got: $(head -c 300 <<< "$OUT"))" ;; esac
+  # It must NOT be dressed as infrastructure: rc 6 would send the lane to
+  # re-dispatch a gate that never ran.
+  case "$OUT" in *"rc 6"*|*"infrastructure fault"*) bad "369-refusal-not-labelled-infra (the message calls it infra)" ;; *) ok "369-refusal-not-labelled-infra" ;; esac
+  # The refusal must be JOURNALED, or the fleet's record of the class is empty.
+  grep -q "ARM REFUSED: no systemd user bus" "$T/journal.log" 2>/dev/null \
+    && ok "369-refusal-journaled" || bad "369-refusal-journaled (journal: $(head -c 300 "$T/journal.log" 2>/dev/null))"
+  # NEGATIVE CONTROL / POSITIVE CONTROL IN ONE: a BUSFUL probe must NOT refuse.
+  # Without this, "always refuse" passes every leg above — and every real chain
+  # would die at arm on a healthy box.
+  _brc="$(_bus_case true 0)"
+  check_rc "369-busful-not-refused" "$_brc" 0
+  OUT="$(cat "$T/bus-out.log")"
+  case "$OUT" in *"no systemd user bus"*) bad "369-busful-no-refusal-text (a busful chain printed the refusal)" ;; *) ok "369-busful-no-refusal-text" ;; esac
+  grep -q "ARM REFUSED" "$T/journal.log" 2>/dev/null \
+    && bad "369-busful-not-journaled-as-refused" || ok "369-busful-not-journaled-as-refused"
+
+  # FACET B — the detach advice, tested where the detach actually FIRES (21a's
+  # fixture, re-run with a busless probe). The re-exec must NOT be promised and
+  # must NOT be attempted: exec'ing `systemd-run --user` from a busless process
+  # is the silent truncation LAW 17 exists to prevent.
+  rm -f "$T/journal.log" "$T/detach-369.log" "$T/detach-369-stdio.log"
+  git -C "$T/clone" checkout -q main; git -C "$T/clone" reset -q --hard origin/main
+  RC=0; OUT="$(OC_SHIPCHAIN_IMPL=0 OC_PRCHECKS_BIN="$T/fake-prchecks" OC_DEPLOY_BIN="$T/fake-deploy" \
+    OC_ISSUELOG_BIN="$T/fake-issuelog" OC_FORK_REPO="$T/clone" \
+    OC_TOOLS_NOLOG=1 OC_SHIPCHAIN_LEDGER="$T/journal.log" \
+    OC_SHIPCHAIN_FREEZE_OVERRIDE=1 OC_DEPLOY_STATE_DIR="$T/state" OC_SHIPCHAIN_NO_ISSUE_PROBE=1 \
+    OC_SHIPCHAIN_IN_UNIT_CGROUP=1 OC_SHIPCHAIN_DETACH_CMD="$T/fake-detach" \
+    OC_SHIPCHAIN_BUS_PROBE_CMD=false \
+    OC_SHIPCHAIN_LOG="$T/detach-369-stdio.log" \
+    FAKE_DETACH_LOG="$T/detach-369.log" FAKE_PRCHECKS_LOG="$T/prchecks.log" \
+      bash "$SELF" --sha "$DSHA" --branch detach-fixture --wait 5 2>&1)" || RC=$?
+  # The detach could not run, so the chain proceeds in place and the ARM GUARD
+  # is what stops it — rc 3, the precondition class.
+  check_rc "369-busless-detach-refused" "$RC" 3
+  # THE DEFECT ITSELF: no promise of a recovery this process cannot perform.
+  case "$OUT" in *"Re-executing outside it via"*) bad "369-detach-no-reexec-promise (promised an unrunnable re-exec)" ;; *) ok "369-detach-no-reexec-promise" ;; esac
+  # ...and it must SAY why, naming the bus, not the cgroup.
+  case "$OUT" in *"The detach CANNOT be performed"*) ok "369-detach-names-the-impossibility" ;; *) bad "369-detach-names-the-impossibility (got: $(head -c 300 <<< "$OUT"))" ;; esac
+  # No exec happened: the fake launcher was never invoked.
+  [ -s "$T/detach-369.log" ] && bad "369-detach-not-attempted (exec'd a launcher that cannot exist)" || ok "369-detach-not-attempted"
+  # POSITIVE CONTROL: with a busful probe the SAME fixture detaches and DOES
+  # print the promise — so the legs above are not asserting on a detach that
+  # never fires for unrelated reasons (21a's guard, re-established here).
+  rm -f "$T/journal.log" "$T/detach-369b.log"
+  git -C "$T/clone" checkout -q main; git -C "$T/clone" reset -q --hard origin/main
+  RC=0; OUT="$(OC_SHIPCHAIN_IMPL=0 OC_PRCHECKS_BIN="$T/fake-prchecks" OC_DEPLOY_BIN="$T/fake-deploy" \
+    OC_ISSUELOG_BIN="$T/fake-issuelog" OC_FORK_REPO="$T/clone" \
+    OC_TOOLS_NOLOG=1 OC_SHIPCHAIN_LEDGER="$T/journal.log" \
+    OC_SHIPCHAIN_FREEZE_OVERRIDE=1 OC_DEPLOY_STATE_DIR="$T/state" OC_SHIPCHAIN_NO_ISSUE_PROBE=1 \
+    OC_SHIPCHAIN_IN_UNIT_CGROUP=1 OC_SHIPCHAIN_DETACH_CMD="$T/fake-detach" \
+    OC_SHIPCHAIN_BUS_PROBE_CMD=true \
+    OC_SHIPCHAIN_LOG="$T/detach-369b-stdio.log" \
+    FAKE_DETACH_LOG="$T/detach-369b.log" FAKE_PRCHECKS_LOG="$T/prchecks.log" \
+      bash "$SELF" --sha "$DSHA" --branch detach-fixture --wait 5 2>&1)" || RC=$?
+  check_rc "369-busful-detach-rc0" "$RC" 0
+  case "$OUT" in *"Re-executing outside it via"*) ok "369-busful-advice-unchanged" ;; *) bad "369-busful-advice-unchanged (the promise is gone on a healthy bus: $(head -c 300 <<< "$OUT"))" ;; esac
+  [ -s "$T/detach-369b.log" ] && ok "369-busful-detach-fired" || bad "369-busful-detach-fired"
+
+  # THE FORM THAT ACTUALLY ACTS. The legs above drive `--sha S --branch B`,
+  # which the retirement guard exempts under OC_SHIPCHAIN_SELFTEST -- so on
+  # their own they would prove the refusal fires on a path no operator uses.
+  # The guard's real subject is `--from-main <sha>`, the ONE blessed acting
+  # verb, and it must refuse there too: that chain is the one that burns a gate
+  # before discovering it cannot swap. Asserted on the REAL entry point, with a
+  # fixture commit already on origin/main so LEG1/2/3 skip and the guard is the
+  # first thing that can stop it.
+  _fm_sha="$(git -C "$T/clone" rev-parse origin/main)"
+  rm -f "$T/journal.log" "$T/prchecks.log"
+  git -C "$T/clone" checkout -q main; git -C "$T/clone" reset -q --hard origin/main
+  RC=0; OUT="$(OC_SHIPCHAIN_IMPL=0 OC_PRCHECKS_BIN="$T/fake-prchecks" OC_DEPLOY_BIN="$T/fake-deploy" \
+    OC_ISSUELOG_BIN="$T/fake-issuelog" OC_FORK_REPO="$T/clone" \
+    OC_TOOLS_NOLOG=1 OC_SHIPCHAIN_LEDGER="$T/journal.log" \
+    OC_SHIPCHAIN_FREEZE_OVERRIDE=1 OC_DEPLOY_STATE_DIR="$T/state" OC_SHIPCHAIN_NO_ISSUE_PROBE=1 \
+    OC_SHIPCHAIN_IN_UNIT_CGROUP=0 OC_SHIPCHAIN_BUS_PROBE_CMD=false \
+      bash "$SELF" --from-main "$_fm_sha" --wait 5 2>&1)" || RC=$?
+  check_rc "369-from-main-busless-refused" "$RC" 3
+  case "$OUT" in *"no systemd user bus"*) ok "369-from-main-names-the-bus" ;; *) bad "369-from-main-names-the-bus (got: $(head -c 300 <<< "$OUT"))" ;; esac
+  # THE SPEND THIS PREVENTS: the gate must NOT have been dispatched. A refusal
+  # that still launched the carrier has saved nothing, and that is the exact
+  # cost (#369: ~90 s, one gate) the guard exists to remove.
+  [ -s "$T/prchecks.log" ] && bad "369-from-main-dispatched-a-gate ($(head -c 200 "$T/prchecks.log"))" || ok "369-from-main-dispatched-a-gate"
+  # POSITIVE CONTROL: the SAME verb with a bus must not refuse -- otherwise
+  # "always refuse" satisfies every leg here and breaks the fleet's only
+  # acting form on a healthy box.
+  rm -f "$T/journal.log"
+  git -C "$T/clone" checkout -q main; git -C "$T/clone" reset -q --hard origin/main
+  RC=0; OUT="$(OC_SHIPCHAIN_IMPL=0 OC_PRCHECKS_BIN="$T/fake-prchecks" OC_DEPLOY_BIN="$T/fake-deploy" \
+    OC_ISSUELOG_BIN="$T/fake-issuelog" OC_FORK_REPO="$T/clone" \
+    OC_TOOLS_NOLOG=1 OC_SHIPCHAIN_LEDGER="$T/journal.log" \
+    OC_SHIPCHAIN_FREEZE_OVERRIDE=1 OC_DEPLOY_STATE_DIR="$T/state" OC_SHIPCHAIN_NO_ISSUE_PROBE=1 \
+    OC_SHIPCHAIN_IN_UNIT_CGROUP=0 OC_SHIPCHAIN_BUS_PROBE_CMD=true \
+      bash "$SELF" --from-main "$_fm_sha" --wait 5 2>&1)" || RC=$?
+  case "$OUT" in *"no systemd user bus"*) bad "369-from-main-busful-not-refused (refused a busful chain)" ;; *) ok "369-from-main-busful-not-refused" ;; esac
+  grep -q "ARM REFUSED" "$T/journal.log" 2>/dev/null \
+    && bad "369-from-main-busful-not-journaled-refused" || ok "369-from-main-busful-not-journaled-refused"
+
+  # A BUSLESS REHEARSAL IS STILL LEGAL. `--dry-run` is a blessed form and it
+  # exits before the guard by design: it dispatches nothing, so the bus is not
+  # a precondition it can violate. Pinned so a future "move the guard earlier"
+  # does not silently make the rehearsal unrunnable on a busless box.
+  rm -f "$T/journal.log" "$T/prchecks.log"
+  git -C "$T/clone" checkout -q main; git -C "$T/clone" reset -q --hard origin/main
+  RC=0; OUT="$(OC_SHIPCHAIN_IMPL=0 OC_PRCHECKS_BIN="$T/fake-prchecks" OC_DEPLOY_BIN="$T/fake-deploy" \
+    OC_ISSUELOG_BIN="$T/fake-issuelog" OC_FORK_REPO="$T/clone" \
+    OC_TOOLS_NOLOG=1 OC_SHIPCHAIN_LEDGER="$T/journal.log" \
+    OC_SHIPCHAIN_FREEZE_OVERRIDE=1 OC_DEPLOY_STATE_DIR="$T/state" OC_SHIPCHAIN_NO_ISSUE_PROBE=1 \
+    OC_SHIPCHAIN_IN_UNIT_CGROUP=0 OC_SHIPCHAIN_BUS_PROBE_CMD=false \
+      bash "$SELF" --from-main "$_fm_sha" --dry-run 2>&1)" || RC=$?
+  check_rc "369-busless-dryrun-still-allowed" "$RC" 0
+  case "$OUT" in *"would enter at LEG4"*) ok "369-busless-dryrun-reports-leg4" ;; *) bad "369-busless-dryrun-reports-leg4 (got: $(head -c 300 <<< "$OUT"))" ;; esac
+
   # ---- #77: scheduling class. A chain is BACKGROUND work and must not compete
   # with the daemon, so `low` is the DEFAULT -- and the class is read back off
   # the kernel, never echoed from the flag we just parsed.
