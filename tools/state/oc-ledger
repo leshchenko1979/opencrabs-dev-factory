@@ -583,7 +583,22 @@ _is_uuid() { # $1 -> rc 0 iff a canonical 8-4-4-4-12 lowercase-hex uuid
 # surface, so `state_tracked_audit` now WARNs at the next `sync` and the fix
 # belongs there, not here. Growth is bounded instead by `oc_log_rotate`
 # (tools/lib/oc-log.sh, OC_TOOLS_LOG_MAX_BYTES, default 32 MiB, one generation).
-STATE_TRACKED_PATHS="baseline.json orders.json journal deployed.sha deployed.meta.json fanout.state oc-deploy oc-deploy-shadow.log oc-deploy-shadow.archive.log health-rotation.json smoke-verdicts.log reviews evidence pacemakers-off runs reports questions base-red.json harvest-registry.json"
+STATE_TRACKED_PATHS="baseline.json orders.json journal deployed.sha deployed.meta.json fanout.state oc-deploy oc-deploy-shadow.log oc-deploy-shadow.archive.log health-rotation.json smoke-verdicts.log reviews evidence pacemakers-off runs reports questions base-red.json harvest-registry.json .gitignore"
+# factory #360 (2026-12-10): `.gitignore` joins the whitelist. It is a TRACKED
+# file in the state repo carrying STANDING LAW — its own comment blocks are the
+# remediation records for #80 (tools.log untracked), the #540 class (runtime
+# cursors) and #149 (the materialized view) — and yet it was named by NO commit
+# path: absent from this list, unmatched by STATE_TRACKED_GLOB (`*-state.md`),
+# absent from the glossary's TRACKED bullet, and not carried by
+# _ledger_tracked_names. `git ls-files -- .gitignore` in the live state repo
+# answers `.gitignore` (tracked), so the file's NEXT edit would have left the
+# state repo permanently dirty with nothing to carry it — the exact class its own
+# comment block documents ("tracked-with-no-commit-path made the state repo
+# permanently dirty and disarmed every clean-tree signal"). Measured clean today,
+# which is why the inverse audit only saw it as a generic count.
+# Adding it here is the whole mechanism half: this list is the ONLY thing that
+# makes a TRACKED artifact durable. The glossary's TRACKED bullet is HQ's law
+# surface (skill markdown) and is ROUTED to them, not edited here.
 # The harvest-state class (v0.4.237, HQ ruling 2026-09-22) is a SEPARATE
 # variable: it carries glob metacharacters and must reach git QUOTED and
 # DIRECTLY — an unquoted expansion pathname-expands against the CALLER's cwd.
@@ -5845,6 +5860,63 @@ FIXTURE
   esac
   [ "$(git -C "$_sweepd" status --porcelain -- not-carried.txt)" != "" ] \
     && ok || bad "state-sweep-still-selective (an unlisted file must NOT be committed)"
+
+  # factory #360: `.gitignore` in the state repo is TRACKED and carries STANDING
+  # LAW (its own comment blocks are the remediation records for #80, the #540
+  # class and #149), but NO commit path named it -- absent from
+  # STATE_TRACKED_PATHS, unmatched by STATE_TRACKED_GLOB (`*-state.md`), absent
+  # from the glossary's TRACKED bullet. Measured in the live state repo:
+  # `git ls-files -- .gitignore` answers `.gitignore`. So its NEXT edit would
+  # have left the state repo permanently dirty with nothing to carry it -- the
+  # exact class its own comment block documents.
+  #
+  # TWO arms, and the second is the one that makes the first mean anything:
+  #   (a) MEMBERSHIP -- the string is in the list (the #701 shape);
+  #   (b) BEHAVIOURAL CONTROL -- a fixture repo whose .gitignore is dirty IS
+  #       committed by the sweep, and the SAME fixture with the entry REMOVED
+  #       from the list is NOT. Without (b) a leg could pass on a typo'd entry
+  #       that git never matches, and without the removal half (b) could pass on
+  #       a sweep that commits the whole worktree.
+  # The fixture is a throwaway repo under $T (a temp dir); nothing here reads or
+  # writes the live ~/.opencrabs/ state, config or keys.
+  grep -qw '.gitignore' <<<"$STATE_TRACKED_PATHS" \
+    && ok || bad "state-tracked-carries-gitignore (#360: the state repo's .gitignore is TRACKED with standing law and must be in the sweep list)"
+  _gid="$T/sweep360"; rm -rf "$_gid"; mkdir -p "$_gid"
+  git -C "$_gid" init -q 2>/dev/null
+  git -C "$_gid" config user.email t@t; git -C "$_gid" config user.name t
+  git -C "$_gid" config commit.gpgsign false
+  # A REAL .gitignore with real law in it, so the fixture is the artifact under
+  # discussion and not an empty file that any pathspec would match.
+  printf '# standing law: runtime cursors\n*.cursor\n' > "$_gid/.gitignore"
+  git -C "$_gid" add .gitignore 2>/dev/null
+  git -C "$_gid" commit -q -m base 2>/dev/null
+  # ...now DIRTY it. This is the edit that used to be uncommittable.
+  printf '# standing law: runtime cursors\n*.cursor\n*.tmp\n' > "$_gid/.gitignore"
+  [ "$(git -C "$_gid" status --porcelain -- .gitignore)" != "" ] \
+    && ok || bad "state-gitignore-fixture-is-dirty: the #360 fixture did not start dirty, so its control below would be vacuous"
+  _gitignore_sweep() { # $1 = the TRACKED list to sweep with
+    ( export STATE_TRACKED_PATHS="$1" STATE_TRACKED_GLOB="$STATE_TRACKED_GLOB"
+      . "$T/sweep_fn.sh"
+      state_sweep_tracked "$_gid" "selftest #360" ) >/dev/null 2>&1
+  }
+  # (b-i) WITH the entry: the sweep must carry the dirty .gitignore.
+  _gitignore_sweep "$STATE_TRACKED_PATHS"
+  [ -z "$(git -C "$_gid" status --porcelain -- .gitignore)" ] \
+    && ok || bad "state-sweep-commits-gitignore (#360: a dirty .gitignore was left uncommitted with the entry present)"
+  _gsubj="$(git -C "$_gid" log -1 --format=%s 2>/dev/null)"
+  case "$_gsubj" in
+    *.gitignore*) ok ;;
+    *) bad "state-sweep-gitignore-subject-names-the-file (subject=$_gsubj)" ;;
+  esac
+  # (b-ii) WITHOUT the entry -- the SAME fixture, re-dirtied, swept with the
+  # list minus .gitignore. It must stay dirty. This is the discrimination: if
+  # the leg above passed for any reason other than the entry (a `git add -A`
+  # sweep, a pathspec that matches everything), this arm reddens.
+  printf '# standing law: runtime cursors\n*.cursor\n*.tmp\n*.log\n' > "$_gid/.gitignore"
+  _gitignore_sweep "$(printf '%s\n' $STATE_TRACKED_PATHS | grep -vxF '.gitignore' | tr '\n' ' ')"
+  [ -n "$(git -C "$_gid" status --porcelain -- .gitignore)" ] \
+    && ok "state-sweep-gitignore-control (without the entry the same dirty file is NOT committed)" \
+    || bad "state-sweep-gitignore-control: the sweep committed .gitignore even with the entry REMOVED -- the arm above proves nothing (it is not the list that carries the file)"
 
   # #524 (HQ durability gap, 2026-09-23): every ledger mutation COMMITS via
   # git_state_commit and NOTHING pushed, so off-box durability rode irregular
