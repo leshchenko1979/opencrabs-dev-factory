@@ -1,8 +1,8 @@
-## Issue provenance — blame, relations, rationale (owner order 2026-09-30) [LANE]
+## Issue provenance — blame, relations, rationale (owner order 2026-09-30)
 
 Owner, verbatim: *"while exploring and validating a new issue, the editor should blame it, see connected issues and PRs and understand why the code was introduced in the first place."* Blame to the INTRODUCING commit and read its body, follow the issues and PRs it cites, and state WHY the code was introduced before proposing a change — the rationale lives in the commit body, the doc comment or the cited issue, NEVER in the numbers alone. Scope every `gh` call `-R leshchenko1979/opencrabs`: the single remote is `origin`, and `-R` guards against a stale `gh-resolved` key from a REMOVED remote, where the same number is a different issue. Procedure: `editor.md §Phase 3` step 6.
 
-## External lanes — fork issue reporting vs dev non-participation (owner order 2026-09-13) [LANE]
+## External lanes — fork issue reporting vs dev non-participation (owner order 2026-09-13)
 
 **The fork issues STAND.** External/side lanes (e.g. `inferhub-watch`) may open fork issues on
 `leshchenko1979/opencrabs` for runtime anomalies they observe during their own operation. That
@@ -30,7 +30,7 @@ dev-process authority — the skill is.
 
 **What this does NOT do.** It does not change FACTORY routing. A binary issue filed on the fork still follows Issue-first (duplicate sweep, assignment claim on the fork where we hold `admin`, `Issue-Ref` trailer), and §Contributor ownership is untouched.
 
-## Contributor ownership — defects in others' features/fixes (owner order 2026-10-04) [LANE]
+## Contributor ownership — defects in others' features/fixes (owner order 2026-10-04)
 
 Owner, verbatim: *"if we are about to file an upstream issue about a defect in a feature that was not implemented by us or in a fix that was not ours, we expect the owner of that fix/feature to fix it instead of fixing it ourselves unless I want to have an urgent fix on our fork only. This is to respect contributor ownership and to preserve their motivation and to foster their learning."*
 
@@ -55,7 +55,7 @@ Owner, verbatim: *"if we are about to file an upstream issue about a defect in a
 
 **Receipt — measured 2026-11-28.** This lane edited `/root/agent-factories/tools/ledger.py`, its `TEMPLATE/` twin, a test file and the gate registry, and committed locally as `a16dc5bf` — on an owner question about ledgers — while the rule that forbids it was already in force. Reverted on owner correction. The provenance the brain copy used to cite for this law (`hq.md` "the factory's own repo is its to change") **does not exist**: `grep -c -F` over `hq.md` returns 0 for `its to change`, `its own repo`, `factory's own repo`, `tracked files` and `never yours` (verified 2026-11-29). **This section is the canonical home**; it was created here because the cited home was empty.
 
-## PR naming convention (owner 2026-08-30) [LANE]
+## PR naming convention (owner 2026-08-30)
 Every PR this fleet opens carries a type prefix in the title so release triage can split bugfixes from features at a glance:
 - `fix:` (or `fix(scope):`) — bug fix; corrects broken behavior
 - `feat:` (or `feat(scope):`) — new capability or behavior change
@@ -118,10 +118,10 @@ When engaging the owner — especially when time has elapsed since the dialogue 
 - **Never merely mention or index open questions:** A bare note stating that *"open questions Q1–Q5 remain"* or *"requires owner answers to the 5 design questions"* provides zero actionable context, forces the owner to reconstruct context, and wastes a turn prompting *"explain open questions"*.
 - **Explain the most important open question:** The lane MUST explain the most critical open question directly in the message — stating its core dilemma, the trade-off, and the lane's recommended default — so the owner can decide immediately without digging through past history.
 
-## Open Questions register — the sanctioned "blocked on you" channel [LANE]
-**MOVED 2026-09-27.** The contract now lives at `docs/instruments/open-questions.md` **in the meta-factory repo (`/root/agent-factories/`) — NOT resolvable from this skill tree**, which is why the in-corpus authorities stay `tools/docs/RC-CONTRACT.md` and this file; authored by the Open Questions instrument lane (owner order 2026-09-27). It reaches the skill-reload path through the **profile home's** `skills/meta-factory/open-questions.md` (`~/.opencrabs/profiles/ops/skills/meta-factory/open-questions.md`), a symlink to that file's template half — one inode, two paths, so the halves cannot drift. The heading and its position are kept so the `[LANE]` tag keeps resolving. The moved text was compared byte-identical to this section before the move; two deliberate corrections (the page-URL mechanism, read from the tool; one de-positioned line citation) are disclosed in the new file. Do not restate the contract here — a second copy is the drift this carve removed.
+## Open Questions register — the sanctioned "blocked on you" channel
+**MOVED 2026-09-27.** The contract now lives at `docs/instruments/open-questions.md` **in the meta-factory repo (`/root/agent-factories/`) — NOT resolvable from this skill tree**, which is why the in-corpus authorities stay `tools/docs/RC-CONTRACT.md` and this file; authored by the Open Questions instrument lane (owner order 2026-09-27). It reaches the skill-reload path through the **profile home's** `skills/meta-factory/open-questions.md` (`~/.opencrabs/profiles/ops/skills/meta-factory/open-questions.md`), a symlink to that file's template half — one inode, two paths, so the halves cannot drift. The heading and its position are kept so inbound `§section` citations keep resolving (the section is act-scoped since the 2026-12-11 narrowing, not `[LANE]`). The moved text was compared byte-identical to this section before the move; two deliberate corrections (the page-URL mechanism, read from the tool; one de-positioned line citation) are disclosed in the new file. Do not restate the contract here — a second copy is the drift this carve removed.
 
-## Decision Rollcall — owner-decision sweep, lanes post direct (owner order 2026-09-08 ~06:1xZ, topic 42487, ruling n=1994) [LANE]
+## Decision Rollcall — owner-decision sweep, lanes post direct (owner order 2026-09-08 ~06:1xZ, topic 42487, ruling n=1994)
 
 A repeatable owner-facing procedure, distinct from the T5 sweep (issue triage)
 and Duty-4 (skill input). When the owner says **"run a Decision Rollcall"**:

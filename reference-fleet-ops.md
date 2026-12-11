@@ -1,4 +1,4 @@
-## Cron prompts are POINTERS — the law is the single source of truth (owner order 2026-09-26) [LANE]
+## Cron prompts are POINTERS — the law is the single source of truth (owner order 2026-09-26)
 
 A **cron prompt carries the INVOCATION and the mechanical envelope, never the law.** The law lives in the skill corpus, and the prompt names where to read it. Owner's question, verbatim: *"why not make the laws the SSOT and cron prompt just the pointer?"* — because the drift it prevents is not hypothetical.
 
@@ -10,7 +10,7 @@ A **cron prompt carries the INVOCATION and the mechanical envelope, never the la
 
 **Envelope check before you call a prompt thin.** A trigger that **notifies a bound lane** is thin by construction — the work happens in a lane that has the skill loaded. A prompt whose cron session **is the worker** must additionally load the skill first, so it carries the load step and nothing more. Both shapes are thin; a prompt that restates a law is not, whichever shape it has.
 
-## Cron discipline — cadence floor & watchdog placement [LANE]
+## Cron discipline — cadence floor & watchdog placement
 
 Two cron laws that a lane gets wrong by running one command or by adding one leg. Both were learned from a real misfire, and both are *diagnostic discriminators* rather than advice.
 
@@ -39,7 +39,7 @@ All observed runtime events, anomalies, proposals, and feature ideas MUST follow
 - **No Human Priority Gates**: Lanes MUST NOT ask the human operator (Alexey) for priority determinations, sequence approvals, or "what should I work on next?" scheduling decisions.
 - **Autonomous Execution**: If multiple valid tasks, issues, or patrol duties are open and eligible, the lane selects and executes the highest-value eligible item autonomously, applies codified sorting criteria (e.g. FIFO, severity, dependency order), and drives to completion.
 
-## Throwaway probe homes — reap at rig teardown (HQ ruling 2026-09-20) [LANE]
+## Throwaway probe homes — reap at rig teardown (HQ ruling 2026-09-20)
 
 A behavioral probe that creates a throwaway profile home (`profiles/<name>`) **reaps it when the rig is done** — daemon stopped, rig dir removed, home removed — in the same shift that writes its verdict row. A home kept as a **reusable rig** is DECLARED in that row (name + why), so a later sweep reads it as intentional rather than as residue. The reap covers the home's **CRON ROWS** as well as its sessions and goals: a home left with an ENABLED job is not inert, because the default daemon adopts every registered non-active profile and runs a cron-only scheduler for it (`daemon.adopt_profiles` defaults true) — the job fires the moment anything adopts the home, with no daemon of its own and no rig running. **The REGISTRY is the switch, not the disk:** a reap is NOT complete when the directory moves — a profile still listed in `profiles.toml` stays ADOPTED, so the default daemon keeps the home's scheduler lock and its DB fds open however far away the data now sits. Unregister it (`opencrabs profile delete <name> --force`) as part of the reap, and do it BEFORE the move, because the CLI bails when the profile dir is already absent (#452) and a moved home is then un-unregisterable without the empty-placeholder workaround. Only a daemon restart releases the held inodes. Probe rigs are ad-hoc shell/python: neither `oc-smoke` nor `oc-smoke-evidence` creates a profile home, so no tool enforces this for you.
 
@@ -81,17 +81,17 @@ AND explicit `thread_id` (for forum-enabled chats). Never omit either.
 - `thread_id: null` (explicit General) is the only sanctioned way to target
   General; blind omission is not.
 
-## Topic domain alignment & rename authority (owner order 2026-09-10 03:48Z, updated 2026-09-14) [LANE]
+## Topic domain alignment & rename authority (owner order 2026-09-10 03:48Z, updated 2026-09-14)
 
 - **Topic domain alignment (owner order 2026-09-14):** Factory forum topics are organized around **persistent functional domain subsystems** (e.g. `Telegram: Host & Session Guards`, `Core: Streaming & Loop`, `Memory: Search & Indexing`, `Config: Typings & Writers`, `Ship: Carrier & Swap`, `Governance: Role Architecture`) rather than ephemeral issue numbers or short-lived task names. Topics serve as dedicated domain centers for issues within that area and cross-area issues touching their domain.
 - **Continuous topic alignment:** Auditor (Triage) and HQ actively rename topics whenever a lane's scope shifts or drifts to ensure topics remain strictly connected to their subsystem contents.
 - **Rename authority:** Auditor (Triage) and HQ are free to rename chats and forum topics — no owner approval needed. Keep titles descriptive (3–8 words, reflect actual domain/subsystem per the topic domain alignment policy); renames are bookkeeping, not surface-law sends, so this is not an editor carve-out — editors still never touch Telegram tools.
 
-## Tool logging rule (owner 2026-08-28) [LANE]
+## Tool logging rule (owner 2026-08-28)
 
 Every tool/script we build must be debuggable from its logs alone. Each state-changing step writes a timestamped, append-only journal line (input, action, outcome, exit code) to durable storage BEFORE the next step begins — the journal, not memory, is the record. If a crash or restart can leave a run unreconstructable from durable state (journal line + marker file + ledger event), the tool is NOT DONE. Applies to every stage tool and every future tool. **The swap journal VOCABULARY (line types, required fields, per-leg rows) is maintained in `s2-swap-journal-spec.md`** — this section carries the RULE, that file carries the vocabulary. 
 
-## CI-wait discipline & actor attribution (owner 2026-08-30 — fix batch) [LANE]
+## CI-wait discipline & actor attribution (owner 2026-08-30 — fix batch)
 
 **Canonical Waiter Discipline Standards (W1–W6):**
 1. **W1 (Detached execution standard):** Long-running commands (>60s) execute detached (`background: true`). Hand-rolled nohup/sleep loops are strictly forbidden.

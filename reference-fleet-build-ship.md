@@ -1,4 +1,4 @@
-## Landing & the trunk verdict — how a gated commit becomes a deploy (owner rulings 2026-11-30) [LANE]
+## Landing & the trunk verdict — how a gated commit becomes a deploy (owner rulings 2026-11-30)
 
 **ONE landing path.** `oc-ship`'s **ff-push** is the only way a gated commit reaches `main`. It is a
 plain push of new commits: it passes the `Ff only` ruleset (`deletion` + `non_fast_forward` +
@@ -34,7 +34,7 @@ of the 15 false gaps, where a success was derived that never happened.
 fails when a term the ontology defines has no producer in shipped code. Objects, cardinality, the
 state machine and the five rulings: `reference-glossary.md § Ship ontology`.
 
-## LLM Ergonomics & Efficiency Law (owner order 2026-09-13) [LANE]
+## LLM Ergonomics & Efficiency Law (owner order 2026-09-13)
 
 Every tool, schema, hint, error message, and prompt designed for agents must prioritize **LLM ergonomics and operational efficiency**. LLMs have limited context horizons, suffer amnesia across compactions, struggle with mental list arithmetic, and hallucinate when forced to reconstruct hidden state. Designing for agents means eliminating these failure modes at the interface:
 
@@ -51,7 +51,7 @@ Every tool, schema, hint, error message, and prompt designed for agents must pri
 
 **This register is bound by the same budget** — it carries only law that survives the binding-scope test above, and single-role law lives in that role's file.
 
-## Claim Release & Superseded Plans — the mechanisms exist; use them (v0.4.202, HQ ruling 2026-09-18) [LANE]
+## Claim Release & Superseded Plans — the mechanisms exist; use them (v0.4.202, HQ ruling 2026-09-18)
 
 **Origin:** the #299 duplicate-dispatch incident (lane 329bf3a3, 2026-09-18) reported two process gaps to HQ. Both were investigated against the live tooling, and NEITHER is a missing mechanism — each is a **discoverability** defect, so the cure is law text plus one doc fix in `oc-ledger`, not a new verb.
 
@@ -90,7 +90,7 @@ deleted; restoration shipped E0432, retracted same day).
 - **The operative procedure, so a hit can be trusted.** (1) After any grep against the ops log, EXCLUDE stream noise before believing a hit — `grep <term> <log> | grep -v 'TEXT_ACCUM\|TEXT_TAIL\|custom_openai_compatible'`: `mermaid.rs`/`telemetry.rs`/`handler.rs` source-path lines are real, provider-stream lines are noise. (2) Cross-check a claimed timestamp/id against a SECOND field (the telemetry `Telegram send ok` line carries the msg id and length). (3) If a "correction stamped" / "note written" claim matters, `tail` the file and READ the line back in the same turn. (4) A symptom-based verdict (the owner saw a raw fence) can be REAL while your log reconstruction is fake — separate the trusted symptom from the suspect reconstruction. **Ledger/log lines beat narration; a written record beats memory.**
 - **Tool-call ARGUMENTS do not survive a compaction, so read them back before citing any of them.** A `session_notify` recorded as `mode: now` in a report had actually run `delivery.mode=turn-end` — the value was written from memory, not from a receipt (measured 2026-09-12, inferhub ledger). The daemon's `[TOOL_ACCUM]` row for that call id carries `args_len` + `args_tail`: grep the call id, take the largest `args_len`, read the tail (the trailing JSON keys sit there). **But that row is `tracing::trace!` and the profile runs at `info`** — at the current level it is NEVER emitted (verified 2026-09-18: 0 genuine rows; last real emission 2026-09-15 under trace). When it is absent, read the DELIVERED ARTIFACT instead (for a notify, the target session's `messages` row in `opencrabs.db`), and **never claim a parameter you could not read back.**
 
-## Swap-head signature for rebase/synthesis/merge-derived binaries (owner 2026-09-03 "Land 1+2 only, keep version as-is") [LANE]
+## Swap-head signature for rebase/synthesis/merge-derived binaries (owner 2026-09-03 "Land 1+2 only, keep version as-is")
 
 Gate 4 (Session-Id trailer, `quick-build-linux.yml` ORDER gates) applies to every swap head. **Rebase, synthesis and merge heads cannot carry trailers**, so a bare (unsigned) head must never be dispatched to the build leg (2026-09-03: bare merge `d02f4e08` passed pr-checks GREEN, swap blocked exit 2 pre-install; fixed forward-only with empty marker `1d0dd4cc`. 2026-09-11: the atomic cutover head `12d25260` hit the same wall — `oc-verify-order: UNSIGNED`, chain rc 6 — and stranded main undeployed until marker `70b04864` was landed). **Every history rewrite — rebase, cherry-pick, merge — produces such a head, so this recurs.** Standing law:
 
