@@ -111,7 +111,7 @@ because a bypass that works once becomes the mechanism every later lane reaches 
 | a `CHANGELOG`, ledger or issue comment citing a sha | same: the cited sha is unreachable, so no later reader can verify the citation |
 | `smoke-verdicts.log` PASS rows | a verdict taken on the pre-rebase tree no longer names the tree that ships |
 
-**And the trailer loss is silent.** `fleet-directives.md §Swap-head signature for rebase/synthesis/merge-derived binaries` clause 4: rebase, cherry-pick and filter operations can STRIP `Session-Id` and `Issue-Ref` trailers, and the check is the TOOL (`oc-attrib --trailers-only --range <A..B>`), never a hand parse. A mid-development rebase performs that rewrite before there is any reason to, so the verification cost is paid repeatedly instead of once.
+**And the trailer loss is silent.** `reference-fleet-build-ship.md §Swap-head signature for rebase/synthesis/merge-derived binaries` clause 4: rebase, cherry-pick and filter operations can STRIP `Session-Id` and `Issue-Ref` trailers, and the check is the TOOL (`oc-attrib --trailers-only --range <A..B>`), never a hand parse. A mid-development rebase performs that rewrite before there is any reason to, so the verification cost is paid repeatedly instead of once.
 
 **What a lane does instead:** leave the branch alone and keep working. A moved `main` is not an emergency — the ship-time rebase handles it, and LEG3's `--ff-only` refusal at ship time is the DESIGNED signal to rebase then. If a conflict genuinely blocks (a file you must edit has moved under you), rebase once, immediately, and re-take every receipt that named an old sha. Do not make it a habit, and do not rebase "to keep CI honest": the gate runs on the tip, whatever its base.
 

@@ -215,7 +215,7 @@ change only on census evidence + owner word (ship-time fold, §FAMILY: META).
      and flags a `gh run watch` WITHOUT `--interval 30|60` (the forbidden 3s
      default → `UNTHROTTLED_WATCH`, or an off-spec interval →
      `OFF_SPEC_INTERVAL`) or any hand-rolled nohup/sleep CI poller spawn as a
-     law violation (fleet-directives.md §CI-wait discipline W1–W2; class list
+     law violation (reference-fleet-ops.md §CI-wait discipline & actor attribution W1–W2; class list
      `tools/docs/HEALTH-CLASSES.md`) — official surfaces are
      native detached execution (`background: true`) and one-shot `gh run view`
      (for a verdict); `oc-gate --wait` is the sanctioned blocking gate, and

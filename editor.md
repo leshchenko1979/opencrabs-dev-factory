@@ -2,7 +2,7 @@
 
 **Load only after SKILL.md confirmed the role is EDITOR.**
 
-> **RELOAD LAW & MANIFEST CURATION (Section 10):** Canonical procedure lives in `fleet-directives.md §Post-compaction skill reload & context manifest curation` (keep `opencrabs-dev`, `editor.md`, `fleet-directives.md` in `active_skills`, **plus `editor-smoke.md` — since the 2026-11-15 split it holds the Phase-6 body, so this router without it is a table of contents with no chapter for smoke**; re-read on compaction/spawn).
+> **RELOAD LAW & MANIFEST CURATION (Section 10):** Canonical procedure lives in `reference-fleet-reload.md §Post-compaction skill reload & context manifest curation` (keep `opencrabs-dev`, `editor.md`, `fleet-directives.md` in `active_skills`, **plus `editor-smoke.md` — since the 2026-11-15 split it holds the Phase-6 body, so this router without it is a table of contents with no chapter for smoke**; re-read on compaction/spawn).
 
 Scope: work from an issue — a BINARY issue on the FORK `leshchenko1979/opencrabs` (the single
 binary tracker since the owner's 2026-10-09 fork-first order) or a FACTORY issue on
@@ -54,7 +54,7 @@ editor-facing duties:
   `[session-notify from=<uuid>]` header or `session_search` — never a telegram
   tool aimed at their topic/thread or at the owner DM.
 - Process/tooling ideas (IDEA:) → route DIRECTLY to the owning lane by scope
-  (`fleet-directives.md §Direct dispatch`): HQ for skill/governance, Toolsmith for
+  (`reference-fleet-routing.md §Direct dispatch`): HQ for skill/governance, Toolsmith for
   CLI tools, Editors for code features. The TRIAGE IDEA BOX intake was RETIRED at
   v0.4.176 — do not send ideas there.
 - Duty 4 Skill Review Proposals (owner order 2026-09-11): When HQ broadcasts a Duty 4 poll,
@@ -70,11 +70,11 @@ editor-facing duties:
   Fallback target if Toolsmith
   is unreachable: the HQ lane; never sit on a broken tool.
 
-## Direct dispatch & CI execution discipline (owner order 2026-09-10, fleet-directives §Direct dispatch)
+## Direct dispatch & CI execution discipline (owner order 2026-09-10, reference-fleet-routing.md §Direct dispatch)
 
 **Direct dispatch:** work orders go sender → resource-owner directly, never through an intermediary lane. Address by full uuid from a same-turn roster read; stamp the dispatch + receipt id via `oc-ledger`.
 
-1. **Detached execution & actor attribution:** W1/W2/W6 of `fleet-directives.md §CI-wait discipline & actor attribution` bind unchanged. **A fix is a PUSH, not a dispatch.** `pr-checks.yml` runs on `push` under `concurrency: group: gate-${{ github.ref }}`, `cancel-in-progress: true`, so pushing the fix re-fires the gate and auto-cancels the superseded run — the mechanism that makes a second dispatch not merely redundant but harmful. a second `oc-gate` dispatch survives in ONE case only: a gate on the SAME sha must be re-run and no run on that ref is live. Dispatching onto a live run CANCELS it, and the fix loop then reads a cancelled run instead of a verdict.
+1. **Detached execution & actor attribution:** W1/W2/W6 of `reference-fleet-ops.md §CI-wait discipline & actor attribution` bind unchanged. **A fix is a PUSH, not a dispatch.** `pr-checks.yml` runs on `push` under `concurrency: group: gate-${{ github.ref }}`, `cancel-in-progress: true`, so pushing the fix re-fires the gate and auto-cancels the superseded run — the mechanism that makes a second dispatch not merely redundant but harmful. a second `oc-gate` dispatch survives in ONE case only: a gate on the SAME sha must be re-run and no run on that ref is live. Dispatching onto a live run CANCELS it, and the fix loop then reads a cancelled run instead of a verdict.
 2. **Checkout-ref is terminal truth (Duty-4 P2, v0.4.77):** the job NAME only identifies the DISPATCH; the run's checkout log line identifies the TESTED TREE — only the checkout-ref is terminal truth for code-level verdicts. Verify the run checked out your head sha before reading any verdict as lane evidence — `tools/ship/oc-verify-job <run-id> <source-ref>`, rc 4 = identity reported but never trusted; a mismatch is a carrier bug against the dispatch path — come straight to HQ with run id + checkout-ref + ledger incident stamp (suspect the single-flight dispatch lock adoption).
 3. **Run identity check (Duty-4 P3, v0.4.77):** after pushing, verify the run carries your head (its job NAME embeds the head sha) before waiting — a run on the wrong ref wastes the whole wait; `oc-gate` binds the pin with `oc_job_sha` over the job name and writes `journal/gate-<run>.json` (`tested_sha`); `headSha` is the carrier head and is never the pin. **The two obvious queries are BLIND to a PR-lane sha by construction** — `--branch` and a `headSha` scan both return EMPTY for a gated ref, because a `workflow_dispatch` run carries the CARRIER head: read the sha out of the **JOB NAME**. A PUSH run is the exception that proves the rule — its own `head_sha` IS the tested sha — but read the name anyway, because it is the one field both trigger kinds carry. General counter rule: `environment.md §Environment facts (all roles)` (binds every role that checks a gate, not editors only).
 4. **Dispatch-receipt gate:** a dispatch is not dispatchable-upon until its receipt is IN HAND — the dispatch command returned rc==0 AND an adopted run id is witnessed (API run-search / job-name decode for a recovered mid-flight invocation).
@@ -136,7 +136,7 @@ pull-check is YOUR duty; HQ notifies stay targeted per Duty 3.
 
 ## Decision Rollcall duty — owner decisions post direct, in YOUR topic
 
-When Triage announces a **Decision Rollcall**, follow `fleet-directives.md §Decision Rollcall` — lane-direct is the only legal delivery.
+When Triage announces a **Decision Rollcall**, follow `reference-fleet-routing.md §Decision Rollcall` — lane-direct is the only legal delivery.
 
 
 ## Tool reference — editor's daily table
@@ -156,7 +156,7 @@ Canonical descriptions + selftest contracts: `tools/docs/RC-CONTRACT.md` (full i
 
 *Plumbing (`oc-wt`, `oc-build`, `oc-gate`, `oc-issue-log`, `oc-attrib`, `oc-pr-fault-scope`) is orchestrated internally by `oc-start`, `oc-smoke` and — on the SHIPPER's side only — `oc-ship`.*
 
-Rules that outlive any table: journal read-back after every `oc-ledger` claim/stamp; terminal truth = `gh run view --json conclusion`, never a tool's exit code alone; the ≥30s detached-poll floor (`fleet-directives.md §CI-wait discipline & actor attribution`).
+Rules that outlive any table: journal read-back after every `oc-ledger` claim/stamp; terminal truth = `gh run view --json conclusion`, never a tool's exit code alone; the ≥30s detached-poll floor (`reference-fleet-ops.md §CI-wait discipline & actor attribution`).
 
 ## Phase 0 — Fresh base
 
@@ -266,7 +266,7 @@ touches the trailer area** (v0.4.71, Duty-4 P2). `tools/state/oc-attrib --repo <
 --trailers-only --range <A..B>` must show every expected trailer before the sha enters
 any gate or push (a hand-rolled `git interpret-trailers --parse` is agent-memory-as-gate-input; c27 J-5).
 
-**Test placement & coding standards** — the register is `fleet-directives.md §Coding & Testing Standards` (items 1–3, 5–6: no inline `#[cfg(test)]` in `src/`, `mod.rs` declarations-only, zero `Co-Authored-By`, zero `#[allow(dead_code)]`/`#[allow(unused)]`, `ONTOLOGY.md` sync). Two fork-discipline nuances are NOT CI gates and must not be cited as one: the `mod.rs` zero-`fn` rule, and the `ONTOLOGY.md` sync (v0.4.211/v0.4.213).
+**Test placement & coding standards** — the register is `reference-fleet-build-ship.md §Coding & Testing Standards` (items 1–3, 5–6: no inline `#[cfg(test)]` in `src/`, `mod.rs` declarations-only, zero `Co-Authored-By`, zero `#[allow(dead_code)]`/`#[allow(unused)]`, `ONTOLOGY.md` sync). Two fork-discipline nuances are NOT CI gates and must not be cited as one: the `mod.rs` zero-`fn` rule, and the `ONTOLOGY.md` sync (v0.4.211/v0.4.213).
 
 **Local fmt EXISTS and is pinned (v0.4.315) — use `oc-fmt --check` before you chain.** The formatter matches the gate's release byte-for-byte (§Box law), so a clean local check IS the verdict the gate will print — one 45-minute dispatch saved per formatting slip. **A green fmt leg is NOT evidence of a formatted tree:** `pr-checks.yml` runs fmt with `continue-on-error: true`, and its step reads `success` while the log prints the diffs. So never cite that leg as proof, and never read its greenness as "nothing to fix". What is still absent is a local **compile** path: the first real COMPILE check of a change remains the CI gate. A formatting-only diff on code that was already green stays **KEEP AS-IS; fix only what you introduced yourself**.
 
@@ -339,12 +339,6 @@ Your answer is always the SAME sequence:
 
 **Per-commit laws live in their phases:** branch-attached HEAD + signing → §Phase 4; worktree-writer exclusivity → §Phase 2. They bind EVERY commit in ANY phase — read them there.
 - **Checkable Completion Formula**: DONE = Bug reproduced + `index_search` caller check performed + fix committed with trailers + the fix sha is on `origin/main` and the shipper reports it DEPLOYED + **Phase 6 smoke re-test PASSED on the swapped binary** + worktree removed.
-
-## Phase 7 + 7b — RETIRED (2026-12-09, standalone)
-
-Upstream PR filing (7) and PR lifecycle / blocker routing (7b) are RETIRED with the HARVEST
-role. The editor's obligation ends at the behavioural PASS on the running binary, recorded in
-`smoke-verdicts.log` (§Completion Definition).
 
 ## Autonomous Editor Goal & Continuous Phase Execution Law (v0.4.149, owner order 2026-09-12) [LANE]
 

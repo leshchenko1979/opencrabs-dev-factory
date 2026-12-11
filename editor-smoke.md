@@ -4,7 +4,7 @@
 
 **Load when:** you are writing a smoke verdict, or you are deciding whether a leg can be parked. It is an APPENDIX to `editor.md`, never a second role file: the role, phase sequence and every cross-cutting law live there; where the two disagree `editor.md` wins and this file is the defect.
 
-> **RELOAD LAW:** read in full at claim (a Fresh Re-read set member, `editor.md §Phase 1 step 0`), re-read on entering Phase 6, and keep it in `active_skills` across compaction (`fleet-directives.md §Post-compaction skill reload & context manifest curation`).
+> **RELOAD LAW:** read in full at claim (a Fresh Re-read set member, `editor.md §Phase 1 step 0`), re-read on entering Phase 6, and keep it in `active_skills` across compaction (`reference-fleet-reload.md §Post-compaction skill reload & context manifest curation`).
 
 ## Phase 6 — Smoke Verification (oc-smoke)
 

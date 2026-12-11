@@ -2,7 +2,7 @@
 
 ## Law being satisfied
 
-Canonical: `fleet-directives.md §Tool logging rule` — every state-changing step writes a
+Canonical: `reference-fleet-ops.md §Tool logging rule` — every state-changing step writes a
 timestamped, append-only journal line (input, action, outcome, exit code) to durable
 storage BEFORE the next step begins. Applied here: a swap unreconstructable from journal
 + markers alone is NOT DONE; chat-scroll archaeology is failure.

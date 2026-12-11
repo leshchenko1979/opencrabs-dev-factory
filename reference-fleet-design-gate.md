@@ -66,7 +66,8 @@ Owner, verbatim: *"update your duty 4 and 6 laws so that next time reviewers fin
 
 ## EXCEPTION 4 — RETIRED with the HARVEST role (2026-12-09)
 
-This carve-out removed the design gate from the harvest lane's porting work. The HARVEST role is retired and nothing ports, so there is no flow left to exempt. **Do not reinstate it as a live exemption** — the four remaining carve-outs are listed in §Design-gate EXCEPTIONS.
+The carve-out removed the design gate from the harvest lane's porting work; nothing ports now, so
+there is no flow left to exempt. **Do not reinstate it as a live exemption.**
 
 
 ## EXCEPTION 5 — per-instrument law files under `docs/instruments/` in the meta-factory repo (`/root/agent-factories/docs/instruments/`); NOT resolvable from this skill tree — the in-corpus authorities stay `tools/docs/RC-CONTRACT.md` and this file (owner order 2026-09-27 05:41 MSK; second order 06:23 MSK)

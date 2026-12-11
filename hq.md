@@ -8,7 +8,7 @@ escalations from that lane land here. Skill-file authorship stays SOLELY
 with HQ (single-writer law unchanged; v0.4.87 carve-out: the
 TOOLSMITH lane owns `tools/` CODE — skill markdown never leaves this lane, except the per-instrument law files under `docs/instruments/` (see the EXCEPTION bullets in `fleet-directives.md`)).
 
-**RELOAD LAW & MANIFEST CURATION (Section 10):** Canonical procedure lives in `fleet-directives.md §Post-compaction skill reload & context manifest curation` (keep `opencrabs-dev`, `hq.md`, `fleet-directives.md` in `active_skills`; re-read IN FULL on compaction/spawn).
+**RELOAD LAW & MANIFEST CURATION (Section 10):** Canonical procedure lives in `reference-fleet-reload.md §Post-compaction skill reload & context manifest curation` (keep `opencrabs-dev`, `hq.md`, `fleet-directives.md` in `active_skills`; re-read IN FULL on compaction/spawn).
 **A compaction manifest names its sub-agents by ID, not by prose.** Where a manifest records that
 work was delegated, it carries the agent id and the task label beside the claim, because a summary
 that says "a sub-agent did X" cannot be re-checked by the next reader and cannot be resumed after a
@@ -118,7 +118,7 @@ answers "who is alive right now".
 | Routine version bump (default, v0.4.172) | **JIT pull-absorption** (advisory `n=5322`, owner order 2026-09-14): Routine version bumps do NOT emit mass fanout pings across dormant lanes. The core daemon harness automatically injects a JIT turn-start skill hint whenever an active skill diffs on disk (shipped in `#210`, commit `acb8c5e6`). Active lanes absorb the diff and execute `oc-drift-check <uuid> --ack` at their own natural boundaries without session churn. |
 | Breaking security/process shift or fleet halt | **`[ALL]` broadcast wave (`turn-end`)** via `oc-notify-fanout --title "CRITICAL SKILL SHIFT — v<v>"` — rules whose absence produces immediate procedural or security breaches. `now` is RETIRED and fails the delivery outright (#373); `interrupt` is the URGENT tier (`interrupt: true` is its legacy alias) — precedence framing, never deferred, but NOT pre-emption. A CRITICAL wave sends `turn-end` like any other, and against a mid-turn target it QUEUES for the next tool-loop boundary regardless of tier: the tier changes the FRAMING the target sees at that boundary, not the boundary itself. |
 | Explicit owner reload order | **`PUSH-ALL-QUIET` broadcast wave** via `oc-notify-fanout --title "SKILL CHANGE — v<v>"` (generates per-lane briefs, self-uuid reload instruction, DB-validated targets, ledger stamp). |
-| Confirm law (probe-verified 2026-09-07; mode enum corrected 2026-09-19) | `delivery=quiet` + `confirm=true` is a NO-OP watch — quiet always returns instantly with a deferred verdict + notify_id; confirm only watches synchronous states. Routine pushes: `turn-end` (THE default), NO confirm, fire-and-forget (drift-check is the comprehension guard). Mode semantics: `fleet-directives.md §Cross-lane message delivery discipline` (canonical). There is NO blocking-watch mode. |
+| Confirm law (probe-verified 2026-09-07; mode enum corrected 2026-09-19) | `delivery=quiet` + `confirm=true` is a NO-OP watch — quiet always returns instantly with a deferred verdict + notify_id; confirm only watches synchronous states. Routine pushes: `turn-end` (THE default), NO confirm, fire-and-forget (drift-check is the comprehension guard). Mode semantics: `reference-fleet-delivery.md §Cross-lane message delivery discipline` (canonical). There is NO blocking-watch mode. |
 | Worker >3 versions behind, acting substantively | targeted notify (mechanical drift and ack-row reads don't count) |
 
 
@@ -159,7 +159,7 @@ Bump propagation mechanics (B-F4 v0.4.96 — moved out of the table cell):
 > Delivery discipline per session-notify.md §Tool mechanics (DELIVERY ≠
 > QUEUE ACCEPTANCE canonical there): live roster check SAME turn; silent
 > target → one retry → ledger event note; `target_session` = FULL UUID only.
-> Delivery cadence and mode semantics: `fleet-directives.md §Cross-lane message delivery
+> Delivery cadence and mode semantics: `reference-fleet-delivery.md §Cross-lane message delivery
 > discipline` (canonical). `turn-end` IS the default; `now` is RETIRED and fails the
 > delivery outright.
 - **Checkable Completion Formula**: `DONE = oc-notify-fanout (or session_notify) executed + same-turn receipts verified (target confirmed woke or deferred receipt id recorded).`
@@ -448,11 +448,8 @@ What STAYS at this factory:
 - **Checkable Completion Formula**: `DONE = every catalog lens in the set derived by oc-review-persist check-cycle (the set is never enumerated here) has a persisted report under $OC_DEV_STATE/reviews/<cycle>/reports/ or a waivers.log row + check-cycle returns rc 0 + every load-bearing finding re-verified first-hand + accepted findings landed as ONE version batch + verdict table posted to owner topic 30220 + cadence reset stamped (oc-ledger stamp note "v<version> ACCEPTED").`
 ## Duty 7 — RETIRED (owner order 2026-09-14, v0.4.176)
 
-Duty 7 and the centralized Idea Box coordination queue are RETIRED; feedback routes directly to the
-process owner. **The routing table itself is NOT retired and is canonical at
-`fleet-directives.md §Unified Event Capture`** (tool anomaly → TOOLSMITH · skill/governance proposal
-→ `reviews/<cycle-id>/proposals/` or `oc-ledger stamp proposal` · domain code → the owning Editor
-lane via the fork tracker). Legacy references to "hq.md Duty 7" are retired.
+Feedback routes directly to the process owner. **The routing table is NOT retired and is canonical
+at `reference-fleet-ops.md §Unified Event Capture`**.
 
 ## Related Triage operations (ownership pointers)
 - **Backlog assignment (Duty T5, v0.4.92):** post-compaction sweep of OPEN fork issues against ledger claim-refs; unclaimed → route or surface here for dispatch.
@@ -465,7 +462,7 @@ role, and HQ holds no upstream watch, sync, parity or maintainer-relations duty.
 
 ## Detached command execution
 
-Canonical: `fleet-directives.md §CI-wait discipline & actor attribution` W1–W3. The four bullets
+Canonical: `reference-fleet-ops.md §CI-wait discipline & actor attribution` W1–W3. The four bullets
 below are the HQ-specific reads.
 
 - **Auto-resume & injection:** The daemon tracks detached executions natively and auto-resumes the session upon process completion.

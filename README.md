@@ -78,7 +78,7 @@ Highlights:
 
 - **Bare `#N` is fork-issue space** (`leshchenko1979/opencrabs`).
 - **CHANGELOG is newest-FIRST.**
-- **Every tool journals** (`fleet-directives.md §Tool logging rule`): state changes write timestamped lines to `tools.log` via `oc-log.sh` before the next step — being fully journaled is not the same as being done.
+- **Every tool journals** (`reference-fleet-ops.md §Tool logging rule`): state changes write timestamped lines to `tools.log` via `oc-log.sh` before the next step — being fully journaled is not the same as being done.
 - `battery-last.json` is committed on purpose — it is the durable ship receipt.
 
 ## Repo status

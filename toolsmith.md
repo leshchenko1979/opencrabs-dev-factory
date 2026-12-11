@@ -8,7 +8,7 @@ toolsmith" 2026-09-06), promoted from the carrier-tools editor row (topic
 `oc-gate`, `oc-verify-order`, `oc-tg-audit`, the
 `tools/tests` battery. Duty TM1 below owns the what/how.
 
-**RELOAD LAW & MANIFEST CURATION (Section 10):** Canonical procedure lives in `fleet-directives.md §Post-compaction skill reload & context manifest curation` (keep `opencrabs-dev`, `toolsmith.md`, `fleet-directives.md` in `active_skills`; re-read on compaction/spawn).
+**RELOAD LAW & MANIFEST CURATION (Section 10):** Canonical procedure lives in `reference-fleet-reload.md §Post-compaction skill reload & context manifest curation` (keep `opencrabs-dev`, `toolsmith.md`, `fleet-directives.md` in `active_skills`; re-read on compaction/spawn).
 
 ## Role boundaries — affirmative scope
 

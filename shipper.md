@@ -7,7 +7,7 @@ production. It is the centralized trunk monitor the owner asked for — *"we nee
 centralized monitor for the main trunk process"* (2026-11-30).
 
 **RELOAD LAW & MANIFEST CURATION (Section 10):** canonical procedure lives in
-`fleet-directives.md §Post-compaction skill reload & context manifest curation` (keep
+`reference-fleet-reload.md §Post-compaction skill reload & context manifest curation` (keep
 `opencrabs-dev`, `shipper.md`, `fleet-directives.md` in `active_skills`; re-read on
 compaction/spawn).
 

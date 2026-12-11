@@ -6,7 +6,7 @@ TRIAGE session's standing role — carved out of the HQ lane at v0.4.86
 so HQ keeps uninterrupted deep-work windows: skill
 authoring, procedure rulings, review batteries.
 
-**RELOAD LAW & MANIFEST CURATION (Section 10):** Canonical procedure lives in `fleet-directives.md §Post-compaction skill reload & context manifest curation` (keep `opencrabs-dev`, `triage.md`, `fleet-directives.md` in `active_skills`; re-read on compaction/spawn).
+**RELOAD LAW & MANIFEST CURATION (Section 10):** Canonical procedure lives in `reference-fleet-reload.md §Post-compaction skill reload & context manifest curation` (keep `opencrabs-dev`, `triage.md`, `fleet-directives.md` in `active_skills`; re-read on compaction/spawn).
 
 The Triage lane is INTERRUPTIBLE BY DESIGN: every work item is small and fast —
 ACK, ledger stamp, verify evidence, route. Deep work never lands here; it
@@ -282,7 +282,7 @@ rows, event notes, roster enrollment (T3), `confirmed` flags.
 
 **Trigger:** the owner's word "run a Decision Rollcall" — on demand, never
 self-scheduled (a cron/hook is a future owner decision). Full law:
-fleet-directives.md §Decision Rollcall; editor-side duty: editor.md
+reference-fleet-routing.md §Decision Rollcall; editor-side duty: editor.md
 §Decision Rollcall duty.
 
 **Your role is coverage + stamp, NOTHING more:**
@@ -291,7 +291,7 @@ fleet-directives.md §Decision Rollcall; editor-side duty: editor.md
    own topic, direct to the owner."
 2. Verify coverage: every holding lane either posted its list in its own
    topic or is sanctioned-silent — the checkable criterion (single home:
-   fleet-directives.md §Decision Rollcall item 3) is a same-turn
+   reference-fleet-routing.md §Decision Rollcall item 3) is a same-turn
    lane-targeted chase receipt, or the lane's own zero-decision statement on
    the ledger; a bare non-post is neither. A lane failing that criterion gets
    one targeted chase — to the lane, not a board complaint.
@@ -303,7 +303,7 @@ fleet-directives.md §Decision Rollcall; editor-side duty: editor.md
 delivery (item 2), the format law — no acks, no `telegram_send`, context +
 mermaid diagrams, ONE decision per message presented 1 by 1 (items 5–8) — and
 design/special-case owner gating, whose breach earns one targeted correction
-(item 9), all live at `fleet-directives.md §Decision Rollcall`. T7 points there and never
+(item 9), all live at `reference-fleet-routing.md §Decision Rollcall`. T7 points there and never
 re-carries them.
 
 
@@ -321,10 +321,9 @@ WHAT comes back: see `toolsmith.md` §Escalation — disk absorption
 
 ## Retired Duties & Forwarding Pointers
 
-- **HARVEST role — RETIRED (owner order 2026-12-09, standalone).** The factory no longer syncs with, ports to, or files PRs against upstream `opencrabs/opencrabs`; `harvest.md`, `upstream-merge-runbook.md` and `reference-upstream-refs.md` are retired with the role. The fork `leshchenko1979/opencrabs` is the binary tracker, and a fix landed and smoked on the fork is the finished state.
-- **ai-antispam / Outreach lane — RETIRED from the opencrabs-dev team (owner order 2026-09-12).** Chat `-1003993000918`, topic `10780`. Send it **no** board updates, dispatches, briefs, drift-check requests, ledger expectations or status nudges — it is not a board target and owes the process nothing. Its Triage-assigned batch (#3, #6, #8, #9, #10, #11, #12) is complete and all 12 issues on `leshchenko1979/ai-antispam-outreach` are closed. **The retired lane and this one share the `ai-antispam` roster label — read the TOPIC, not the label, before treating a directive as yours.** A fork/ship FREEZE or other opencrabs-dev fork/ship directive arriving in a topic that is actually an ai-antispam topic is not yours: check scope before stopping work, and do not send the worktree/dirty-count reply. (BS-5, c27 — moved here from the passive store; re-finding of c26 BS-8(b).)
-- **Duty T1 (Idea box intake)**: Retired v0.4.176 per direct process-owner routing. **Successor: `fleet-directives.md §Direct dispatch`** — ideas route DIRECTLY to the owning lane (HQ for skill/governance, Toolsmith for CLI tools, Editors for code features). There is no intake lane to send them to, so a pointer here is a routing dead end, not a hand-off.
-- **Duty T2 (Quirk intake & relay)**: Retired v0.4.176 per the Direct Dispatch Law. **Successor: `fleet-directives.md §Direct dispatch`** — tool anomalies route directly to Toolsmith; daemon faults route directly to GitHub fork issues.
+- **HARVEST role — RETIRED (2026-12-09, standalone).** `harvest.md`, `upstream-merge-runbook.md` and `reference-upstream-refs.md` are retired with it; the fork is the binary tracker.
+- **ai-antispam / Outreach lane — RETIRED from the opencrabs-dev team (owner order 2026-09-12).** Chat `-1003993000918`, topic `10780`. Send it **no** board updates, dispatches, briefs, drift-check requests or status nudges. **The retired lane and this one share the `ai-antispam` roster label — read the TOPIC, not the label, before treating a directive as yours:** a fork/ship FREEZE arriving in an ai-antispam topic is not yours, and owes no worktree/dirty-count reply.
+- **Duty T1 (Idea box intake) / Duty T2 (Quirk intake & relay)** — retired v0.4.176. **Successor: `reference-fleet-routing.md §Direct dispatch`** for both; a pointer here is a routing dead end, not a hand-off.
 
 ## Creating new editors (owner order 2026-09-01 21:56Z)
 
@@ -418,7 +417,7 @@ Without the term, a `done` row plus zero open claims satisfies the predicate and
 
 ### D4 — AUTHORSHIP — a defect in another's feature/fix is never dispatched for implementation (owner order 2026-10-04) [LANE]
 
-**Canonical owner-order record:** `fleet-directives.md §Contributor ownership — defects in others' features/fixes`. This subsection is the **operative dispatch law** — the gate the Triage lane applies when it decides what is wired for implementation.
+**Canonical owner-order record:** `reference-fleet-routing.md §Contributor ownership — defects in others' features/fixes`. This subsection is the **operative dispatch law** — the gate the Triage lane applies when it decides what is wired for implementation.
 
 Owner, verbatim: *"if we are about to file an upstream issue about a defect in a feature that was not implemented by us or in a fix that was not ours, we expect the owner of that fix/feature to fix it instead of fixing it ourselves unless I want to have an urgent fix on our fork only. This is to respect contributor ownership and to preserve their motivation and to foster their learning."* (The upstream-filing premise of this order is RETIRED — 2026-12-09, standalone; the ownership gate it states binds every fork/factory surface.)
 
