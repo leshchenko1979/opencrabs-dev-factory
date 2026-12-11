@@ -1,5 +1,43 @@
 <!-- rotation: entries older than v0.4.354 are in tools/docs/archive/CHANGELOG-pre-v0.4.354.md -->
 
+## v0.4.389 — the delivery section's receipts move to `war-stories.md`; the preload set drops another 16%
+
+The v0.4.388 narrowing left `reference-fleet-delivery.md` at **24,564 B — 43% of the whole `[LANE]`
+preload set in one file**, and 22,809 B of it in one section. The rules there are ~6 KB; the rest was
+measurement narrative, quoted owner orders and dated incidents wrapped around them. That is history,
+and `war-stories.md` is the routing law's own designated home for it — so the narrative moved and the
+law did not.
+
+**Every rule survives.** Verified by keyword sweep, not by reading: all 40 operative tokens still
+present (`turn-end`, `notify_policy.rs`, `No ack needed`, `oc-ledger stamp note`, `160 chars`,
+`ZERO-ACK`, `oc-ledger claim`, `Stalled Claim Nudge`, `Design-gated exemption`, `JIT turn-start`,
+`oc-notify-fanout`, `oc-drift-check`, `OC_LEDGER_LOCK_WAIT`, `last_acked`, `--by`, `NO-DRIFT`,
+`NO-HISTORY`, `oc-ontology-coverage`, `re-ruling ships a SWEEP`, `reply_to_message_id=30220`,
+`SKIP <uuid>`, `OC_FANOUT_FORUM_CHAT`, `final reply IS the delivery`, `starts a turn, not a queue`,
+`Gate the trigger`, `downstream handler`, `session/notify`, `24-hour clock`, `session-notify.journal`,
+`AWAITING_CHANNEL`, `await_external`, `await_stale_secs`, `tg_get_messages`, `channel_messages`,
+`second send`, `Read the topic back`, …). Marker counts held: MUST 13→13, NEVER 2→1 (two
+private-DM clauses merged into one that names both), `NOT ` 12→11 (same merge).
+
+| file | before | after |
+|---|---|---|
+| `reference-fleet-delivery.md` | 92L / 24,564 B | **73L / 15,112 B** |
+| `[LANE]` preload set (17 sections) | 57,420 B | **48,252 B** |
+| seven companions total | 123,899 B | **114,447 B** |
+| `fleet-directives.md` (index) | 109L / 10,313 B | 113L / 10,490 B |
+| `war-stories.md` (brain dir, rotation-exempt) | 342L / 22,836 B | 459L / 32,399 B |
+
+**Cumulative since the owner revoked the exemption:** preload set **84,205 B → 48,252 B, a 42.7% cut**,
+with the register itself 736L/127,134 B → 113L/10,490 B.
+
+The heading `## Cross-lane message delivery discipline (owner order 2026-09-04 22:31Z) [LANE]` is
+preserved byte-identically: eight live pointers cite it by name (`SKILL.md:162`, `hq.md:121`,
+`hq.md:162`, `session-notify.md:5`, `toolsmith.md:145`, `reference-fleet-routing.md:80`,
+`reference-fleet-delivery.md:19`, plus the index). A renamed heading silently breaks every one of them.
+
+Lint: `fleet-directives.md` and all seven companions clean. Four pre-existing findings remain
+(`editor.md`, `hq.md`, `triage.md`, `RC-CONTRACT.md`), untouched by this change.
+
 ## v0.4.388 — [LANE] narrowed to silent-failure law; the register meets its budget
 
 Owner order **2026-12-11**: the `[LANE]` tag meant "important law", which is not a test, so every

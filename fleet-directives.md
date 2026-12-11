@@ -10,7 +10,7 @@
 
 **`[LANE]` means SILENT-FAILURE LAW, not "important law".** Narrowed by owner order 2026-12-11. The test a section must pass to carry the tag: **if a lane never reads it, does the lane break something with no error, no red gate, and no other lane noticing?** Only then does it belong in every worker's reload set. A section that is important but *self-announcing* — a gate that reddens, a tool that refuses, a reviewer that rejects — does not need to be preloaded; the lane meets it at the moment it acts, and the act-scoped companion is the right home.
 
-- **[LANE] sections MUST be read IN FULL** at spawn and at compaction reload by every worker (`editor.md` / `triage.md` / `toolsmith.md` / `hq.md` RELOAD LAW). **17 sections, 57,420 B.** Before the 2026-12-11 narrowing this was 33 sections / 84,205 B — a third of it law a lane meets by doing its job.
+- **[LANE] sections MUST be read IN FULL** at spawn and at compaction reload by every worker (`editor.md` / `triage.md` / `toolsmith.md` / `hq.md` RELOAD LAW). **17 sections, 48,252 B.** Before the 2026-12-11 narrowing this was 33 sections / 84,205 B — a third of it law a lane meets by doing its job. The 2026-12-11 receipt pass moved the incident narrative out of the delivery section to `war-stories.md`, taking the preload set from 57,420 B to 48,252 B with no rule demoted.
 - **Everything untagged is ACT-SCOPED: read the section before you act in its area, never preloaded.** The index below is the map; the section is opened on approach. Untagged is **not** "optional" and **not** "weaker" — it is law that announces itself. A lane that skips an act-scoped section gets refused, reddened or corrected; a lane that skips a `[LANE]` section ships a silent defect.
 - **HQ re-reads the WHOLE register IN FULL** — every companion below — because it owns and rules on the directives (v0.4.96, lens B-F1).
 - A companion is opened by its own path; the index names every section it contains, so a lane can find a rule without loading a file that does not carry it.
@@ -31,7 +31,7 @@
 
 ## Companion files — the cross-role law
 
-Seven files, 57 sections, 123,899 B total. Every heading below is byte-identical to the one this register carried.
+Seven files, 57 sections, 114,447 B total. Every heading below is byte-identical to the one this register carried.
 
 ### `reference-fleet-attribution.md` — 1 sections, 1 [LANE]
 
