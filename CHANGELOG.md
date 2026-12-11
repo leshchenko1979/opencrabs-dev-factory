@@ -1,5 +1,58 @@
 <!-- rotation: entries older than v0.4.354 are in tools/docs/archive/CHANGELOG-pre-v0.4.354.md -->
 
+## v0.4.388 — [LANE] narrowed to silent-failure law; the register meets its budget
+
+Owner order **2026-12-11**: the `[LANE]` tag meant "important law", which is not a test, so every
+worker preloaded **84,205 B across 33 sections** at every spawn and every compaction reload. It now
+means one thing: **if a lane never reads the section, does it break something with no error, no red
+gate, and no other lane noticing?** Only then is it preloaded. Everything else is ACT-SCOPED — read
+on approach, never preloaded, and neither optional nor weaker.
+
+**Result: 33 sections / 84,205 B → 17 / 57,420 B, a 31.8% cut**, verified by measuring each
+section's byte span including its `###` children, not by summing headings. 16 sections demoted,
+28,284 B, all self-announcing: a gate that reddens, a tool that refuses, or a reviewer that rejects.
+
+**This release also closes the budget debt.** The 2026-10-02 q44 exemption was revoked, and
+`fleet-directives.md` could not meet the cap by relocation — 54 of its 58 sections bind ALL roles,
+single-role content totals 8,658 B, and every destination role file is itself over cap. It is now an
+**index** (109L / 10,313 B) over seven subject companions, all under both caps:
+
+| companion | bytes |
+|---|---|
+| `reference-fleet-delivery.md` | 24,564 |
+| `reference-fleet-routing.md` | 20,084 |
+| `reference-fleet-design-gate.md` | 18,405 |
+| `reference-fleet-reload.md` | 18,474 |
+| `reference-fleet-ops.md` | 16,158 |
+| `reference-fleet-build-ship.md` | 15,846 |
+| `reference-fleet-attribution.md` | 10,368 |
+
+The law moved **byte-exact**: 57/57 headings byte-identical, zero duplicated, zero lost, and all 14
+inbound `§section` citations still resolve. `oc-lint-laws` findings 5 → 4; `fleet-directives.md` is out.
+
+**Five defects the split itself introduced, fixed in the same window:**
+
+- The "split test is BINDING SCOPE" paragraph was duplicated verbatim at `:7` and `:9`.
+- `:5` still asserted the Decision Rollcall was `[LANE]`-tagged after the tag was stripped.
+- `reference-fleet-reload.md:17` carried the falsified *"read the list as INTENT, not a guarantee"*
+  line the owner had corrected — while `SKILL.md:252` already contradicted it. Rewritten to separate
+  the two mechanisms: nothing enforces the SET, but `tool_loop.rs:1493` re-injects the BODY every turn
+  (192/206 = 93.2% measured); the role ANSWER is what does not survive, hence STEP ZERO.
+- The reload demand and the manifest curation both named `fleet-directives.md` as if it were still the
+  law. It is an index now, so that loaded the map and none of the territory — the same
+  router-vs-procedure trap the file documents for `editor-smoke.md`. Both now name the six companions
+  that carry a `[LANE]` section.
+- `reference-fleet-routing.md:122` said its heading was kept "so the `[LANE]` tag keeps resolving" on a
+  section whose tag was just stripped.
+
+**Correction to the published record.** `ab7741b62`'s body enumerated the demoted sections from
+memory and got it wrong — it named ~10 that never carried the tag and omitted Issue provenance. The
+tag removal was mechanical and unaffected; only the record was false, corrected in `8aa71962d`.
+
+**Still owed, filed not fixed:** factory **#376** — `DEFAULT_CORPUS` (`oc-lint-laws:135`) and
+`LAW_FILES` (`oc-ledger:2421`) are hardcoded rosters that do not name the seven companions, so the
+size rule that forced this split cannot see its own output. `tools/**` is TOOLSMITH's surface.
+
 ## v0.4.387 — role identity is resolved mechanically, not remembered
 
 One content commit, `SKILL.md` only. Owner order **2026-12-11**: lanes keep forgetting which role
