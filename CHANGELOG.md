@@ -49,6 +49,13 @@ inbound `§section` citations still resolve. `oc-lint-laws` findings 5 → 4; `f
 memory and got it wrong — it named ~10 that never carried the tag and omitted Issue provenance. The
 tag removal was mechanical and unaffected; only the record was false, corrected in `8aa71962d`.
 
+**Bundled commits** (the version record is the only place a bundled fix's ship date exists):
+`ea32e245b` (four dead/false pointers — Phase-7 2c, the retention claim, the `Closes #N` derivation),
+`72d246fe1` (q44 exemption revoked, register declared bound), `c7360df19` (fanout/swap notification
+bodies deslopped — another lane's work), `c171a5faf` (the split), `d49bac959` (split-rationale
+correction: no section was relocatable), `ab7741b62` (the narrowing), `8aa71962d` (demoted-list
+correction), `84a734d86` (this entry + version bump), `252672941` (battery receipt).
+
 **Still owed, filed not fixed:** factory **#376** — `DEFAULT_CORPUS` (`oc-lint-laws:135`) and
 `LAW_FILES` (`oc-ledger:2421`) are hardcoded rosters that do not name the seven companions, so the
 size rule that forced this split cannot see its own output. `tools/**` is TOOLSMITH's surface.
