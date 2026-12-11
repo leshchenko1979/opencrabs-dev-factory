@@ -1122,7 +1122,7 @@ swap_execute() {
     _op_why="$OP_WHY"
     if [ -n "$_op_why" ]; then
       _gap_rc=1
-      a2a_notify_retry "[oc-swap OPERATOR] sha=$SHA run=$RUN_ID — nobody was told about this landing: $_op_why. Contributors NOT woken: ${FO_NAMES:-<none recorded>}. Their work IS deployed: each needs a manual wake, and an unowned site needs a Session-Id trailer on the culprit commit. Journal: $JF" && _gap_rc=0
+      a2a_notify_retry "Landing live, nobody woken: $_op_why. Not woken: ${FO_NAMES:-none recorded} — each needs a manual wake. Journal: $JF" && _gap_rc=0
       jline fanout-gap "$_gap_rc" "$(jq -cn --argjson a "$_gap_rc" --arg why "$_op_why" --arg note "$ATTRIB_NOTE" --argjson u "$FO_UN" --argjson ur "$FO_UR" --arg n "$FO_NAMES" \
         '{a2a_accepted:($a==0), triggers:$why, attribution:$note, unowned:$u, unresolved:$ur, unnamed:$n}')"
       echo "$OC_DEPLOY_PROG: operator notify — $_op_why; swap stands" >&2
@@ -1209,7 +1209,7 @@ swap_execute() {
   else
     ledger_stamp "$BY_LBL2" "swap-result ROLLED_BACK sha=$SHA run=$RUN_ID: post-verify mismatch after bounce (seq8 exit=1); backup $BAK restored + re-verified match=$([ "$PV_MATCH" = 1 ] && echo true || echo false); markers+baseline restored; journal=$JF" "swap-result"
   fi
-  A2A_RC=1; a2a_notify_retry "[oc-swap PHASE B] ROLLBACK sha=$SHA run=$RUN_ID — post-verify failed after bounce, backup restored, re-verify match=$([ "$PV_MATCH" = 1 ] && echo true || echo false). DRILL=$DRILL. Journal: $JF" && A2A_RC=0
+  A2A_RC=1; a2a_notify_retry "ROLLBACK: post-verify failed after the bounce — backup restored, re-verify match=$([ "$PV_MATCH" = 1 ] && echo true || echo false).$([ "$DRILL" = 1 ] && echo ' DRILL.') Journal: $JF" && A2A_RC=0
   jline receipt "$A2A_RC" "$(jq -cn --argjson a "$A2A_RC" --arg o "${A2A_OUTCOME:-none}" --arg w "${A2A_WHY:-}" '{result:"rolled-back", a2a_accepted:($a==0), a2a_outcome:$o, a2a_why:$w}')"
   shadow_log swap "$SHA" "$FEATURES" "rolled-back"
   if [ "$DRILL" = "1" ]; then

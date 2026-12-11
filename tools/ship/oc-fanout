@@ -431,7 +431,7 @@ green_leg() { # $1=run id $2=built sha — one notify per contributing session
   title="post-swap: ${bsha:0:8} live"
   while IFS= read -r uuid; do
     [ -n "$uuid" ] || continue
-    text="oc-fanout: run $run built ${bsha:0:8} is DEPLOYED (features=$feat, range $range). Your commits landed in this ship — please smoke-test your part on the live box. (issue #24 mechanical notify)"
+    text="Your commits are live in ${bsha:0:8}${feat:+ — features: $feat}. Please smoke-test your part on the live box."
     notify_one "$uuid" contributor "$title" "$text" "$run"
   done <<< "$sessions"
 }
@@ -518,8 +518,8 @@ red_leg() { # $1=run id $2=run json — RED blame attribution + suspect cc (issu
       || die 3 "fanout red: cannot READ the Session-Id trailer set of head $head — git interpret-trailers could not run. Instrument fault, NOT an unsigned commit (#266); the run is left unmarked so the next scan retries."
     if [ -n "$_act" ]; then
       jline attributed 0 "{\"run\":\"$run\",\"owner\":\"-\",\"blamed\":[],\"suspect\":[],\"fallback\":\"workflow-level\",\"actor\":\"$_act\",\"jobs\":0}"
-      title="CI RED: run $run — workflow-level failure (no jobs ran)"
-      text="oc-fanout: run $run FAILED at the WORKFLOW level — GitHub dispatched 0 jobs, so nothing was built or tested and no code is implicated. Your push ${head:0:8} is the actor. The usual cause is a workflow file GitHub cannot schedule (no jobs: key, or invalid YAML). Fix the workflow and re-push; no lane is blamed. (issue #303 mechanical notify)"
+      title="CI RED: no jobs ran"
+      text="CI did not run: GitHub dispatched 0 jobs, so nothing was built or tested. Your push ${head:0:8} is the actor — the workflow is unschedulable (no jobs: key, or invalid YAML). Fix it and re-push."
       notify_one "$_act" actor "$title" "$text" "$run"
     else
       jline attributed 0 "{\"run\":\"$run\",\"owner\":\"-\",\"blamed\":[],\"suspect\":[],\"fallback\":\"workflow-level-no-actor\",\"actor\":\"-\",\"jobs\":0}"
@@ -545,8 +545,8 @@ red_leg() { # $1=run id $2=run json — RED blame attribution + suspect cc (issu
     # `"jobs-unreadable"`, so a reader can tell all three apart from the journal
     # alone.
     jline attributed 0 "{\"run\":\"$run\",\"owner\":\"-\",\"blamed\":[],\"suspect\":[],\"fallback\":\"no-sites\"}"
-    title="CI RED: run $run — human review needed"
-    text="oc-fanout: run $run FAILED with no parseable file:line annotations (HUMAN-FLAG). Sessions active in range ${range:0:19}…: $(git -C "$REPO_DIR" log --format='%b' "$range" 2>/dev/null | grep -Eo '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' | LC_ALL=C sort -u | paste -sd' ' -). Blame attribution impossible from annotations — inspect the run manually. (issue #24 mechanical notify)"
+    title="CI RED: human review needed"
+    text="CI failed with no file:line annotations, so blame cannot be attributed (HUMAN-FLAG). The sessions active in this range are in the journal — inspect the run and wake whoever owns it."
     # factory #266: the trailer read is a BARE ASSIGNMENT, not a stage in the
     # pipe. `... | while ...; done | sed | sort` reported the status of `sort`,
     # so a git failure inside the loop was indistinguishable from "this commit
@@ -617,15 +617,15 @@ red_leg() { # $1=run id $2=run json — RED blame attribution + suspect cc (issu
     tot="$(jq -r --arg u "$uuid" '.[$u].sites | length' <<< "$blamed_json")"
     if [ "${tot:-0}" -gt 10 ] 2>/dev/null; then cap="$cap (+$((tot-10)) more — full list in journal)"; fi
     cs="$(jq -r --arg u "$uuid" '.[$u].commits | unique | join(", ")' <<< "$blamed_json")"
-    title="CI RED: run $run — your commits are blamed"
-    text="oc-fanout: run $run FAILED. git blame at head points at your commit(s) $cs for: $cap. Fix-forward or respond in your lane. (issue #24 mechanical notify)"
+    title="CI RED: your commits are blamed"
+    text="CI failed. git blame points at your commit(s) $cs for: $cap. Fix forward."
     notify_one "$uuid" blamed "$title" "$text" "$run"
   done <<< "$(jq -r 'keys[]' <<< "$blamed_json")"
   while IFS= read -r uuid; do
     [ -n "$uuid" ] || continue
     fs="$(jq -r --arg u "$uuid" '.[$u] | unique | join(", ")' <<< "$suspect_json")"
-    title="CI RED: run $run — suspect cc"
-    text="oc-fanout: run $run FAILED. Blame points elsewhere, but your commits touched the blamed file(s): $fs. cc only — no action needed unless the culprit is unreachable. (issue #24 mechanical notify)"
+    title="CI RED: suspect cc"
+    text="CI failed elsewhere, but your commits touched the blamed file(s): $fs. cc only — no action."
     notify_one "$uuid" suspect "$title" "$text" "$run"
   done <<< "$(jq -r 'keys[]' <<< "$suspect_json")"
   return 0

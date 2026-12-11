@@ -2285,6 +2285,16 @@ NSTUB2
   grep -q "aaaaaaaa-1111" "$NOTIFY_LOG" && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: live uuid not notified"; }
   grep -q "bbbbbbbb-bbbb" "$NOTIFY_LOG" && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: dead uuid attempt missing"; }
   grep -q "(unsigned)" "$NOTIFY_LOG" && { fail=$((fail+1)); echo "SELFTEST FAIL: unsigned row notified"; } || pass=$((pass+1))
+  # 17e-bis. (#375) THE GREEN BODY CARRIES ONLY WHAT THE LANE ACTS ON. Owner
+  #      order 2026-12-11: deslop the fanout notifications. The prose had NO
+  #      test, which is why it re-bloated with run ids, ranges, sender prefixes
+  #      and `(issue #NN mechanical notify)` provenance tags the reader cannot
+  #      use. These arms are the guard: a future re-bloat reds here.
+  check_lacks "375-green-body-no-issue-tag" "$(cat "$NOTIFY_LOG")" "mechanical notify"
+  check_lacks "375-green-body-no-run-id" "$(cat "$NOTIFY_LOG")" "run 222"
+  check_lacks "375-green-body-no-sender-prefix" "$(cat "$NOTIFY_LOG")" "oc-fanout:"
+  check_lacks "375-green-body-no-range" "$(cat "$NOTIFY_LOG")" "range "
+  check_has "375-green-body-says-smoke" "$(cat "$NOTIFY_LOG")" "smoke-test your part"
   local FJ; FJ="$(ls "$SD/oc-deploy/journal/"fanout-222-*.jsonl 2>/dev/null | head -1)"
   [ -n "$FJ" ] && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: no fanout journal file"; }
   if [ -n "$FJ" ]; then
@@ -2400,6 +2410,10 @@ Session-Id: cccccccc-1111-2222-3333-444444444444"
   check_rc "fanout-suspect-rc" $rc 0
   check_has "fanout-suspect-counts" "$out" "notified=2 skipped=0 unowned=0"
   grep -q "suspect cc" "$NOTIFY_LOG" && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: no suspect-role notify"; }
+  # 17h-bis. (#375) Neither blamed nor suspect bodies carry operator internals.
+  check_lacks "375-blame-no-issue-tag" "$(cat "$NOTIFY_LOG")" "mechanical notify"
+  check_lacks "375-blame-no-sender-prefix" "$(cat "$NOTIFY_LOG")" "oc-fanout:"
+  check_lacks "375-blame-no-respond-in-lane" "$(cat "$NOTIFY_LOG")" "respond in your lane"
   grep '"step":"attributed"' "$(ls "$SD/oc-deploy/journal/"fanout-670-*.jsonl | head -1)" | grep -q "dddddddd-1111" \
     && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: suspect uuid missing from attributed line"; }
   # 17h. RED fixture 3 — blamed commit has NO trailer: unowned, nothing notified
@@ -2436,6 +2450,15 @@ Session-Id: 99999999-8888-7777-6666-555555555555"
   check_rc "fanout-nosite-rc" $rc 0
   grep -q "99999999-8888" "$NOTIFY_LOG" && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: fallback did not notify range session"; }
   grep -q "HUMAN-FLAG" "$NOTIFY_LOG" && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: fallback text missing HUMAN-FLAG"; }
+  # 17i-bis. (#375) The HUMAN-FLAG body no longer dumps every session uuid in
+  #      the range. It keeps the contract token (asserted above, matched against
+  #      argv which carries the TITLE) and points at the journal instead: a list
+  #      of strangers is noise to the lane that receives it, and cannot be acted
+  #      on. The ADDRESS still reaches the range session — the stub records it on
+  #      .addr, which is the leg above.
+  check_lacks "375-humanflag-no-uuid-dump" "$(cat "$NOTIFY_LOG")" "Sessions active in range"
+  check_lacks "375-humanflag-no-issue-tag" "$(cat "$NOTIFY_LOG")" "mechanical notify"
+  check_lacks "375-humanflag-no-sender-prefix" "$(cat "$NOTIFY_LOG")" "oc-fanout:"
   # 17i-bis. (#303) THE THREE STATES OF THE JOBS LIST, told apart. Before this,
   #      `red_leg` built its site list with `gh api ... 2>/dev/null | jq ...` and
   #      never read `$?`, so a FAILED read and a genuinely EMPTY list produced
@@ -4252,6 +4275,12 @@ OP372STUB
   check_rc "372-contrib0-rc" "$ORC372" 0
   check_rc "372-contrib0-sends" "$(_op_count)" 1
   case "$(cat "$OPLOG")" in *"contributors=0"*) pass=$((pass+1)) ;; *) fail=$((fail+1)); echo "SELFTEST FAIL: #372 contributors=0 message does not name its trigger" ;; esac
+  # (#375) the operator body carries the trigger and the journal path — not the
+  # sha, the run id, or the sender prefix. The lane acts on the trigger.
+  check_lacks "375-opgap-no-sha" "$(cat "$OPLOG")" "sha="
+  check_lacks "375-opgap-no-run-id" "$(cat "$OPLOG")" "run="
+  check_lacks "375-opgap-no-prefix" "$(cat "$OPLOG")" "[oc-swap "
+  check_has "375-opgap-names-journal" "$(cat "$OPLOG")" "Journal: "
   grep -q '"step":"fanout-gap"' "$OFJ" && pass=$((pass+1)) \
     || { fail=$((fail+1)); echo "SELFTEST FAIL: #372 the operator send was not journaled as fanout-gap"; }
   jq -e 'select(.step=="fanout-gap") | (.triggers|test("contributors=0"))' "$OFJ" >/dev/null 2>&1 \
