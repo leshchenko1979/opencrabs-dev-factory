@@ -73,7 +73,7 @@ Roles **DO NOT intersect**:
 
 - The Editor NEVER installs/swaps binaries, NEVER restarts daemons, NEVER dispatches
   BUILD runs, and NEVER arms a ship chain. Build triggers: §Hard rules
-  (A3 ruling 2026-08-29); the Phase-7 step-2c pr-checks dispatch is a lint/test gate,
+  (A3 ruling 2026-08-29); the CI gate (`pr-checks.yml`, `editor.md §Phase 5`) is a lint/test gate,
   not a build trigger.
 - **Hand-off point — one, and it is the push:** the Editor's work ends when the gated sha
   is on fork `main` (branch pushed, gate green, ff-merged, shas reported). The **SHIPPER**
@@ -186,7 +186,7 @@ to another session, another role's topic, the forum General area, an unrelated c
 | Answers | does my feature WORK for a user right now? | is the code correct by analysis standards? | is the feature actually INSIDE the artifact we are about to deploy? |
 | What | behavioral drive of ONE shipped feature | compile/run verification: cargo fmt, clippy, cargo test | static markers: binary strings/symbols, sha256 identity vs artifact, source-tree grep |
 | Where | live `opencrabs-ops` unit, its real surfaces (Telegram, cron, MCP) | GitHub Actions ONLY — the CI gate (`pr-checks.yml`). Carrier build COMPILES the artifact but runs NO test leg (removed 2026-08-31, `e71dba58`) | this box, against the DOWNLOADED artifact + its source tree — nothing running |
-| When | after a swap notify (`editor-smoke.md`) | pre-flight gate before PRs/ff-merge (Phase 7 step 2c) — `pr-checks.yml` is the ONLY CODE-TESTS locus | pre-swap, every cycle — inside the SHIPPER's chain (`oc-swap` swap path) |
+| When | after a swap notify (`editor-smoke.md`) | pre-flight gate before landing on `main` (`editor.md §Phase 5` beat 2) — `pr-checks.yml` is the ONLY CODE-TESTS locus | pre-swap, every cycle — inside the SHIPPER's chain (`oc-swap` swap path) |
 | Who | owning Editor | Editor dispatches the gate and reads conclusions; `oc-build` reads build conclusions | nobody in this factory: the SHIPPER's `oc-ship --from-main` runs it |
 | Toolchain | none — local cargo FORBIDDEN in any form (binaries disabled 2026-08-28; editor.md §Box law) | CI's own — never local | `grep -a` (**NOT `strings`**: it drops multi-byte UTF-8, so every emoji-prefixed card marker reads ABSENT), `sha256sum`, `git grep` — none compile anything |
 | Evidence | one line: drove X, observed Y (+ run id / sha) | job/step conclusions read via API | marker found/not-found + checksum line in baseline.json |
@@ -249,7 +249,7 @@ HARVEST role is RETIRED. Fork branch lifecycle is still Triage's
   (Editor/HQ/Triage/Toolsmith/Shipper/Reviewer lenses), gate colors (GREEN/RED with run
   receipt), phases, tool names. No ad-hoc synonyms; a NEW concept is proposed via the poll
   format and named on owner word. Reviewer A (REDUNDANCY + ONTOLOGY) enforces this lens-side.
-- **Context Manifest Curation:** on compaction the manifest MUST retain this skill, `fleet-directives.md` and the active role file (plus `opencrabs-dev/editor-smoke.md` for an editor lane — the ONLY surviving phase appendix, since `editor-ship.md` was deleted 2026-12-02) — the set, its reasoning and the measured caveat are `fleet-directives.md §Post-compaction skill reload & context manifest curation`. **The retention is INTENT, not a guarantee: no layer enforces it**, so reload with `load_brain_file` when a compaction drops a skill.
+- **Context Manifest Curation:** on compaction the manifest MUST retain this skill, `fleet-directives.md` and the active role file (plus `opencrabs-dev/editor-smoke.md` for an editor lane — the ONLY surviving phase appendix, since `editor-ship.md` was deleted 2026-12-02) — the set, its reasoning and the measured caveat are `fleet-directives.md §Post-compaction skill reload & context manifest curation`. **Retention is mechanical: `tool_loop.rs:1493` re-injects the active skill body every turn** (93.2% measured — 192 of 206 factory compactions had it back on the very next turn), so the SKILL returns by itself; the ROLE ANSWER does not, which is why STEP ZERO resolves it mechanically. Reload with `load_brain_file` only for a file that is still missing.
 - ONLY HQ edits skill files. **The set is DERIVED, never enumerated:** every `*.md` in the skill
   directory, plus `war-stories.md` at the profile root. A hand-maintained list goes stale silently —
   **the enumeration below is a convenience INDEX, never the authority**: a file on disk is HQ-only
