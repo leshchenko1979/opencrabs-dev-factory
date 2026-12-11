@@ -15,7 +15,7 @@ globs:
   - ~/.opencrabs/profiles/*/skills/opencrabs-dev/**
   - ~/.opencrabs/profiles/*/opencrabs-dev/**
   - ~/.opencrabs/profiles/*/projects/opencrabs-dev/**
-version: 0.4.386
+version: 0.4.387
 author: leshchenko1979
 metadata:
   tags: [opencrabs, rust, ci, quick-build, binary-swap, worktree, session-notify]
@@ -39,9 +39,27 @@ surface law, gates, editor creation, tool-problem triage (Triage lane), cadence)
 `fleet-directives.md` — re-homed from ops AGENTS.md/MEMORY.md per owner order 2026-09-02.
 Load it before ANY opencrabs-dev work.
 
-## STEP ZERO — establish the role (mandatory on every load)
+## STEP ZERO — establish the role (mandatory on every session start AND after every compaction)
 
-Ask the operator which role this session employs.
+**The skill body survives a compaction mechanically; the ANSWER does not.** `tool_loop.rs:1493`
+re-injects active skill bodies into `system_brain` on every turn (#219), so a lane keeps this whole
+file — including this section — and has still lost its role, because the role lived in conversation
+history that the compaction cleared. Measured 2026-12-11: 192 of 206 factory-lane compactions (93.2%)
+had the skill body back on the very next turn, and the lanes still forgot what they were. So resolve
+the role mechanically, in this order, BEFORE any work:
+
+1. **Ask yourself: what role am I?** — at session start and again after any compaction.
+2. **Read `session_context`** — `operation="get"`, `key="role"`. The store is keyed by the session id,
+   which a compaction does not change, so a role established once is still there afterwards.
+3. **If it is absent, ask the operator** which role this session employs, then **store it** —
+   `session_context operation="set" key="role" value="<ROLE>"`. Never proceed on a guess; never re-ask
+   once it is stored.
+4. **Load the role file through a TOOL read** (`read_file` / `load_brain_file`) — never as prose.
+   That read is what fires `mark_aux_seen`, and that record is what makes the role file body
+   re-inject after the next compaction. A lane merely *told* "you are the EDITOR" in conversation
+   has nothing recorded, so nothing survives.
+
+Valid values: `EDITOR` · `HQ` · `TRIAGE` · `TOOLSMITH` · `SHIPPER`. Never invent a sixth.
 
 | Role | Owns | Procedure file |
 |------|------|----------------|

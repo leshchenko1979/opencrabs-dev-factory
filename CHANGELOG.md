@@ -1,5 +1,34 @@
 <!-- rotation: entries older than v0.4.354 are in tools/docs/archive/CHANGELOG-pre-v0.4.354.md -->
 
+## v0.4.387 — role identity is resolved mechanically, not remembered
+
+One content commit, `SKILL.md` only. Owner order **2026-12-11**: lanes keep forgetting which role
+they are. The fix is STEP ZERO, rewritten from a one-line prompt into a four-step mechanical
+resolution.
+
+**What the measurement showed.** The earlier answer (my own, given the same day) was that
+`SKILL.md` does not reliably survive compaction and needed a prompt override plus a binary change.
+That was wrong. `tool_loop.rs:1493` re-injects active skill bodies into `system_brain` on EVERY turn
+(#219), backed by `session_seen_skills.active` at boot, `promote_seen_to_active` at the compaction
+boundary (#947), and `mark_aux_seen` for role files. Measured across the ops logs, 2026-12-04→12-11:
+**192 of 206 factory-lane compactions (93.2%) had the skill body re-injected on the very next turn**,
+with all 14 remainders accounted for (12 sessions repurposed to another skill, 2 simply ended).
+
+So the body survives and the ANSWER does not: the role was given in conversation, and conversation is
+what a compaction clears. STEP ZERO now says so, cites the mechanism, and gives the resolution order —
+ask yourself, read `session_context` key `role`, ask the operator and STORE it if absent, then load
+the role file **through a tool read** so `mark_aux_seen` fires and the role file body survives the next
+compaction the same way the skill body already does. Valid values enumerated; no sixth role.
+
+**Why not `AGENTS.md`** (the original 3-line proposal, withdrawn on owner correction 2026-12-11): the
+ops `AGENTS.md` is injected into every lane on this box, including factories that have no role files
+and no `opencrabs-dev` skill, where a role-resolution instruction would be noise pointing at a
+procedure that does not exist for them. The skill body is the correct — and only — carrier, because it
+is re-injected mechanically and only into sessions that hold it.
+
+No prompt override. No binary change. No new mechanical carrier.
+
+
 ## v0.4.386 — closure is never a side effect of a push
 
 One content commit. Owner ruling **2026-12-10 07:47Z ("Go your rec")** on the `Closes #N` dilemma
