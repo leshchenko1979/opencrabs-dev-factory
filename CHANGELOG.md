@@ -28,6 +28,13 @@ is re-injected mechanically and only into sessions that hold it.
 
 No prompt override. No binary change. No new mechanical carrier.
 
+Bundled in this version (the sync range, named per the C8 rule — this entry is the only place their
+ship date exists): `befd2a469` the swap receipt addresses its contributors, not a fixed topic (#372) ·
+`a0bd21826` the trap's measured DEPLOYED arms get a wake-visible receipt (#370) · `1932b1adc` +
+`2d875c5d6` oc-ship refuses a busless chain at ARM and oc-build heartbeats the ship-wait arm (#369) ·
+`f46e5aa47` oc-smoke `--markers` is carrier-scoped and blind for `tools/**` fixes · `4e2956b9d` +
+`4cc9cb5f8` battery receipts · `6b5d1dafe` v0.4.386 bundled-commit naming.
+
 
 ## v0.4.386 — closure is never a side effect of a push
 
