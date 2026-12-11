@@ -169,6 +169,11 @@ change only on census evidence + owner word (ship-time fold, §FAMILY: META).
      single-command interface, (d) the cost already paid (incident, ledger row, run
      id) or the word `unpriced`. A finding with no (c) is not a finding — it is the
      rule restated in other words, and HQ REJECTS it.
+     VOCABULARY HOME: the writing-side statement of this test — including when a
+     rule is legitimately a GATE and must stay prose — lives at
+     `skills/writing-for-agents/SKILL.md` §When the rule should be a tool. J applies
+     it to the law corpus; a writer applies it before publishing, which is the
+     cheaper place to catch it.
      THE STANDING EXEMPLAR (the finding that created this lens): the docs-only LEG1
      exclusion set — law shipped a 21-path snapshot PLUS a `grep` telling a lane to
      re-derive it, i.e. agent memory as a gate input. Amended v0.4.161 so the TOOL
@@ -246,6 +251,12 @@ change only on census evidence + owner word (ship-time fold, §FAMILY: META).
      duplicating another tool's job, a ritual two tools cover in half each.
      Lens A reviews duplicate RULES; E reviews duplicate/chainable INTERFACES.
      Each finding names the merge/verb-move + its single-command shape.
+     THIRD CASE, NOT E'S: two live PROCEDURES reaching one outcome (a retired
+     route still fully documented beside its survivor, so a lane takes the dead
+     one and reports green from it) is neither a duplicate rule nor a chainable
+     pair. Definition and retirement procedure: `skills/writing-for-agents/SKILL.md`
+     §One right way — this lens reports the tool-side pair it can see; the
+     doc-side divergence is a finding for whoever reads the doc, not a J/E verdict.
      EXCLUDES: one-off chains, anything with an approval gate between the
      steps (a gate is human judgment — never merged away).
    - **Reviewer F — TOOL CODE REVIEW:** the tools/ implementations themselves
