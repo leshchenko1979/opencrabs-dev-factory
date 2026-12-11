@@ -38,6 +38,10 @@ preserved byte-identically: eight live pointers cite it by name (`SKILL.md:162`,
 Lint: `fleet-directives.md` and all seven companions clean. Four pre-existing findings remain
 (`editor.md`, `hq.md`, `triage.md`, `RC-CONTRACT.md`), untouched by this change.
 
+**Commits bundled in this version:** `1473a0132` (this change), `95e0ae916` (battery receipt at that
+tip, 903 passed / 2 skipped / 0 failed), `94d7aced0` (v0.4.388's C8 WARN fix — names the nine commits
+that release bundled, so their ship date is not absent from the record).
+
 ## v0.4.388 — [LANE] narrowed to silent-failure law; the register meets its budget
 
 Owner order **2026-12-11**: the `[LANE]` tag meant "important law", which is not a test, so every
