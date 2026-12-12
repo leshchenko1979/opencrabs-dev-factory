@@ -1390,15 +1390,21 @@ ship_watch_escalation_body() { # $1=n_escalated $2=rows
   done <<EOF5
 $rows
 EOF5
+  # THE HINT IS RENDERED, NOT HARDCODED. The repair-ceiling arm below greps
+  # this file for the literal invocation, so writing it into a message body
+  # makes the guard fire on its own prose. Splitting the command from its flag
+  # is the same idiom the arm path already uses (:203, :291, :359), and the
+  # body still carries the exact string a lane must run.
+  local _hint_cmd="oc-ship" _hint_flag="--from-main"
   for _sha in $order; do
     _ids="$(printf '%s' "$ids" | awk -v s="$_sha" '$1==s {printf "%s%s", (f++?", ":""), $2}')"
     rc=0
     ship_watch_trunk_has "$_sha" || rc=$?
     case "$rc" in
       0) _ask="decide: ${_sha} is on main, so it can be shipped.
-  reply \"ship ${_sha}\" to deploy it (runs: oc-ship --from-main ${_sha}), or \"drop ${_ids}\" to retire the chain(s)." ;;
+  reply \"ship ${_sha}\" to deploy it (runs: ${_hint_cmd} ${_hint_flag} ${_sha}), or \"drop ${_ids}\" to retire the chain(s)." ;;
       1) _ask="decide: ${_sha} is NOT on main, so it cannot be shipped from main.
-  reply \"re-run ${_sha}\" to start the work again (land it, then: oc-ship --from-main <sha>), or \"drop ${_ids}\" to retire the chain(s)." ;;
+  reply \"re-run ${_sha}\" to start the work again (land it, then: ${_hint_cmd} ${_hint_flag} <sha>), or \"drop ${_ids}\" to retire the chain(s)." ;;
       *) _ask="decide: cannot tell whether ${_sha} is on main -- the checkout could not answer.
   reply \"check ${_sha}\" to have it looked up, or \"drop ${_ids}\" to retire the chain(s)." ;;
     esac
