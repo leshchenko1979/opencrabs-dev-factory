@@ -1,5 +1,24 @@
 <!-- rotation: entries older than v0.4.379 are in tools/docs/archive/CHANGELOG-v0.4.354-v0.4.378.md and tools/docs/archive/CHANGELOG-pre-v0.4.354.md -->
 
+## v0.4.390 — two law commits landed after the v0.4.389 stamp; published as a version
+
+The daily heartbeat's law-digest leg fired: every version field agreed at 0.4.389 while the law corpus
+had moved, because two docs commits landed after the bump's stamp and neither was ever published. That
+is the one case the frontmatter cannot see — a law edit that never reaches a bump leaves the digest
+drifted and the version string self-consistent.
+
+`21e3b2f85` — owner order 2026-12-11 ("Rotate CHANGELOG + delete retired blocks"): 25 entries
+(v0.4.354..v0.4.378) moved verbatim to `tools/docs/archive/CHANGELOG-v0.4.354-v0.4.378.md`; four
+retired blocks compressed, not deleted, because three carried live law; 24 stale `fleet-directives.md §X`
+pointers repaired after the 2026-12-11 split moved those sections. CHANGELOG 113,166 B → 30,824 B; lint
+findings 5 → 4, all pre-existing.
+
+`444bf18a2` — two vocabulary-home pointers in `review-lenses.md`: Reviewer J ↔ `§When the rule should be
+a tool` (with the gate carve-out), Reviewer E ↔ `§One right way` as a third case it does not own.
+
+Battery: the last PASS receipt (903 passed / 2 skipped / 0 failed) is graded at `1473a0132`; every
+commit above it is documentation, which the sync's containment gate exempts.
+
 ## v0.4.389 — the delivery section's receipts move to `war-stories.md`; the preload set drops another 16%
 
 The v0.4.388 narrowing left `reference-fleet-delivery.md` at **24,564 B — 43% of the whole `[LANE]`
