@@ -1207,23 +1207,13 @@ INFLIGHT_N=""; INFLIGHT=0
 # one waking the lane that ran it, with SHA and STATE_DIR unset so the state line
 # read "deployed.sha is ABSENT" off the root path and the sha rendered "?".
 CHAIN_INTENT=0
-# #672: set when NO leg runs in this chain and the gate is carried forward from an
-# earlier run. The banner must not then claim a mode that never ran.
-#
-# #325: this flag means "no gate leg ran in THIS chain" — it is TRUE for every
-# adopted-gate path, so it must NOT be deleted (that would regress #672 and make
-# the banner claim FAST/FULL over a gate that never ran here). What was WRONG was
-# the PROSE at the three patch-id match sites: they journalled "carrying the gate
-# forward" as though the carry had been GRANTED, then the unconditional receipt
-# check (:33xx) refused the chain rc 3 because a receipt written BEFORE the rebase
-# names the OLD sha BY DESIGN (measured 2026-12-04/05 shipping #1190: journal read
-# CARRIED-FORWARD, chain died rc 3, three re-arms and a misdiagnosis). A patch-id
-# match is a MATCH, not a carry: the carry exists only once the receipt binds the
-# sha this chain ships. The match sites now say exactly that.
-GATE_CARRIED_FORWARD=""
-# #672: the docs-only SKIP is a third no-leg path -- same false banner (`FAST`
-# claims fmt+clippy ran when nothing ran).
-GATE_SKIPPED_DOCS=""
+# #672 / D4: GATE_CARRIED_FORWARD and GATE_SKIPPED_DOCS used to be declared here
+# as the "no leg ran in THIS chain" flags behind the banner's CARRIED-FORWARD and
+# SKIPPED-DOCS modes. Their only setters lived inside the retired landing half,
+# so on every surviving path they held "" for the whole run and the modes they
+# gated were unreachable. Declarations, banner arms and the LEG4 elif are all
+# deleted together (D4) rather than left half-applied; the surviving no-leg path
+# is --from-main, which is decided by FROM_MAIN, not by a flag.
 # #355: the run that gated THIS sha, resolved on the dispatch path too (it was
 # previously parsed only inside the rc=5 resume loop), so LEG4 can name its
 # gate to oc-build instead of landing silently.
@@ -3240,15 +3230,6 @@ fi
 # owner-carried call (reported, not fixed, by the retirement refactor).
 
 # #672: THE TRUTHFUL GATE-MODE BANNER, printed only once the gate is RESOLVED.
-# In the --gated-sha / --gated-run paths NO leg runs in this chain: the gate is
-# carried forward from an earlier run, and that run's job name carries no mode
-# marker (measured: `gate / PR-lane gates (<sha>)` only), so the carried mode
-# is not readable from it either. Claiming "FAST ... the all-features TEST leg
-# does NOT run" over a borrowed FULL run is therefore a false evidence claim --
-# and the detached log this prints to is exactly what a lane cites as its LEG3
-# receipt (measured 2026-09-28, lane c2ba4ef2: --gated-sha printed FAST while
-# carrying run 36401057885 forward, whose "Run tests" step ran 9970 passed / 0
-# failed). CARRIED-FORWARD states only what is true: no leg ran HERE.
 # --from-main: NO GATE LEG RUNS IN THIS CHAIN AT ALL, and this arm is the
 # ONLY production path that reaches this banner (the --gated-sha/--gated-run
 # paths are refused by the fence before it, and under --from-main oc-build logs
@@ -3261,41 +3242,34 @@ fi
 # NO-GATE-LEG is the truthful token, in #672's own vocabulary: "no gate leg ran
 # in THIS chain". The note still NAMES the skip, so a lane cannot quote this
 # run as CI-gate evidence.
+#
+# D4 (2026-12-12): the SKIPPED-DOCS and CARRIED-FORWARD arms that used to sit
+# here are DELETED, not disabled. Their only setters (`GATE_SKIPPED_DOCS="1"`,
+# `GATE_CARRIED_FORWARD="1"`) lived inside the retired landing half; the current
+# file has five references and every one is a read or a "" initialisation, so
+# both arms and the `case ... CARRIED-FORWARD|SKIPPED-DOCS)` they fed were
+# unreachable on every surviving path. Verified against the pre-cut file, which
+# has 6 setters -- that is the positive control for "zero setters here".
 if [ "$FROM_MAIN" = "1" ]; then
   SHIP_GATE_MODE="NO-GATE-LEG"
   SHIP_GATE_NOTE="no gate leg ran in THIS chain -- --from-main enters at LEG4, and the sha's gate was its push-run branch gate, not a leg of this chain. The all-features TEST leg does NOT run here, so this chain is NOT CI-gate evidence"
-elif [ "$GATE_SKIPPED_DOCS" = "1" ]; then
-  SHIP_GATE_MODE="SKIPPED-DOCS"
-  SHIP_GATE_NOTE="the gate did NOT run in THIS chain -- docs-only commit (owner ruling 2026-09-12); this chain is NOT CI-gate evidence"
-elif [ "$GATE_CARRIED_FORWARD" = "1" ]; then
-  SHIP_GATE_MODE="CARRIED-FORWARD"
-  # #325: this states the FACT (no leg ran here), never a grant. Reaching this
-  # banner means the receipt check above already PASSED, so the carry IS granted
-  # by the time it prints — but the note must not imply the flag alone authorised
-  # anything, because a reader who greps the LEG1 line for "carried forward" would
-  # otherwise conclude the carry was granted at match time.
-  SHIP_GATE_NOTE="no gate leg ran in THIS chain; the gate was adopted from an earlier run and the receipt check above bound it to this sha (see the LEG1 line for its id)"
 fi
 printf 'oc-ship: GATE MODE = %s (%s)\n' "$SHIP_GATE_MODE" "$SHIP_GATE_NOTE" >&2
 journal "GATE MODE $SHIP_GATE_MODE — $SHIP_GATE_NOTE"
 
-# factory #39's INERT warning, reworded 2026-11-25 (factory #181 retirement):
-# the #1936 mitigation this block once guarded is DEAD — the carrier declares
-# `test_threads` and IGNORES it, and the flag is not forwarded on ANY path any
-# more (the fresh path notes the retirement where the #39 forward used to be).
-# On the CARRIED-FORWARD / SKIPPED-DOCS paths no gate leg is dispatched HERE at
-# all, so a carried run was never mitigated evidence and cannot become one: the
-# block keeps SAYING so instead of dropping the request silently. The old
-# out-of-band remedy named --test-threads and is gone with the retirement —
-# there is nothing left to apply.
+# factory #39's INERT warning, reworded 2026-11-25 (factory #181 retirement).
+# `--test-threads` is RETIRED: the carrier declares `test_threads` and IGNORES
+# it, and the flag is not forwarded on ANY path any more. The old out-of-band
+# remedy named --test-threads and is gone with the retirement — there is nothing
+# left to apply — so the flag is simply stated to be ignored rather than dropped
+# silently. D4 deleted the `case ... CARRIED-FORWARD|SKIPPED-DOCS)` that used to
+# gate this notice: both of its arms were unreachable (see the banner above), and
+# a notice conditioned on an unreachable mode is a notice no caller ever sees.
+# What remains is TRUE on every path, including --from-main/NO-GATE-LEG, where no
+# gate leg is dispatched at all.
 if [ -n "$TEST_THREADS" ]; then
-  case "$SHIP_GATE_MODE" in
-    CARRIED-FORWARD|SKIPPED-DOCS)
-      printf 'oc-ship: --test-threads %s is retired 2026-11-20 (#181) and NOT forwarded on any path -- GATE MODE = %s additionally dispatches NO gate leg here, so the carried run never received the retired #1936 mitigation and no remedy re-arms it (the carrier ignores the input; there is nothing to apply).\n' \
-        "$TEST_THREADS" "$SHIP_GATE_MODE" >&2
-      journal "LEG1 --test-threads $TEST_THREADS retired (#181) + INERT on $SHIP_GATE_MODE (no dispatch here)"
-      ;;
-  esac
+  printf 'oc-ship: --test-threads %s is retired 2026-11-20 (#181) and NOT forwarded on any path — the carrier ignores the input, so there is nothing to apply.\n' "$TEST_THREADS" >&2
+  journal "LEG1 --test-threads $TEST_THREADS retired (#181) + INERT on $SHIP_GATE_MODE (no forward on any path)"
 fi
 
 # ---- no-self-ping guard ----------------------------------------------------
@@ -3341,10 +3315,6 @@ elif [ -n "$GATED_SHA" ]; then
   GATE_ARGS+=(--gated-sha "$GATED_SHA")
 elif [ -n "$GATE_RUN_ID" ]; then
   GATE_ARGS+=(--gated-run "$GATE_RUN_ID")
-elif [ "$GATE_SKIPPED_DOCS" = "1" ]; then
-  # No gate exists BY DESIGN on this path (docs-only commit, no changed path
-  # compiled into the binary). Declare it, audibly, rather than land silently.
-  GATE_ARGS+=(--allow-ungated-push "LEG1 GATE-SKIPPED-DOCS: docs-only commit, no changed path is compiled into the binary (owner ruling 2026-09-12 11:04Z)")
 else
   # LEG1 returned GREEN but the run id did not survive its stdout. Disclose the
   # bookkeeping failure in the journal entry rather than block the landing.

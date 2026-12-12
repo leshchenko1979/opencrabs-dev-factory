@@ -654,6 +654,17 @@ EOF
   check_rc "test-threads/shape-usage" "$RC" 2
   [ -s "$T/prchecks.log" ] && bad "test-threads/shape-dispatched-nothing" || ok "test-threads/shape: rc 2 and NO dispatch"
   case "$OUT" in *"non-negative integer"*) ok "test-threads/shape-names-the-contract" ;; *) bad "test-threads/shape-names-the-contract: $OUT" ;; esac
+  # D4: a VALID --test-threads must reach the retirement notice, not die at the
+  # arg boundary like the arm above. This is the notice D4 rewrote: it used to be
+  # gated on `case "$SHIP_GATE_MODE" in CARRIED-FORWARD|SKIPPED-DOCS)`, two modes
+  # with no surviving setter, so NO caller could ever see it -- a flag documented
+  # as "accepted and inert" whose inertness was never actually stated. It is now
+  # unconditional, which is true on every path including this one.
+  RC=0; OUT="$(FAKE_PRCHECKS_LOG="$T/prchecks.log" run_chain --from-main "$_fm" --wait 5 --test-threads 4 2>&1)" || RC=$?
+  case "$OUT" in
+    *"is retired 2026-11-20 (#181) and NOT forwarded on any path"*) ok "test-threads/retirement-notice-reaches-the-caller" ;;
+    *) bad "test-threads/retirement-notice-reaches-the-caller: a valid --test-threads was accepted silently (rc=$RC)" ;;
+  esac
 
   # 3. LEG4 rc map — LIVE on the --from-main path.
   #    Every arm below asserts a branch of the `case "$SHIP_RC"` that follows
