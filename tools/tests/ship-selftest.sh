@@ -322,6 +322,11 @@ EOF
 #!/usr/bin/env bash
 case "$1" in
   ship) [ -n "${FAKE_SHIP_LOG:-}" ] && echo "$*" >> "$FAKE_SHIP_LOG"
+        # §21d/21e MIGRATED: the survival driver needs a window to SIGTERM
+        # inside, and FAKE_SLOW_GATE is a GATE latency — unreachable on
+        # --from-main, which dispatches no gate. The slow leg on the live path
+        # is the carrier ship, so the knob lives here.
+        [ -n "${FAKE_SLOW_SHIP:-}" ] && sleep "$FAKE_SLOW_SHIP"
         # Contract-faithful rc (defect #336): the real `oc-deploy ship
         # --execute --wait` exits 6 on a terminal-RED carrier build and 5 on
         # a wait-timeout / rebase-gate refusal — it NEVER exits 3 from the
@@ -2708,12 +2713,17 @@ EOF
   git -C "$T/clone" add -A && git -C "$T/clone" commit -qm detach --trailer "Session-Id: $FIXTURE_SESSION"
   DSHA="$(git -C "$T/clone" rev-parse HEAD)"
   git -C "$T/clone" push -q -f origin detach-fixture
+  # §21 MIGRATED (--from-main): the detach (oc-ship:2382), the loop guard and the
+  # cgroup predicate all sit BEFORE the dead block (:3239), so they are live on the
+  # only blessed acting verb. The fixture sha is landed first because --from-main
+  # verifies the commit is an ancestor of origin/main (:3129) before it re-execs.
+  _DFM="$(fm_land "$DSHA")"
   git -C "$T/clone" checkout -q main
   git -C "$T/clone" reset -q --hard origin/main
 
   # 21a. INSIDE the cgroup -> the detach MUST fire, and the re-exec'd chain
   #      must still carry the SAME argv (a drained "$@" would die rc 2 with
-  #      "--sha required" — the failure mode ORIG_ARGS exists to prevent).
+  #      "--from-main required" — the failure mode ORIG_ARGS exists to prevent).
   rm -f "$T/journal.log" "$T/detach-a.log" "$T/detach-stdio.log"
   RC=0; OUT="$(OC_SHIPCHAIN_IMPL=0 OC_PRCHECKS_BIN="$T/fake-prchecks" OC_DEPLOY_BIN="$T/fake-deploy" \
     OC_ISSUELOG_BIN="$T/fake-issuelog" OC_FORK_REPO="$T/clone" \
@@ -2722,10 +2732,10 @@ EOF
     OC_SHIPCHAIN_IN_UNIT_CGROUP=1 OC_SHIPCHAIN_DETACH_CMD="$T/fake-detach" \
     OC_SHIPCHAIN_LOG="$T/detach-stdio.log" \
     FAKE_DETACH_LOG="$T/detach-a.log" FAKE_PRCHECKS_LOG="$T/prchecks.log" \
-      bash "$SELF" --sha "$DSHA" --branch detach-fixture --wait 5 2>&1)" || RC=$?
+      bash "$SELF" --from-main "$_DFM" --wait 5 2>&1)" || RC=$?
   check_rc "detach-inside-cgroup-rc" "$RC" 0
   [ -s "$T/detach-a.log" ] && ok "detach-fired" || bad "detach-fired"
-  grep -q -- "--sha $DSHA" "$T/detach-a.log" && ok "detach-preserves-argv" || bad "detach-preserves-argv"
+  grep -q -- "--from-main $DSHA" "$T/detach-a.log" && ok "detach-preserves-argv" || bad "detach-preserves-argv"
   # LAW 17 residual: the re-exec must bind stdio to a FILE. The marker is
   # written by the fixture's own stderr, which is inherited from the redirected
   # re-exec — so it can reach a file only when the redirect exists. Without
@@ -2753,7 +2763,7 @@ EOF
     OC_SHIPCHAIN_FREEZE_OVERRIDE=1 OC_DEPLOY_STATE_DIR="$T/state" \
     OC_SHIPCHAIN_IN_UNIT_CGROUP=1 OC_SHIPCHAIN_DETACHED=1 OC_SHIPCHAIN_DETACH_CMD="$T/fake-detach" \
     FAKE_DETACH_LOG="$T/detach-b.log" FAKE_PRCHECKS_LOG="$T/prchecks.log" \
-      bash "$SELF" --sha "$DSHA" --branch detach-fixture --wait 5 2>&1)" || RC=$?
+      bash "$SELF" --from-main "$_DFM" --wait 5 2>&1)" || RC=$?
   check_rc "detach-loopguard-rc" "$RC" 0
   [ -s "$T/detach-b.log" ] && bad "detach-loopguard-no-reexec" || ok "detach-loopguard-no-reexec"
 
@@ -2768,7 +2778,7 @@ EOF
     OC_SHIPCHAIN_FREEZE_OVERRIDE=1 OC_DEPLOY_STATE_DIR="$T/state" \
     OC_SHIPCHAIN_IN_UNIT_CGROUP=0 OC_SHIPCHAIN_DETACH_CMD="$T/fake-detach" \
     FAKE_DETACH_LOG="$T/detach-c.log" FAKE_PRCHECKS_LOG="$T/prchecks.log" \
-      bash "$SELF" --sha "$DSHA" --branch detach-fixture --wait 5 2>&1)" || RC=$?
+      bash "$SELF" --from-main "$_DFM" --wait 5 2>&1)" || RC=$?
   check_rc "detach-outside-cgroup-rc" "$RC" 0
   [ -s "$T/detach-c.log" ] && bad "detach-not-taken-outside-cgroup" || ok "detach-not-taken-outside-cgroup"
 
@@ -2836,16 +2846,16 @@ setsid env \
   OC_SHIPCHAIN_IMPL=0 OC_SHIPCHAIN_IN_UNIT_CGROUP="$HOOK" \
   OC_SHIPCHAIN_DETACH_CMD="$T/fake-detach" FAKE_DETACH_LOG="$D" \
   OC_SHIPCHAIN_LOG="$T/detach-surv-stdio.log" \
-  FAKE_SLOW_GATE=3 \
+  FAKE_SLOW_SHIP=3 \
   OC_PRCHECKS_BIN="$T/fake-prchecks" OC_DEPLOY_BIN="$T/fake-deploy" \
   OC_ISSUELOG_BIN="$T/fake-issuelog" OC_FORK_REPO="$T/clone" \
   OC_TOOLS_NOLOG=1 OC_SHIPCHAIN_LEDGER="$J" \
   OC_SHIPCHAIN_FREEZE_OVERRIDE=1 OC_DEPLOY_STATE_DIR="$T/state" \
-  bash "$SELF" --sha "$SHA" --branch detach-fixture --wait 5 > "$T/surv.out" 2>&1 &
+  bash "$SELF" --from-main "$SHA" --wait 5 > "$T/surv.out" 2>&1 &
 CHAIN_PID=$!
 i=0
 while [ "$i" -lt 300 ]; do
-  grep -q "LEG1 gate start" "$J" 2>/dev/null && break
+  grep -q "LEG4 ship start" "$J" 2>/dev/null && break
   i=$((i+1)); sleep 0.05
 done
 kill -TERM -"$CHAIN_PID" 2>/dev/null
@@ -2888,7 +2898,7 @@ DRIVER
       OC_SHIPCHAIN_FREEZE_OVERRIDE=1 OC_DEPLOY_STATE_DIR="$T/state" \
       OC_SHIPCHAIN_NO_ISSUE_PROBE=1 OC_SHIPCHAIN_IN_UNIT_CGROUP=0 \
       OC_SHIPCHAIN_BUS_PROBE_CMD="$_probe" \
-        bash "$SELF" --sha "$DSHA" --branch detach-fixture --wait 5 2>&1)" || _rc=$?
+        bash "$SELF" --from-main "$_DFM" --wait 5 2>&1)" || _rc=$?
     printf '%s' "$_o" > "$T/bus-out.log"
     printf '%s' "$_rc"
   }
@@ -2933,7 +2943,7 @@ DRIVER
     OC_SHIPCHAIN_BUS_PROBE_CMD=false \
     OC_SHIPCHAIN_LOG="$T/detach-369-stdio.log" \
     FAKE_DETACH_LOG="$T/detach-369.log" FAKE_PRCHECKS_LOG="$T/prchecks.log" \
-      bash "$SELF" --sha "$DSHA" --branch detach-fixture --wait 5 2>&1)" || RC=$?
+      bash "$SELF" --from-main "$_DFM" --wait 5 2>&1)" || RC=$?
   # The detach could not run, so the chain proceeds in place and the ARM GUARD
   # is what stops it — rc 3, the precondition class.
   check_rc "369-busless-detach-refused" "$RC" 3
@@ -2956,7 +2966,7 @@ DRIVER
     OC_SHIPCHAIN_BUS_PROBE_CMD=true \
     OC_SHIPCHAIN_LOG="$T/detach-369b-stdio.log" \
     FAKE_DETACH_LOG="$T/detach-369b.log" FAKE_PRCHECKS_LOG="$T/prchecks.log" \
-      bash "$SELF" --sha "$DSHA" --branch detach-fixture --wait 5 2>&1)" || RC=$?
+      bash "$SELF" --from-main "$_DFM" --wait 5 2>&1)" || RC=$?
   check_rc "369-busful-detach-rc0" "$RC" 0
   case "$OUT" in *"Re-executing outside it via"*) ok "369-busful-advice-unchanged" ;; *) bad "369-busful-advice-unchanged (the promise is gone on a healthy bus: $(head -c 300 <<< "$OUT"))" ;; esac
   [ -s "$T/detach-369b.log" ] && ok "369-busful-detach-fired" || bad "369-busful-detach-fired"
