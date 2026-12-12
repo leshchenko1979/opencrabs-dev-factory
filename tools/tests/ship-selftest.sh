@@ -1893,430 +1893,260 @@ EOF2
     *) bad "short-sha-keeps-the-not-infra-clause: $OUT" ;;
   esac
 
-  # Ship Lock contention selftest:
-  # Hold lock in background -> chain wait -> release lock -> chain completes
+  # 1c. #78 RE-ARM SUPERVISOR -- tested DIRECTLY, because on `--from-main` its
+  # trigger is UNREACHABLE.
   #
-  # The holder releases on the chain's OWN "contended" row instead of a fixed
-  # `sleep 1`. That fixed window was load-sensitive and flaked: `acquire_ship_lock`
-  # is called at :1505, i.e. AFTER preflight, sha resolution and the issue probe,
-  # so on a loaded box (measured 2026-11-18: load avg 19.4 with five peer chains
-  # running) the chain reached the lock more than a second after launch, found it
-  # already free, journalled "acquired immediately" and failed THIS arm for a
-  # reason that has nothing to do with contention -- while `...-resolved` and
-  # `...-released` still passed, which is the signature of a timing flake rather
-  # than a lock defect.
+  # WHAT WAS HERE: 30 arms (1c/1c3/1d/1e/1c1) that drove a `--sha --branch feat`
+  # chain into a HELD ship lock and asserted rc 9, the RE-ARM journal rows, the
+  # wake counts and the opt-outs. Every one of them routed through
+  # `acquire_ship_lock`, which is CALLED only at oc-ship:3845 -- inside
+  # `if [ "$FROM_MAIN" != "1" ]` (:3239-4220), the landing half that --from-main
+  # skips entirely. The ONLY other re-armable class is rc 6 with a
+  # `gate infra rc=4|7|8` die message, and the only such die is :3651, also
+  # in-block. So on the blessed verb `chain_rearm_action` returns EMPTY for
+  # every reachable rc and the supervisor never fires: those 30 arms asserted a
+  # state the tool can no longer enter.
   #
-  # Waiting for the contention row does not weaken what the arm asserts (the
-  # chain must still WAIT for the lock); it makes the observation deterministic.
-  # The 600-iteration bound (30s) keeps a chain that dies before reaching the
-  # lock from hanging the battery.
-  mkdir -p "$T/state"
-  # (#78) A BACKGROUNDED `flock ... sleep N` IS NOT RELEASED BY KILLING ITS
-  # WRAPPER. `flock file cmd` forks, so $SUBPID is the flock and the `sleep N`
-  # child INHERITS the lock fd: `kill $SUBPID` leaves the lock HELD until the
-  # sleep expires. Measured 2026-11-15 — the 12s holder in the re-arm budget
-  # arm was still holding two arms later, where `rearm-heals-then-ships` wants
-  # rc 0 and got rc 9 (SHIP-LOCK-TIMEOUT). It passed in one run and failed in
-  # the next with no code change between them, which is the definition of a
-  # flaky arm. Kill the CHILD first (that closes the fd), then the wrapper,
-  # then verify the lock is genuinely acquirable before the next arm starts.
+  # WHY THEY ARE NOT JUST DELETED: the supervisor is LIVE CODE, not dead code.
+  # `_chain_exit_handler` (:761) calls `_chain_rearm_supervise` (:698) on EVERY
+  # exit, and that calls `chain_rearm_action` (:385) and `_chain_rearm_argv`
+  # (:685) -- all defined before :3239. The defect is in the TRIGGER, not the
+  # decision logic, so the decision logic must stay covered. These arms extract
+  # the three functions out of $SELF with awk and drive them in isolation,
+  # exactly as `_cg_verdict` does for shipchain_in_bounce_cgroup (see 21c-1).
+  # That way a rewrite of the supervisor is caught here without a fixture that
+  # can no longer reach it.
   #
-  # AND ONE LEVEL OF "CHILD" IS NOT ENOUGH (measured 2026-11-18, the #78 arms):
-  # the marker-held holder is bash(script) -> flock -> bash -c, so the lock fd
-  # lives in the GRANDCHILD. Killing the flock + the script left `bash -c`
-  # running with the fd, the lock stayed held for the holder's full 300s bound,
-  # and EVERY later arm contended — `rearm-heals-then-ships` read rc 9 after two
-  # re-arms, which looks exactly like a supervisor defect and is not one. So the
-  # whole descendant tree is killed, deepest first, and a lock that outlives the
-  # drop is a RED: it makes the FOLLOWING arm contend, and a leak that reads as
-  # a subject failure is worse than no fixture at all.
-  _drop_ship_lock() {
-    local _i=0 _pids _p
-    _drop_tree() {
-      local _c
-      for _c in $(pgrep -P "$1" 2>/dev/null); do _drop_tree "$_c"; done
-      printf '%s\n' "$1"
-    }
-    _pids="$(_drop_tree "$SUBPID" 2>/dev/null || true)"
-    for _p in $_pids; do kill -TERM "$_p" 2>/dev/null || true; done
-    kill "$SUBPID" 2>/dev/null || true
-    wait "$SUBPID" 2>/dev/null || true
-    while [ "$_i" -lt 200 ]; do
-      flock -n "$T/state/ship.lock" true 2>/dev/null && return 0
-      _i=$((_i+1)); sleep 0.05
-    done
-    bad "fixture-lock-not-dropped (the holder outlived _drop_ship_lock, so every later arm contends — this is a FIXTURE leak, not a chain defect)"
-    return 0
-  }
-  cat > "$T/hold-lock.sh" <<'HOLD'
-#!/usr/bin/env bash
-# $1 = fixture root (state/ lives under it), $2 = chain journal,
-# $3 = the journal row that RELEASES the lock (default: the contention row).
-# A marker, never a stopwatch. A blind `sleep N` races the chain's startup and
-# the race has two failure shapes, both measured 2026-11-15: holder too SHORT
-# and attempt 1 never sees contention, so an arm asserting a re-arm gets rc 0
-# with NO `RE-ARM` row (`rearm-healed-attempt-journalled` read an empty journal);
-# holder too LONG and the RE-ARMED attempt times out too, so the arm that wants
-# rc 0 gets rc 9 instead (`rearm-heals-then-ships`, the pre-#78 flake).
-T="$1"; J="$2"; M="${3:-SHIP-LOCK contended}"
-flock -x "$T/state/ship.lock" bash -c '
-  # (#78) 6000 iterations x 0.05s = 300s. The bound exists only so a holder that
-  # is never dropped cannot hang the battery; it must OUTLAST a full chain run,
-  # because the arms that hold "for the whole run" release on no marker at all
-  # and are stopped by _drop_ship_lock.
-  i=0
-  while [ "$i" -lt 6000 ]; do
-    grep -qF "$1" "$0" 2>/dev/null && exit 0
-    i=$((i+1)); sleep 0.05
-  done
-  exit 0
-' "$J" "$M"
-HOLD
-  chmod +x "$T/hold-lock.sh"
-  # (#78) HOLD THE LOCK ON A MARKER, NEVER ON A STOPWATCH. A fixed `sleep N`
-  # cannot express "held for the whole run": the chain's startup varies with
-  # fixture state, and once the holder expires the chain reaches a FREE lock,
-  # acquires it and SHIPS. Measured 2026-11-18 on the #78 arms: under 12s
-  # holds, `rearm-max1-exits-9` and two of the three opt-out forms shipped
-  # (rc 0, no RE-ARM row) while the FIRST opt-out form passed on the very same
-  # hold -- the arms were asserting the clock, not the supervisor, and the
-  # failure looked like a code defect in the thing being tested.
-  # The marker below never appears in the journal, so only `_drop_ship_lock`
-  # releases it; and the lock is VERIFIED held before the chain starts, because
-  # an arm whose fixture never armed is indistinguishable from one whose
-  # subject misbehaved -- both read as a legitimate red.
-  _hold_lock_until_dropped() {
-    bash "$T/hold-lock.sh" "$T" "$T/journal.log" "__never_released__" &
-    SUBPID=$!
-    local _i=0
-    while [ "$_i" -lt 200 ]; do
-      flock -n "$T/state/ship.lock" true 2>/dev/null || return 0
-      _i=$((_i+1)); sleep 0.05
-    done
-    bad "fixture-lock-never-armed (the holder did not take the lock, so this arm asserts nothing)"
-    return 1
-  }
-  # The journal is cleared BEFORE the holder starts: it polls that file for the
-  # contention row, so a leftover row from an earlier arm would release the lock
-  # before this chain ever ran -- the same flake wearing a different hat.
-  rm -f "$T/journal.log"
-  bash "$T/hold-lock.sh" "$T" "$T/journal.log" &
-  SUBPID=$!
-  sleep 0.1
-  git -C "$T/clone" checkout -q main
-  git -C "$T/clone" reset -q --hard origin/main
-  RC=0; OUT="$(OC_DEPLOY_STATE_DIR="$T/state" OC_SHIPCHAIN_IMPL=0 OC_PRCHECKS_BIN="$T/fake-prchecks" OC_DEPLOY_BIN="$T/fake-deploy" \
-      OC_ISSUELOG_BIN="$T/fake-issuelog" OC_FORK_REPO="$T/clone" OC_TOOLS_NOLOG=1 \
-      OC_SHIPCHAIN_LEDGER="$T/journal.log" OC_SHIPCHAIN_FREEZE_OVERRIDE=1 \
-      bash "$SELF" --sha "$FSHA" --branch feat --wait 5 2>&1)" || RC=$?
-  wait $SUBPID 2>/dev/null || true
-  check_rc "ship-lock-contention-resolved" "$RC" 0
-  grep -q "SHIP-LOCK acquired after" "$T/journal.log" && ok "journal-ship-lock-waited" || bad "journal-ship-lock-waited"
-  # The contended row is the OTHER half of the same event: without it the chain
-  # took the lock first-try and "acquired after" would be a lie about a queue
-  # that never existed. Asserted separately so a broken contended-row is a red,
-  # not a slow pass.
-  grep -q "SHIP-LOCK contended" "$T/journal.log" && ok "journal-ship-lock-contended" || bad "journal-ship-lock-contended"
-  grep -q "SHIP-LOCK released" "$T/journal.log" && ok "journal-ship-lock-released" || bad "journal-ship-lock-released"
-
-  # Ship Lock TIMEOUT is rc 9, NOT rc 6 (defect fix 2026-09-19, fork #391;
-  # reported independently by lanes 61161247 and c78e78e0). The old timeout died
-  # rc 6 — the INFRA branch — so a lane reading the exit table went hunting a
-  # broken component and re-dispatched the gate, burning a full gate cycle for a
-  # queue condition. Contention is NOT infra: the same reasoning that split rc 7
-  # (gate in flight) and rc 8 (ship wait) out of rc 6.
-  rm -f "$T/journal.log"
-  _hold_lock_until_dropped || true
-  git -C "$T/clone" checkout -q main
-  git -C "$T/clone" reset -q --hard origin/main
-  RC=0; OUT="$(OC_DEPLOY_STATE_DIR="$T/state" OC_SHIPCHAIN_IMPL=0 OC_PRCHECKS_BIN="$T/fake-prchecks" OC_DEPLOY_BIN="$T/fake-deploy" \
-      OC_ISSUELOG_BIN="$T/fake-issuelog" OC_FORK_REPO="$T/clone" OC_TOOLS_NOLOG=1 \
-      OC_SHIPCHAIN_LEDGER="$T/journal.log" OC_SHIPCHAIN_FREEZE_OVERRIDE=1 \
-      SHIP_LOCK_TIMEOUT=1 OC_SHIPCHAIN_NO_REARM=1 \
-      bash "$SELF" --sha "$FSHA" --branch feat --wait 5 2>&1)" || RC=$?
-  _drop_ship_lock
-  # (#78) NO_REARM is LOAD-BEARING here, not tidiness. This arm asserts the
-  # exit CONTRACT (a timeout is rc 9 and is labelled non-infra), and it holds
-  # the lock for 5s against a 1s budget. Once #78 taught the chain to re-arm
-  # rc 9, a re-armed attempt reaching the lock AFTER the holder released
-  # legitimately ACQUIRED it and shipped -- rc 0, measured. So the arm was
-  # racing the holder rather than testing the verdict, and it HUNG the suite:
-  # the re-armed child carried the identical argv and ran the full chain
-  # inside a fixture built only for the timeout path. The supervisor has its
-  # own arms (1c/1c1/1c2); this one pins the contract with it out of the way.
-  check_rc "ship-lock-timeout-is-rc9-not-infra" "$RC" 9
-  case "$OUT" in
-    *"SHIP-LOCK-TIMEOUT"*) ok "ship-lock-timeout-names-itself" ;;
-    *) bad "ship-lock-timeout-names-itself" ;;
-  esac
-  case "$OUT" in
-    *"gate infra"*|*"ship infra"*) bad "ship-lock-timeout-not-labelled-infra" ;;
-    *) ok "ship-lock-timeout-not-labelled-infra" ;;
-  esac
-  grep -q "SHIP-LOCK timeout" "$T/journal.log" && ok "journal-ship-lock-timeout" || bad "journal-ship-lock-timeout"
-
-  # The queue budget must OUTLAST the hold it serializes (LEG4's WAIT). The old
-  # literal 600 was structurally shorter than the ~3300s hold, so every chain
-  # that queued behind a real ship expired by construction. Assert the DERIVED
-  # relation rather than a pinned number, so a future edit to WAIT carries the
-  # budget with it instead of silently re-introducing the shortfall.
-  _lwait="$( ( unset OC_SHIPCHAIN_SHIP_WAIT; eval "$(grep -m1 '^WAIT=' "$SELF")"; printf '%s' "$WAIT" ) 2>/dev/null)"
-  _lbudg="$( ( unset OC_SHIPCHAIN_LOCK_WAIT; eval "$(grep -m1 '^WAIT=' "$SELF")"; eval "$(grep -m1 '^SHIP_LOCK_WAIT=' "$SELF")"; printf '%s' "$SHIP_LOCK_WAIT" ) 2>/dev/null)"
-  if [ "${_lbudg:-0}" -ge "$(( ${_lwait:-0} + 600 ))" ]; then
-    ok "ship-lock-budget-outlasts-leg4-hold"
+  # REPORTED, NOT FIXED (owner carries the call): the supervisor is DEAD on
+  # `--from-main`. A from-main chain can never re-arm, so a lock-timeout class
+  # the supervisor was built to heal silently wakes the lane instead. This is a
+  # consequence of retiring the landing half, not of these arms.
+  #
+  # The exec target is a dump script, so an `exec` is observed as its ARGV
+  # rather than as a real chain run. journal()/oc_log_* are stubs for the same
+  # reason: the supervisor writes through them from an EXIT trap.
+  _rearm_fns="$(awk '/^chain_rearm_action\(\)/,/^}/' "$SELF"
+                awk '/^_chain_rearm_argv\(\)/,/^}/' "$SELF"
+                awk '/^_chain_rearm_supervise\(\)/,/^}/' "$SELF")"
+  if [ -z "$_rearm_fns" ]; then
+    bad "rearm-supervisor-functions-present (awk extracted NOTHING from \$SELF — the supervisor was renamed or deleted, so every arm below would be vacuous)"
   else
-    bad "ship-lock-budget-outlasts-leg4-hold (WAIT=${_lwait:-?} budget=${_lbudg:-?})"
+    ok "rearm-supervisor-functions-present"
   fi
-
-  # 1c. #78 RE-ARM SUPERVISOR — Class A. rc 9 (lock timeout) is the only class
-  # that provably touched nothing outside this process: no gate run was
-  # dispatched, no swap started, so a restart costs one queue wait and nothing
-  # else. Measured over 213 real re-arms: 70 were this shape (lock timeout, plus
-  # pre-dispatch gate rc 4/7/8), i.e. a human was woken to be told a queue
-  # condition had already cleared itself.
-  #
-  # The DEFAULT budget is asserted here rather than pinned as a constant: this
-  # arm runs with no OC_SHIPCHAIN_REARM_MAX in the environment, so "exactly two
-  # RE-ARM rows" IS the default. An edit that raises the ceiling silently turns
-  # this red, which is the point — a bound nobody can see is not a bound.
-  #
-  # The wake count is the arm that matters most. The supervisor `exec`s BEFORE
-  # _chain_wake_arming_lane runs, so attempts 1 and 2 are suppressed by
-  # construction and only the exhausted attempt notifies. A regression that
-  # woke per attempt would send a lane three notifies for one chain — the exact
-  # storm the pre-#78 wake was already famous for.
-  cat > "$T/bin/opencrabs" <<'EOF'
+  cat > "$T/rearm-exec-dump.sh" <<'RD'
 #!/usr/bin/env bash
-echo "NOTIFY-CALLED: $*" >> "${WAKELOG:-/dev/null}"
-exit 0
-EOF
-  chmod +x "$T/bin/opencrabs"
-  rm -f "$T/journal.log" "$T/wake.log"
-  _hold_lock_until_dropped || true
-  git -C "$T/clone" checkout -q main
-  git -C "$T/clone" reset -q --hard origin/main
-  RC=0; OUT="$(OC_DEPLOY_STATE_DIR="$T/state" OC_SHIPCHAIN_IMPL=0 OC_PRCHECKS_BIN="$T/fake-prchecks" OC_DEPLOY_BIN="$T/fake-deploy" \
-      OC_ISSUELOG_BIN="$T/fake-issuelog" OC_FORK_REPO="$T/clone" OC_TOOLS_NOLOG=1 \
-      OC_SHIPCHAIN_LEDGER="$T/journal.log" OC_SHIPCHAIN_FREEZE_OVERRIDE=1 \
-      SHIP_LOCK_TIMEOUT=1 OPENCRABS_SESSION_ID="$LEG_UUID" \
-      OC_SHIPCHAIN_WAKE_ALLOW_SELFTEST=1 OC_SHIPCHAIN_REARM_ALLOW_SELFTEST=1 \
-      OC_NOTIFY_BIN="$T/bin/opencrabs" WAKELOG="$T/wake.log" \
-      bash "$SELF" --sha "$FSHA" --branch feat --wait 5 2>&1)" || RC=$?
-  check_rc "rearm-exhausted-budget-still-exits-9" "$RC" 9
-  grep -q "RE-ARM attempt 1/2 after rc=9" "$T/journal.log" \
-    && ok "rearm-first-attempt-journalled" \
-    || bad "rearm-first-attempt-journalled: [$(grep 'RE-ARM' "$T/journal.log" 2>/dev/null | tr '\n' ' ')]"
-  grep -q "RE-ARM attempt 2/2 after rc=9" "$T/journal.log" \
-    && ok "rearm-second-attempt-journalled" || bad "rearm-second-attempt-journalled"
-  _rn="$(grep -c 'RE-ARM attempt' "$T/journal.log" 2>/dev/null || true)"
-  [ "${_rn:-0}" = 2 ] && ok "rearm-default-budget-is-two" || bad "rearm-default-budget-is-two (got ${_rn:-0})"
-  _wn="$(grep -c 'NOTIFY-CALLED' "$T/wake.log" 2>/dev/null || true)"
-  [ "${_wn:-0}" = 1 ] && ok "rearm-wakes-once-not-per-attempt" || bad "rearm-wakes-once-not-per-attempt (got ${_wn:-0})"
+# The supervisor's exec target. Records the argv it was re-exec'd with so the
+# arms can assert WHAT would have restarted, not merely THAT something did.
+printf 'EXECED:'; printf ' %s' "$@"; printf '\n'
+RD
+  chmod +x "$T/rearm-exec-dump.sh"
+  # _sup <rc> <argv...>: run the supervisor body with SELF pointed at the dump
+  # script. Prints the RE-ARM journal row (if any) then either the EXECED line
+  # or RETURNED-1. Runs in a subshell so NO_REARM/attempt state cannot leak
+  # between arms -- the supervisor exports OC_SHIPCHAIN_REARM_ATTEMPT itself.
+  _sup() {
+    local _rc="$1"; shift
+    (
+      SELF="$T/rearm-exec-dump.sh"
+      CHAIN_ARGV=("$@")
+      # MODEL A REAL CHAIN. The suite execs at oc-ship:1265 with
+      # OC_SHIPCHAIN_SELFTEST=1 EXPORTED, so an arm that inherits it hits the
+      # supervisor's own hermeticity guard (:717-719) and returns 1 before the
+      # decision table is ever consulted -- every negative arm below would then
+      # pass VACUOUSLY, on the guard rather than on the logic under test. That
+      # is the exact defect the retired lock arms' comments warn about, and it
+      # bit this rewrite on the first run (7 FAILs, all RETURNED-1). A real
+      # chain does not have the marker, so neither does this.
+      unset OC_SHIPCHAIN_SELFTEST
+      journal() { printf 'JOURNAL: %s\n' "$*"; }
+      oc_log_extra() { :; }
+      oc_log_finish() { :; }
+      eval "$_rearm_fns"
+      _chain_rearm_supervise "$_rc" || printf 'RETURNED-1\n'
+    )
+  }
+  # _sup_st <optin 0|1> <rc> <argv...>: the SAME body but with the selftest
+  # marker KEPT, for the two arms that assert the hermeticity guard itself.
+  _sup_st() {
+    local _optin="$1" _rc="$2"; shift 2
+    (
+      SELF="$T/rearm-exec-dump.sh"
+      CHAIN_ARGV=("$@")
+      OC_SHIPCHAIN_SELFTEST=1
+      [ "$_optin" = 1 ] && OC_SHIPCHAIN_REARM_ALLOW_SELFTEST=1
+      journal() { printf 'JOURNAL: %s\n' "$*"; }
+      oc_log_extra() { :; }
+      oc_log_finish() { :; }
+      eval "$_rearm_fns"
+      _chain_rearm_supervise "$_rc" || printf 'RETURNED-1\n'
+    )
+  }
+  # _argv <run-id> <argv...>: the gate-resume rewrite of CHAIN_ARGV.
+  _argv() {
+    local _id="$1"; shift
+    (
+      SELF="$T/rearm-exec-dump.sh"
+      CHAIN_ARGV=("$@")
+      eval "$_rearm_fns"
+      printf '%s\n' "$(_chain_rearm_argv "$_id")" | tr '\n' ' '
+    )
+  }
+  _sup_has() { # $1=arm $2=want-substring $3=rc $4..=argv
+    local _n="$1" _w="$2" _rc="$3"; shift 3
+    local _got; _got="$(_sup "$_rc" "$@")"
+    case "$_got" in
+      *"$_w"*) ok "$_n" ;;
+      *) bad "$_n (want '$_w' in: [$_got])" ;;
+    esac
+  }
+  _sup_lacks() { # $1=arm $2=unwanted $3=rc $4..=argv
+    local _n="$1" _u="$2" _rc="$3"; shift 3
+    local _got; _got="$(_sup "$_rc" "$@")"
+    case "$_got" in
+      *"$_u"*) bad "$_n (found '$_u' in: [$_got])" ;;
+      *) ok "$_n" ;;
+    esac
+  }
+
+  # -- the trigger table (chain_rearm_action, asserted in full by the #78
+  #    classifier block below; here we assert the SUPERVISOR honours it) --
+  # rc 9 (lock timeout) is the only rc that re-arms on this path, and the
+  # restart must carry the SAME argv so the healed attempt runs the same ship.
+  _sup_has "rearm-rc9-restarts-with-same-argv" "EXECED: --from-main deadbeef --wait 5" 9 --from-main deadbeef --wait 5
+  _sup_has "rearm-rc9-journals-attempt-1-of-default-2" "RE-ARM attempt 1/2 after rc=9" 9 --from-main deadbeef
+  # A NON-re-armable rc must not restart. rc 5 is the most expensive false
+  # positive: eight opposite remedies, so a mechanical restart is never right.
+  _sup_lacks "rearm-rc5-does-not-restart" "EXECED" 5 --from-main deadbeef
+  _sup_lacks "rearm-rc4-does-not-restart" "EXECED" 4 --from-main deadbeef
+
+  # -- the BUDGET, asserted where it is OBSERVABLE. A reset-to-1 mutant writes
+  #    "1" at the end of attempt 1 and so does the correct code, so only the
+  #    THIRD attempt distinguishes them (measured 2026-11-18: the mutant left
+  #    `rearm-second-attempt-journalled` GREEN while the chain re-armed 155
+  #    times). Attempt 3 is asserted here directly instead of via three chained
+  #    processes: the carried counter IS OC_SHIPCHAIN_REARM_ATTEMPT, and the
+  #    supervisor reads it from the environment, so setting it models exactly
+  #    the state a third exec would see.
+  #    ATTEMPT=2 / MAX=3 is the ONLY state that distinguishes carry from a
+  #    reset-to-1 mutant: correct code reads 3/3 and then exhausts; a reset
+  #    mutant re-reads 2/3 forever and never exhausts.
+  OC_SHIPCHAIN_REARM_ATTEMPT=2 OC_SHIPCHAIN_REARM_MAX=3 \
+    _sup_has "rearm-third-attempt-proves-carry" "RE-ARM attempt 3/3 after rc=9" 9 --from-main deadbeef
+  # ...and the bound is honoured: at attempt == max there is NO restart and NO
+  # row. Without this the budget could be unbounded and every arm above passes.
+  OC_SHIPCHAIN_REARM_ATTEMPT=2 OC_SHIPCHAIN_REARM_MAX=2 \
+    _sup_lacks "rearm-budget-exhausted-does-not-restart" "EXECED" 9 --from-main deadbeef
+  OC_SHIPCHAIN_REARM_ATTEMPT=1 OC_SHIPCHAIN_REARM_MAX=1 \
+    _sup_lacks "rearm-max1-budget-is-honoured" "EXECED" 9 --from-main deadbeef
+  # A non-numeric budget must not silently DISABLE the bound: `-lt` on "abc"
+  # errors, and an error inside an EXIT trap replaces the chain's rc. The
+  # fallback is the documented default (2), so attempt 1 must still restart.
+  OC_SHIPCHAIN_REARM_MAX=abc \
+    _sup_has "rearm-nonnumeric-max-falls-back-to-default" "RE-ARM attempt 1/2" 9 --from-main deadbeef
+  OC_SHIPCHAIN_REARM_ATTEMPT=abc \
+    _sup_has "rearm-nonnumeric-attempt-reads-as-zero" "RE-ARM attempt 1/2" 9 --from-main deadbeef
+
+  # -- the OPT-OUTS. An opt-out must suppress the RESTART without suppressing
+  #    the NOTIFY: a self-healing chain turned into a silent stall is strictly
+  #    worse than the wake it replaces. (The wake half is asserted by the rc-5
+  #    wake legs above, which is why only the restart half is pinned here.)
+  NO_REARM=1      _sup_lacks "rearm-no-rearm-env-suppresses-restart" "EXECED" 9 --from-main deadbeef
+  CHAIN_SIGNALLED=1 _sup_lacks "rearm-signal-never-rearms" "EXECED" 9 --from-main deadbeef
+  # HERMETICITY: a fixture child is launched as `bash $SELF --from-main ...`,
+  # whose argv carries NO --selftest token, so the argv loop cannot see it. The
+  # environment marker is what stops a suite fixture from forking a second full
+  # chain -- measured 2026-11-18: the suite HUNG for minutes with no output.
+  # These three use _sup_st, which KEEPS the marker: _sup unsets it precisely
+  # so the other arms are not answered by this guard (see its comment).
+  _sup_lacks "rearm-selftest-argv-never-rearms" "EXECED" 9 --selftest
+  _sup_st_lacks() { # $1=arm $2=unwanted $3=optin $4=rc $5..=argv
+    local _n="$1" _u="$2" _o="$3" _rc="$4"; shift 4
+    local _got; _got="$(_sup_st "$_o" "$_rc" "$@")"
+    case "$_got" in
+      *"$_u"*) bad "$_n (found '$_u' in: [$_got])" ;;
+      *) ok "$_n" ;;
+    esac
+  }
+  _sup_st_has() { # $1=arm $2=want $3=optin $4=rc $5..=argv
+    local _n="$1" _w="$2" _o="$3" _rc="$4"; shift 4
+    local _got; _got="$(_sup_st "$_o" "$_rc" "$@")"
+    case "$_got" in
+      *"$_w"*) ok "$_n" ;;
+      *) bad "$_n (want '$_w' in: [$_got])" ;;
+    esac
+  }
+  _sup_st_lacks "rearm-selftest-env-without-optin-never-rearms" "EXECED" 0 9 --from-main deadbeef
+  _sup_st_has "rearm-selftest-env-with-optin-rearms" "EXECED" 1 9 --from-main deadbeef
+
+  # -- #92 gate-resume: rc 6 re-arms ONLY as a RESUME of the superseder
+  #    prchecks named, and the argv REWRITE is the whole action. A re-dispatch
+  #    onto the same gated ref would cancel the run a second time, so the
+  #    stale --gated-run/--gated-sha must be STRIPPED and replaced, never
+  #    appended (appending leaves two --gated-run tokens and the last wins by
+  #    accident, which is the shape this pins against).
+  CHAIN_DIE_MSG="gate infra rc=6" GATE_SUPERSEDING=222 \
+    _sup_has "rearm-rc6-resume-names-the-superseder" "EXECED: --sha abc --branch feat --gated-run 222" 6 --sha abc --branch feat --gated-run 111
+  _argv_ck() { # $1=arm $2=want $3=run-id $4..=argv
+    local _n="$1" _w="$2" _id="$3"; shift 3
+    local _got; _got="$(_argv "$_id" "$@")"
+    [ "$_got" = "$_w" ] && ok "$_n" || bad "$_n (want '$_w' got '$_got')"
+  }
+  _argv_ck "rearm-argv-strips-spaced-gated-run-and-sha" \
+    "--sha abc --branch feat --wait 5 --gated-run 222 " 222 \
+    --sha abc --branch feat --gated-run 111 --gated-sha xyz --wait 5
+  _argv_ck "rearm-argv-strips-equals-form" \
+    "--sha abc --branch feat --gated-run 333 " 333 \
+    --sha abc --branch feat --gated-run=111 --gated-sha=xyz
+  _argv_ck "rearm-argv-preserves-from-main-and-other-tokens" \
+    "--from-main deadbeef --wait 5 --gated-run 444 " 444 \
+    --from-main deadbeef --wait 5
+  _argv_ck "rearm-argv-keeps-every-unrelated-token" \
+    "--sha abc --branch feat --issue 42 --wait 5 --gated-run 555 " 555 \
+    --sha abc --branch feat --issue 42 --wait 5
+
+  # -- the WAKE must name the spent budget. A wake that reads identically to a
+  #    first-try failure withholds the one fact the lane needs: every in-tool
+  #    restart was already spent, so the cause is not transient and re-running
+  #    by hand will not clear it. _rearm_note (:650-655) is LIVE CODE and the
+  #    wake IS reached on --from-main for every non-zero rc, so this is
+  #    migrated end-to-end rather than re-implemented: the supervisor can no
+  #    longer PRODUCE an exhausted attempt on this path, but the note reads
+  #    OC_SHIPCHAIN_REARM_ATTEMPT from the environment, which a leg can set.
+  #    Asserting the note through the real wake (not a copied case block) means
+  #    a reworded note in oc-ship reddens this instead of silently drifting.
+  rm -f "$T/wake.log"
+  RC=0; OUT="$(OPENCRABS_SESSION_ID="$LEG_UUID" \
+    OC_SHIPCHAIN_WAKE_ALLOW_SELFTEST=1 OC_NOTIFY_BIN="$T/bin/opencrabs" WAKELOG="$T/wake.log" \
+    OC_SHIPCHAIN_REARM_ATTEMPT=1 OC_SHIPCHAIN_REARM_MAX=1 \
+    wake_rc5 2>&1)" || RC=$?
   case "$(cat "$T/wake.log" 2>/dev/null)" in
-    *"rc=9"*) ok "rearm-exhausted-wake-carries-rc" ;;
-    *) bad "rearm-exhausted-wake-carries-rc: [$(cat "$T/wake.log" 2>/dev/null)]" ;;
+    *"already RE-ARMED 1 time(s) in-tool (budget 1)"*"the cause is NOT transient"*)
+      ok "wake-names-the-spent-budget" ;;
+    *) bad "wake-names-the-spent-budget: [$(cat "$T/wake.log" 2>/dev/null | tr '\n' ' ')]" ;;
   esac
-  # 1c3. #78 BUDGET CARRIED ACROSS *TWO* EXECS, asserted where it is OBSERVABLE.
-  # An arm that stops at "attempt 2/2" CANNOT prove carry: a reset-to-1 mutant
-  # writes 1 at the end of attempt 1 and the correct code writes 1 too, so
-  # attempt 2 reads 2/2 either way. Measured 2026-11-18 -- the mutant left
-  # `rearm-second-attempt-journalled` GREEN while the chain re-armed 155 times.
-  # Attempt 3 is the first step where the two diverge: correct code reads 3/3
-  # and then exhausts, a reset mutant re-reads 2/3 forever and never exhausts.
-  # `timeout` bounds that mutant case (it would otherwise run to the fixture
-  # holder's own bound); the correct case finishes in seconds.
-  # The lock is re-armed for THIS arm rather than inherited from the block
-  # above: under a reset mutant that block loops until the fixture holder's own
-  # bound expires, so an inherited lock reads FREE here and the arm ships rc 0
-  # with no RE-ARM rows -- measured 2026-11-18 (`got 0` where the honest
-  # mutant answer is a non-zero count of repeated 2/3). A red for the wrong
-  # reason is not a test.
-  _drop_ship_lock
-  _hold_lock_until_dropped || true
-  rm -f "$T/journal.log" "$T/wake.log"
-  RC=0; OUT="$(OC_DEPLOY_STATE_DIR="$T/state" OC_SHIPCHAIN_IMPL=0 OC_PRCHECKS_BIN="$T/fake-prchecks" OC_DEPLOY_BIN="$T/fake-deploy" \
-      OC_ISSUELOG_BIN="$T/fake-issuelog" OC_FORK_REPO="$T/clone" OC_TOOLS_NOLOG=1 \
-      OC_SHIPCHAIN_LEDGER="$T/journal.log" OC_SHIPCHAIN_FREEZE_OVERRIDE=1 \
-      SHIP_LOCK_TIMEOUT=1 OPENCRABS_SESSION_ID="$LEG_UUID" OC_SHIPCHAIN_REARM_MAX=3 \
-      OC_SHIPCHAIN_WAKE_ALLOW_SELFTEST=1 OC_SHIPCHAIN_REARM_ALLOW_SELFTEST=1 \
-      OC_NOTIFY_BIN="$T/bin/opencrabs" WAKELOG="$T/wake.log" \
-      timeout 150 bash "$SELF" --sha "$FSHA" --branch feat --wait 5 2>&1)" || RC=$?
-  check_rc "rearm-budget3-still-exits-9" "$RC" 9
-  grep -q "RE-ARM attempt 3/3 after rc=9" "$T/journal.log" \
-    && ok "rearm-third-attempt-proves-carry" \
-    || bad "rearm-third-attempt-proves-carry: [$(grep -o 'RE-ARM attempt [0-9]*/[0-9]*' "$T/journal.log" 2>/dev/null | tr '\n' ' ')]"
-  _rn3="$(grep -c 'RE-ARM attempt' "$T/journal.log" 2>/dev/null || true)"
-  [ "${_rn3:-0}" = 3 ] && ok "rearm-budget3-arms-exactly-three" || bad "rearm-budget3-arms-exactly-three (got ${_rn3:-0})"
-  _drop_ship_lock
-
-  # 1d. #78 A RE-ARM THAT HEALS MUST NOT WAKE THE LANE -- and the control comes
-  # FIRST, because "wake.log is empty" is the single most vacuous assertion this
-  # suite could carry: it passes on a fixture that could never wake at all, on a
-  # uuid-less env, on a stub binary that was never invoked. So the same fixture
-  # is run twice, changing exactly ONE thing (the supervisor):
-  #   control : --no-rearm  -> rc 9 and EXACTLY ONE wake (the path is live)
-  #   subject : re-arm ON   -> rc 0 and ZERO wakes (the path was suppressed)
-  # The holder releases on the chain's OWN `SHIP-LOCK timeout` journal row, not
-  # on a stopwatch: attempt 1 must time out against the 2s budget, and only then
-  # does the re-armed attempt reach a free lock and ship.
-  #
-  # BOTH ARMS OPT IN TO RE-ARMING, so the pair differs in EXACTLY ONE variable
-  # (the opt-out) and the comparison attributes something. Until 2026-11-18 the
-  # control alone carried NO_REARM while the subject alone carried
-  # REARM_ALLOW_SELFTEST: two variables moved, so a control that passed proved
-  # nothing about the opt-out -- it was passing because hermeticity had already
-  # blocked the restart. A control that differs from its subject in two places
-  # is not a control. That is the owner-order
-  # shape: a queue condition that cleared itself, healed in-tool, with the lane
-  # left asleep. Release-on-timeout is what makes the arm deterministic -- a
-  # fixed hold made attempt 1's failure depend on how long the chain took to
-  # reach the lock, which is exactly what flaked.
+  # Negative control: a FIRST-try failure must NOT claim a restart happened.
+  # Without this the note could be printed unconditionally and the arm above
+  # would still pass -- and every lane would be told its chain had self-healed
+  # when it had not.
   rm -f "$T/wake.log"
-  # Journal cleared BEFORE the holder starts: the holder polls that file for the
-  # timeout row, so a leftover row from an earlier arm would release the lock
-  # before this chain ever ran.
-  rm -f "$T/journal.log"
-  bash "$T/hold-lock.sh" "$T" "$T/journal.log" "SHIP-LOCK timeout" &
-  SUBPID=$!
-  sleep 0.1
-  git -C "$T/clone" checkout -q main
-  git -C "$T/clone" reset -q --hard origin/main
-  RC=0; OUT="$(OC_DEPLOY_STATE_DIR="$T/state" OC_SHIPCHAIN_IMPL=0 OC_PRCHECKS_BIN="$T/fake-prchecks" OC_DEPLOY_BIN="$T/fake-deploy" \
-      OC_ISSUELOG_BIN="$T/fake-issuelog" OC_FORK_REPO="$T/clone" OC_TOOLS_NOLOG=1 \
-      OC_SHIPCHAIN_LEDGER="$T/journal.log" OC_SHIPCHAIN_FREEZE_OVERRIDE=1 \
-      OC_SHIPCHAIN_IN_UNIT_CGROUP=0 OC_SHIPCHAIN_NO_ISSUE_PROBE=1 \
-      SHIP_LOCK_TIMEOUT=2 OC_SHIPCHAIN_NO_REARM=1 OPENCRABS_SESSION_ID="$LEG_UUID" \
-      OC_SHIPCHAIN_REARM_ALLOW_SELFTEST=1 \
-      OC_SHIPCHAIN_WAKE_ALLOW_SELFTEST=1 OC_NOTIFY_BIN="$T/bin/opencrabs" WAKELOG="$T/wake.log" \
-      bash "$SELF" --sha "$FSHA" --branch feat --issue 42 --wait 5 2>&1)" || RC=$?
-  _drop_ship_lock
-  check_rc "rearm-control-without-supervisor-is-rc9" "$RC" 9
-  _wn="$(grep -c 'NOTIFY-CALLED' "$T/wake.log" 2>/dev/null || true)"
-  [ "${_wn:-0}" = 1 ] && ok "rearm-control-wake-path-is-live" \
-    || bad "rearm-control-wake-path-is-live (got ${_wn:-0}): the suppression arm below would be vacuous"
-
-  rm -f "$T/wake.log"
-  # Journal cleared BEFORE the holder starts: the holder polls that file for the
-  # timeout row, so a leftover row from an earlier arm would release the lock
-  # before this chain ever ran.
-  rm -f "$T/journal.log"
-  bash "$T/hold-lock.sh" "$T" "$T/journal.log" "SHIP-LOCK timeout" &
-  SUBPID=$!
-  sleep 0.1
-  git -C "$T/clone" checkout -q main
-  git -C "$T/clone" reset -q --hard origin/main
-  RC=0; OUT="$(OC_DEPLOY_STATE_DIR="$T/state" OC_SHIPCHAIN_IMPL=0 OC_PRCHECKS_BIN="$T/fake-prchecks" OC_DEPLOY_BIN="$T/fake-deploy" \
-      OC_ISSUELOG_BIN="$T/fake-issuelog" OC_FORK_REPO="$T/clone" OC_TOOLS_NOLOG=1 \
-      OC_SHIPCHAIN_LEDGER="$T/journal.log" OC_SHIPCHAIN_FREEZE_OVERRIDE=1 \
-      OC_SHIPCHAIN_IN_UNIT_CGROUP=0 OC_SHIPCHAIN_NO_ISSUE_PROBE=1 \
-      SHIP_LOCK_TIMEOUT=2 OC_SHIPCHAIN_REARM_ALLOW_SELFTEST=1 OPENCRABS_SESSION_ID="$LEG_UUID" \
-      OC_SHIPCHAIN_WAKE_ALLOW_SELFTEST=1 OC_NOTIFY_BIN="$T/bin/opencrabs" WAKELOG="$T/wake.log" \
-      bash "$SELF" --sha "$FSHA" --branch feat --issue 42 --wait 5 2>&1)" || RC=$?
-  _drop_ship_lock
-  check_rc "rearm-heals-then-ships" "$RC" 0
-  grep -q "RE-ARM attempt 1/" "$T/journal.log" \
-    && ok "rearm-healed-attempt-journalled" \
-    || bad "rearm-healed-attempt-journalled: [$(grep 'RE-ARM' "$T/journal.log" 2>/dev/null | tr '\n' ' ')]"
-  _wn="$(grep -c 'NOTIFY-CALLED' "$T/wake.log" 2>/dev/null || true)"
-  [ "${_wn:-0}" = 0 ] && ok "rearm-healed-does-not-wake" \
-    || bad "rearm-healed-does-not-wake (got ${_wn:-0}): [$(cat "$T/wake.log" 2>/dev/null | head -2 | tr '\n' ' ')]"
-
-  # 1e. #78 THE EXHAUSTED WAKE MUST NAME THE ATTEMPT COUNT. A wake that reads
-  # identically to a first-try failure withholds the one fact the lane needs:
-  # every in-tool restart was already spent, so the cause is not transient and
-  # re-running by hand will not clear it. Budget 1 is asserted here so the count
-  # is unambiguous (1/1), and the wake text must carry it.
-  rm -f "$T/wake.log"
-  rm -f "$T/journal.log"
-  _hold_lock_until_dropped || true
-  git -C "$T/clone" checkout -q main
-  git -C "$T/clone" reset -q --hard origin/main
-  RC=0; OUT="$(OC_DEPLOY_STATE_DIR="$T/state" OC_SHIPCHAIN_IMPL=0 OC_PRCHECKS_BIN="$T/fake-prchecks" OC_DEPLOY_BIN="$T/fake-deploy" \
-      OC_ISSUELOG_BIN="$T/fake-issuelog" OC_FORK_REPO="$T/clone" OC_TOOLS_NOLOG=1 \
-      OC_SHIPCHAIN_LEDGER="$T/journal.log" OC_SHIPCHAIN_FREEZE_OVERRIDE=1 \
-      OC_SHIPCHAIN_IN_UNIT_CGROUP=0 OC_SHIPCHAIN_NO_ISSUE_PROBE=1 \
-      SHIP_LOCK_TIMEOUT=1 OC_SHIPCHAIN_REARM_MAX=1 OC_SHIPCHAIN_REARM_ALLOW_SELFTEST=1 \
-      OPENCRABS_SESSION_ID="$LEG_UUID" \
-      OC_SHIPCHAIN_WAKE_ALLOW_SELFTEST=1 OC_NOTIFY_BIN="$T/bin/opencrabs" WAKELOG="$T/wake.log" \
-      bash "$SELF" --sha "$FSHA" --branch feat --issue 42 --wait 5 2>&1)" || RC=$?
-  _drop_ship_lock
-  check_rc "rearm-max1-exits-9" "$RC" 9
-  grep -q "RE-ARM attempt 1/1" "$T/journal.log" \
-    && ok "rearm-max1-journals-1-of-1" || bad "rearm-max1-journals-1-of-1"
-  grep -q "RE-ARM attempt 2/" "$T/journal.log" \
-    && bad "rearm-max1-budget-is-honoured (a 2nd attempt ran under a 1 budget)" \
-    || ok "rearm-max1-budget-is-honoured"
-  _wn="$(grep -c 'NOTIFY-CALLED' "$T/wake.log" 2>/dev/null || true)"
-  [ "${_wn:-0}" = 1 ] && ok "rearm-max1-wakes-exactly-once" || bad "rearm-max1-wakes-exactly-once (got ${_wn:-0})"
+  RC=0; OUT="$(OPENCRABS_SESSION_ID="$LEG_UUID" \
+    OC_SHIPCHAIN_WAKE_ALLOW_SELFTEST=1 OC_NOTIFY_BIN="$T/bin/opencrabs" WAKELOG="$T/wake.log" \
+    wake_rc5 2>&1)" || RC=$?
   case "$(cat "$T/wake.log" 2>/dev/null)" in
-    *"already RE-ARMED 1 time(s) in-tool (budget 1)"*) ok "rearm-max1-wake-names-attempt-count" ;;
-    *) bad "rearm-max1-wake-names-attempt-count: [$(cat "$T/wake.log" 2>/dev/null | head -2 | tr '\n' ' ')]" ;;
+    *"RE-ARMED"*) bad "wake-omits-note-on-first-try: [$(cat "$T/wake.log" 2>/dev/null | tr '\n' ' ')]" ;;
+    *"EXITED rc=5"*) ok "wake-omits-note-on-first-try" ;;
+    *) bad "wake-omits-note-on-first-try: the wake did not fire at all: [$(cat "$T/wake.log" 2>/dev/null | tr '\n' ' ')]" ;;
   esac
-
-  # 1c1. THE OPT-OUTS, both forms, on one lock hold. An opt-out must suppress
-  # the RESTART without also suppressing the NOTIFY: turning a self-healing
-  # chain into a silent stall is a strictly worse failure than the wake it
-  # replaces, and the rc must be identical either way (a wake is never a
-  # verdict). ONE hold across all three forms, released only by
-  # _drop_ship_lock after the loop: the hold must outlast all three runs, which
-  # is exactly what a fixed sleep cannot promise (see _hold_lock_until_dropped).
-  #
-  # THE FLAG AND ENV LEGS MUST OPT IN TO RE-ARMING (OC_SHIPCHAIN_REARM_ALLOW_SELFTEST),
-  # and that is not tidiness. Without it the HERMETICITY guard blocks the restart
-  # before the opt-out is ever consulted, so both legs pass on a build with no
-  # opt-out code at all -- measured 2026-11-18: a mutant with the
-  # `[ -z "$NO_REARM" ] || return 1` line deleted still scored 347 passed /
-  # 0 failed, i.e. the two arms were decoration. With the opt-in the ONLY thing
-  # suppressing the restart is the opt-out, and the same mutant reddens both.
-  # The `selftest` leg deliberately does NOT opt in: it asserts hermeticity on
-  # its own, which is the other guard and must stay separately proven.
-  rm -f "$T/journal.log"
-  _hold_lock_until_dropped || true
-  for _opt in flag env selftest; do
-    rm -f "$T/journal.log" "$T/wake.log"
-    RC=0
-    if [ "$_opt" = "flag" ]; then
-      OUT="$(OC_DEPLOY_STATE_DIR="$T/state" OC_SHIPCHAIN_IMPL=0 OC_PRCHECKS_BIN="$T/fake-prchecks" OC_DEPLOY_BIN="$T/fake-deploy" \
-        OC_ISSUELOG_BIN="$T/fake-issuelog" OC_FORK_REPO="$T/clone" OC_TOOLS_NOLOG=1 \
-        OC_SHIPCHAIN_LEDGER="$T/journal.log" OC_SHIPCHAIN_FREEZE_OVERRIDE=1 \
-        SHIP_LOCK_TIMEOUT=1 OPENCRABS_SESSION_ID="$LEG_UUID" \
-        OC_SHIPCHAIN_REARM_ALLOW_SELFTEST=1 \
-        OC_SHIPCHAIN_WAKE_ALLOW_SELFTEST=1 OC_NOTIFY_BIN="$T/bin/opencrabs" WAKELOG="$T/wake.log" \
-        bash "$SELF" --sha "$FSHA" --branch feat --wait 5 --no-rearm 2>&1)" || RC=$?
-    elif [ "$_opt" = "env" ]; then
-      OUT="$(OC_DEPLOY_STATE_DIR="$T/state" OC_SHIPCHAIN_IMPL=0 OC_PRCHECKS_BIN="$T/fake-prchecks" OC_DEPLOY_BIN="$T/fake-deploy" \
-        OC_ISSUELOG_BIN="$T/fake-issuelog" OC_FORK_REPO="$T/clone" OC_TOOLS_NOLOG=1 \
-        OC_SHIPCHAIN_LEDGER="$T/journal.log" OC_SHIPCHAIN_FREEZE_OVERRIDE=1 \
-        SHIP_LOCK_TIMEOUT=1 OPENCRABS_SESSION_ID="$LEG_UUID" OC_SHIPCHAIN_NO_REARM=1 \
-        OC_SHIPCHAIN_REARM_ALLOW_SELFTEST=1 \
-        OC_SHIPCHAIN_WAKE_ALLOW_SELFTEST=1 OC_NOTIFY_BIN="$T/bin/opencrabs" WAKELOG="$T/wake.log" \
-        bash "$SELF" --sha "$FSHA" --branch feat --wait 5 2>&1)" || RC=$?
-    else
-      # 1c1-selftest. NEITHER opt-out is set, so the restart must be suppressed
-      # by the HERMETICITY guard alone (OC_SHIPCHAIN_SELFTEST is inherited from
-      # the suite and this leg does not pass the re-arm opt-in). Without this
-      # leg the guard is only tested by the suite not hanging, and a hang is a
-      # worthless detector: it reports nothing and costs a full re-run.
-      OUT="$(OC_DEPLOY_STATE_DIR="$T/state" OC_SHIPCHAIN_IMPL=0 OC_PRCHECKS_BIN="$T/fake-prchecks" OC_DEPLOY_BIN="$T/fake-deploy" \
-        OC_ISSUELOG_BIN="$T/fake-issuelog" OC_FORK_REPO="$T/clone" OC_TOOLS_NOLOG=1 \
-        OC_SHIPCHAIN_LEDGER="$T/journal.log" OC_SHIPCHAIN_FREEZE_OVERRIDE=1 \
-        SHIP_LOCK_TIMEOUT=1 OPENCRABS_SESSION_ID="$LEG_UUID" \
-        OC_SHIPCHAIN_WAKE_ALLOW_SELFTEST=1 OC_NOTIFY_BIN="$T/bin/opencrabs" WAKELOG="$T/wake.log" \
-        bash "$SELF" --sha "$FSHA" --branch feat --wait 5 2>&1)" || RC=$?
-    fi
-    check_rc "no-rearm-$_opt-exit-code-unchanged" "$RC" 9
-    grep -q 'RE-ARM attempt' "$T/journal.log" \
-      && bad "no-rearm-$_opt-suppresses-restart" || ok "no-rearm-$_opt-suppresses-restart"
-    _wn="$(grep -c 'NOTIFY-CALLED' "$T/wake.log" 2>/dev/null || true)"
-    [ "${_wn:-0}" = 1 ] && ok "no-rearm-$_opt-still-wakes" || bad "no-rearm-$_opt-still-wakes (got ${_wn:-0})"
-  done
-  _drop_ship_lock
 
   # 1c2. The env twin is validated AT THE ARG BOUNDARY, so a typo is a usage
   # error and never a silently-inert knob. #63 class: an accepted-but-ignored
   # setting is indistinguishable from an honoured one, and this one guards a
   # restart loop — the failure mode is a chain that either storms or never
   # heals, with no evidence either way in the log.
+  # THIS SECTION IS LIVE ON --from-main: the validation is at :1727-1732, well
+  # BEFORE the landing half opens at :3239, so it still fires on the blessed
+  # verb. Only the LOCK was retired out from under it, which is why the call
+  # below no longer holds a lock — it does not need one to die rc 2.
   # HERMETICITY (#78): OC_SHIPCHAIN_IMPL=0 is MANDATORY on this call, for the
   # same reason the --eval-docs-skip legs state it: the suite runs INSIDE
   # `selftest_impl`, so a child that inherits OC_SHIPCHAIN_IMPL=1 takes the
@@ -2332,7 +2162,7 @@ EOF
     OC_ISSUELOG_BIN="$T/fake-issuelog" OC_FORK_REPO="$T/clone" OC_TOOLS_NOLOG=1 \
     OC_SHIPCHAIN_LEDGER="$T/journal.log" OC_SHIPCHAIN_FREEZE_OVERRIDE=1 \
     OC_SHIPCHAIN_NO_REARM=abc timeout 120 \
-    bash "$SELF" --sha "$FSHA" --branch feat --wait 5 2>&1)" || RC=$?
+    bash "$SELF" --from-main "$(fm_land)" --wait 5 2>&1)" || RC=$?
   check_rc "no-rearm-env-typo-is-rc2" "$RC" 2
   case "$OUT" in
     *"OC_SHIPCHAIN_NO_REARM needs 0 or 1"*) ok "no-rearm-env-typo-names-itself" ;;
