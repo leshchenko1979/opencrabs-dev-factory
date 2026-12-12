@@ -15,7 +15,11 @@
 #                     is reported but never trusted                 (else exit 4)
 #
 # Exit codes: 0 VERIFIED | 1 invocation | 2 IN-FLIGHT (still running) |
-#             3 FAILED (conclusion != success) | 4 REF-MISMATCH | 5 RUN-NOT-FOUND
+#             3 FAILED (conclusion != success) | 4 REF-MISMATCH | 5 RUN-NOT-FOUND |
+#             6 UNREADABLE — the box could not ASK (network / auth / rate limit /
+#               5xx). NOT a verdict on the run: retry the lookup. Until #383 this
+#               and rc 5 were the same code, so a TLS blip told a lane its run
+#               was gone and cost a ~25 min re-dispatch of an already-green build.
 #
 # --identity-only: skip the OUTCOME gates (2/3) — verify ONLY the job-name
 #   identity embed. Works on any terminal run regardless of conclusion; use
@@ -37,7 +41,7 @@ _OC_LIB="$OC_TOOLS_DIR/lib/oc-log.sh"   # unified tools log (D0, 2026-08-28)
 if [ -f "$_OC_LIB" ]; then source "$_OC_LIB"; oc_log_init "oc-verify-job" "$@"; else oc_log_init() { :; }; oc_log_extra() { :; }; oc_log_finish() { :; }; oc_log_scan() { return 4; }; oc_log_rotate() { :; }; oc_log_flood_guard() { :; }; fi
 _OC_EMBED="$OC_TOOLS_DIR/lib/oc-embed.sh"
 [ -f "$_OC_EMBED" ] && source "$_OC_EMBED"   # single embed decoder (E2 finding 3, v0.4.72)
-trap 'oc_log_finish $?' EXIT
+trap 'rm -f "${VJ_ERRFILE:-}"; oc_log_finish $?' EXIT
 
 REPO="${OC_REPO:-leshchenko1979/opencrabs}"
 # Factory #258: honour OC_GH like every sibling does. oc-ship and oc-gate both
@@ -56,6 +60,80 @@ VERBOSE=0
 fail() { echo "oc-verify-job: $2" >&2; exit "$1"; }
 say()  { [ "$VERBOSE" = 1 ] && echo "$*" >&2 || true; }
 
+# ---- gh read seam: stderr kept, transport retried (#383) --------------------
+# THREE COMPOUNDS fixed together, because any one alone leaves the defect:
+#   (1) `2>/dev/null` discarded the ONLY diagnostic, so the exit code was the
+#       whole evidence base;
+#   (2) the message asserted a CAUSE ("not found") that was never established —
+#       gh exits non-zero for a dozen reasons and absence is one of them;
+#   (3) zero retries anywhere in the tool, so a single blip was final.
+# Measured 2026-12-12: the chain died rc 4 at 13:13:20Z on run 48975710342,
+# which had been GREEN since 13:09:08Z on the right sha; the identical lookup
+# by hand at 13:20Z returned rc 0. The re-dispatch cost ~25 min plus a gate
+# cycle for a build that was already green.
+#
+# The classification copies oc-verify-order's #271/#266 split ONE TOOL OVER,
+# so the fleet has one vocabulary for this and not two:
+#   the API ANSWERED 404  -> the run is ABSENT  (rc 5)
+#   anything else         -> the box could not ASK (rc 6)
+# Transport patterns stay NARROW (exact gh/Go wording, the same list
+# ship_gh_retry and gh_retry use) so a genuine 404 / auth refusal fails fast
+# on the first attempt and is never retried into a misleading success.
+VJ_TRANSPORT_RETRIES="${OC_VERIFY_JOB_TRANSPORT_RETRIES:-3}"
+VJ_TRANSPORT_DELAY="${OC_VERIFY_JOB_RETRY_DELAY:-2}"
+# The stderr carrier is a FILE, not a variable: `vj_gh_read` runs inside `$( )`,
+# so anything it assigns dies with the subshell. Measured while writing #383 —
+# a VJ_ERR variable read back as unbound under `set -u` and every transport
+# failure printed "<gh printed nothing on stderr>", i.e. the exact diagnostic
+# loss the fix exists to remove. The path is set in the PARENT, so the child
+# writes somewhere the parent can still read.
+VJ_ERRFILE=""
+
+vj_gh_read() { # "$@" = gh argv ; stdout = gh's stdout, rc preserved, stderr kept in $VJ_ERRFILE
+  local _attempt=0 _delay="$VJ_TRANSPORT_DELAY" _rc=0 _out="" _e=""
+  : > "$VJ_ERRFILE"
+  while :; do
+    _out="$("$GH" "$@" 2>"$VJ_ERRFILE")"; _rc=$?
+    _e="$(cat "$VJ_ERRFILE" 2>/dev/null)"
+    if [ "$_rc" -eq 0 ]; then
+      printf '%s' "$_out"; return 0
+    fi
+    case "$_e" in
+      *"TLS handshake timeout"*|*"i/o timeout"*|*"connection reset"*|*"Connection reset"*|*"unexpected EOF"*|*"net/http"*|*"dial tcp"*|*"no such host"*|*"502 Bad Gateway"*|*"503 Service"*|*"504 Gateway"*|*"connection refused"*)
+        _attempt=$((_attempt+1))
+        if [ "$_attempt" -gt "$VJ_TRANSPORT_RETRIES" ]; then
+          printf '%s' "$_out"; return "$_rc"
+        fi
+        printf 'oc-verify-job: gh transport error (attempt %s/%s) — retry in %ss: %s\n' \
+          "$_attempt" "$VJ_TRANSPORT_RETRIES" "$_delay" "$(printf '%s' "$_e" | head -1)" >&2
+        sleep "$_delay" 2>/dev/null || sleep 1
+        _delay=$((_delay*2)); [ "$_delay" -gt 30 ] && _delay=30 ;;
+      *) printf '%s' "$_out"; return "$_rc" ;;
+    esac
+  done
+}
+
+# Is a failed read an ANSWER (the run is absent) or a BLINDNESS (we could not
+# ask)? Only gh's own 404 wording may claim absence. A blind read is NEVER
+# allowed to say "not found": that sentence is what sends an operator to
+# re-dispatch a build that exists.
+vj_classify_failure() { # $1 = rc ; $VJ_ERRFILE holds stderr ; echoes "absent" or "unreadable"
+  case "$(cat "${VJ_ERRFILE:-/dev/null}" 2>/dev/null)" in
+    *404*|*"Not Found"*|*"not found"*) echo absent ;;
+    *) echo unreadable ;;
+  esac
+}
+
+vj_fail_read() { # $1 = rc $2 = what we were reading ; never returns
+  local _rc="$1" _what="$2" _msg
+  _msg="$(cat "${VJ_ERRFILE:-/dev/null}" 2>/dev/null | tr '\n' ' ' | cut -c1-400)"
+  [ -n "$_msg" ] || _msg="<gh printed nothing on stderr>"
+  if [ "$(vj_classify_failure "$_rc")" = absent ]; then
+    fail 5 "run $RUN_ID not found on $REPO — the API answered 404 while reading $_what. This IS a verdict: no such run on that repo."
+  fi
+  fail 6 "UNREADABLE: could not ASK for $_what of run $RUN_ID on $REPO — gh exited $_rc with: $_msg. This is a box/instrument fault (network, rate limit, auth, 5xx), NOT a verdict on the run: retry the lookup. Re-dispatching a build on the strength of this read would spend a full cycle on a run that may already be GREEN (#383)."
+}
+
 usage() { # C-#3: --help/-h answers 0 on STDOUT; a usage error keeps this tool's LEGACY rc 1 on STDERR
   # Deliberately does NOT exit: the callers choose the rc (this register's usage
   # error is 1, not the fleet's 2 -- RC-CONTRACT legacy row), so only the STREAM
@@ -64,11 +142,11 @@ usage() { # C-#3: --help/-h answers 0 on STDOUT; a usage error keeps this tool's
   local fd=2
   [ "${1:-1}" = 0 ] && fd=1
   echo "Usage: oc-verify-job <run-id> <source-ref-40hex> [--features SET] [--wait N] [--repo R] [--json] [--identity-only] [--verbose] [--selftest]" >&$fd
-  echo "Exit: 0 VERIFIED | 1 invocation | 2 IN-FLIGHT | 3 FAILED | 4 REF-MISMATCH | 5 RUN-NOT-FOUND" >&$fd
+  echo "Exit: 0 VERIFIED | 1 invocation | 2 IN-FLIGHT | 3 FAILED | 4 REF-MISMATCH | 5 RUN-NOT-FOUND | 6 UNREADABLE (could not ask — retry)" >&$fd
 }
 
 selftest() {
-  local passed=0 total=16 rc d perr jout
+  local passed=0 total=19 rc d perr jout
   d="$(mktemp -d)"
   # gh is stubbed on PATH: the stub picks its payload from the --json value the
   # tool asks for, so every gate below runs with no network and no remote.
@@ -81,7 +159,9 @@ selftest() {
   # tool reads, so OC_GH is pointed at it for the whole run and restored after.
   mkdir -p "$d/bin"
   printf '%s\n' '#!/bin/sh' \
-    '[ "${STUB_VIEW_FAIL:-0}" = "1" ] && [ "$1" = run ] && [ "$2" = view ] && exit 1' \
+    '[ -n "${STUB_ATTEMPT_LOG:-}" ] && echo attempt >> "$STUB_ATTEMPT_LOG"' \
+    'if [ -n "${STUB_FAIL_ONCE:-}" ] && [ ! -f "${STUB_FAIL_ONCE}.done" ]; then : > "${STUB_FAIL_ONCE}.done"; printf "%s\n" "${STUB_ERR:-net/http: TLS handshake timeout}" >&2; exit 1; fi' \
+    'if [ "${STUB_VIEW_FAIL:-0}" = "1" ] && [ "$1" = run ] && [ "$2" = view ]; then printf "%s\n" "${STUB_ERR:-gh: Not Found (HTTP 404)}" >&2; exit 1; fi' \
     'json=""; prev=""' \
     'for a in "$@"; do' \
     '  if [ "$prev" = "--json" ]; then json="$a"; break; fi' \
@@ -207,6 +287,43 @@ selftest() {
   rc=$?
   [ "$rc" = 0 ] && grep -qF '"verified": true' <<< "$jout" && passed=$((passed+1))
 
+  # (17-19) #383 — "the API ANSWERED 404" and "the box could not ASK" are
+  # DIFFERENT verdicts, the split oc-verify-order already carries (#271/#266).
+  # Before this both were rc 5 "run not found": a TLS blip told the lane its
+  # run was gone, and oc-ship re-dispatched a build that was already GREEN.
+  #
+  # (17) a real 404 IS an answer -> rc 5, and the sentence MAY say "not found"
+  perr="$(PATH="$d/bin:$PATH" STUB_VIEW_FAIL=1 \
+    STUB_ERR='gh: Not Found (HTTP 404)' \
+    OC_VERIFY_JOB_RETRY_DELAY=0 "$0" "$run" "$ref" 2>&1 1>/dev/null)"
+  rc=$?
+  [ "$rc" = 5 ] && grep -qF 'not found on' <<< "$perr" && passed=$((passed+1))
+
+  # (18) a TRANSPORT fault -> rc 6, stderr ECHOED, absence sentence ABSENT.
+  #      Negative control on the MESSAGE, not the code: "not found on" is what
+  #      sends an operator to re-dispatch a build that exists
+  #      (test_verify_trio.py:296-305 one tool over).
+  perr="$(PATH="$d/bin:$PATH" STUB_VIEW_FAIL=1 \
+    STUB_ERR='Post "https://api.github.com/x": net/http: TLS handshake timeout' \
+    OC_VERIFY_JOB_RETRY_DELAY=0 "$0" "$run" "$ref" 2>&1 1>/dev/null)"
+  rc=$?
+  [ "$rc" = 6 ] && grep -qF 'UNREADABLE' <<< "$perr" \
+    && grep -qF 'TLS handshake timeout' <<< "$perr" \
+    && ! grep -qF 'not found on' <<< "$perr" && passed=$((passed+1))
+
+  # (19) a transient that CLEARS is retried inside the tool: first read blips,
+  #      second succeeds, verdict rc 0. One dropped connection must never cost
+  #      a verdict (the #206 lesson one tool over), and the attempt log proves
+  #      the retry happened rather than the blip never firing.
+  : > "$d/attempts.log"
+  PATH="$d/bin:$PATH" STUB_FAIL_ONCE="$d/once" STUB_ATTEMPT_LOG="$d/attempts.log" \
+    OC_VERIFY_JOB_RETRY_DELAY=0 \
+    STUB_VIEW="{\"status\":\"completed\",\"conclusion\":\"success\",\"displayTitle\":\"ship\",\"headSha\":\"$head\",\"name\":\"ship\"}" \
+    STUB_JOBS="{\"jobs\":[{\"name\":\"ship / Linux amd64 ($ref, telegram)\"}]}" \
+    "$0" "$run" "$ref" --identity-only >/dev/null 2>&1; rc=$?
+  _vj_attempts="$(grep -c . "$d/attempts.log" 2>/dev/null || true)"
+  [ "$rc" = 0 ] && [ "${_vj_attempts:-0}" -ge 2 ] && passed=$((passed+1))
+
   _st_restore_gh
   rm -rf "$d"
   if [ "$passed" = "$total" ]; then
@@ -243,8 +360,12 @@ printf '%s' "$RUN_ID" | grep -Eq '^[0-9]+$' || fail 1 "run-id must be numeric, g
 printf '%s' "$REF" | grep -Eq '^[0-9a-fA-F]{40}$' || fail 1 "source_ref must be a FULL 40-char sha (short shas fetch a literal <sha>* branch)"
 
 # ---- 1. RUN EXISTS + initial state -----------------------------------------
-VIEW="$("$GH" run view "$RUN_ID" -R "$REPO" --json status,conclusion,displayTitle,headSha,name 2>/dev/null)" \
-  || fail 5 "run $RUN_ID not found on $REPO"
+# The stderr carrier is created HERE, in the parent shell, because vj_gh_read
+# runs inside `$( )`: a path minted there would be invisible to the parent and
+# every diagnostic would read as empty (measured while writing #383).
+VJ_ERRFILE="$(mktemp)" || VJ_ERRFILE="/tmp/oc-verify-job.$$.err"
+VIEW="$(vj_gh_read run view "$RUN_ID" -R "$REPO" --json status,conclusion,displayTitle,headSha,name)" \
+  || vj_fail_read $? "the run"
 STATUS="$(printf '%s' "$VIEW" | jq -r .status)"
 CONCLUSION="$(printf '%s' "$VIEW" | jq -r '.conclusion // "null"')"
 HEAD_SHA="$(printf '%s' "$VIEW" | jq -r .headSha)"
@@ -257,7 +378,7 @@ if [ "$STATUS" != "completed" ]; then
     waited=0
     while [ "$STATUS" != "completed" ] && [ "$waited" -lt "$WAIT" ]; do
       sleep 15; waited=$((waited+15))
-      VIEW="$("$GH" run view "$RUN_ID" -R "$REPO" --json status,conclusion,displayTitle,headSha,name 2>/dev/null)" || fail 5 "run disappeared mid-wait"
+      VIEW="$(vj_gh_read run view "$RUN_ID" -R "$REPO" --json status,conclusion,displayTitle,headSha,name)" || vj_fail_read $? "the run's status mid-wait"
       STATUS="$(printf '%s' "$VIEW" | jq -r .status)"
     done
   fi
@@ -270,8 +391,10 @@ else
 fi
 
 # ---- 3. IDENTITY (job-name embed vs expected ref+features) -----------------
-JOB_NAMES="$("$GH" run view "$RUN_ID" -R "$REPO" --json jobs | jq -r '.jobs[] | .name')" \
-  || fail 5 "cannot read jobs for run $RUN_ID"
+JOB_JSON="$(vj_gh_read run view "$RUN_ID" -R "$REPO" --json jobs)" \
+  || vj_fail_read $? "the job list"
+JOB_NAMES="$(printf '%s' "$JOB_JSON" | jq -r '.jobs[] | .name')" \
+  || fail 6 "UNREADABLE: gh answered the job list for run $RUN_ID but jq could not parse it — a box/instrument fault, NOT a verdict on the run: retry (#383)"
 EMBED=""
 while IFS= read -r jn; do
   [ -n "$jn" ] || continue
