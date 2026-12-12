@@ -17,12 +17,58 @@
 # in the design refuses on them, so they would be a flag with no predicate. A
 # poll is finished when the poller stops reading it.
 #
+# THE TIMER ENDS THE WATCH, NEVER THE POLL (#382). `--until` is accepted only
+# together with `--notify`, and it is written into <dir>/watch.json — inside the
+# watcher's own poll dir — where NOTHING ELSE READS IT: `answer` has no time
+# predicate, and neither `status` nor `summary` consults watch.json. An answer
+# that lands after `until` is accepted, receipted and counted exactly like any
+# other, and the watcher's DRAIN leg is what picks it up. That is also why the
+# lane brief (`brief` below) carries no instant: a lane told a cut-off would
+# stop writing at it while the tool kept counting.
+#
 # usage: oc-poll open <dir> --targets <file> [--since <ts>] [--force]
+#                        [--until <dur>] [--notify <session-uuid>] [--drain <dur>]
 #   Copies <file> to <dir>/targets.txt and writes <dir>/census.json (predicate,
 #   instant, target count, target sha256). --since is RECORDED into census.json
 #   as the predicate window — a record of what was claimed, never a filter the
 #   tool re-applies later. Refuses to overwrite an existing poll without
 #   --force (the diagnostic names the flag).
+#   --until/--notify make the poll FIRE-AND-FORGET for the poller: `open` writes
+#   <dir>/watch.json and spawns a DETACHED watcher (`setsid`, never a child of
+#   this process) and returns at once. WITHOUT them the output, the files and
+#   the behaviour are BYTE-IDENTICAL to before. <dur> is 90s / 15m / 2h / 1d, or
+#   a bare integer of seconds. --drain defaults to until + 2h. `--until` without
+#   `--notify` (and the reverse) is refused rc 2: a timer with no watcher is a
+#   flag with no predicate, which is the thing this tool exists not to have.
+#
+# usage: oc-poll watch <dir>            (INTERNAL — spawned by `open --notify`)
+#   Every OC_POLL_WATCH_INTERVAL seconds (default 30) it runs the same join
+#   `status --json` prints. It fires when answered == targeted (all in) or when
+#   now >= until_epoch (the timer): it writes <dir>/summary.md +
+#   <dir>/summary.json (partial: true when the TIMER fired), sets notified=1 in
+#   watch.json BEFORE sending, and wakes `notify_session` with --mode turn-end
+#   carrying ONLY THE SUMMARY PATH — never the aggregate body. Then the DRAIN
+#   leg runs until drain_until_epoch: it keeps polling, rewrites the summary on
+#   every change in the answered count, and wakes once per change subject to a
+#   floor on the gap (OC_POLL_WAKE_FLOOR, default 60s; 0 disables the floor).
+#   A watcher that finds notified=1 already set does NOT wake again — a restart
+#   cannot double-wake. State is PER POLL and lives in its own dir, so N polls
+#   run N independent watchers: no global path, no fixed /tmp filename.
+#
+# usage: oc-poll summary <dir> [--json] [--write] [--partial]
+#   Re-derives the summary from the frozen files at ANY time — the same join,
+#   never a predicate — and prints it. --write persists <dir>/summary.md and
+#   <dir>/summary.json; --partial marks the summary as taken before all-in
+#   (what the watcher writes when the TIMER fired). It never reads watch.json,
+#   so no instant can leak into a summary.
+#
+# usage: oc-poll brief <dir>
+#   Prints the RECEIPT-GATED lane brief a fan-out sends to polled lanes: three
+#   numbered steps ending in a self-check, step 2 being the `answer` call that
+#   IS the only step that counts. It carries NO deadline and never reads
+#   watch.json. Live c31 measured `targeted=40 delivered=36 answered=0` while 35
+#   answers sat in the directory: the old text said "write a file" and no lane
+#   called `answer`. The poller counts RECEIPTS, not files.
 #
 # usage: oc-poll answer <dir> <uuid> <body-file> [--replace]
 #   Writes <dir>/<uuid>.md ATOMICALLY: temp file in the SAME directory, sha256
@@ -102,30 +148,130 @@ SKILL_DIR="$(cd "$(dirname "$_oc_self")/../.." 2>/dev/null && pwd)" || SKILL_DIR
 if [ -z "$SKILL_DIR" ] || [ ! -d "$SKILL_DIR" ]; then
   die 4 "cannot derive the skill tree from '$_oc_self' — refusing to guess a wave store (a guessed root reads another tree's run/ dir)"
 fi
+# SELF is the RESOLVED script path, kept for the one place that must re-execute
+# this tool: `open --notify` spawns the detached watcher. Spawning `$0` would
+# re-introduce the shim/real split this block exists to close, and spawning a
+# bare `oc-poll` would depend on a PATH that no lane has.
+SELF="$_oc_self"
 unset _oc_self
 
 usage() {
   cat <<'USAGE'
 usage: oc-poll open <dir> --targets <file> [--since <ts>] [--force]
+       oc-poll open <dir> --targets <file> --until <dur> --notify <session-uuid> [--drain <dur>]
        oc-poll answer <dir> <uuid> <body-file> [--replace]
-       oc-poll status <dir>
+       oc-poll status <dir> [--json]
+       oc-poll summary <dir> [--json] [--write] [--partial]
+       oc-poll brief <dir>
+       oc-poll watch <dir>            (internal — spawned by `open --notify`)
        oc-poll --selftest
-  open    freeze a target list into <dir>/targets.txt + <dir>/census.json
-  answer  write <dir>/<uuid>.md atomically, receipt it in <dir>/index.log
-  status  join targets/delivered/answered from disk; never re-runs a predicate
+  open     freeze a target list into <dir>/targets.txt + <dir>/census.json;
+           with --until/--notify also write <dir>/watch.json and spawn a
+           DETACHED watcher, so the poller's turn ends after one call
+  answer   write <dir>/<uuid>.md atomically, receipt it in <dir>/index.log
+           (accepted at ANY time — nothing here consults a clock)
+  status   join targets/delivered/answered from disk; never re-runs a predicate
+  summary  re-derive the summary from the same join, at any time
+  brief    print the receipt-gated lane brief (carries no deadline)
 Exit: 0 ok · 2 usage/argument error · 3 answer exists without --replace · 4 write/IO failure
 USAGE
 }
 
+# ---- duration ----------------------------------------------------------------
+# <dur> is 90s / 15m / 2h / 1d, or a bare integer of SECONDS. Echoes the number
+# of seconds; rc 1 on anything else, so a typo can never become a zero-length
+# timer (a watcher whose `until` is already past would fire on its first pass
+# and wake the poller with a partial summary nobody asked for).
+dur_secs() {
+  local v="${1:-}" n
+  [ -n "$v" ] || return 1
+  case "$v" in
+    *[!0-9smhd]*) return 1 ;;
+  esac
+  case "$v" in
+    *[smhd])
+      n="${v%?}"
+      case "$n" in ''|*[!0-9]*) return 1 ;; esac
+      case "${v#"$n"}" in
+        s) printf '%s' "$(( n ))" ;;
+        m) printf '%s' "$(( n * 60 ))" ;;
+        h) printf '%s' "$(( n * 3600 ))" ;;
+        d) printf '%s' "$(( n * 86400 ))" ;;
+      esac ;;
+    *) printf '%s' "$v" ;;
+  esac
+}
+
+# ---- watch.json (per-poll watcher state) --------------------------------------
+# THE FILE LIVES INSIDE THE POLL DIR, NEVER A GLOBAL PATH. One dir per poll and
+# `open` already refuses an existing dir without --force, so N concurrent polls
+# are N independent watchers by construction — there is no shared mutable state
+# to collide in, and no fixed /tmp filename to race on.
+#
+# One key per line, and NOTHING BUT the watcher and `open` read it: `answer`
+# never looks at it, and neither `status` nor `summary` does. That is what keeps
+# the owner's law true — the timer ends the WATCH, never the POLL.
+wfield() { # $1=watch.json $2=key -> value ("" when absent)
+  sed -n 's/^[[:space:]]*"'"$2"'":[[:space:]]*\(.*\)$/\1/p' "$1" 2>/dev/null \
+    | head -n 1 | sed -e 's/,$//' -e 's/^"//' -e 's/"$//' -e 's/[[:space:]]*$//'
+}
+
+wwrite() { # $1=dir $2=until_epoch $3=notify $4=poll_id $5=drain_until $6=notified $7=notified_ts $8=last_answered
+  # Rewritten ATOMICALLY (temp in the same dir + rename): a reader must never
+  # see a half-written watch.json and conclude the watcher is unconfigured.
+  local dir="$1" tmp nts
+  if [ -n "${7:-}" ]; then nts="\"$(json_esc "$7")\""; else nts="null"; fi
+  tmp="$(mktemp "$dir/.watch-json.XXXXXX")" || return 1
+  {
+    printf '{\n'
+    printf '  "tool": "oc-poll",\n'
+    printf '  "poll_id": "%s",\n' "$4"
+    printf '  "dir": "%s",\n' "$(json_esc "$dir")"
+    printf '  "until_epoch": %s,\n' "$2"
+    printf '  "notify_session": "%s",\n' "$3"
+    printf '  "drain_until_epoch": %s,\n' "$5"
+    printf '  "notified": %s,\n' "$6"
+    printf '  "notified_ts": %s,\n' "$nts"
+    printf '  "last_answered": %s\n' "$8"
+    printf '}\n'
+  } > "$tmp" || { rm -f "$tmp"; return 1; }
+  mv -f "$tmp" "$dir/watch.json" || { rm -f "$tmp"; return 1; }
+}
+
+# wj_set <watch.json> <key> <json-value> — rewrite ONE field, atomically.
+# Only the watcher and `open` use this; nothing else in the tool reads the file.
+wj_set() {
+  local f="$1" k="$2" v="$3" tmp
+  [ -f "$f" ] || return 1
+  tmp="$(mktemp "$(dirname "$f")/.watch-set.XXXXXX")" || return 1
+  awk -v k="$k" -v v="$v" '
+    {
+      if ($0 ~ ("^[[:space:]]*\"" k "\":")) {
+        ind = $0; sub(/[^[:space:]].*$/, "", ind)
+        sep = ($0 ~ /,[[:space:]]*$/) ? "," : ""
+        print ind "\"" k "\": " v sep
+        next
+      }
+      print
+    }' "$f" > "$tmp" || { rm -f "$tmp"; return 1; }
+  mv -f "$tmp" "$f" || { rm -f "$tmp"; return 1; }
+}
+
 # ---- open ---------------------------------------------------------------------
 cmd_open() {
-  local dir="" targets="" since="" force=0
+  local dir="" targets="" since="" force=0 until="" notify="" drain=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --targets)   [ $# -ge 2 ] || die 2 "open: --targets needs a value"; targets="$2"; shift 2 ;;
       --targets=*) targets="${1#*=}"; shift ;;
       --since)     [ $# -ge 2 ] || die 2 "open: --since needs a value";   since="$2";   shift 2 ;;
       --since=*)   since="${1#*=}";   shift ;;
+      --until)     [ $# -ge 2 ] || die 2 "open: --until needs a value (90s / 15m / 2h / 1d)"; until="$2"; shift 2 ;;
+      --until=*)   until="${1#*=}"; shift ;;
+      --notify)    [ $# -ge 2 ] || die 2 "open: --notify needs a session uuid"; notify="$2"; shift 2 ;;
+      --notify=*)  notify="${1#*=}"; shift ;;
+      --drain)     [ $# -ge 2 ] || die 2 "open: --drain needs a value (90s / 15m / 2h / 1d)"; drain="$2"; shift 2 ;;
+      --drain=*)   drain="${1#*=}"; shift ;;
       --force)     force=1; shift ;;
       -*) die 2 "open: unknown flag '$1' (usage: oc-poll open <dir> --targets <file> [--since <ts>] [--force])" ;;
       *)  [ -z "$dir" ] || die 2 "open: exactly one <dir> expected, got extra argument '$1'"; dir="$1"; shift ;;
@@ -134,6 +280,30 @@ cmd_open() {
   [ -n "$dir" ] || die 2 "open: missing <dir> (usage: oc-poll open <dir> --targets <file> [--since <ts>] [--force])"
   [ -n "$targets" ] || die 2 "open: --targets <file> is required — a poll with no frozen target list has no denominator"
   [ -f "$targets" ] || die 2 "open: --targets file not found: $targets"
+  # The timer and the watcher are ONE feature: `--until` alone would be a
+  # deadline nothing enforces (the exact flag-with-no-predicate this tool
+  # refuses), and `--notify` alone would wake the poller at no defined instant.
+  # Refusing both halves separately is what keeps the pair honest.
+  if [ -n "$until" ] && [ -z "$notify" ]; then
+    die 2 "open: --until without --notify — the timer belongs to the WATCHER, and nothing in this tool refuses on time; pass --notify <session-uuid> to spawn one, or drop --until"
+  fi
+  if [ -n "$notify" ] && [ -z "$until" ]; then
+    die 2 "open: --notify without --until — a watcher with no instant to fire on cannot end the poller's turn; pass --until <dur> (90s / 15m / 2h / 1d)"
+  fi
+  local until_s="" drain_s=""
+  if [ -n "$until" ]; then
+    until_s="$(dur_secs "$until")" || die 2 "open: --until '$until' is not a duration (90s / 15m / 2h / 1d, or an integer of seconds)"
+    case "$notify" in
+      *[!0-9a-fA-F-]*) die 2 "open: --notify '$notify' is not a session uuid" ;;
+    esac
+    if [ -n "$drain" ]; then
+      drain_s="$(dur_secs "$drain")" || die 2 "open: --drain '$drain' is not a duration (90s / 15m / 2h / 1d, or an integer of seconds)"
+    else
+      drain_s=7200
+    fi
+  elif [ -n "$drain" ]; then
+    die 2 "open: --drain without --notify (the drain leg belongs to the watcher)"
+  fi
   # Refuse to clobber a live poll. targets.txt is the denominator; silently
   # replacing it re-derives the very set this tool exists to freeze.
   if [ "$force" = 0 ] && { [ -e "$dir/targets.txt" ] || [ -e "$dir/census.json" ]; }; then
@@ -179,6 +349,29 @@ cmd_open() {
     printf '}\n'
   } > "$dir/census.json" || die 4 "open: cannot write $dir/census.json"
   echo "opened: dir=$dir targets=$n since=${since:-none} targets_sha256=${tsha:0:16}…"
+  # ---- the fire-and-forget half (#382) --------------------------------------
+  # Reached ONLY when --until and --notify were both given, so the block above
+  # (output, targets.txt, census.json) is BYTE-IDENTICAL to before when they are
+  # not: this arm prints nothing and writes nothing on the legacy path.
+  [ -n "$until_s" ] || return 0
+  local now until_epoch drain_until poll_id
+  now="$(date +%s)"
+  until_epoch=$(( now + until_s ))
+  drain_until=$(( until_epoch + drain_s ))
+  # poll_id is derived from THIS poll's own frozen bytes + its open instant, so
+  # two polls are never confusable in a log and nothing global is consulted.
+  poll_id="$(printf '%s|%s|%s' "$dir" "$ts" "$tsha" | sha256sum | cut -c1-12)"
+  wwrite "$dir" "$until_epoch" "$notify" "$poll_id" "$drain_until" 0 "" -1 \
+    || die 4 "open: cannot write $dir/watch.json"
+  # DETACHED, and deliberately not a child of this process: `setsid` puts the
+  # watcher in its own session, so it survives the poller's turn ending (which
+  # is the whole point — the poller must not sit and read) and cannot be killed
+  # by a signal aimed at the poller's process group. stdin/stdout/stderr are all
+  # redirected, so `open` can be called from a command substitution without the
+  # substitution waiting on an inherited pipe.
+  setsid bash "$SELF" watch "$dir" </dev/null >>"$dir/watch.log" 2>&1 &
+  echo "watching: dir=$dir poll_id=$poll_id until_epoch=$until_epoch drain_until_epoch=$drain_until notify=${notify:0:8}… pid=$!"
+  echo "wake: <dir>/summary.md (path only — the summary is never in the message)"
 }
 
 # ---- answer -------------------------------------------------------------------
@@ -235,28 +428,37 @@ cmd_answer() {
   printf '%s|%s|%s|%s\n' "$ts" "$uuid" "$src_sha" "$src_bytes" >> "$dir/index.log" \
     || die 4 "answer: index append failed: $dir/index.log"
   echo "answered: uuid=$uuid path=$dest bytes=$src_bytes sha256=$src_sha$note"
-  echo "receipt: $ts|$uuid|$src_sha|$src_bytes"
+  # THE RECEIPT LINE IS THE LANE'S SELF-CHECK (#382). `oc-poll brief` prescribes
+  # exactly this shape (`receipt: <uuid> sha256=<hex> bytes=<n>`), so a lane
+  # that checks for it is checking a line this verb actually prints — the
+  # sibling defect class (a brief prescribing an invocation that does not exist)
+  # is why the two are written from one template. The audit row in index.log
+  # keeps its pipe form, which is the machine's copy of the same four facts.
+  echo "receipt: $uuid sha256=$src_sha bytes=$src_bytes ts=$ts"
+  echo "receipt-raw: $ts|$uuid|$src_sha|$src_bytes"
 }
 
-# ---- status -------------------------------------------------------------------
+# ---- the join ------------------------------------------------------------------
 # A pure READ over frozen files. No predicate is re-derived here — that is the
 # whole point: the denominator is targets.txt + wave-*.targets, written by
 # whoever dispatched, and this verb only joins it to what was delivered and what
 # was answered.
-cmd_status() {
-  [ $# -eq 1 ] || die 2 "status: exactly one <dir> expected (usage: oc-poll status <dir>)"
+#
+# `status`, `summary` and `watch` all call THIS, so the number a watcher wakes
+# on is the number `status` prints — one join, three printers. The results are
+# GLOBAL (W plus the NT/ND/NA… counts) because the EXIT trap fires after the
+# function returns and `set -u` would abort the cleanup on an unbound local.
+_poll_join() {
   local dir="$1"
-  [ -n "$dir" ] || die 2 "status: missing <dir> (usage: oc-poll status <dir>)"
-  [ -d "$dir" ] || die 2 "status: poll dir not found: $dir"
+  # A previous pass may have left its scratch dir (the watcher calls this in a
+  # loop, and an EXIT trap only fires when the PROCESS ends).
+  _poll_release
   # A directory with no targets.txt is not a poll directory, and printing
   # targeted=0 for it is a clean, confident, FALSE zero at rc 0 (#74). The
   # caller almost always passed the CYCLE dir where the POLL dir was meant.
   [ -f "$dir/targets.txt" ] || die 2 "status: no targets.txt in $dir — not a poll directory (pass the poll/ subdirectory written by \`oc-poll open\`)"
 
-  # W is GLOBAL on purpose: the EXIT trap fires after this function returns, and
-  # a `local` would be unbound by then (set -u aborts the cleanup, leaving the
-  # scratch dir behind).
-  local nt nd na ntu nun nant nand ndnt f fanout_run own_sent=0 _propdir=""
+  local f fanout_run own_sent=0 _propdir=""
   # oc-notify-fanout's default wave store is $SKILL_DIR/run, NOT the poll dir —
   # the writer and this reader disagreed on where the manifests live, so a poll
   # whose waves went to the default read delivered=0 while 37 targets had in
@@ -431,28 +633,338 @@ cmd_status() {
   fi
   sort -u "$W/unreceipted" -o "$W/unreceipted"
   nur="$(wc -l < "$W/unreceipted" | tr -d ' ')"
+  # Globals consumed by the printers below; also the whole of `status --json`.
+  NT="$nt"; ND="$nd"; NA="$na"; NTU="$ntu"; NUN="$nun"
+  NANT="$nant"; NAND="$nand"; NDNT="$ndnt"; NUR="$nur"
+}
 
-  echo "targeted=$nt delivered=$nd answered=$na"
+# Free the join's scratch dir. The EXIT trap is the floor (a die() mid-join
+# still cleans up), but the watcher loops for hours and would otherwise leave one
+# mktemp -d per pass behind.
+_poll_release() { [ -n "${W:-}" ] && rm -rf "$W"; W=""; }
+
+# The six sections, as JSON. A watcher cannot parse prose — prose is not an
+# interface — so every field the prose prints is emitted here under the SAME
+# name, and the two printers read one join. `targeted_but_undelivered` etc. are
+# arrays of uuids, so a consumer never re-derives a difference.
+_json_uuids() { # $1=file -> ["a","b"] on one line
+  local first=1 u
+  printf '['
+  while IFS= read -r u; do
+    [ -n "$u" ] || continue
+    [ "$first" = 1 ] || printf ','
+    printf '"%s"' "$(json_esc "$u")"
+    first=0
+  done < "$1"
+  printf ']'
+}
+
+_poll_json() { # $1=dir
+  local dir="$1"
+  printf '{\n'
+  printf '  "tool": "oc-poll",\n'
+  printf '  "dir": "%s",\n' "$(json_esc "$dir")"
+  printf '  "counts": {"targeted": %s, "delivered": %s, "answered": %s},\n' "$NT" "$ND" "$NA"
+  printf '  "targeted_but_undelivered": %s,\n' "$(_json_uuids "$W/undelivered")"
+  printf '  "delivered_but_unanswered": %s,\n' "$(_json_uuids "$W/unanswered")"
+  printf '  "answered_but_not_targeted": %s,\n' "$(_json_uuids "$W/answered_not_targeted")"
+  printf '  "answered_but_not_delivered": %s,\n' "$(_json_uuids "$W/answered_not_delivered")"
+  printf '  "delivered_but_not_targeted": %s,\n' "$(_json_uuids "$W/delivered_not_targeted")"
+  printf '  "unreceipted_answers": %s\n' "$(_json_uuids "$W/unreceipted")"
+  printf '}\n'
+}
+
+# ---- status -------------------------------------------------------------------
+cmd_status() {
+  local json=0 dir="" npos=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --json) json=1; shift ;;
+      -*) die 2 "status: unknown flag '$1' (usage: oc-poll status <dir> [--json])" ;;
+      *) npos=$((npos+1)); [ "$npos" -le 1 ] || die 2 "status: exactly one <dir> expected, got extra argument '$1'"; dir="$1"; shift ;;
+    esac
+  done
+  [ -n "$dir" ] || die 2 "status: missing <dir> (usage: oc-poll status <dir> [--json])"
+  [ -d "$dir" ] || die 2 "status: poll dir not found: $dir"
+  _poll_join "$dir"
+  if [ "$json" = 1 ]; then
+    _poll_json "$dir"
+    _poll_release
+    return 0
+  fi
+  echo "targeted=$NT delivered=$ND answered=$NA"
   # The difference sections print a count ALWAYS and a uuid only when there is
   # one: an empty difference must read as empty, not as "all fine, trust me".
-  echo "targeted-but-undelivered ($ntu):"
-  if [ "$ntu" -gt 0 ]; then sed 's/^/  /' "$W/undelivered"; fi
-  echo "delivered-but-unanswered ($nun):"
-  if [ "$nun" -gt 0 ]; then sed 's/^/  /' "$W/unanswered"; fi
+  echo "targeted-but-undelivered ($NTU):"
+  if [ "$NTU" -gt 0 ]; then sed 's/^/  /' "$W/undelivered"; fi
+  echo "delivered-but-unanswered ($NUN):"
+  if [ "$NUN" -gt 0 ]; then sed 's/^/  /' "$W/unanswered"; fi
   # The three out-of-fence sections (#163): every uuid that appears in a wave or
   # in index.log without being a frozen target is named here, so the counts above
   # can only ever move when a TARGET moved.
-  echo "answered-but-not-targeted ($nant):"
-  if [ "$nant" -gt 0 ]; then sed 's/^/  /' "$W/answered_not_targeted"; fi
-  echo "answered-but-not-delivered ($nand):"
-  if [ "$nand" -gt 0 ]; then sed 's/^/  /' "$W/answered_not_delivered"; fi
-  echo "delivered-but-not-targeted ($ndnt):"
-  if [ "$ndnt" -gt 0 ]; then sed 's/^/  /' "$W/delivered_not_targeted"; fi
+  echo "answered-but-not-targeted ($NANT):"
+  if [ "$NANT" -gt 0 ]; then sed 's/^/  /' "$W/answered_not_targeted"; fi
+  echo "answered-but-not-delivered ($NAND):"
+  if [ "$NAND" -gt 0 ]; then sed 's/^/  /' "$W/answered_not_delivered"; fi
+  echo "delivered-but-not-targeted ($NDNT):"
+  if [ "$NDNT" -gt 0 ]; then sed 's/^/  /' "$W/delivered_not_targeted"; fi
   # Always printed, always a NAMING section: these files carry no index.log row,
   # so none of them is in `answered` and none can move the rate. A close read
   # that quotes `answered=N` alone is quoting the RECEIPT count, never the intake.
-  echo "unreceipted-answers ($nur):"
-  if [ "$nur" -gt 0 ]; then sed 's/^/  /' "$W/unreceipted"; fi
+  echo "unreceipted-answers ($NUR):"
+  if [ "$NUR" -gt 0 ]; then sed 's/^/  /' "$W/unreceipted"; fi
+  _poll_release
+}
+
+# ---- summary ------------------------------------------------------------------
+# The summary is a VIEW over the same join — re-derivable at any time, and it
+# re-runs NOTHING. It never reads watch.json: no instant can leak into a
+# summary, which is what keeps the owner's law true (the timer ends the WATCH,
+# never the POLL) in the one place a reader might look for a deadline.
+#
+# `partial` is TRUE only when the writer says so (`--partial`), which the watcher
+# passes exactly when the TIMER fired. It is not inferred from the counts: a
+# summary taken by hand from a finished poll and one taken from a live poll are
+# different claims, and only the writer knows which it is making.
+cmd_summary() {
+  local dir="" json=0 write=0 partial=0 npos=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --json)    json=1; shift ;;
+      --write)   write=1; shift ;;
+      --partial) partial=1; shift ;;
+      -*) die 2 "summary: unknown flag '$1' (usage: oc-poll summary <dir> [--json] [--write] [--partial])" ;;
+      *) npos=$((npos+1)); [ "$npos" -le 1 ] || die 2 "summary: exactly one <dir> expected, got extra argument '$1'"; dir="$1"; shift ;;
+    esac
+  done
+  [ -n "$dir" ] || die 2 "summary: missing <dir> (usage: oc-poll summary <dir> [--json] [--write] [--partial])"
+  [ -d "$dir" ] || die 2 "summary: poll dir not found: $dir"
+  _poll_join "$dir"
+  local pj="false"; [ "$partial" = 1 ] && pj="true"
+  if [ "$write" = 1 ]; then
+    {
+      printf '{\n'
+      printf '  "tool": "oc-poll",\n'
+      printf '  "dir": "%s",\n' "$(json_esc "$dir")"
+      printf '  "generated_at": "%s",\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+      printf '  "partial": %s,\n' "$pj"
+      printf '  "counts": {"targeted": %s, "delivered": %s, "answered": %s},\n' "$NT" "$ND" "$NA"
+      printf '  "targeted_but_undelivered": %s,\n' "$(_json_uuids "$W/undelivered")"
+      printf '  "delivered_but_unanswered": %s,\n' "$(_json_uuids "$W/unanswered")"
+      printf '  "answered_but_not_targeted": %s,\n' "$(_json_uuids "$W/answered_not_targeted")"
+      printf '  "answered_but_not_delivered": %s,\n' "$(_json_uuids "$W/answered_not_delivered")"
+      printf '  "delivered_but_not_targeted": %s,\n' "$(_json_uuids "$W/delivered_not_targeted")"
+      printf '  "unreceipted_answers": %s\n' "$(_json_uuids "$W/unreceipted")"
+      printf '}\n'
+    } > "$dir/summary.json" || die 4 "summary: cannot write $dir/summary.json"
+    {
+      printf '# Poll summary — %s\n\n' "$dir"
+      printf 'partial: %s\n\n' "$pj"
+      printf '    targeted=%s delivered=%s answered=%s\n\n' "$NT" "$ND" "$NA"
+      printf 'generated_at: %s\n\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+      printf '## targeted-but-undelivered (%s)\n' "$NTU"
+      [ "$NTU" -gt 0 ] && sed 's/^/- /' "$W/undelivered"
+      printf '\n## delivered-but-unanswered (%s)\n' "$NUN"
+      [ "$NUN" -gt 0 ] && sed 's/^/- /' "$W/unanswered"
+      printf '\n## answered-but-not-targeted (%s)\n' "$NANT"
+      [ "$NANT" -gt 0 ] && sed 's/^/- /' "$W/answered_not_targeted"
+      printf '\n## answered-but-not-delivered (%s)\n' "$NAND"
+      [ "$NAND" -gt 0 ] && sed 's/^/- /' "$W/answered_not_delivered"
+      printf '\n## delivered-but-not-targeted (%s)\n' "$NDNT"
+      [ "$NDNT" -gt 0 ] && sed 's/^/- /' "$W/delivered_not_targeted"
+      printf '\n## unreceipted-answers (%s)\n' "$NUR"
+      [ "$NUR" -gt 0 ] && sed 's/^/- /' "$W/unreceipted"
+      printf '\nThe poll stays open: `answer` has no time predicate, so an answer that\n'
+      printf 'lands after this summary was taken is still accepted and counted.\n'
+    } > "$dir/summary.md" || die 4 "summary: cannot write $dir/summary.md"
+  fi
+  if [ "$json" = 1 ]; then
+    _poll_json "$dir" | sed "s/^  \"tool\": \"oc-poll\",$/  \"tool\": \"oc-poll\",\n  \"partial\": $pj,/"
+  else
+    printf 'targeted=%s delivered=%s answered=%s partial=%s\n' "$NT" "$ND" "$NA" "$pj"
+    [ "$NTU" -gt 0 ] && { printf 'targeted-but-undelivered (%s):\n' "$NTU"; sed 's/^/  /' "$W/undelivered"; }
+    [ "$NUN" -gt 0 ] && { printf 'delivered-but-unanswered (%s):\n' "$NUN"; sed 's/^/  /' "$W/unanswered"; }
+    [ "$NANT" -gt 0 ] && { printf 'answered-but-not-targeted (%s):\n' "$NANT"; sed 's/^/  /' "$W/answered_not_targeted"; }
+    [ "$NAND" -gt 0 ] && { printf 'answered-but-not-delivered (%s):\n' "$NAND"; sed 's/^/  /' "$W/answered_not_delivered"; }
+    [ "$NDNT" -gt 0 ] && { printf 'delivered-but-not-targeted (%s):\n' "$NDNT"; sed 's/^/  /' "$W/delivered_not_targeted"; }
+    [ "$NUR" -gt 0 ] && { printf 'unreceipted-answers (%s):\n' "$NUR"; sed 's/^/  /' "$W/unreceipted"; }
+  fi
+  _poll_release
+}
+
+# ---- brief --------------------------------------------------------------------
+# THE RECEIPT-GATED LANE BRIEF (#382). It exists because live c31 measured
+# `targeted=40 delivered=36 answered=0` while 35 answers sat in the directory:
+# the old text said "write a file", and `answer` — the verb that writes the
+# RECEIPT the count is made of — was never called. Three numbered steps, the
+# second of which is the only one that counts, ending in a self-check the lane
+# can actually perform against a line `answer` actually prints.
+#
+# NO DEADLINE APPEARS IN IT, EVER. Not the watch's `until`, not a date, not a
+# cut-off phrased as prose: a lane told "by 18:00" stops writing at 18:00 while
+# `answer` keeps accepting and the poll keeps counting. The instant is the
+# poller's private business and lives in watch.json, which this verb does not
+# open. The selftest asserts the absence, because a brief is text nobody
+# re-reads before sending.
+cmd_brief() {
+  [ $# -eq 1 ] || die 2 "brief: exactly one <dir> expected (usage: oc-poll brief <dir>)"
+  local dir="$1"
+  [ -n "$dir" ] || die 2 "brief: missing <dir> (usage: oc-poll brief <dir>)"
+  [ -d "$dir" ] || die 2 "brief: poll dir not found: $dir"
+  [ -f "$dir/census.json" ] || die 2 "brief: no census.json in $dir — not a poll directory (run 'oc-poll open' first)"
+  local abs pid
+  abs="$(cd "$dir" && pwd)" || die 2 "brief: cannot resolve $dir"
+  # The poll id is derived from the poll's OWN frozen bytes — never from a clock
+  # and never from watch.json, so two polls are distinguishable without either
+  # of them knowing when the other ends.
+  pid="$(printf '%s' "$abs" | sha256sum | cut -c1-12)"
+  cat <<BRIEF
+POLL ${pid} — answer required
+
+1. Write your answer to a temp file:  /tmp/<your-uuid>.md
+
+2. Receipt it — THIS IS THE ONLY STEP THAT COUNTS:
+     ${SELF} answer ${abs} <your-uuid> /tmp/<your-uuid>.md
+
+3. Check the receipt it prints:
+     receipt: <uuid> sha256=<hex> bytes=<n>
+   No receipt line = NOT answered. The poller counts receipts, not files.
+
+(oc-poll is not on PATH: the absolute path in step 2 is runnable from any cwd.
+ Your answer is accepted whenever you send it — there is no cut-off to race.)
+BRIEF
+}
+
+# ---- wake ---------------------------------------------------------------------
+# ONE WAKE, ONE PATH. The message body is the summary PATH and nothing else: the
+# aggregate body never travels in a notification, because a body is re-read by
+# every reader of the transcript and a path is read by the one that needs it.
+# The session uuid goes to the transport as the ADDRESS (argv), never inside the
+# text — an address in a body is a uuid a human can mis-copy into a reply.
+#
+# Every attempt is recorded in <dir>/wake.log as `ts|session|reason|rc`, which
+# is what makes "did the watcher wake its poller" answerable from disk instead
+# of from a transcript. A non-zero rc is recorded and NOT retried here: the
+# transport owns the verdict (#623), and the drain leg will wake again on the
+# next change anyway.
+_poll_wake() { # $1=dir $2=session $3=reason
+  local dir="$1" sess="$2" reason="$3" abs path bin="" profile title rc=0
+  abs="$(cd "$dir" && pwd)" || return 1
+  path="$abs/summary.md"
+  profile="${OC_NOTIFY_PROFILE:-ops}"
+  case "$reason" in
+    all-in)  title="oc-poll: all answers in" ;;
+    partial) title="oc-poll: timer fired (partial)" ;;
+    *)       title="oc-poll: more answers landed" ;;
+  esac
+  # Resolution order matches lib/oc-notify.sh: an explicit override, then the
+  # installed binary, then PATH. OC_POLL_NOTIFY_BIN exists so the selftest can
+  # drive a stub that records what it was handed — the wake contract is
+  # assertable only if the send is observable.
+  bin="${OC_POLL_NOTIFY_BIN:-${OC_NOTIFY_BIN:-}}"
+  if [ -z "$bin" ] && [ -x /usr/local/bin/opencrabs ]; then bin=/usr/local/bin/opencrabs; fi
+  if [ -z "$bin" ]; then bin="$(command -v opencrabs 2>/dev/null || true)"; fi
+  if [ -z "$bin" ]; then
+    rc=127
+  else
+    "$bin" session notify --profile "$profile" --sender "oc-poll" \
+      --mode turn-end --title "$title" --text "$path" "$sess" >/dev/null 2>&1 || rc=$?
+  fi
+  printf '%s|%s|%s|%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$sess" "$reason" "$rc" >> "$dir/wake.log"
+  return 0
+}
+
+# ---- watch --------------------------------------------------------------------
+# The watcher. Spawned DETACHED by `open --until … --notify …`; never called by a
+# poller that expects to wait. It polls the SAME join `status --json` prints, so
+# the number it fires on is the number `status` shows.
+#
+# Exit conditions: answered == targeted (all in), or now >= until_epoch (timer).
+# On exit it writes the summary, marks notified=1 BEFORE sending (a restart
+# between the two would otherwise wake twice), wakes with the path, and then
+# enters the DRAIN leg: answers keep arriving after the timer, and the poller
+# must still learn about them. The drain rewrites the summary on every change in
+# the answered count and wakes once per change, rate-limited by a FLOOR on the
+# gap between wakes (OC_POLL_WAKE_FLOOR, default 60s; 0 disables it) — the floor
+# delays a wake, it never drops one.
+cmd_watch() {
+  [ $# -eq 1 ] || die 2 "watch: exactly one <dir> expected (internal verb; spawned by 'oc-poll open --notify')"
+  local dir="$1"
+  [ -n "$dir" ] || die 2 "watch: missing <dir>"
+  [ -d "$dir" ] || die 2 "watch: poll dir not found: $dir"
+  local wj="$dir/watch.json"
+  [ -f "$wj" ] || die 2 "watch: no watch.json in $dir — this verb is spawned by 'oc-poll open --until <dur> --notify <uuid>', never called by hand on a legacy poll"
+  local until_epoch notify_session drain_until notified interval floor
+  until_epoch="$(wfield "$wj" until_epoch)"
+  notify_session="$(wfield "$wj" notify_session)"
+  drain_until="$(wfield "$wj" drain_until_epoch)"
+  notified="$(wfield "$wj" notified)"
+  case "$until_epoch" in ''|*[!0-9]*) die 2 "watch: $wj has no usable until_epoch";; esac
+  case "$drain_until" in ''|*[!0-9]*) drain_until="$until_epoch";; esac
+  [ -n "$notify_session" ] || die 2 "watch: $wj has no notify_session — nothing to wake"
+  interval="${OC_POLL_WATCH_INTERVAL:-30}"
+  floor="${OC_POLL_WAKE_FLOOR:-60}"
+  case "$interval" in ''|*[!0-9]*|0) interval=30;; esac
+  case "$floor" in ''|*[!0-9]*) floor=60;; esac
+
+  local now last_summary_answered=-1 pending=0 last_wake=0
+  # ---- leg 1: wait for all-in or the timer -----------------------------------
+  while :; do
+    _poll_join "$dir"
+    now="$(date +%s)"
+    if { [ "$NA" -eq "$NT" ] && [ "$NT" -gt 0 ]; } || [ "$now" -ge "$until_epoch" ]; then
+      local reason="all-in" pf=0
+      if [ "$NA" -lt "$NT" ]; then reason="partial"; pf=1; fi
+      local wargs=""; [ "$pf" = 1 ] && wargs="--partial"
+      # shellcheck disable=SC2086
+      cmd_summary "$dir" --write $wargs >/dev/null || die 4 "watch: cannot write the summary in $dir"
+      last_summary_answered="$NA"
+      # notified=1 BEFORE the send: a watcher restarted between the two steps
+      # must find the flag already set and stay quiet. The other order
+      # double-wakes, which is the failure a poller can never distinguish from a
+      # second real event.
+      wj_set "$wj" notified 1 || die 4 "watch: cannot mark notified in $wj"
+      wj_set "$wj" notified_ts "\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"" || true
+      wj_set "$wj" last_answered "$NA" || true
+      _poll_wake "$dir" "$notify_session" "$reason"
+      last_wake="$(date +%s)"
+      break
+    fi
+    sleep "$interval"
+  done
+
+  # ---- leg 2: the DRAIN — post-timer answers keep landing --------------------
+  # The timer ended the WATCH, not the poll: `answer` never consults a clock, so
+  # this leg is how a late answer reaches the poller at all.
+  while :; do
+    now="$(date +%s)"
+    [ "$now" -ge "$drain_until" ] && break
+    _poll_join "$dir"
+    now="$(date +%s)"
+    if [ "$NA" -ne "$last_summary_answered" ]; then
+      local wargs2=""; [ "$NA" -lt "$NT" ] && wargs2="--partial"
+      # shellcheck disable=SC2086
+      cmd_summary "$dir" --write $wargs2 >/dev/null || true
+      last_summary_answered="$NA"
+      wj_set "$wj" last_answered "$NA" || true
+      pending=1
+    fi
+    if [ "$pending" = 1 ] && [ "$(( now - last_wake ))" -ge "$floor" ]; then
+      _poll_wake "$dir" "$notify_session" drain
+      last_wake="$now"
+      pending=0
+    fi
+    # ALL-IN ENDS THE DRAIN TOO. Once every target holds a receipt the answered
+    # count cannot move — `--replace` appends a row for an ALREADY COUNTED uuid —
+    # so there is nothing left for this leg to report. Without this break a
+    # watcher whose poll filled before the timer sat on the 2h default drain: a
+    # process nobody owned, holding a wake no later event could justify.
+    if [ "$NT" -gt 0 ] && [ "$NA" -ge "$NT" ]; then break; fi
+    sleep "$interval"
+  done
+  # A change seen inside the floor window is not dropped: the last pass wakes it.
+  if [ "$pending" = 1 ]; then _poll_wake "$dir" "$notify_session" drain; fi
+  exit 0
 }
 
 # ---- selftest -----------------------------------------------------------------
@@ -828,6 +1340,180 @@ cmd_selftest() {
   o="$(unset OC_FANOUT_RUN_DIR; bash "$SK/bin/oc-poll" status "$SK/p" 2>&1)"; chk "21-status-rc" 0 $?
   has "$o" "targeted=2 delivered=2 answered=0" "21-symlink-reads-real-store"
 
+  # --- arms 22-28: #382 — the timer ends the WATCH, never the POLL ------------
+  # Everything below spawns a REAL detached watcher, so the SEND is stubbed
+  # (OC_POLL_NOTIFY_BIN): a wake is assertable only if it is observable, and a
+  # selftest must never notify a live session. The interval is 1s and the wake
+  # floor is 0 so these arms measure the watcher's LOGIC, not its pacing.
+  mkdir -p "$T/bin"
+  STUB="$T/bin/notify-stub"
+  cat > "$STUB" <<'STUBEOF'
+#!/usr/bin/env bash
+{ printf 'ARGV'; for a in "$@"; do printf ' [%s]' "$a"; done; printf '\n'; } >> "${STUB_LOG:?}"
+exit 0
+STUBEOF
+  chmod +x "$STUB"
+  export STUB_LOG="$T/wakes.log"
+  export OC_POLL_NOTIFY_BIN="$STUB"
+  export OC_POLL_WATCH_INTERVAL=1
+  export OC_POLL_WAKE_FLOOR=0
+  S1=55555555-5555-4555-8555-555555555555
+  S2=66666666-6666-4666-8666-666666666666
+  # The watcher's own record of a wake, read from disk instead of a transcript.
+  wake_logged() { [ -f "$1/wake.log" ] && grep -qF "|$2|" "$1/wake.log"; }
+  # No watcher process still holds this poll dir.
+  wgone() { ! pgrep -f "oc-poll watch $1" >/dev/null 2>&1; }
+  # waitfor <tenths> <predicate> [args…] — 1 when the predicate came true inside
+  # the budget. Every wait here is a BOUNDED poll, never a fixed sleep: a sleep
+  # long enough to be safe makes the suite slow, and one short enough to be fast
+  # makes it flaky.
+  waitfor() { local n="$1" p="$2"; shift 2; local i=0; while [ "$i" -lt "$n" ]; do "$p" "$@" && return 0; sleep 0.2; i=$((i+1)); done; return 1; }
+  # Without pgrep the two exit arms cannot be observed at all — say so here
+  # rather than let `wgone` pass vacuously on a box that lacks it.
+  command -v pgrep >/dev/null 2>&1; chk "22-pgrep-available-for-exit-arms" 0 $?
+
+  # --- arm 22 (a): ALL-IN ends the watch AND the drain -----------------------
+  # The timer is 60s away, so nothing but the answered count can end this
+  # watcher. If the drain leg ignored all-in, the process would outlive the arm
+  # and `22-watcher-exits-when-all-answered` would redden — that leak (a watcher
+  # sitting on the 2h default drain over a poll that was already full) is the
+  # reason the drain carries an all-in break at all.
+  D22="$T/p22"; tlist "$T/t22.txt" "$A"
+  bash "$ME" open "$D22" --targets "$T/t22.txt" --until 60s --notify "$S1" --drain 60s >/dev/null 2>&1; chk "22-open" 0 $?
+  has "$(cat "$D22/watch.json")" '"until_epoch"' "22-watch-json-carries-the-instant"
+  bash "$ME" answer "$D22" "$A" "$T/bodyA.md" >/dev/null 2>&1; chk "22-answer" 0 $?
+  waitfor 60 wake_logged "$D22" all-in; chk "22-wakes-on-all-in" 0 $?
+  waitfor 60 wgone "$D22";              chk "22-watcher-exits-when-all-answered" 0 $?
+  has "$(cat "$D22/wake.log")" "|$S1|all-in|0" "22-wake-names-the-session-and-rc"
+  eqv "22-summary-is-not-partial" "false" "$(grep -o '"partial": [a-z]*' "$D22/summary.json" | cut -d' ' -f2)"
+  eqv "22-summary-counts-all-in" '{"targeted": 1, "delivered": 0, "answered": 1}' \
+      "$(grep -o '"counts": {[^}]*}' "$D22/summary.json" | sed 's/"counts": //')"
+  # ONE wake, ONE PATH: `--text` is followed by exactly the summary path and then
+  # the session uuid as its own argv element — the body is never the aggregate,
+  # and the uuid is never inside the text.
+  D22R="$(cd "$D22" && pwd)"
+  eqv "22-body-is-the-summary-path-only" "1" "$(grep -cF -- "[--text] [$D22R/summary.md] [$S1]" "$STUB_LOG")"
+
+  # --- arm 23 (b): the TIMER fires, and the summary says partial -------------
+  # Two targets, one answer: the count can never reach the denominator, so only
+  # the instant can end this watcher. `partial: true` is the receipt of that — a
+  # summary that claims completeness over a half-answered poll is the c31
+  # failure (`answered=0` read as "nobody replied") in a new costume.
+  D23="$T/p23"; tlist "$T/t23.txt" "$A" "$B"
+  bash "$ME" open "$D23" --targets "$T/t23.txt" --until 1s --notify "$S1" --drain 1s >/dev/null 2>&1; chk "23-open" 0 $?
+  bash "$ME" answer "$D23" "$A" "$T/bodyA.md" >/dev/null 2>&1
+  waitfor 60 wake_logged "$D23" partial; chk "23-wakes-on-the-timer" 0 $?
+  eqv "23-summary-marked-partial" "true" "$(grep -o '"partial": [a-z]*' "$D23/summary.json" | cut -d' ' -f2)"
+  has "$(cat "$D23/summary.md")" "partial: true" "23-summary-md-says-partial"
+  eqv "23-summary-counts-1-of-2" '{"targeted": 2, "delivered": 0, "answered": 1}' \
+      "$(grep -o '"counts": {[^}]*}' "$D23/summary.json" | sed 's/"counts": //')"
+  # the drain leg is BOUNDED by --drain: with 1s the watcher is gone a moment
+  # after the timer, so a timer arm cannot leave a process behind either
+  waitfor 60 wgone "$D23"; chk "23-watcher-exits-on-the-timer" 0 $?
+
+  # --- arm 24 (c): an answer AFTER the timer still lands --------------------
+  # The timer ends the WATCH; it never closes the poll. `answer` has no time
+  # predicate, and the drain leg is what carries a late receipt back to the
+  # poller: the summary is rewritten on the change and a second wake goes out.
+  # A mutation that makes `answer` (or the census) consult watch.json's instant
+  # reddens the rc first and the count second — the receipt is asserted before
+  # the summary precisely so the failure names the right step.
+  D24="$T/p24"; tlist "$T/t24.txt" "$A" "$B"
+  bash "$ME" open "$D24" --targets "$T/t24.txt" --until 1s --notify "$S1" --drain 30s >/dev/null 2>&1; chk "24-open" 0 $?
+  bash "$ME" answer "$D24" "$A" "$T/bodyA.md" >/dev/null 2>&1
+  waitfor 60 wake_logged "$D24" partial; chk "24-timer-fired" 0 $?
+  sleep 2   # land the second answer demonstrably AFTER until_epoch
+  o="$(bash "$ME" answer "$D24" "$B" "$T/bodyA.md" 2>&1)"; chk "24-late-answer-accepted" 0 $?
+  has "$o" "receipt: $B sha256=" "24-late-answer-prints-a-receipt"
+  waitfor 60 wake_logged "$D24" drain; chk "24-late-answer-wakes-the-poller" 0 $?
+  eqv "24-summary-picks-up-the-late-answer" '{"targeted": 2, "delivered": 0, "answered": 2}' \
+      "$(grep -o '"counts": {[^}]*}' "$D24/summary.json" | sed 's/"counts": //')"
+  eqv "24-no-longer-partial" "false" "$(grep -o '"partial": [a-z]*' "$D24/summary.json" | cut -d' ' -f2)"
+  # and the LATE answer is what the census counts — not the directory listing
+  has "$(bash "$ME" status "$D24" 2>&1)" "targeted=2 delivered=0 answered=2" "24-status-agrees"
+
+  # --- arm 25 (d): two polls at once, each waking its OWN poller ------------
+  # watch.json lives INSIDE the poll dir, so N polls are N independent watchers
+  # by construction. The mutation this arm exists for is a SHARED path (a fixed
+  # /tmp/watch.json, one global lock): the wakes then cross, and a poller is
+  # told about a poll it never opened.
+  D25a="$T/p25a"; D25b="$T/p25b"
+  tlist "$T/t25a.txt" "$A"; tlist "$T/t25b.txt" "$B"
+  bash "$ME" open "$D25a" --targets "$T/t25a.txt" --until 60s --notify "$S1" --drain 60s >/dev/null 2>&1; chk "25a-open" 0 $?
+  bash "$ME" open "$D25b" --targets "$T/t25b.txt" --until 60s --notify "$S2" --drain 60s >/dev/null 2>&1; chk "25b-open" 0 $?
+  if [ "$(wfield "$D25a/watch.json" poll_id)" = "$(wfield "$D25b/watch.json" poll_id)" ]; then
+    F=$((F+1)); echo "  FAIL oc-poll - 25-poll-ids-collide" >&2
+  else P=$((P+1)); fi
+  bash "$ME" answer "$D25a" "$A" "$T/bodyA.md" >/dev/null 2>&1
+  bash "$ME" answer "$D25b" "$B" "$T/bodyA.md" >/dev/null 2>&1
+  waitfor 60 wake_logged "$D25a" all-in; chk "25a-wakes" 0 $?
+  waitfor 60 wake_logged "$D25b" all-in; chk "25b-wakes" 0 $?
+  waitfor 60 wgone "$D25a";             chk "25a-watcher-exits" 0 $?
+  waitfor 60 wgone "$D25b";             chk "25b-watcher-exits" 0 $?
+  A25="$(cd "$D25a" && pwd)"; B25="$(cd "$D25b" && pwd)"
+  eqv "25a-wake-names-its-own-poll" "1" "$(grep -cF -- "[--text] [$A25/summary.md] [$S1]" "$STUB_LOG")"
+  eqv "25b-wake-names-its-own-poll" "1" "$(grep -cF -- "[--text] [$B25/summary.md] [$S2]" "$STUB_LOG")"
+  # and neither poller was told about the other's poll
+  eqv "25-no-crossed-wakes" "0" "$(grep -F -- "[$S1]" "$STUB_LOG" | grep -cF -- "$B25/summary.md")"
+  eqv "25-no-crossed-wakes-reverse" "0" "$(grep -F -- "[$S2]" "$STUB_LOG" | grep -cF -- "$A25/summary.md")"
+
+  # --- arm 26 (e): no --notify, no watcher -----------------------------------
+  # The legacy path must stay BYTE-IDENTICAL: a poll opened without the pair
+  # writes no watch.json, logs no watch.log, spawns no process and prints none of
+  # the watcher's lines. This is the arm that catches a watcher spawned
+  # unconditionally — which would put a process behind EVERY poll on the box.
+  D26="$T/p26"; tlist "$T/t26.txt" "$A"
+  o="$(bash "$ME" open "$D26" --targets "$T/t26.txt" 2>&1)"; chk "26-open-legacy-rc" 0 $?
+  has   "$o" "opened: dir=" "26-legacy-prints-opened"
+  hasnt "$o" "watching:" "26-legacy-prints-no-watching-line"
+  hasnt "$o" "wake:"     "26-legacy-prints-no-wake-line"
+  [ -e "$D26/watch.json" ] && { F=$((F+1)); echo "  FAIL oc-poll - 26-legacy-writes-no-watch-json" >&2; } || P=$((P+1))
+  [ -e "$D26/watch.log" ]  && { F=$((F+1)); echo "  FAIL oc-poll - 26-legacy-writes-no-watch-log" >&2; } || P=$((P+1))
+  sleep 1
+  wgone "$D26"; chk "26-legacy-spawns-no-watcher" 0 $?
+  eqv "26-legacy-wakes-nobody" "0" "$(grep -cF -- "$D26/summary.md" "$STUB_LOG" 2>/dev/null || true)"
+  # the timer and the watcher are ONE feature: half of the pair is a flag with no
+  # predicate, which is the shape this tool refuses everywhere
+  o="$(bash "$ME" open "$T/p26b" --targets "$T/t26.txt" --until 60s 2>&1)"; chk "26-until-without-notify-rc" 2 $?
+  has "$o" "--notify" "26-until-without-notify-names-the-missing-flag"
+  [ -e "$T/p26b" ] && { F=$((F+1)); echo "  FAIL oc-poll - 26-until-refusal-writes-nothing" >&2; } || P=$((P+1))
+  o="$(bash "$ME" open "$T/p26c" --targets "$T/t26.txt" --notify "$S1" 2>&1)"; chk "26-notify-without-until-rc" 2 $?
+  has "$o" "--until" "26-notify-without-until-names-the-missing-flag"
+  o="$(bash "$ME" open "$T/p26d" --targets "$T/t26.txt" --drain 1h 2>&1)"; chk "26-drain-without-notify-rc" 2 $?
+  o="$(bash "$ME" open "$T/p26e" --targets "$T/t26.txt" --until 3w --notify "$S1" 2>&1)"; chk "26-bad-duration-rc" 2 $?
+  has "$o" "not a duration" "26-bad-duration-names-the-shape"
+
+  # --- arm 27 (f): the brief NEVER names the instant ------------------------
+  # Owner's hard constraint: a lane told "by 18:00" stops writing at 18:00 while
+  # `answer` keeps accepting and the poll keeps counting. The brief is text
+  # nobody re-reads before sending, so its silence about time is ASSERTED here —
+  # not the epoch, not a date, not a clock time, not the poller's uuid — even on
+  # a poll that HAS an instant in watch.json.
+  D27="$T/p27"; tlist "$T/t27.txt" "$A"
+  bash "$ME" open "$D27" --targets "$T/t27.txt" --until 1s --notify "$S1" --drain 1s >/dev/null 2>&1; chk "27-open" 0 $?
+  D27R="$(cd "$D27" && pwd)"; u27="$(wfield "$D27/watch.json" until_epoch)"
+  eqv "27-the-instant-exists-in-watch-json" "yes" "$([ -n "$u27" ] && echo yes || echo no)"
+  o="$(bash "$ME" brief "$D27" 2>&1)"; chk "27-brief-rc" 0 $?
+  has   "$o" "answer required" "27-brief-says-an-answer-is-required"
+  has   "$o" "receipt: <uuid> sha256=<hex> bytes=<n>" "27-brief-shows-the-receipt-shape"
+  has   "$o" "$D27R" "27-brief-names-the-runnable-dir"
+  hasnt "$o" "$u27" "27-brief-omits-the-instant"
+  hasnt "$o" "$S1"  "27-brief-omits-the-poller-session"
+  eqv "27-brief-omits-any-date" "" "$(printf '%s\n' "$o" | grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2}' || true)"
+  eqv "27-brief-omits-a-clock-time" "" "$(printf '%s\n' "$o" | grep -oE '(^|[^0-9])[0-9]{1,2}:[0-9]{2}([^0-9]|$)' | tr -d '\n' || true)"
+  o="$(bash "$ME" brief "$T/nope" 2>&1)"; chk "27-brief-refuses-a-non-poll-dir" 2 $?
+  # the brief arm's own watcher must be gone before the sweep below: it was
+  # spawned with --until 1s --drain 1s and needs a beat to leave, and arm 28 is
+  # a SWEEP — it reports a process, not a timing race.
+  waitfor 60 wgone "$D27"; chk "27-watcher-exits" 0 $?
+
+  # --- arm 28: no watcher outlives the suite --------------------------------
+  # Every arm above either let its watcher finish or bounded it with --drain. A
+  # stray one would hold a poll dir on a box that re-runs this selftest forever.
+  leak=0
+  for d in "$D22" "$D23" "$D24" "$D25a" "$D25b" "$D26" "$D27"; do wgone "$d" || leak=$((leak+1)); done
+  eqv "28-no-watcher-outlives-the-suite" "0" "$leak"
+
   # --- rc contract: --help is 0 ----------------------------------------------
   bash "$ME" --help >/dev/null 2>&1; chk "help-rc" 0 $?
   bash "$ME" bogus >/dev/null 2>&1;  chk "unknown-verb-rc" 2 $?
@@ -844,7 +1530,10 @@ case "${1:-}" in
   open)                 shift; cmd_open "$@" ;;
   answer)               shift; cmd_answer "$@" ;;
   status)               shift; cmd_status "$@" ;;
-  "")                   die 2 "missing verb (usage: oc-poll open|answer|status <dir> ...)";;
-  *)                    die 2 "unknown verb '$1' (usage: oc-poll open|answer|status <dir> ...)";;
+  summary)              shift; cmd_summary "$@" ;;
+  brief)                shift; cmd_brief "$@" ;;
+  watch)                shift; cmd_watch "$@" ;;
+  "")                   die 2 "missing verb (usage: oc-poll open|answer|status|summary|brief|watch <dir> ...)";;
+  *)                    die 2 "unknown verb '$1' (usage: oc-poll open|answer|status|summary|brief|watch <dir> ...)";;
 esac
 exit 0
