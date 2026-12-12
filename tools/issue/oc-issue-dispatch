@@ -955,6 +955,26 @@ INFLIGHT_ROW_RE = re.compile(r"\bIN FLIGHT\b", re.IGNORECASE)
 #: (`classify_notify_rc`). No dispatch occurred, so there is nothing to dedupe.
 NOT_SENT_ROW_RE = re.compile(r"\bNOT SENT\b", re.IGNORECASE)
 
+#: The INTENT to record a dispatch, independent of whether the full stamp shape
+#: parses. `DISPATCH_ROW_RE` answers "can I read this row?"; this answers "is
+#: this row TRYING to be a dispatch at all?" -- and the two are different
+#: questions whose conflation is a silent double-wire.
+#:
+#: A row that says `dispatch issue #776` but whose lane/role wording the reader
+#: cannot parse used to fall through `recent_dispatches` as if NOTHING had been
+#: dispatched, so the next `--auto` wired the same issue to a SECOND lane. That
+#: is the same collapse the ship lane fixed in `oc-verify-job` (#383): a
+#: transient read failure reported as a confident negative. The law is that a
+#: reader must distinguish "the row says X" from "I could not read the row",
+#: and only a LITERAL absence marker may mean absence.
+#:
+#: So an unparseable-but-intentional row is recorded as a dispatch under the
+#: sentinel lane `unreadable` and WARNED about: dedup errs toward suppressing a
+#: re-send, which costs a parked issue an operator can see, never a silent
+#: second lane.
+DISPATCH_INTENT_RE = re.compile(r"dispatch\s+issue\s*#([0-9]+)", re.IGNORECASE)
+UNREADABLE_LANE = "unreadable"
+
 def _parse_ledger_ts(value):
     """A ledger row's timestamp as an aware datetime, or None if unparseable."""
     try:
@@ -1313,6 +1333,23 @@ def recent_dispatches(ledger_data, window_days=DISPATCH_WINDOW_DAYS):
             continue
         m = DISPATCH_ROW_RE.search(row["what"])
         if not m:
+            # Not readable AS a dispatch. Before calling that absence, ask
+            # whether the row was TRYING to be one -- an unreadable dispatch is
+            # still evidence a dispatch happened (DISPATCH_INTENT_RE).
+            mi = DISPATCH_INTENT_RE.search(row["what"])
+            if not mi:
+                continue
+            if ts is None or ts < cutoff:
+                continue
+            u_issue = int(mi.group(1))
+            sys.stderr.write(
+                "WARN: ledger row n=%s reads as a dispatch of #%s but its text "
+                "does not parse as one -- recorded as UNREADABLE, so the issue "
+                "stays deduped rather than being re-wired to a second lane "
+                "(an unreadable row is not an absent one).\n"
+                % (row["n"], u_issue))
+            if u_issue not in out or ts > out[u_issue][1]:
+                out[u_issue] = (UNREADABLE_LANE, ts)
             continue
         if ts is None or ts < cutoff:
             continue
@@ -4298,6 +4335,60 @@ def run_selftest():
                 502 in _notsent_fx)
     assert_eq("#146 ...and still names its lane, so the control is not vacuous",
               _notsent_fx.get(502, ("", None))[0], "dddd4444")
+
+    # Test 11d: an UNREADABLE dispatch row is not an ABSENT one (#776, #383 law).
+    # `DISPATCH_ROW_RE` answers "can I read this row?"; a row that says
+    # "dispatch issue #N" but whose wording does not parse is still evidence a
+    # dispatch HAPPENED. Falling through it as if nothing had been dispatched
+    # re-wires the issue to a SECOND lane -- the same collapse the ship lane
+    # fixed in oc-verify-job, where a transient read failure was reported as
+    # "run not found". Only a literal absence marker may mean absence.
+    #
+    # POSITIVE CONTROL is arm 11d-4: an unparseable row with NO dispatch intent
+    # must stay ignored. Without it, a reader that recorded EVERYTHING would
+    # pass 11d-1, and every unrelated note would suppress dispatches forever.
+    # MUTATION KILL: delete the DISPATCH_INTENT_RE branch and 11d-1 reddens;
+    # make that branch unconditional (drop the intent test) and 11d-4 reddens;
+    # drop the sentinel and 11d-2 reddens.
+    _unread_fixture = {
+        "events": [
+            {"kind": "note", "by": "triage aaaa1111", "t": _fresh_ts,
+             "what": "Triage dispatch issue #601 to L4NE-?! 9999xxxx"
+                     " \u2014 wire zero-ack claim-first"},
+            {"kind": "note", "by": "triage aaaa1111", "t": _fresh_ts,
+             "what": "Triage dispatch issue #602 to editor ffff6666"
+                     " \u2014 wire zero-ack claim-first"},
+            {"kind": "note", "by": "triage aaaa1111", "t": _fresh_ts,
+             "what": "Reviewed the queue; nothing to dispatch today"},
+            # A NOT SENT row whose shape is ALSO unparseable: the NOT SENT arm
+            # must win, or the settlement row suppresses the retry it recommends.
+            {"kind": "note", "by": "triage aaaa1111", "t": _fresh_ts,
+             "what": "Triage dispatch issue #603 to L4NE-?! 8888xxxx"
+                     " \u2014 NOT SENT (rc 2: no route); a retry is correct"},
+        ]
+    }
+    _unread_err = io.StringIO()
+    with contextlib.redirect_stderr(_unread_err):
+        _unread_fx = recent_dispatches(_unread_fixture)
+    assert_true("#776 an UNREADABLE dispatch row still suppresses a re-send (#601)",
+                601 in _unread_fx)
+    assert_eq("#776 ...recorded under the sentinel lane, never a fabricated one",
+              _unread_fx.get(601, ("", None))[0], UNREADABLE_LANE)
+    assert_true("#776 ...and the unreadable row is WARNED about, never silent",
+                "does not parse as one" in _unread_err.getvalue()
+                and "#601" in _unread_err.getvalue())
+    assert_true("#776 POSITIVE CONTROL: a readable row still names its REAL lane (#602)",
+                _unread_fx.get(602, ("", None))[0] == "ffff6666")
+    # SET EQUALITY, not a per-entry predicate: the fixture has exactly two
+    # dispatch-memory rows (#601 unreadable, #602 readable). A comparison
+    # against `_fresh_ts` would be VACUOUS -- the reader stores a datetime and
+    # the fixture a string, so it could never fire, and a mutant that recorded
+    # every note survived it. This is the same trap it guards against.
+    assert_eq("#776 the reader records EXACTLY the two dispatch rows (#601/#602)",
+              sorted(_unread_fx), [601, 602])
+    assert_true("#776 NOT SENT wins over intent: an unreadable settlement row "
+                "does not suppress the retry it recommends (#603)",
+                603 not in _unread_fx)
 
     # Test 12: #337 arm A -- fork-space scoping, probed against a REAL git repo.
     # origin/main is a fork branch that ALSO carries upstream's history, and
