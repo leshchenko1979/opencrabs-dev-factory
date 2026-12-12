@@ -655,7 +655,7 @@ _chain_wake_arming_lane() { # $1 = exit code
   esac
   oc_notify_session "$bin" "$prof" "oc-ship" "$uuid" \
     "SHIP-CHAIN ${CHAIN:-?}: EXITED rc=$rc" \
-    "The chain armed by this lane has STOPPED with rc=$rc. ${_state} -- ${_rem:-Re-read the chain journal for the failing leg.} Re-read the chain journal for ${SHA:-?} before re-arming. This wake exists because a settled lane is not resumed by the boot classifier.${_rearm_note}" >/dev/null 2>&1 || true
+    "The chain armed by this lane has STOPPED with rc=$rc. ${_state} -- ${_rem:-Re-read the chain journal for ${SHA:-the failing leg} before re-arming.} This wake exists because a settled lane is not resumed by the boot classifier.${_rearm_note}" >/dev/null 2>&1 || true
 }
 
 # ---- #78: Class A re-arm supervisor ----------------------------------------
@@ -4345,7 +4345,7 @@ case "$SHIP_RC" in
     esac
     if [ -n "$REBASE_CAUSE" ]; then
       journal "LEG4 ship REBASE-GATE $REBASE_CAUSE"
-      die "REBASE-GATE ($REBASE_CAUSE): oc-build's in-tool auto-rebase refused the push — rebase $BRANCH onto fork main (verify with oc-rebase-safety audit), then re-run: oc-ship --sha $SHA --branch $BRANCH" 5
+      die "REBASE-GATE ($REBASE_CAUSE): oc-build refused the push — rebase the branch onto origin/main, prove only the parent moved (oc-rebase-safety audit --old-tip <a> --new-tip <b>), then re-arm: oc-ship --from-main <rebased-sha>" 5
     fi
     journal "LEG4 ship WAIT-TIMEOUT (${WAIT}s budget exhausted)"
     die "SHIP-WAIT-TIMEOUT: the carrier build did not reach a terminal state within the LEG4 --wait budget (${WAIT}s). The run is still BUILDING — do NOT re-dispatch it. Wait for it, then resume with: oc-status poll --sha $SHA --execute --wait <sec>  (or re-run the chain with a larger --wait)" 8 ;;
@@ -4356,7 +4356,7 @@ case "$SHIP_RC" in
     case "$SHIP_OUT" in
       *OC_DEPLOY_GATE=gate-missing*|*OC_DEPLOY_GATE=gate-inflight*|*OC_DEPLOY_GATE=gate-red*|*OC_DEPLOY_GATE=gate-mismatch*)
         journal "LEG4 ship GATE-NOT-GREEN (oc-build refused the ungated landing)"
-        die "GATE-NOT-GREEN: oc-build refused to land $SHA — the gate carried into ship was missing, in flight, or not green. This is a chain bookkeeping fault, NOT infra: re-run naming the run that gated this sha, oc-ship --sha $SHA --branch $BRANCH --gated-run <id>." 4 ;;
+        die "GATE-NOT-GREEN: oc-build refused to land $SHA — the gate carried into ship was missing, in flight, or not green. This is a chain bookkeeping fault, NOT infra: re-arm naming the run that gated this sha, oc-ship --from-main $SHA --gated-run <id>." 4 ;;
       *OC_DEPLOY_GATE=order-gate-failed*)
         # #756: oc-build's post-push ORDER validator (oc-verify-order:
         # SHAPE/EXISTENCE/CONTAINMENT/SIGNATURE) rejected $SHA AFTER the push.
@@ -4364,7 +4364,7 @@ case "$SHIP_RC" in
         # the INFRA catch-all below and sent the lane hunting a broken
         # component instead of its own commit.
         journal "LEG4 ship ORDER-GATE-FAILED (oc-build's post-push ORDER validator rejected $SHA)"
-        die "ORDER-GATE-FAILED: oc-build's post-push ORDER validator (SHAPE/EXISTENCE/CONTAINMENT/SIGNATURE) rejected $SHA after the push — the sha is now on fork main but ungated. This is a chain bookkeeping fault, NOT infra: run oc-verify-order --repo <fork> --ledger <ledger> $SHA to read which gate failed, fix the branch (re-sign / rebase so it is contained in fork main), then re-run: oc-ship --sha <new-sha> --branch $BRANCH" 4 ;;
+        die "ORDER-GATE-FAILED: oc-build's post-push ORDER validator (SHAPE/EXISTENCE/CONTAINMENT/SIGNATURE) rejected $SHA after the push — the sha is now on fork main but ungated. This is a chain bookkeeping fault, NOT infra: run oc-verify-order --repo <fork> --ledger <ledger> $SHA to read which gate failed, fix the branch (re-sign / rebase so it is contained in fork main), then re-arm: oc-ship --from-main <new-sha>" 4 ;;
     esac
     journal "LEG4 ship INFRA rc=$SHIP_RC"; die "ship infra rc=$SHIP_RC" 6 ;;
 esac
@@ -4655,7 +4655,7 @@ if [ "$SHIP_VERIFY_ARTIFACT_RC" = "0" ]; then
     "$SHA" "$SHIP_VERIFY_ARTIFACT_SRC" "$SHIP_VERIFY_ARTIFACT_SHA256" >&2
 else
   journal "LEG5 verify-artifact REFUSED rc=$SHIP_VERIFY_ARTIFACT_RC sha=$SHA — $SHIP_VERIFY_ARTIFACT_WHY"
-  die "ARTIFACT-IDENTITY-UNBOUND (verify-artifact rc $SHIP_VERIFY_ARTIFACT_RC): ${SHIP_VERIFY_ARTIFACT_WHY}. The host IS swapped to $SHA, but the chain is NOT bound: no artifact verdict ties the installed bytes to the build it verified, so this run is not evidence that $SHA's build is what is running. Inspect with: oc-deploy status --json + oc-verify-artifact \${OC_SWAP_TARGET:-/usr/local/bin/opencrabs} --source $SHA --run-id <run> --verbose" 4
+  die "ARTIFACT-IDENTITY-UNBOUND (verify-artifact rc $SHIP_VERIFY_ARTIFACT_RC): ${SHIP_VERIFY_ARTIFACT_WHY}. The host IS swapped to $SHA, but the chain is NOT bound: no artifact verdict ties the installed bytes to the build it verified, so this run is not evidence that $SHA's build is what is running. Inspect with: oc-status status --json + oc-verify-artifact \${OC_SWAP_TARGET:-/usr/local/bin/opencrabs} --source $SHA --run-id <run> --verbose" 4
 fi
 journal "DONE SWAPPED sha=$SHA" DEPLOYED
 # #205 P3b: this chain's terminal row is now written, so the EXIT trap must not
