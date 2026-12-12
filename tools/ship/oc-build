@@ -773,6 +773,19 @@ case "$MODE" in
             if [ "$_JV_RC" = 127 ] || [ ! -x "$JOBVERIFY" ]; then
               die 2 "OC_DEPLOY_GATE=jobverify-missing: refusing to push $SHA — the run-identity gate ($JOBVERIFY) is missing or not executable, so run $GATED_RUN's identity was NEVER checked. This is a broken LOCAL TOOL TREE, not a red gate."
             fi
+            # #383: oc-verify-job rc 6 is UNREADABLE — it could not ASK (network,
+            # auth, rate limit, 5xx). That is the SAME class as the 127 above,
+            # one instrument over: the identity was NEVER CHECKED, so it must not
+            # wear the mismatch token. "identity check failed" and "we never got
+            # to ask" have opposite remedies — the first says the run built
+            # another commit (re-gate), the second says RETRY the read and
+            # dispatch nothing (a re-gate here burns a full gate cycle to
+            # re-answer a question that was never asked). Measured 2026-12-12:
+            # a TLS blip on a green-for-4-minutes run produced the mismatch
+            # sentence and cost a re-dispatch.
+            if [ "$_JV_RC" = 6 ]; then
+              die 2 "OC_DEPLOY_GATE=gate-identity-unreadable: refusing to push $SHA — run $GATED_RUN's identity was NEVER CHECKED: oc-verify-job could not ASK (rc=6: transport, auth, rate limit or 5xx), so this is NOT a mismatch and says nothing about which commit that run built. This is an INSTRUMENT fault, not a verdict: retry the read (oc-verify-job $GATED_RUN $SHA), do NOT re-dispatch a gate and do NOT conclude the identity is wrong. ${_JV_OUT:0:300}"
+            fi
             die 2 "OC_DEPLOY_GATE=gate-identity-mismatch: refusing to push $SHA — run $GATED_RUN concluded success, but oc-verify-job could not bind that run to THIS sha (rc=$_JV_RC): ${_JV_OUT:0:300}"
           fi
           shadow_log ship "$SHA" "$FEATURES" "gate-identity-verified:$GATED_RUN"

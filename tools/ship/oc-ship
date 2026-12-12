@@ -179,7 +179,14 @@
 #     rc 3/4/5  NO   a lane fix or a verdict; a restart reproduces it exactly
 #                     (the #369 bus refusal is rc 3 for this reason: a re-arm
 #                     from the same busless cgroup would refuse identically)
-#     rc 6      YES  ONLY when GATE_RUN_ID is empty (nothing external happened yet)
+#     rc 6      BY MESSAGE, never by the code alone — two arms only:
+#                     "gate infra rc=4/7/8" WITH an empty GATE_RUN_ID re-dispatches
+#                     (nothing external happened yet), and "gate infra rc=6" with a
+#                     numeric GATE_SUPERSEDING RESUMES that run (#92). Every other
+#                     rc 6 does NOT re-arm even with GATE_RUN_ID set — e.g. LEG4's
+#                     verify-job UNREADABLE (#383) is rc 6 with the gate run already
+#                     witnessed, and re-execing would dispatch a new build for a run
+#                     that already exists.
 #     rc 7/8    NO   the gate/build is still running — a re-dispatch destroys it
 #     rc 9      YES  the lock holder is another real ship; wait-and-retry in-tool
 #   Budget: OC_SHIPCHAIN_REARM_MAX (default 2), carried ACROSS the exec in the
@@ -327,7 +334,7 @@ chain_remedy() { # $1 = exit code
     3) printf '%s' "a PRECONDITION refused before any gate ran, so no gate name can satisfy it -- fix the condition the journal line names (checkout not main, dirty tree, branch not pushed, missing Session-Id signature), then re-arm. Do NOT pass --gated-run: there is no gate to carry." ;;
     4) printf '%s' "a GATE or ORDER verdict, not infra -- read the run/validator output. If the branch was rebased since the gate, re-gate; --gated-run <id> is correct ONLY when that run still names the sha being landed." ;;
     5) printf '%s' "an rc 5 the chain did not classify, so its own message is unavailable -- and rc 5 covers EIGHT causes with OPPOSITE remedies (ALREADY-LANDED says do NOT re-gate; STALE-LOCAL-MAIN, LOCAL-MAIN-AHEAD and LOCAL-MAIN-DIVERGED say do NOT rebase; NON-FF says rebase). Read the journal line that names the LEG3 cause before acting; a blind rebase here rewrites a possibly correct gated tip and burns the gate." ;;
-    6) printf '%s' "INFRASTRUCTURE, not a gate -- the wrapped tool's own message is in the journal, so read THAT line; naming a gate cannot fix a dead user bus, a failed handoff or a refused swap. Fix the cause, then resume the leg the journal names. The chain re-arms this class ONLY when the gate was never dispatched (GATE_RUN_ID empty), so seeing this wake means either an external action had already happened or the re-arm budget is spent -- do NOT re-dispatch a gate that already ran." ;;
+    6) printf '%s' "INFRASTRUCTURE, not a gate -- the wrapped tool's own message is in the journal, so read THAT line; naming a gate cannot fix a dead user bus, a failed handoff or a refused swap. Fix the cause, then resume the leg the journal names. The chain re-arms this class ONLY by MESSAGE: a pre-dispatch prchecks code (4/7/8) with no gate run witnessed, or #92 resuming a named superseder -- never a generic rc 6, so a LEG4 verify-job UNREADABLE (#383) stops here rather than re-dispatching a build for a run that already exists. Either way do NOT re-dispatch a gate that already ran; for an UNREADABLE identity the remedy is to RETRY THE READ." ;;
     7) printf '%s' "the gate is still IN FLIGHT -- wait for the run, then re-arm with --gated-run <id>. Re-dispatching burns a second full gate cycle for the same answer." ;;
     8) printf '%s' "the carrier build did not reach a terminal state inside the LEG4 --wait budget -- do NOT re-dispatch it; wait, then resume with: oc-status poll --sha <sha> --execute --wait <sec>." ;;
     9) printf '%s' "the landing lock was held for the whole queue budget -- this is NOT infra and the gate is NOT broken. The chain ALREADY re-armed itself for this class before it woke you (budget OC_SHIPCHAIN_REARM_MAX, default 2), so a holder still holding after that many waits is worth inspecting rather than waiting a third time: check who owns the lock, or raise SHIP_LOCK_TIMEOUT / OC_SHIPCHAIN_LOCK_WAIT for the next run." ;;
@@ -4392,6 +4399,30 @@ if [ "$SHIP_VERIFY_JOB_RC" = "0" ]; then
   journal "LEG4 verify-job OK run=$SHIP_BIND_RUN sha=$SHA embed=$SHIP_VERIFY_JOB_EMBED ref=$SHIP_VERIFY_JOB_REF conclusion=${SHIP_VERIFY_JOB_CONCL:-success}"
   printf 'oc-ship: LEG4 build identity verified — run %s embed names %s (%s)\n' \
     "$SHIP_BIND_RUN" "$SHIP_VERIFY_JOB_EMBED" "$SHIP_VERIFY_JOB_REF" >&2
+elif [ "$SHIP_VERIFY_JOB_RC" = "6" ]; then
+  # #383: rc 6 is the verifier's UNREADABLE — it could not ASK (network / auth /
+  # rate limit / 5xx), which is NOT a verdict on the run. This arm exists
+  # because the verdict wording below is ACTIVELY WRONG here: it tells the lane
+  # the run "built another commit" and forbids re-arming it, when in fact the
+  # run may be GREEN on exactly $SHA and only the READ failed. Measured
+  # 2026-12-12: a TLS blip produced the rc-5 "not found" verdict on a run that
+  # had been green for four minutes, and the lane re-dispatched a ~25 min build
+  # for nothing. Only the verifier's OWN rc 6 gets this remedy; rc 4
+  # REF-MISMATCH / rc 5 NOT-FOUND / rc 3 FAILED are verdicts and keep the arm
+  # below unchanged.
+  #
+  # SHIP rc 6, per tools/docs/RC-CONTRACT.md's `oc-ship` row: 6 is
+  # "dispatch/poll infra", and a failed identity READ is exactly a poll-infra
+  # fault — the same class as LEG1's prchecks 4/7/8. rc 4 is reserved for
+  # GATE-RED/CARRIER-RED structured verdicts ("lane fix"), which is the
+  # opposite instruction here. The re-arm supervisor is deliberately NOT
+  # engaged: chain_rearm_action() matches rc 6 by MESSAGE ("gate infra rc=..."),
+  # so this die stops the chain instead of restarting it — correct, because a
+  # re-arm re-execs from line 1 and would dispatch a NEW build for a run that
+  # already exists and is green. The cheap read is what gets retried, never the
+  # expensive build.
+  journal "LEG4 verify-job UNREADABLE rc=6 run=${SHIP_BIND_RUN:-none} sha=$SHA — $SHIP_VERIFY_JOB_WHY"
+  die "BUILD-IDENTITY-UNREADABLE (verify-job rc 6): ${SHIP_VERIFY_JOB_WHY}. The build identity was NEVER CHECKED — the verifier could not ASK (transport, auth, rate limit or 5xx), so this is NOT a verdict that run $SHIP_BIND_RUN built another commit, and that run may be GREEN on exactly $SHA. Retry the LOOKUP, not the build: re-read the same run (oc-verify-job $SHIP_BIND_RUN $SHA) or re-run the chain against the same run — do NOT re-dispatch a build, and do NOT conclude the identity is wrong (#383)." 6
 else
   journal "LEG4 verify-job REFUSED rc=$SHIP_VERIFY_JOB_RC run=${SHIP_BIND_RUN:-none} sha=$SHA — $SHIP_VERIFY_JOB_WHY"
   die "BUILD-IDENTITY-UNBOUND (verify-job rc $SHIP_VERIFY_JOB_RC): ${SHIP_VERIFY_JOB_WHY}. The carrier run is GREEN but this chain cannot tie it to $SHA, so nothing was swapped and nothing is claimed. Re-run the chain so it dispatches and polls a build of $SHA itself — do NOT re-arm it against a run that built another commit (that is the verdict-with-no-subject this check exists to refuse)." 4
