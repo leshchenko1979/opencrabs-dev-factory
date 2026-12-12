@@ -1,5 +1,48 @@
 <!-- rotation: entries older than v0.4.379 are in tools/docs/archive/CHANGELOG-v0.4.354-v0.4.378.md and tools/docs/archive/CHANGELOG-pre-v0.4.354.md -->
 
+## v0.4.392 — the skill gate covered its own body and missed a quarter of the worktree population
+
+`SKILL.md`'s `globs:` decide when the skill gate fires. Measured against the live tree, they were
+inverted: `~/.opencrabs/profiles/*/skills/opencrabs-dev/**` and `.../opencrabs-dev/**` are the skill's
+OWN body and state directories — 1,830 and 11,125 paths, **12.2% of the whole before-population** —
+so reading the skill triggered the notice telling the agent to read the skill it had just read. And
+`~/oc-wt/**` was absent entirely: **31,266 paths, 25.0% of the after-population**.
+
+**The registration census is worse than the path census.** `oc-wt list` reports 39 live worktrees:
+**35 under `~/oc-wt` (89.7%) and 4 under `~/opencrabs-wt` (10.3%)**. The filing called `oc-wt` "the
+narrower of the two worktree roots" from `ls /root/opencrabs-wt | wc -l` → 43, but most of those 43
+are stale directories, not registered trees — by registration `oc-wt` is the wider root by 8.75×. So
+the gate was not missing "24% of real work"; it was missing the base where ~90% of live worktrees sit,
+while firing on reads of its own body.
+
+Both self-directory patterns are removed; `~/oc-wt/**` is added. `~/opencrabs/**`,
+`~/opencrabs-wt/**` and `~/.opencrabs/profiles/*/projects/opencrabs-dev/**` stay — the projects root
+holds per-project artifacts, not the skill's body.
+
+`~/oc-work` holds 19 trees and is deliberately NOT folded in: `oc-wt list` returns **zero** rows under
+it, so those are legacy trees outside the registry, and covering them would re-introduce the false
+positives this issue exists to remove. `lib/oc-wt-resolve.sh` reaches foreign bases through the
+registry, so the glob set tracks registration rather than a hardcoded path list.
+
+Census is entries-per-root over the live tree, `find <root> -mindepth 1 | wc -l`, one instant. The
+percentages are of two DIFFERENT totals (before 106,615 / after 124,926) because the change moves both
+halves — stating one number for both would be arithmetic that does not close. The filing's "roughly
+72% of all glob hits" for the self-directories does NOT reproduce under this basis (they measure 12.2%
+of it); the conclusion it drew is unaffected, since the two patterns are the skill's own body either
+way, but the figure is basis-dependent and is not carried forward here.
+
+| glob | before | after |
+|---|---|---|
+| `~/opencrabs/**` | 5,616 | 5,616 |
+| `~/opencrabs-wt/**` | 87,998 | 87,998 |
+| `~/oc-wt/**` | — | 31,266 |
+| `.../skills/opencrabs-dev/**` | 1,830 | REMOVED |
+| `.../opencrabs-dev/**` | 11,125 | REMOVED |
+| `.../projects/opencrabs-dev/**` | 46 | 46 |
+
+`SKILL.md` 32,746 B → 32,664 B (104 B under the 32,768 B cap); `oc-lint-laws` findings unchanged at
+the 4 pre-existing FILE-OVERSIZE rows.
+
 ## v0.4.391 — the reload demand's fix reached the file that points, not the surfaces that matter
 
 An EDITOR lane reported that v0.4.388's fix landed in `reference-fleet-reload.md` and stopped there.
