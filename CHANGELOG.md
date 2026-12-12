@@ -1,12 +1,32 @@
 <!-- rotation: entries older than v0.4.379 are in tools/docs/archive/CHANGELOG-v0.4.354-v0.4.378.md and tools/docs/archive/CHANGELOG-pre-v0.4.354.md -->
 
+## v0.4.394 — `oc-gate` was listed as pure plumbing while three other lines told the editor to call it
+
+Raised by the Compaction visibility editor lane after a live owner probe ("what skill tells you to use `oc-gate` and not `oc-land`?"). The report was **partially valid**: one real defect accepted, two claims rejected on measurement.
+
+**The defect.** `editor.md:157` listed `oc-gate` among the plumbing "orchestrated internally", with no carve-out. Read alone, that line says the editor never calls it — while three other sites authorize exactly that:
+
+| site | what it says |
+|---|---|
+| `editor.md:77` | the editor's own `oc-gate` **dispatch** survives in ONE case: same sha, nothing live on the ref |
+| `editor.md:426` | same rule, spelled as recovery: a `cancelled` run is re-gated on the identical sha |
+| `hq.md:32` | "an **EDITOR** lands commits and runs `oc-gate` on its own branch" |
+
+A lane reading only `:157` would not know `oc-gate resume <id>` exists — and `reference-ship-traps.md:71` names it **the only dispatch-free verb**, so a lane that does not know it reaches for `oc-gate wait <ref>`, which dispatches and therefore CANCELS the run it meant to rejoin.
+
+**The fix is a qualifier, not a deletion.** `:157` keeps its list (in the normal push → watch flow `oc-gate` genuinely IS plumbing) and gains the two direct-call shapes plus the `wait`-dispatches warning. Phase 5 beat 2 — which named only `gh run list` / `gh run watch` and left a wait longer than the inline 600 s cap with no verb — now names the detached form.
+
+**Rejected, with the measurement.** The report asked to remove `oc-gate` from `:157` entirely and to rewrite `:77`. `:77` is a claim about a **dispatch**; the lane's own receipt (`adopted run=48971947370`, `adoption pin ok`) is the resume/adopt path, which dispatches nothing, so it cannot implicate a rule about dispatching. And its locator `reference-tools.md:60` is wrong: `grep -n oc-gate reference-tools.md` returns exactly one hit, **`:52`**, whose row also carries `find --sha <40hex>` — the subcommand that answers "was this sha ever gated" without burning a cycle, which the report's paraphrase dropped.
+
+`editor.md`: **437 L / 52,197 B → 437 L / 53,045 B** (+848 B, two lines extended, none added).
+
 ## v0.4.393 — the always-loaded anchor stopped carrying one factory's procedure
 
 Owner order: *"ops agents.md should not contain any knowledge that pertains to the opencrabs dev factory"* — and the file condemned itself, at its own `:57` and `:77`: *"a factory's own rule → that factory's skill, never this file."* It then carried 6,889 B of exactly that.
 
 `profiles/ops/AGENTS.md`: **126 L / 32,678 B → 112 L / 25,789 B** (−6,889 B, −21.1%). Fourteen spans, classified by census (`projects/fleet-directives-budget/files/agents-ops-factory-strip.md`): ten FACTORY-only units (5,375 B) and four MIXED clause excisions inside surviving rules (1,514 B). Arithmetic asserted, not performed: `5,375 + 1,514 = 6,889`; `32,678 − 6,889 = 25,789`, and the installed file measures exactly 25,789 B (`cmp` identical to the reviewed proposal).
 
-**Nothing was deleted — seven spans relocated first, in this same change**, per "one procedure per outcome → migrate callers in the same change":
+**Nothing was deleted — the relocations landed first, in this same change**, per "one procedure per outcome → migrate callers in the same change". The table below is the full census: **12 spans, of which 8 were newly written** (R10, L62, L81, L98, R24, R25, R8.a/b/c, R23 — five companions, +42 lines) **and 4 were already present** in a companion and needed only the pointer kept (R17, L85, L95, L104). `8 + 4 = 12`.
 
 | span | destination |
 |---|---|

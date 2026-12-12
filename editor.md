@@ -154,7 +154,7 @@ Canonical descriptions + selftest contracts: `tools/docs/RC-CONTRACT.md` (full i
 | `oc-issue-sweep` | `tools/issue/oc-issue-sweep '<query>' [--fork R]` | Phase 1 uniqueness gate (open+closed on the owning tracker) |
 | `oc-ledger` | `stamp claim --what "…"` · `ack <uuid> <0.N.N>` | Roster receipts + version ack |
 
-*Plumbing (`oc-wt`, `oc-build`, `oc-gate`, `oc-issue-log`, `oc-attrib`, `oc-pr-fault-scope`) is orchestrated internally by `oc-start`, `oc-smoke` and — on the SHIPPER's side only — `oc-ship`.*
+*Plumbing (`oc-wt`, `oc-build`, `oc-gate`, `oc-issue-log`, `oc-attrib`, `oc-pr-fault-scope`) is orchestrated internally by `oc-start`, `oc-smoke` and — on the SHIPPER's side only — `oc-ship`. **`oc-gate` is the ONE entry in this list the editor calls directly**, and in exactly two shapes: the Phase-5 beat-2 detached wait (`oc-gate resume <run-id>`, the only dispatch-free verb; `oc-gate wait <ref>` dispatches, so it cancels a live run) and the same-sha re-gate after a `cancelled` run when nothing is live on the ref (§Phase 5 beats 2–3, `reference-fleet-ops.md` W7). In the normal push → watch flow it is plumbing and you never touch it.*
 
 Rules that outlive any table: journal read-back after every `oc-ledger` claim/stamp; terminal truth = `gh run view --json conclusion`, never a tool's exit code alone; the ≥30s detached-poll floor (`reference-fleet-ops.md §CI-wait discipline & actor attribution`).
 
@@ -288,7 +288,7 @@ the **receiver** (`&self` / `&mut self` / none), and **`Drop`-impl move rules**
 The editor's whole shipping instruction is four beats. Nothing else is yours.
 
 1. **Push** the branch. The gate fires by itself (`pr-checks.yml`, `on: push`, `concurrency: gate-${{ github.ref }}`). There is no dispatch to make.
-2. **Watch** the run to its conclusion (`gh run list --workflow pr-checks.yml --limit 5`, `gh run watch <id>`). The run's job NAME carries the head sha — that name, never `headSha`, is the pin.
+2. **Watch** the run to its conclusion (`gh run list --workflow pr-checks.yml --limit 5`, `gh run watch <id>`). The run's job NAME carries the head sha — that name, never `headSha`, is the pin. **A wait that cannot finish inside the inline 600 s tool cap is the detached form of this same beat, not a different verb:** `tools/harvest/oc-gate resume <run-id>` re-attaches with no dispatch, and `oc-gate wait <ref>` (2700 s budget) is the dispatch-and-wait form — it cancels any live run on that ref, so it is never the way to rejoin one already in flight (`reference-fleet-ops.md` W7).
 3. **Fix** by pushing again. The push re-fires the gate and the concurrency group cancels the superseded run. A fix is a push, never a dispatch — a manual dispatch onto a live ref CANCELS the run you are about to read.
 4. **Land** on green: `tools/ship/oc-land --sha <sha> --run <gate-run>` — it rebases onto `origin/main` when the tip is behind it, proves the rebase's per-commit patch-identity, and lands on the carried verdict, so a `TRUNK-MOVED` (rc 5) refusal is re-run and an `AUDIT-LOSS` / `REBASE-CONFLICT` / `VERDICT-NOT-GREEN` (rc 4) refusal is fixed and re-gated ONCE. Landing is the last act: no submit, no ledger write, no notify — the `kind=shipchain state=LANDED` row is `oc-land`'s, not yours.
 
