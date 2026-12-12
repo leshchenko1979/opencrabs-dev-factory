@@ -1947,6 +1947,23 @@ def lane_domains_for(lane):
         doms.add("core")
     return doms
 
+def routing_basis(issue, lane):
+    """One line stating WHY this lane, for the wire envelope (#776).
+
+    Names the issue's domains, the lane's role and its overlapping domains. A
+    dispatch that omits it leaves the receiving lane to infer the reason from
+    the issue text alone -- and the lane that refused #776 had the issue, the
+    branch and the ack contract, and nothing saying a Rust change was involved.
+    """
+    want = sorted(detect_issue_domains(issue))
+    have = sorted(lane_domains_for(lane))
+    overlap = sorted(set(want) & set(have))
+    return ("issue declares [%s]; lane role %s holds [%s]%s"
+            % (", ".join(want) or "no domain",
+               lane_role(lane) or "unknown",
+               ", ".join(have) or "none",
+               ("; matched on [%s]" % ", ".join(overlap)) if overlap else ""))
+
 def owner_candidate_for(lane, issue_domains):
     """True when this lane's ROLE owns one of the issue's domains (fork #342).
 
@@ -2139,9 +2156,17 @@ def classify_queue_reason(issue, available_lanes, allow_fallback=False):
     return "affinity"
 
 
-def format_wire_envelope(issue):
+def format_wire_envelope(issue, routing_reason=None):
     """
     Format wire envelope conforming to v0.4.169 Zero-Ack law and explicit refusal affordance.
+
+    `routing_reason` states WHY this lane was selected -- the domains the issue
+    declares and the ones the lane holds. It is optional so the envelope stays
+    valid without it, but a dispatch that omits it makes every refusal an
+    investigation: the toolsmith refusing #776 could see the issue, the branch
+    and the ack contract, and nothing that said a Rust change was involved
+    (measured 2026-12-12). A lane that can read the routing basis refuses in one
+    line, and a WRONG basis is visible to the lane that knows better.
     """
     num = issue.get("number")
     title = issue.get("title", "").strip()
@@ -2156,11 +2181,12 @@ def format_wire_envelope(issue):
         slug = "patch"
     branch_target = f"fix/{num}-{slug}"
 
+    routing_line = (f"Routing basis: {routing_reason}\n" if routing_reason else "")
     envelope = f"""[ISSUE DISPATCH: #{num}]
 Target Issue: #{num} ({title})
 Issue URL: https://github.com/{TRACKER_SLUG}/issues/{num}
 Branch Target: {branch_target}
-Ack contract: NONE — claim on ledger (oc-ledger claim) and proceed. If occupied, gate-blocked, or domain-mismatched, reply with [REFUSE: <reason>]."""
+{routing_line}Ack contract: NONE — claim on ledger (oc-ledger claim) and proceed. If occupied, gate-blocked, or domain-mismatched, reply with [REFUSE: <reason>]."""
     return envelope, branch_target
 
 
@@ -2719,7 +2745,7 @@ def cmd_auto(args):
             continue
 
         assigned_lanes.add(best_lane["uuid"])
-        envelope, branch = format_wire_envelope(issue)
+        envelope, branch = format_wire_envelope(issue, routing_basis(issue, best_lane))
         num = issue["number"]
 
         print(f"\nDispatching issue #{num}: {issue['title']}")
@@ -2924,7 +2950,7 @@ def cmd_targeted(args):
         print("ERROR: Could not resolve target lane with matching domain affinity (pass --force to override).", file=sys.stderr)
         return 4
 
-    envelope, branch = format_wire_envelope(target_issue)
+    envelope, branch = format_wire_envelope(target_issue, routing_basis(target_issue, target_lane))
     print(f"Target {lane_role(target_lane) or 'lane'}: {target_lane['uuid']} "
           f"(topic {target_lane['topic']})")
     print(f"Branch Target: {branch}")
@@ -3006,6 +3032,29 @@ def run_selftest():
     assert_true("Zero-Ack contract clause present", "Ack contract: NONE — claim on ledger (oc-ledger claim) and proceed." in envelope)
     assert_true("Refusal affordance clause present", "reply with [REFUSE: <reason>]." in envelope)
     assert_true("Gate-blocked refusal affordance present", "gate-blocked" in envelope)
+    # 1b (#776): the envelope must state WHY this lane was chosen. The lane that
+    # refused #776 saw the issue, the branch and the ack contract, and nothing
+    # that said a Rust change was involved -- so the refusal was an
+    # investigation. A wrong basis is also visible to the lane that knows better.
+    _env_basis, _ = format_wire_envelope(
+        issue_sample, "issue declares [telegram]; lane role editor holds [telegram]")
+    assert_true("#776 the envelope carries the routing basis",
+                "Routing basis: issue declares [telegram]; lane role editor holds [telegram]"
+                in _env_basis)
+    # POSITIVE CONTROL: omitting it must not corrupt the envelope -- the ack
+    # contract still follows the branch line, with no blank or dangling text.
+    assert_true("#776 control: no basis -> the envelope is unchanged",
+                "Routing basis:" not in envelope
+                and f"Branch Target: fix/181-draft-streaming-config-flag-is-dead\n"
+                    f"Ack contract: NONE" in envelope)
+    # The basis is DERIVED, not written by hand: #776's own routing must name the
+    # domain that made an editor the right target.
+    _lane776 = {"raw": {"role": "editor"}, "feature": "provider-subsystem"}
+    _basis776 = routing_basis(
+        {"number": 776, "labels": [], "title": "feat core(harness): zzz", "body": "zzz"},
+        _lane776)
+    assert_true("#776 the basis names the declared domain and the match",
+                "declares [core]" in _basis776 and "matched on [core]" in _basis776)
 
     # Two-stream routing (SKILL.md v0.4.284): the envelope URL must follow the
     # SELECTED tracker, or a lane reads a link to a repo the issue is not in.
