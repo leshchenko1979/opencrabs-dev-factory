@@ -1626,9 +1626,22 @@ def _domains_for_text(text):
 # `_keyword_matches`'s negation guard (#605) does NOT apply here, and that is
 # deliberate: a scope prefix is a DECLARATION, not a mention. "fix(daemon): not
 # (tools): ..." declares daemon; there is no polarity to resolve.
+#: The `type(scope):` prefix. Group 1 is the QUALIFIER word some titles carry
+#: between the type and the parens, group 2 is the scope itself.
+#:
+#: The qualifier is CAPTURED, not skipped (Triage, 2026-12-12). It used to be a
+#: non-capturing `(?:[a-zA-Z_-]+\s*)?`, which SILENTLY ATE the word: on
+#: `feat core(harness):` the group read `harness` and `core` was gone, so an
+#: issue whose whole point is src/** (daemon) work declared NOTHING, fell back to
+#: the prose arm, and acquired `tools` from a body mentioning fleet scripts --
+#: scoring 90 against the TOOLSMITH lane, which correctly refused it as "EDITOR
+#: territory" (#776). MEASURED over the 175 open fork issues: 7 titles carry a
+#: qualifier and `core` is every one of them; the other six happened to capture a
+#: mapped scope anyway, so `core(harness)` was the single title that lost its
+#: entire declaration.
 _SCOPE_PREFIX_RE = re.compile(
     r"^\s*(?:fix|feat|chore|bug|refactor|docs|test|perf|ci|build|style|obs|defect)"
-    r"\s*(?:[a-zA-Z_-]+\s*)?\(\s*([^)]+?)\s*\)\s*:", re.I)
+    r"\s*(?:([a-zA-Z_-]+)\s*)?\(\s*([^)]+?)\s*\)\s*:", re.I)
 
 #: Scope -> affinity domain. A scope is mapped ONLY when it names a domain this
 #: classifier actually holds affinity for; an UNMAPPED scope is not an error and
@@ -1680,6 +1693,9 @@ SCOPE_DOMAINS = {
     "deps": "core", "adr": "core", "docs": "core", "archive": "core", "evolve": "core",
     "recovery": "core", "eval": "core", "usage": "core", "logging": "core",
     "startup": "core", "environment": "core", "profile": "config",
+    # `harness` = the Rust daemon's own spawn/job machinery (src/**), never a
+    # tools/** script: measured on #776, the only open issue declaring it.
+    "harness": "core",
     "subagent": "notify", "runs": "notify", "background-tasks": "notify",
     "session-notify": "notify", "notify-queue": "notify", "alerts": "notify",
     "hq": "skills", "prompts": "skills", "review": "skills",
@@ -1697,7 +1713,12 @@ def declared_scope_domains(issue):
     mt = _SCOPE_PREFIX_RE.match(issue.get("title", "") or "")
     if not mt:
         return set()
-    scope = mt.group(1).strip().lower()
+    # BOTH groups are the declaration: the qualifier word before the parens and
+    # the scope inside them (`feat core(harness):` declares `core` AND
+    # `harness`). Reading group 2 alone discarded the qualifier -- the #776
+    # misroute. The qualifier is joined onto the scope so the compound-scope
+    # split below handles it with no second code path.
+    scope = " ".join(g for g in (mt.group(1), mt.group(2)) if g).strip().lower()
     doms = set()
     direct = SCOPE_DOMAINS.get(scope)
     if direct:
@@ -3113,6 +3134,33 @@ def run_selftest():
     assert_eq("#551 a compound scope names each part",
               sorted(declared_scope_domains({"title": "fix(tools, plan): zzz"})),
               ["plan", "tools"])
+    # 3d. The QUALIFIER word before the parens is part of the declaration
+    # (Triage, 2026-12-12). It used to be swallowed by a non-capturing group, so
+    # `feat core(harness):` declared only `harness` -- which was unmapped -- and
+    # the issue fell through to prose and scored 90 against the TOOLSMITH lane
+    # on src/** daemon work (#776, refused domain-mismatched). MEASURED: 7 of
+    # 175 open titles carry a qualifier, `core` is all of them, and this is the
+    # one that lost its whole declaration.
+    # MUTATION KILL: restore `(?:[a-zA-Z_-]+\s*)?` and 3d-1 reddens (empty set,
+    # the pre-fix reading); read only group 2 and 3d-1 reddens too.
+    assert_eq("#776 the qualifier before the parens DECLARES its domain",
+              sorted(declared_scope_domains(
+                  {"title": "feat core(harness): launch every detached job in its own scope"})),
+              ["core"])
+    assert_eq("#776 ...and `harness` maps to the editor domain, not to tools",
+              sorted(declared_scope_domains({"title": "feat core(harness): zzz"})),
+              ["core"])
+    assert_eq("#776 #776's REAL title declares core and nothing else",
+              sorted(detect_issue_domains({
+                  "number": 776, "labels": [],
+                  "title": "feat core(harness): launch every detached job in its own "
+                           "transient scope — a direct invocation lands in the daemon's cgroup",
+                  "body": "the cgroup numbers prove it; oc-ledger and oc-swap are mentioned"})),
+              ["core"])
+    # POSITIVE CONTROL for the swallow: an ordinary scope with no qualifier is
+    # unchanged, so a regex that simply broke every prefix would not pass here.
+    assert_eq("#776 control: a qualifier-less scope is unaffected",
+              sorted(declared_scope_domains({"title": "fix(skills): zzz"})), ["skills"])
     # The invariant: the declaration may only ADD. A prefix-less issue must read
     # EXACTLY as the prose arm alone did -- asserted against that arm directly,
     # never against a hand-guessed domain list.
