@@ -123,3 +123,23 @@ When a lane sends HQ work that belongs to an executing lane — editor-lane fixe
 - **The prohibition is UNCHANGED for everything else:** any destination other than the lane's own topic (other lanes' topics, forum General, the owner DM), any purpose other than the two above (chat, status pings, cross-lane messages), and the user-account tools `tg_send_message` / `tg_edit_message` / `tg_send_to_phone` — those last are categorically forbidden by the Telegram identity law, and this ruling touches nothing about them.
 - **Historical `oc-tg-audit` hits under the old law are a symptom of the defect, not lane indiscipline** — the shape of the ai-antispam 29-post incident. The tool's predicate is a bare tool-NAME match (`BANNED='telegram_send|tg_send_message|tg_edit_message|telegram_edit'`, `tools/audit/oc-tg-audit`, the `BANNED=` predicate) with no destination or purpose filter, so it cannot separate a compliant relay-request from a breach: **predicate refinement requested from the Toolsmith lane** (destination + purpose from the logged `args_tail`).
 
+
+## Ledger row hygiene — identifiers, ledgers, custody
+
+**A row's `n` is assigned at APPEND and MOVES on every re-mint, so it can never be a durable pointer** — a row that cites another row cites its **SUBJECT**, never its number. Citing by subject is INVARIANT to the re-mint; a collision between two unpublished appends is settled by lock order against the published tip, never by `ts`.
+
+**The collision is SPATIAL as well as TEMPORAL — a bare `n=` is ambiguous across LEDGERS, so it needs its repo even when it never re-mints.** Three ledgers coexist on this box (`ai-antispam`, `vds-servers`, `agent-factories`) and every ai-antispam row number exists in both others, resolving to a different row. A number above a smaller ledger's row count is unambiguous *today*, but that bound moves with every append — the repo qualifier is the only stable form.
+
+**`verify`'s "open claim: … claimed by X" NAMES THE STAMPING LANE, NEVER THE TAKER.** The authorization matrix makes a peer stamp a claim a lane cannot write naming itself (`actor` records the PEER), so custody is read from the row's `detail`, never from `actor` and never from any tool's summary line. A `taken_by` field does NOT fix it — `--actor` is DERIVED from `OPENCRABS_SESSION_ID`, so it inherits the identical false identity. Before denying a peer's custody account, note the row they cite may live in ANOTHER ledger's numbering.
+
+## The shared tree's INDEX is a live surface (rule 24)
+
+**A peer lane's `git reset` unstages your files, and the commit then fails silently.** Re-check `git status --short` immediately before `git commit`, and never treat "a new tip exists" as "my change landed" — `git reflog` shows the reset and `git show --stat <sha>` names the FILES, so a commit touching only `tests/` is not the ledger commit you thought.
+
+## A ledger row's `ts` is its WRITE instant (rule 25)
+
+**A row's `ts` records when the row was WRITTEN, never the instant of the act it records** — so a row written AFTER the work can never pair with it, and a census keyed on that pairing reports a false positive. Where a leg pairs a dispatch to a claim and reports "dispatched N ago and NEVER CLAIMED", the pairing is between two ROWS: a dispatch row minted after the lane already answered has no claim row to pair with, so the unit reads OWED while the work is done. Read the row's stamp against the target's own message store — it carries when the brief LANDED. The fix is a row recording the taking, never a minted park token.
+
+## Worktree-scoped process kills (rule 23, factory clause)
+
+**Every lane runs the same `tools/` names out of its OWN worktree**, so a `pgrep -f` / `pkill -f` pattern carries no lane identity and a cleanup aimed at your own run kills a peer's. Scope the kill to YOUR run: `kill -TERM -- -<pgid>` on its process group, or filter on the worktree — `for p in $(pgrep -f gate_select); do [ "$(readlink /proc/$p/cwd)" = "$PWD" ] && kill -TERM "$p"; done`.

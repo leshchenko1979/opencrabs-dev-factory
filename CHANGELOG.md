@@ -1,5 +1,38 @@
 <!-- rotation: entries older than v0.4.379 are in tools/docs/archive/CHANGELOG-v0.4.354-v0.4.378.md and tools/docs/archive/CHANGELOG-pre-v0.4.354.md -->
 
+## v0.4.393 — the always-loaded anchor stopped carrying one factory's procedure
+
+Owner order: *"ops agents.md should not contain any knowledge that pertains to the opencrabs dev factory"* — and the file condemned itself, at its own `:57` and `:77`: *"a factory's own rule → that factory's skill, never this file."* It then carried 6,889 B of exactly that.
+
+`profiles/ops/AGENTS.md`: **126 L / 32,678 B → 112 L / 25,789 B** (−6,889 B, −21.1%). Fourteen spans, classified by census (`projects/fleet-directives-budget/files/agents-ops-factory-strip.md`): ten FACTORY-only units (5,375 B) and four MIXED clause excisions inside surviving rules (1,514 B). Arithmetic asserted, not performed: `5,375 + 1,514 = 6,889`; `32,678 − 6,889 = 25,789`, and the installed file measures exactly 25,789 B (`cmp` identical to the reviewed proposal).
+
+**Nothing was deleted — seven spans relocated first, in this same change**, per "one procedure per outcome → migrate callers in the same change":
+
+| span | destination |
+|---|---|
+| R10 plan mode + diagram | `reference-fleet-design-gate.md` |
+| R17 build triggers | `SKILL.md:302` (already present) |
+| L62 `#1960` reload caveat | `reference-fleet-reload.md` |
+| L81 agent-factories landing route | `reference-fleet-attribution.md` |
+| L85 report-don't-patch | `reference-fleet-routing.md` (already present) |
+| L95 6 h floor | `reference-fleet-ops.md` (already present) |
+| L98 `tools/*/oc-*` scoping | `reference-fleet-routing.md` |
+| L104 downstream handlers | `reference-fleet-delivery.md` (already present) |
+| R24 shared-tree INDEX | `reference-fleet-ops.md` |
+| R25 ledger row `ts` | `reference-fleet-ops.md` |
+| R8.a/b/c row `n`, three ledgers, `verify` custody | `reference-fleet-ops.md` |
+| R23 worktree-scoped kills | `reference-fleet-ops.md` |
+
+**Two blockers the census raised, both resolved rather than ignored.** (R1) L81's own subject line said it was always-loaded *"because a compaction discards the skill that owns it"* — that rationale is **falsified**: the skill body is re-injected every turn (`tool_loop.rs:1493`, 93.2% measured), so the companion is a safe home. Its canonical home, `skills/meta-factory/SKILL.md` §Landing work, is a symlink into `/root/agent-factories` — another factory's tree, report-don't-patch — so the three operative facts (`--apply` only, `factory-publish` runs against the MAIN worktree so a detached commit is invisible, `held` is not failure) live in the companion with the canonical home named. (R2) R24 and R25 had no destination at all; both are now in `reference-fleet-ops.md`, and the two `war-stories.md` receipts that cited them by number (`:316`, `:318`) now name the new home.
+
+**No renumbering.** Gaps at 10, 17, 24, 25 cost nothing; a dangling receipt costs the audit trail. The hard-rules block reads `1–9, 11–16, 18–23, 26, 27` = 23 rules, and the foot bridge now says `rules 26–27`.
+
+**Kept whole, deliberately** (owner carve-out + boundary law): the entire `## Member factories` roster (Miidas, avito-realty-bot, pageplate, Outreach) — these are pointer entries to law that lives in each factory's own skill, not that law restated; `## Cron` namespacing, whose second half ("never disable another factory's cron") binds every lane; `## Follow-up prompts`, the profile-wide parked-decision protocol.
+
+**Verified**: 23 hard rules + 3 follow-up items, 8 sections, roster 4/4, factory-term sweep on the installed file → `opencrabs-dev` 0, `oc-build` 0, `oc-ship` 0, `oc-fanout` 0, `oc-ledger` 0, `reference-fleet` 0, `editor.md` 0, `triage.md` 0, `shipper` 0, `harvest` 0, `factory-publish` 0 (survivors are rule 23's general `pkill` recipe and rule 26's sub-agent law, both box-wide). Every one of the twelve relocations resolves in its destination by exact phrase.
+
+**Also in this release:** `dd27c8d29` (#379) — the glob gate now covers `~/oc-wt/**` and drops the two self-directory patterns; it landed untagged, so this bump names it.
+
 ## v0.4.392 — the skill gate covered its own body and missed a quarter of the worktree population
 
 `SKILL.md`'s `globs:` decide when the skill gate fires. Measured against the live tree, they were

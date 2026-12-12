@@ -167,3 +167,7 @@ and Duty-4 (skill input). When the owner says **"run a Decision Rollcall"**:
    design or a special case on its own recommendation — those await the
    owner's explicit word, same as any semantic gate.
 
+
+## Tool anomaly routing — scope and recipient (owner order)
+
+Any quirk in a **`tools/*/oc-*`** tool goes to the lane that owns that repo's code, **in the same turn it is found** — never relayed through an intermediary. A peer agreeing with a claim is not verification of it. The scope is the `oc-*` fleet executables and their shared `tools/lib/` helpers; a corpus instrument under `tools/instruments/` follows the same route.

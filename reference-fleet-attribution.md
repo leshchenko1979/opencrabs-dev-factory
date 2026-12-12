@@ -73,3 +73,13 @@ An autonomous `/goal` issued for a shift MUST carry a turn budget that covers th
 
 Worked example: goal `eefd9a20` ("don't stop until the entire night shift is done") was set with 20 turns and died `state=failed` at 03:18Z; the shift ran a further ~4.5 h with no goal active while reports still described the clock as running.
 
+
+## Landing route for `/root/agent-factories` (moved from ops `AGENTS.md`)
+
+**Every write to `/root/agent-factories` lands through `python3 tools/publish.py --apply --json`** — never a raw `git push`, which writes no receipt and leaves publish-freshness reporting a TRUE mismatch. A detached worktree is not a reason to bypass; `status:"held"` inside its 900 s window is the pusher working.
+
+**`held` says NOTHING about the cron: `factory-publish` runs against the MAIN worktree, so a commit made in a detached worktree is invisible to it** — from there the tree is LEVEL and it reports `in-sync, unpushed: 0 commit(s)` forever, while the same invocation against your own worktree reads `held, unpushed: 1`. Arm it yourself against YOUR tree — `python3 /tmp/oc-publish.py --repo <your-worktree> --apply --wait --timeout 1400` — and do not report the row as landed until THAT returns `status=published`.
+
+**The pusher's verdict is not a claim about the REMOTE:** both describe THIS checkout, never `origin`, and a PEER lane's pusher can land your commits first. Read the remote's own copy — `git fetch && git rev-parse origin/main`, then `git show origin/main:evidence/ledger.jsonl`.
+
+**Canonical home:** `skills/meta-factory/SKILL.md` §Landing work (symlinked into `/root/agent-factories`, another factory's tree — report, do not patch). The clause lived in ops `AGENTS.md` on the rationale that "a compaction discards the skill that owns it"; that rationale is **falsified** — the skill body is re-injected every turn (`tool_loop.rs:1493`), so this companion is a safe home.

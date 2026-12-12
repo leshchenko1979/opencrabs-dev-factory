@@ -78,3 +78,7 @@ Owner, verbatim: *"this instrument's laws must be carved out of the main skill f
 
 When the owner says to go to a stage ("let's go to S3", "go to Sx"), that word IS the approval for ALL actions defined in that stage's definition (stage table: `~/oc-work/target-process-*.md`). No per-action re-asking for anything inside the stage definition. Gates the stage definition itself spells out (e.g. the sha-bound artifact verify that authorizes each swap) REMAIN — they are part of the stage definition, not exceptions to it.
 
+
+## How the design is presented (owner 2026-09-09)
+
+**The design is presented in plan mode, diagram included.** Plan mode is the review surface: the owner reads the design and approves it there, so an approval given in chat without a plan card is not the gate. A multi-actor flow carries its sequence diagram (Item 3).
