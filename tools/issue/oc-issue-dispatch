@@ -913,8 +913,17 @@ _ISSUE_REF_VALUE_RE = re.compile(r"#([0-9]+)")
 
 #: The dispatch row this tool writes (see dispatch_to_lane). Kept in one place
 #: so the writer and the dedup reader cannot drift apart.
+#:
+#: Group 2 is the TARGET'S ROLE WORD and group 3 the uuid prefix. The role was
+#: once a hardcoded `editor`, then a `(?:editor|lane)` alternation -- and that
+#: alternation is why widening the stamp to the real role BROKE dedup: a row
+#: reading `to toolsmith 2fae1230` parsed as NO dispatch at all, so the next
+#: `--auto` would have re-wired an already-sent issue to a second lane. A role
+#: is an open vocabulary, so the reader accepts any word rather than a list
+#: that has to be kept in step with ROLE_DOMAINS (measured 2026-12-12: the
+#: `(?:editor|lane)` reader scored 0 of 3 on the role-named fixture).
 DISPATCH_ROW_RE = re.compile(
-    r"dispatch issue #([0-9]+) to (?:editor|lane)\s+([0-9a-fA-F-]{8,})",
+    r"dispatch issue #([0-9]+) to ([a-z]+)\s+([0-9a-fA-F-]{8,})",
     re.IGNORECASE)
 
 #: A dispatch row written BEFORE the send blocks, so an operator asking "did
@@ -1309,7 +1318,7 @@ def recent_dispatches(ledger_data, window_days=DISPATCH_WINDOW_DAYS):
             continue
         issue = int(m.group(1))
         if issue not in out or ts > out[issue][1]:
-            out[issue] = (m.group(2), ts)
+            out[issue] = (m.group(3), ts)
     return out
 
 def open_claim_ages_h(ledger_data):
@@ -1893,6 +1902,20 @@ def title_disagrees(issue):
         return False
     return "tools" not in detect_issue_domains(issue)
 
+def lane_role(lane):
+    """The lane's registered ROLE, or None when the roster did not carry one.
+
+    ONE accessor, because the role lives on the RAW worker record only:
+    get_worker_roster's lane dicts expose uuid/topic/topic_id/feature/class/
+    claims/worktrees/is_busy/raw and carry NO top-level "role" key, so a reader
+    that looks at the top level gets None for EVERY lane -- which is how the
+    dispatch stamp came to hardcode the word "editor" for a toolsmith target
+    (measured 2026-12-12: `n=27210` read "to editor 2fae1230" while the roster
+    says that uuid is toolsmith). A second copy of this lookup is what lets two
+    readers disagree, so every site calls this.
+    """
+    return (lane.get("raw") or {}).get("role")
+
 def role_owned_domains(lane):
     """Domains a lane OWNS by ROLE (fork #342), independent of its feature prose.
 
@@ -1901,7 +1924,7 @@ def role_owned_domains(lane):
     top-level "role" key, so read it from raw -- and degrade to no owned domain
     when raw is absent, which is the shape of the synthetic lanes in the selftest.
     """
-    return set(ROLE_DOMAINS.get((lane.get("raw") or {}).get("role"), ()))
+    return set(ROLE_DOMAINS.get(lane_role(lane), ()))
 
 def lane_domains_for(lane):
     """Every domain a lane touches: its feature PROSE unioned with its ROLE.
@@ -1920,7 +1943,7 @@ def lane_domains_for(lane):
     banks the same +20, so prose still decides WHICH editor.
     """
     doms = _domains_for_text(lane.get("feature", "").lower()) | role_owned_domains(lane)
-    if (lane.get("raw") or {}).get("role") == "editor":
+    if lane_role(lane) == "editor":
         doms.add("core")
     return doms
 
@@ -2141,7 +2164,7 @@ Ack contract: NONE — claim on ledger (oc-ledger claim) and proceed. If occupie
     return envelope, branch_target
 
 
-def _stamp_dispatch(issue_num, target_uuid, unverified=False, rc=0):
+def _stamp_dispatch(issue_num, target_uuid, unverified=False, rc=0, target_role=None):
     """Record a dispatch in the ledger -- on BOTH paths (#S).
 
     `recent_dispatches()` keys on exactly this row, so a dispatch that is not
@@ -2151,13 +2174,24 @@ def _stamp_dispatch(issue_num, target_uuid, unverified=False, rc=0):
 
     The text must keep matching `DISPATCH_ROW_RE` (defined above) or the dedup
     reader cannot see it -- that regex is the reader half of this writer.
+
+    `target_role` is the TARGET's registered role, supplied by the caller from
+    the lane dict it already holds (a roster read here would cost a second
+    120s call). It is NEVER assumed: this row used to hardcode "editor" for
+    every target, so `n=27210` recorded a dispatch "to editor 2fae1230" while
+    the roster says that uuid is toolsmith -- a durable record asserting a role
+    the fleet does not hold, which sent the reader looking in the wrong place
+    (#776). Absent role -> the neutral "lane", which `DISPATCH_ROW_RE` already
+    accepts, so an unknown role degrades to saying LESS rather than something
+    false.
     """
     ledger_bin = os.path.join(TOOL_DIR, "state/oc-ledger")
     if not os.path.exists(ledger_bin):
         return
     suffix = (f" \u2014 sent, receipt unverified (rc={rc})" if unverified
               else " \u2014 wire zero-ack claim-first")
-    stamp_text = f"Triage dispatch issue #{issue_num} to editor {target_uuid[:8]}{suffix}"
+    stamp_text = (f"Triage dispatch issue #{issue_num} to "
+                  f"{target_role or 'lane'} {target_uuid[:8]}{suffix}")
     # A1: inherit the ambient environment so oc-ledger's derive_by() resolves
     # the ACTUAL dispatching session. Forcing the actor to a bare role label
     # here was a trap: derive_by() resolves UUIDs only and classifies any
@@ -2167,7 +2201,7 @@ def _stamp_dispatch(issue_num, target_uuid, unverified=False, rc=0):
     run_cmd([ledger_bin, "stamp", "note", stamp_text])
 
 
-def _stamp_inflight(issue_num, target_uuid, budget_secs):
+def _stamp_inflight(issue_num, target_uuid, budget_secs, target_role=None):
     """Record that a send has STARTED, before it blocks. See INFLIGHT_ROW_RE.
 
     Deliberately worded with the literal `IN FLIGHT` marker the dedup reader
@@ -2180,13 +2214,13 @@ def _stamp_inflight(issue_num, target_uuid, budget_secs):
         return
     try:
         run_cmd([ledger_bin, "stamp", "note",
-                 f"Triage dispatch issue #{issue_num} to editor {target_uuid[:8]}"
+                 f"Triage dispatch issue #{issue_num} to {target_role or 'lane'} {target_uuid[:8]}"
                  f" \u2014 IN FLIGHT (send started, budget {budget_secs}s)"],
                 timeout=30)
     except Exception:  # noqa: BLE001 -- best-effort by contract
         pass
 
-def _stamp_not_sent(issue_num, target_uuid, rc):
+def _stamp_not_sent(issue_num, target_uuid, rc, target_role=None):
     """Settle the in-flight note when the send is PROVEN not to have happened.
 
     The rc=2 path writes no dispatch record -- correctly, so a retry stays
@@ -2199,7 +2233,7 @@ def _stamp_not_sent(issue_num, target_uuid, rc):
         return
     try:
         run_cmd([ledger_bin, "stamp", "note",
-                 f"Triage dispatch issue #{issue_num} to editor {target_uuid[:8]}"
+                 f"Triage dispatch issue #{issue_num} to {target_role or 'lane'} {target_uuid[:8]}"
                  f" \u2014 NOT SENT (rc {rc}: no route); a retry is correct"],
                 timeout=30)
     except Exception:  # noqa: BLE001 -- best-effort by contract
@@ -2247,7 +2281,7 @@ def classify_notify_rc(receipt_seen, rc):
     return RC_UNVERIFIED
 
 def dispatch_to_lane(target_uuid, envelope, issue_num, dry_run=False, ledger_path=DEFAULT_LEDGER_FILE,
-                     notify_timeout=NOTIFY_TIMEOUT_SECS):
+                     notify_timeout=NOTIFY_TIMEOUT_SECS, target_role=None):
     """
     Deliver wire envelope to target session via lib/oc-notify.sh and stamp ledger.
 
@@ -2286,7 +2320,8 @@ def dispatch_to_lane(target_uuid, envelope, issue_num, dry_run=False, ledger_pat
     # it the ledger is silent for the whole window and "still running" is
     # indistinguishable from "never ran" (HQ report 2026-09-25). Best-effort --
     # a stamp fault must never abort a dispatch that is about to go out.
-    _stamp_inflight(issue_num, target_uuid, notify_timeout + RECEIPT_GRACE_SECS)
+    _stamp_inflight(issue_num, target_uuid, notify_timeout + RECEIPT_GRACE_SECS,
+                    target_role=target_role)
     # #472: a per-SEND sender label. The journal records it as
     # `caller=a2a:<label>` and the label is caller-controlled free-form, so this
     # send's row carries an identity no other send can produce -- which is what
@@ -2343,14 +2378,16 @@ def dispatch_to_lane(target_uuid, envelope, issue_num, dry_run=False, ledger_pat
                 print(f"WARN: {label} failed (rc={rc}) and no receipt for "
                       f"{target_uuid[:8]} is in session-notify.journal yet -- the send "
                       f"may still land.", file=sys.stderr)
-            _stamp_dispatch(issue_num, target_uuid, unverified=True, rc=rc)
+            _stamp_dispatch(issue_num, target_uuid, unverified=True, rc=rc,
+                            target_role=target_role)
             return RC_UNVERIFIED
         else:
             print(f"ERROR: {label} failed (rc={rc}): {err.strip()}", file=sys.stderr)
-            _stamp_not_sent(issue_num, target_uuid, rc)
+            _stamp_not_sent(issue_num, target_uuid, rc, target_role=target_role)
             return 3
 
-    _stamp_dispatch(issue_num, target_uuid, unverified=False, rc=rc)
+    _stamp_dispatch(issue_num, target_uuid, unverified=False, rc=rc,
+                    target_role=target_role)
     return 0
 
 
@@ -2713,7 +2750,8 @@ def cmd_auto(args):
             notify_timeout = max(15, min(NOTIFY_TIMEOUT_SECS, remaining - RECEIPT_GRACE_SECS))
 
         rc = dispatch_to_lane(best_lane["uuid"], envelope, num, dry_run=args.dry_run,
-                              ledger_path=ledger_file, notify_timeout=notify_timeout)
+                              ledger_path=ledger_file, notify_timeout=notify_timeout,
+                              target_role=lane_role(best_lane))
         if rc == RC_UNVERIFIED:
             print(f"  Delivery UNVERIFIED for issue #{num} -- sent, receipt not in the journal yet; "
                   f"RECORDED, so the next run will not re-dispatch it.")
@@ -2887,14 +2925,16 @@ def cmd_targeted(args):
         return 4
 
     envelope, branch = format_wire_envelope(target_issue)
-    print(f"Target Editor: {target_lane['uuid']} (topic {target_lane['topic']})")
+    print(f"Target {lane_role(target_lane) or 'lane'}: {target_lane['uuid']} "
+          f"(topic {target_lane['topic']})")
     print(f"Branch Target: {branch}")
     print("Wire Envelope:")
     print("---")
     print(envelope)
     print("---")
 
-    rc = dispatch_to_lane(target_lane["uuid"], envelope, issue_num, dry_run=args.dry_run, ledger_path=ledger_file)
+    rc = dispatch_to_lane(target_lane["uuid"], envelope, issue_num, dry_run=args.dry_run,
+                          ledger_path=ledger_file, target_role=lane_role(target_lane))
     if rc != 0:
         print(f"ERROR: Delivery failed with code {rc}", file=sys.stderr)
         return rc
@@ -2902,7 +2942,8 @@ def cmd_targeted(args):
     if args.dry_run:
         print(f"[DRY-RUN] Planned dispatch for issue #{issue_num} -> editor {target_lane['uuid']}.")
     else:
-        print(f"SUCCESS: Issue #{issue_num} dispatched to editor {target_lane['uuid']}.")
+        print(f"SUCCESS: Issue #{issue_num} dispatched to "
+              f"{lane_role(target_lane) or 'lane'} {target_lane['uuid']}.")
     return 0
 
 
@@ -3879,7 +3920,57 @@ def run_selftest():
     assert_true("dispatch stamp passes no actor env= override to oc-ledger (#328)",
                 _needle_env not in _src)
 
-    # Test 10: #337 landed-work predicate -- LANDED_KINDS, NOT CLOSING_KINDS.
+    # Test 9b (#776): the dispatch stamp must name the TARGET's REAL role.
+    # Measured 2026-12-12: `n=27210` read "Triage dispatch issue #776 to editor
+    # 2fae1230" while the roster says that uuid is TOOLSMITH. The row is
+    # durable, so it asserted a role the fleet does not hold and sent every
+    # later reader looking in the wrong place -- the misroute was legible in the
+    # ledger and still nobody could see it.
+    # MUTATION KILL: restore the literal `editor` in any of the three stamps and
+    # 9b-1/9b-2 redden; drop the `or 'lane'` fallback and 9b-3 reddens.
+    _scratch9b = tempfile.mkdtemp(prefix="oc-dispatch-9b-")
+    _saved_tool_dir_9b = TOOL_DIR
+    try:
+        os.makedirs(os.path.join(_scratch9b, "state"), exist_ok=True)
+        _stamp_log9b = os.path.join(_scratch9b, "stamps.log")
+        _stub9b = os.path.join(_scratch9b, "state/oc-ledger")
+        with open(_stub9b, "w", encoding="utf-8") as _f:
+            _f.write("#!/bin/sh\nprintf '%s\\n' \"$*\" >> " + _stamp_log9b + "\n")
+        os.chmod(_stub9b, 0o755)
+        globals()["TOOL_DIR"] = _scratch9b
+        _toolsmith_uuid = "2fae1230-de9e-4fa5-aa24-822cf7188c3e"
+        _stamp_dispatch(776, _toolsmith_uuid, target_role="toolsmith")
+        _stamp_inflight(776, _toolsmith_uuid, 150, target_role="toolsmith")
+        _stamp_not_sent(776, _toolsmith_uuid, 2, target_role="toolsmith")
+        _rows9b = open(_stamp_log9b, encoding="utf-8").read() if os.path.exists(_stamp_log9b) else ""
+        assert_eq("#776 all three stamps are recorded (positive control)",
+                  _rows9b.count("dispatch issue #776"), 3)
+        assert_true("#776 the settle + dispatch rows name TOOLSMITH, never 'editor'",
+                    "to toolsmith 2fae1230" in _rows9b and "to editor" not in _rows9b)
+        # The dedup reader must still see every one of them: a role-named row
+        # that DISPATCH_ROW_RE cannot parse is a dispatch the next --auto would
+        # re-wire to a second lane.
+        assert_eq("#776 ...and the dedup reader still parses the role-named rows",
+                  len([r for r in _rows9b.splitlines() if DISPATCH_ROW_RE.search(r)]), 3)
+        # Unknown role degrades to the neutral word, which the reader accepts.
+        _stamp_dispatch(777, "aaaabbbb-0000", target_role=None)
+        _unknown9b = open(_stamp_log9b, encoding="utf-8").read().splitlines()[-1]
+        assert_true("#776 an unknown role says 'lane' rather than asserting one",
+                    "to lane aaaabbbb" in _unknown9b)
+        assert_true("#776 ...and that row is still dispatch memory",
+                    DISPATCH_ROW_RE.search(_unknown9b) is not None)
+    finally:
+        globals()["TOOL_DIR"] = _saved_tool_dir_9b
+        shutil.rmtree(_scratch9b, ignore_errors=True)
+    # The role must come from the RAW worker record, and from ONE accessor --
+    # a top-level read returns None for EVERY lane, which is the shape of the
+    # original defect.
+    assert_eq("#776 lane_role reads the role off the raw worker record",
+              lane_role({"raw": {"role": "toolsmith"}, "feature": "x"}), "toolsmith")
+    assert_true("#776 control: a lane with no raw record has no role (never a guess)",
+                lane_role({"feature": "x"}) is None)
+
+
     # The regression this pins: the first implementation reused
     # oc_claims.CLOSING_KINDS, which includes confirm/unclaim/reject -- kinds
     # that close a CLAIM without any work shipping. `unclaim` is the sharp case:
@@ -4603,7 +4694,7 @@ def run_selftest():
     _unv_m = DISPATCH_ROW_RE.search(_unv_row)
     assert_true("#S the UNVERIFIED stamp text is readable by DISPATCH_ROW_RE", _unv_m is not None)
     assert_eq("#S the UNVERIFIED stamp keeps the issue number in group 1", _unv_m.group(1), "459")
-    assert_eq("#S the UNVERIFIED stamp keeps the lane prefix in group 2", _unv_m.group(2), "40427d4f")
+    assert_eq("#S the UNVERIFIED stamp keeps the lane prefix in group 3", _unv_m.group(3), "40427d4f")
     _unv_recent = recent_dispatches(
         {"events": [{"kind": "note", "by": "toolsmith 1234", "t": _unv_ts, "what": _unv_row}]})
     assert_true("#S an unverified dispatch IS remembered by the dedup window (#459)", 459 in _unv_recent)
@@ -4785,7 +4876,7 @@ def run_selftest():
     _disp16 = _src16.split("def dispatch_to_lane(")[1].split("\ndef ")[0]
     assert_true("#S the rc=2 path CALLS the settle (a retry stays correct, but "
                 "no stale IN FLIGHT claim is left standing)",
-                "_stamp_not_sent(issue_num, target_uuid, rc)" in _disp16)
+                "_stamp_not_sent(issue_num, target_uuid, rc, target_role=target_role)" in _disp16)
     # The f-string is split across source lines, so join the body before
     # asserting on it -- a line-wise filter reads half the sentence.
     _settle16 = _src16.split("def _stamp_not_sent(")[1].split("\ndef ")[0]
