@@ -547,13 +547,31 @@ EOF
   # --from-main chain dispatches no gate at all. The absence is the assertion
   # now — it is the flag's whole claim ("no second gate").
   [ -s "$T/prchecks.log" ] && bad "from-main-dispatches-no-gate" || ok "from-main-dispatches-no-gate"
-  # SHIP-LOCK belongs to the LANDING (it serializes ff-merges, and its only
+  # SHIP-LOCK belongs to the LANDING (it serialized ff-merges, and its only
   # holder was the ff-merge inside the retired landing half). --from-main lands
-  # nothing, so it neither acquires nor releases the lock — and the tail's
-  # `release_ship_lock` safety net must therefore stay SILENT, because a
-  # "SHIP-LOCK released" row on a chain that never held it is a phantom receipt.
-  # That is the assertion now: the same subject (release_ship_lock's LOCK_HELD
-  # guard), read in the direction this verb can produce.
+  # nothing, so it neither acquires nor releases the lock.
+  #
+  # THE WHOLE FAMILY IS NOW DELETED, so this arm's old subject is gone: it used
+  # to assert that the tail's `release_ship_lock` "safety net" stayed SILENT.
+  # That was true and vacuous — with `acquire_ship_lock` deleted NOTHING could
+  # set LOCK_HELD=1, so the function could never print. An arm asserting the
+  # silence of a function that cannot speak is a green light over nothing, and
+  # it read to the next reader as a live safety net.
+  #
+  # So the assertion is restated on the subject that CAN still fail: the lock
+  # family must not come BACK. This is a STATIC guard (the same shape as the
+  # `_producers` dead-code guard) and it is instrumented — the positive control
+  # below runs the identical pattern against `journal_summary`, which IS present,
+  # so a broken pattern reddens the control instead of passing the guard
+  # vacuously. Comments are stripped first: the header keeps prose naming these
+  # functions to explain their retirement, and a naive grep would count that.
+  _lockrefs() { grep -vE '^[[:space:]]*#' "$SELF" | grep -cE '(acquire|release)_ship_lock'; }
+  [ "$(grep -vE '^[[:space:]]*#' "$SELF" | grep -cE 'journal_summary')" -ge 1 ] \
+    && ok "lock-family-guard-positive-control: the comment-stripping pattern still sees a live call" \
+    || bad "lock-family-guard-positive-control: the pattern sees nothing at all — the guard below would be vacuous"
+  [ "$(_lockrefs)" -eq 0 ] \
+    && ok "lock-family-stays-deleted: no acquire/release_ship_lock in code (--from-main takes no landing lock; re-introducing one needs its own receipt, not a no-op)" \
+    || bad "lock-family-stays-deleted: a landing-lock function is back in executable code — it had zero callers and its release was a permanent no-op"
   grep -q "SHIP-LOCK released" "$T/journal.log" \
     && bad "journal-ship-lock-released-on-swap: --from-main holds no ship lock, so a release row here is a phantom (the landing half that acquired it is retired)" \
     || ok "journal-ship-lock-released-on-swap: no phantom release row (--from-main takes no landing lock)"
@@ -837,13 +855,30 @@ EOF
   # the fallback: an rc-5 message the register does not know is NAMED as
   # unclassified, never guessed
   [ "$(_crc 5 "some future message")" = "RC5-UNCLASSIFIED" ] && ok "refusal-class-rc5-fallback-names-itself" || bad "refusal-class-rc5-fallback-names-itself"
-  # rc 3/4/6/7/8/9 map to their code classes
+  # rc 3/4/6/7/8/9 map to their code classes. NOTE (2026-12-12): rc 7 and rc 9
+  # no longer have a PRODUCER in oc-ship (D5 + orphan cleanup removed their only
+  # die sites), but `chain_refusal_class` is a live pure function and these two
+  # arms still pin its label mapping — the same way the register keeps a label
+  # for a code a wrapped tool could surface. The producer absence is asserted
+  # separately below, with a positive control.
   [ "$(_crc 3 "fork checkout dirty")" = "PRECONDITION" ] && ok "refusal-class-precondition" || bad "refusal-class-precondition"
   [ "$(_crc 4 "GATE-RED")" = "GATE-RED" ] && ok "refusal-class-gate-red" || bad "refusal-class-gate-red"
   [ "$(_crc 6 "gate infra rc=6")" = "INFRA" ] && ok "refusal-class-infra" || bad "refusal-class-infra"
   [ "$(_crc 7 "gate still in flight")" = "GATE-IN-FLIGHT" ] && ok "refusal-class-gate-in-flight" || bad "refusal-class-gate-in-flight"
   [ "$(_crc 8 "SHIP-WAIT-TIMEOUT")" = "SHIP-WAIT-TIMEOUT" ] && ok "refusal-class-ship-wait-timeout" || bad "refusal-class-ship-wait-timeout"
   [ "$(_crc 9 "SHIP-LOCK-TIMEOUT")" = "SHIP-LOCK-TIMEOUT" ] && ok "refusal-class-ship-lock-timeout" || bad "refusal-class-ship-lock-timeout"
+  # DEAD-CODE GUARD for D5 and the lock orphan: rc 7 and rc 9 must have NO
+  # producer left, and the guard is INSTRUMENTED so a zero is never mistaken for
+  # a broken grep. The positive control is the identical pattern against rc 8,
+  # which IS still emitted — if the pattern were wrong, the control reddens
+  # instead of the guard passing vacuously.
+  _producers() { grep -cE "(^|[^a-zA-Z0-9_])die \"[^\"]*\" $1([^0-9]|$)" "$SELF"; }
+  [ "$(_producers 8)" -ge 1 ] && ok "dead-rc-guard-positive-control: rc 8 still has a producer" \
+    || bad "dead-rc-guard-positive-control: rc 8 has no producer — the guard below would be vacuous"
+  [ "$(_producers 7)" -eq 0 ] && ok "dead-rc-7-has-no-producer" \
+    || bad "dead-rc-7-has-no-producer: a die 7 survives, so rc 7 is LIVE and its remedy arm must not have been deleted"
+  [ "$(_producers 9)" -eq 0 ] && ok "dead-rc-9-has-no-producer" \
+    || bad "dead-rc-9-has-no-producer: a die 9 survives, so rc 9 is LIVE and its remedy arm must not have been deleted"
   # rc 0 and rc 2 carry NO class: success and usage are not refusals
   [ -z "$(_crc 0 "")" ] && ok "refusal-class-none-on-success" || bad "refusal-class-none-on-success"
   [ -z "$(_crc 2 "unknown arg")" ] && ok "refusal-class-none-on-usage" || bad "refusal-class-none-on-usage"
@@ -1674,9 +1709,13 @@ EOF
   # 11d3. #48 defect 1: the wake's REMEDY is derived from rc, not hardcoded.
   # Both real stops of one chain falsified the old single sentence: rc=3 was a
   # checkout precondition no gate name can satisfy, rc=6 a dead user bus on a
-  # chain ALREADY armed with --gated-run. Three codes whose remedies must
-  # DIFFER, each asserting the blanket line's ABSENCE -- a table that repeated
-  # it everywhere would otherwise pass a "names the cause" leg on rc 7 alone.
+  # chain ALREADY armed with --gated-run. Two codes whose remedies must DIFFER,
+  # each asserting the blanket line's ABSENCE -- a table that repeated it
+  # everywhere would otherwise pass a "names the cause" leg on one code alone.
+  #
+  # rc 7 DROPPED from this loop (2026-12-12, D5): its remedy arm named
+  # --gated-run <id>, and rc 7 has no surviving producer, so the arm described a
+  # restart the chain cannot reach. The arm below asserts the fallback instead.
   for _rc in 3 6 7; do
     rm -f "$T/wake.log"
     ( SHA="$FSHA" STATE_DIR="$T/state" CHAIN="c-48" \
@@ -1693,8 +1732,15 @@ EOF
     *) bad "wake-remedy-rc3-is-precondition: [$_WAKE_3]" ;; esac
   case "$_WAKE_6" in *"INFRASTRUCTURE, not a gate"*) ok "wake-remedy-rc6-is-infra" ;;
     *) bad "wake-remedy-rc6-is-infra: [$_WAKE_6]" ;; esac
-  case "$_WAKE_7" in *"--gated-run <id>"*) ok "wake-remedy-rc7-names-gated-run" ;;
-    *) bad "wake-remedy-rc7-names-gated-run: [$_WAKE_7]" ;; esac
+  # rc 7 has NO producer in oc-ship any more (D5), so its remedy must be the
+  # GENERIC fallback, not a gate-name instruction that implies a re-arm path
+  # exists. This arm pins the deletion: re-adding an rc-7 remedy arm without an
+  # rc-7 producer reddens here, and the assertion is on the generic wording so
+  # it cannot pass on an empty wake.
+  case "$_WAKE_7" in *"re-read the chain journal for the failing leg"*) ok "wake-remedy-rc7-falls-back-to-generic" ;;
+    *) bad "wake-remedy-rc7-falls-back-to-generic: rc 7 has no producer, so no rc-7-specific remedy should exist: [$_WAKE_7]" ;; esac
+  case "$_WAKE_7" in *"--gated-run <id>"*) bad "wake-remedy-rc7-does-not-name-a-gate: rc 7 has no producer, so naming a gate re-arm is a phantom instruction" ;;
+    *) ok "wake-remedy-rc7-does-not-name-a-gate" ;; esac
   case "$_WAKE_3$_WAKE_6" in *"often needs only --gated-run"*) bad "wake-remedy-drops-the-blanket-line" ;;
     *) ok "wake-remedy-drops-the-blanket-line" ;; esac
   case "$_WAKE_6" in *"--gated-run"*) bad "wake-remedy-rc6-does-not-name-a-gate" ;;
@@ -1981,17 +2027,22 @@ EOF2
   # WHAT WAS HERE: 30 arms (1c/1c3/1d/1e/1c1) that drove a `--sha --branch feat`
   # chain into a HELD ship lock and asserted rc 9, the RE-ARM journal rows, the
   # wake counts and the opt-outs. Every one of them routed through
-  # `acquire_ship_lock`, which is CALLED only at oc-ship:3845 -- inside
+  # `acquire_ship_lock`, which WAS called only at oc-ship:3845 -- inside
   # `if [ "$FROM_MAIN" != "1" ]` (:3239-4220), the landing half that --from-main
-  # skips entirely. The ONLY other re-armable class is rc 6 with a
-  # `gate infra rc=4|7|8` die message, and the only such die is :3651, also
-  # in-block. So on the blessed verb `chain_rearm_action` returns EMPTY for
-  # every reachable rc and the supervisor never fires: those 30 arms asserted a
-  # state the tool can no longer enter.
+  # skips entirely. BOTH of those spans are HISTORY, not coordinates to grep: the
+  # function and the whole landing half were DELETED (2026-12-12), so oc-ship is
+  # ~1300 lines shorter and neither number points at anything today.
+  #
+  # The ONLY other re-armable class WAS rc 6 with a `gate infra rc=4|7|8` die
+  # message, and its only such die was :3651, also in-block -- deleted with the
+  # block as well. So there is now NO producer for ANY re-armable class on the
+  # blessed verb: `chain_rearm_action` returns EMPTY for every reachable rc and
+  # the supervisor never fires. Those 30 arms asserted a state the tool can no
+  # longer enter.
   #
   # WHY THEY ARE NOT JUST DELETED: the supervisor is LIVE CODE, not dead code.
-  # `_chain_exit_handler` (:761) calls `_chain_rearm_supervise` (:698) on EVERY
-  # exit, and that calls `chain_rearm_action` (:385) and `_chain_rearm_argv`
+  # `_chain_exit_handler` (:759) calls `_chain_rearm_supervise` (:707) on EVERY
+  # exit, and that calls `chain_rearm_action` (:394) and `_chain_rearm_argv`
   # (:685) -- all defined before :3239. The defect is in the TRIGGER, not the
   # decision logic, so the decision logic must stay covered. These arms extract
   # the three functions out of $SELF with awk and drive them in isolation,
@@ -3100,7 +3151,11 @@ journal()         { printf 'JOURNAL|%s|%s\n' "${2:-}" "$1"; }
 manifest_stamp()  { printf 'MANIFEST|%s|%s|%s|%s\n' "$1" "$2" "${4:-}" "${5:-}"
                     printf 'WHAT|%s\n' "${3:-}"; }
 # Everything else the trap touches by `command -v`, so the guards no-op.
-release_ship_lock() { :; }; journal_summary() { :; }
+# `release_ship_lock` is deliberately NOT stubbed: the landing-lock family
+# is deleted from oc-ship, and the lock-family guard asserts it stays that
+# way -- a stub here would both be dead weight and name a function the
+# tool no longer has.
+journal_summary() { :; }
 _chain_rearm_supervise() { :; }; _chain_wake_arming_lane() { :; }
 chain_refusal_class() { printf ''; }; chain_cancel_class() { printf ''; }
 oc_log_finish() { :; }; oc_log_extra() { :; }
@@ -3481,7 +3536,9 @@ journal()        { printf 'JOURNAL|%s|%s\n' "${2:-}" "$1"; }
 manifest_stamp() { printf 'MANIFEST|%s|%s|%s|%s\n' "$1" "$2" "${4:-}" "${5:-}"
                    printf 'WHAT|%s\n' "${3:-}"; }
 # Everything else the trap reaches by `command -v`, so its guards no-op.
-release_ship_lock() { :; }; journal_summary() { :; }
+# `release_ship_lock` is not stubbed -- it no longer exists (see the
+# lock-family guard).
+journal_summary() { :; }
 _chain_rearm_supervise() { :; }; _chain_wake_arming_lane() { :; }
 chain_refusal_class() { printf ''; }; chain_cancel_class() { printf ''; }
 oc_log_finish() { :; }; oc_log_extra() { :; }
@@ -3683,7 +3740,11 @@ PROBE359
     local got; got="$(_ra "$3" "${5:-}" "$4")"
     [ "$got" = "$2" ] && ok "$1" || bad "$1: want '$2', got '$got' (msg='$3' rc=$4 run='${5:-}')"
   }
-  # rc 9 = SHIP-LOCK-TIMEOUT: never got past the landing lock, nothing external.
+  # rc 9 = SHIP-LOCK-TIMEOUT: the producer (`acquire_ship_lock`) is DELETED, so
+  # this rc can no longer be reached by the tool -- but `chain_rearm_action` is a
+  # live pure function and this arm pins its mapping, exactly as the
+  # `refusal-class-ship-lock-timeout` arm pins `chain_refusal_class`'s. The
+  # producer absence is asserted separately by `dead-rc-9-has-no-producer`.
   _ra_ck "rearm-rc9-lock-retry" "lock-retry" "ship lock timeout" 9
   # The three prchecks codes that provably dispatch NOTHING. These are the only
   # rc-6 exits that may restart.
