@@ -801,337 +801,43 @@ EOF
   git -C "$T/clone" checkout -q main
   git -C "$T/clone" reset -q --hard origin/main
 
-  # 5. gated-sha with fake gh shim
-  # #153: IDENTITY IS A TOKEN, NOT A SUBSTRING. oc-ship no longer reads the
-  # gated ref off a run's name or headSha (GitHub exposes neither: dispatch
-  # inputs are `inputs: null`, and headSha names the CARRIER). It reads the
-  # run's event+headBranch, then extracts the 40-hex token from the JOB NAME
-  # and compares it EXACTLY. This shim answers THAT contract, parameterised so
-  # a leg can vary the single field under test:
-  #   FAKE_GH_REF         event+branch of run 11111 (default: carrier dispatch)
-  #   FAKE_GH_JOB_SHA     the 40-hex token in the job name (default $FSHA)
-  #   FAKE_GH_JOB_SUFFIX  text appended AFTER the token (the substring trap)
-  #   FAKE_GH_JOB_CONC    that job's conclusion (default success)
-  # Run 22222 is permanently a `push` run on refs/heads/main: it must always be
-  # SKIPPED by the DISPATCH arm, which is what makes the positive control prove
-  # that arm DISCRIMINATES rather than merely returning the first run it sees.
-  #
-  # PUSH ARM (factory #295): pr-checks.yml now lives on fork main with
-  # `on: push`, so a branch-head push gates itself with no dispatch. The scan
-  # queries `api repos/<slug>/actions/runs?head_sha=<40hex>` and adopts a green
-  # run on EXACTLY the sha being shipped. Parameterised so each leg varies one
-  # field:
-  #   FAKE_GH_PUSH_ROWS   rows the api arm returns (id<TAB>head_sha<TAB>path);
-  #                       EMPTY by default, so every pre-#295 leg keeps reading
-  #                       a scan with no push run in it at all
-  #   FAKE_GH_PUSH_JOB_SHA  the 40-hex token in the PUSH run's job name
-  #   FAKE_GH_PUSH_JOB_CONC that job's conclusion (default success)
-  # Run 33333 is permanently a push run for a DIFFERENT sha: it exists so a leg
-  # can prove head_sha discrimination cannot be bought by a matching job name.
-  # A 40-hex that is NOT $FSHA, for the "push run on a different sha" control.
-  # Computed by flipping FSHA's FIRST character so it stays a well-formed sha
-  # without claiming to name a commit that exists: the scan must refuse it on
-  # the head_sha comparison, which happens BEFORE any git lookup.
-  if [ "${FSHA:0:1}" = "a" ]; then OTHER_SHA_AT_FIXTURE="b${FSHA:1}"; else OTHER_SHA_AT_FIXTURE="a${FSHA:1}"; fi
-  cat > "$T/fake-gh" <<EOF
-#!/usr/bin/env bash
-case "\$*" in
-  *"run list"*)
-    printf '%s\n' 11111 22222
-    ;;
-  *"run view 11111"*"event,headBranch"*)
-    printf '%s\n' "\${FAKE_GH_REF:-workflow_dispatch ci/quick-build-linux}"
-    ;;
-  *"run view 11111"*"--json jobs"*)
-    printf 'PR-lane gates (%s)%s\t%s\n' "\${FAKE_GH_JOB_SHA:-$FSHA}" "\${FAKE_GH_JOB_SUFFIX:-}" "\${FAKE_GH_JOB_CONC:-success}"
-    ;;
-  *"run view 22222"*"event,headBranch"*)
-    printf '%s\n' "push refs/heads/main"
-    ;;
-  # PUSH ARM (#295): the exact-sha query. Default EMPTY so no pre-#295 leg
-  # suddenly finds a push run it never expected.
-  #
-  # THE SHA IS READ FROM THE QUERY, never restated by the fixture. An earlier
-  # leg rewrites the clone's branch, so $FSHA (the fixture's original HEAD) is
-  # NOT the sha a later leg ships — a fixture that hard-coded $FSHA into the
-  # rows answered "no push run for this sha" and the positive arm went red for
-  # a reason that had nothing to do with the scan. FAKE_GH_PUSH_ROWS carries NO
-  # sha: the row's head_sha is taken from the URL, so the answer always agrees
-  # with the question. FAKE_GH_PUSH_SHA overrides it, for the negative control
-  # that must return a run for a DIFFERENT commit than the one queried.
-  # NOTE: `?` is a ONE-CHARACTER GLOB in a case pattern, so it must live in
-  # single quotes. Written in double quotes this arm never matched the literal
-  # `runs?head_sha=` URL and the push arm silently saw zero rows.
-  *"api repos/"*'actions/runs?head_sha='*)
-    if [ -n "\${FAKE_GH_PUSH_ROWS:-}" ]; then
-      # EVERY `$` here is `\$` on purpose: this heredoc delimiter is UNQUOTED,
-      # so the parent shell expands what it sees while WRITING the shim. A bare
-      # `$*` was expanded to the selftest's own (empty) argv, baking `_all=""`
-      # into the shim — so the row's head_sha came out empty, the caller dropped
-      # it on the 40-hex test, and the push arm reported zero rows for a reason
-      # that lived entirely in the fixture. Escaping is what makes the body the
-      # CHILD's code rather than the parent's.
-      # Also: `\${*##pat}` strips from EACH positional parameter and re-joins
-      # them, yielding "api <sha>" — a non-sha. Capture into a SCALAR first.
-      _all="\$*"; _q="\${_all##*head_sha=}"; _q="\${_q%%&*}"
-      printf '%s\t%s\t%s\n' "\${FAKE_GH_PUSH_ROWS}" "\${FAKE_GH_PUSH_SHA:-\$_q}" "\${FAKE_GH_PUSH_PATH:-.github/workflows/pr-checks.yml}"
-    fi
-    ;;
-  *"run view 44444"*"--json jobs"*)
-    printf 'PR-lane gates (%s)\t%s\n' "\${FAKE_GH_PUSH_JOB_SHA:-$FSHA}" "\${FAKE_GH_PUSH_JOB_CONC:-success}"
-    ;;
-  *"run view 33333"*"--json jobs"*)
-    printf 'PR-lane gates (%s)\t%s\n' "\${FAKE_GH_PUSH_JOB_SHA_OTHER:-$OTHER_SHA_AT_FIXTURE}" "\${FAKE_GH_PUSH_JOB_CONC:-success}"
-    ;;
-  *)
-    exit 1
-    ;;
-esac
-exit 0
-EOF
-  chmod +x "$T/fake-gh"
+  # §5 (gated-sha) RETIRED (--from-main), and with it the `$T/fake-gh` shim,
+  # the `gate_receipt()` writer and the #672 CARRIED-FORWARD banner legs.
+  # Every arm here drove `--sha/--branch --gated-sha` to exercise LEG1's gate
+  # ADOPTION inside the retired landing half (tools/ship/oc-ship :3239–:4220):
+  # `gh run view` on a named run, the receipt it reads, and the #672 mode
+  # banner that had to say CARRIED-FORWARD because no leg ran. A --from-main
+  # chain dispatches no gate, adopts no run and reads no receipt — measured:
+  # it completes to SWAPPED with OC_GH pointed at a nonexistent binary — so
+  # there is no gate leg here to measure and no gh to shim.
+  # WHAT REPLACED IT: §1's `from-main-dispatches-no-gate` asserts the absence
+  # directly (empty fake-prchecks log), and §3–§3e assert the LEG4 rc map the
+  # from-main path really does traverse.
 
-  rm -f "$T/journal.log"
-  git -C "$T/clone" checkout -q main
-  git -C "$T/clone" reset -q --hard origin/main
-  # reset origin/main back to the commit before diverge so feat is fast-forwardable
-  git -C "$T/clone" push -q -f origin "$FSHA:main"
-  git -C "$T/clone" reset -q --hard origin/main
-  # #158 fixture: a contract-faithful gate receipt for the --gated-sha path,
-  # where NO stub runs (the run is resolved from `gh run view`). One field per
-  # arm is corruptible; `${V-x}` rather than `:-` so an arm can force an EMPTY
-  # field and prove the check REFUSES it instead of silently defaulting it.
-  gate_receipt() { # $1=run_id $2=tested_sha
-    local d="$T/state/oc-deploy/journal"
-    mkdir -p "$d"
-    jq -n --arg schema "oc-gate-receipt/1" \
-      --arg requested_sha "$2" --arg tested_sha "${RCPT_SHA-$2}" \
-      --arg carrier_ref "${RCPT_CARRIER-ci/quick-build-linux}" \
-      --arg carrier_head "$2" --arg run_id "$1" --arg run_url "" \
-      --arg verdict "${RCPT_VERDICT-GREEN}" --arg reason "" \
-      --arg ts "${RCPT_TS-$(date -u +%Y-%m-%dT%H:%M:%SZ)}" \
-      --arg jobname "PR-lane gates (${RCPT_JOB_SHA-$2})" \
-      --arg jobconc "${RCPT_JOB_CONC-success}" \
-      '{schema:$schema, requested_sha:$requested_sha, tested_sha:$tested_sha,
-        carrier_ref:$carrier_ref, carrier_head:$carrier_head, run_id:$run_id,
-        run_url:$run_url, jobs:[{name:$jobname, conclusion:$jobconc}],
-        verdict:$verdict, reason:$reason, ts:$ts}' > "$d/gate-$1.json"
-  }
-  gate_receipt 11111 "$FSHA"
-  RC=0; OUT="$(OC_GH="$T/fake-gh" run_chain --sha "$FSHA" --branch feat --gated-sha "$FSHA" 2>&1)" || RC=$?
-  check_rc "gated-sha-green" "$RC" 0
-  grep -q "LEG1 gate pre-verified GREEN (gh run 11111" "$T/journal.log" && ok "journal-gated-sha" || bad "journal-gated-sha"
-  # (#672) THE BANNER MUST NOT CLAIM A MODE THAT NEVER RAN. NO gate leg runs on
-  # the --gated-sha path, so the mode is CARRIED-FORWARD. Before #672 the banner
-  # was computed from FAST_GATE alone and printed "GATE MODE = FAST ... the
-  # all-features TEST leg does NOT run" over a gate BORROWED from an earlier
-  # run whose test leg may well have run (measured 2026-09-28, lane c2ba4ef2:
-  # --gated-sha printed FAST while carrying run 36401057885 forward, whose "Run
-  # tests" step ran 9970 passed / 0 failed). The detached log this prints to is
-  # exactly what a lane cites as its LEG3 receipt, so the false mode was a false
-  # evidence claim rather than a cosmetic one.
-  case "$OUT" in *"GATE MODE = CARRIED-FORWARD"*) ok "gate-mode-gated-sha-carried-forward" ;; *) bad "gate-mode-gated-sha-carried-forward: $OUT" ;; esac
-  case "$OUT" in *"GATE MODE = FAST"*) bad "gate-mode-gated-sha-claims-fast (no leg ran)" ;; *) ok "gate-mode-gated-sha-does-not-claim-fast" ;; esac
-  grep -q "GATE MODE CARRIED-FORWARD" "$T/journal.log" && ok "gate-mode-journal-carried-forward" || bad "gate-mode-journal-carried-forward"
-  # ---- #158: LEG1 CONSUMES THE GATE RECEIPT -------------------------------
-  # Before this, LEG1 adopted a run on IDENTITY alone (a green run whose job
-  # name carried our sha) and LEG2 bound an artifact to it: nothing proved the
-  # GREEN was ABOUT the sha being shipped. Every arm below corrupts exactly ONE
-  # binding, so a leg that reddens on all of them cannot be told from one that
-  # reddens on any — the discriminator discipline the #85 stubs also use.
-  # (a) POSITIVE CONTROL: a well-formed receipt naming this sha SHIPS and the
-  #     journal names it. Without this, every refusal arm would pass on a check
-  #     that never executed at all.
-  grep -q "LEG1 gate receipt OK — run 11111 tested $FSHA GREEN" "$T/journal.log" \
-    && ok "receipt-consumed-positive-control" || bad "receipt-consumed-positive-control"
-  # (b) ABSENT: the run resolved, but nothing on disk says what it verified.
-  rm -f "$T/state/oc-deploy/journal/gate-11111.json"
-  RC=0; OUT="$(OC_GH="$T/fake-gh" run_chain --sha "$FSHA" --branch feat --gated-sha "$FSHA" 2>&1)" || RC=$?
-  check_rc "receipt-absent-refused" "$RC" 4
-  case "$OUT" in *"rc 1"*) ok "receipt-absent-names-its-class" ;; *) bad "receipt-absent-names-its-class: $OUT" ;; esac
-  # ...and it must say WHICH absence. Without the `-f` guard the check still
-  # refuses — jq reads a missing file, returns an empty schema, and the class
-  # becomes rc 2 "malformed" — so a leg asserting only rc 4 would stay green
-  # over a check that had lost the ability to tell "nothing on disk" from
-  # "something corrupt on disk". Those are different repairs (re-run the gate
-  # to WRITE a receipt vs. investigate a corrupt one), so the message is
-  # asserted, not just the code.
-  case "$OUT" in *"no receipt at"*) ok "receipt-absent-says-nothing-on-disk" ;;
-                 *) bad "receipt-absent-says-nothing-on-disk: $OUT" ;; esac
-  # (c) SHA MISMATCH — and the carried-forward-rebase case with it: a patch-id
-  #     carry-forward rewrites the sha, so a receipt naming the old one cannot
-  #     authorize the new one BY DESIGN. Both refuse rc 3; do not loosen it.
-  RCPT_SHA="1111111111111111111111111111111111111111"; gate_receipt 11111 "$FSHA"; unset RCPT_SHA
-  RC=0; OUT="$(OC_GH="$T/fake-gh" run_chain --sha "$FSHA" --branch feat --gated-sha "$FSHA" 2>&1)" || RC=$?
-  check_rc "receipt-sha-mismatch-refused" "$RC" 4
-  case "$OUT" in *"rc 3"*) ok "receipt-sha-mismatch-names-its-class" ;; *) bad "receipt-sha-mismatch-names-its-class: $OUT" ;; esac
-  # (d) WRONG CARRIER: right sha, wrong INSTRUMENT. The receipt proves a green
-  #     about a workflow this chain will never run, and nothing above
-  #     discriminates it because the sha matches.
-  RCPT_CARRIER="ci/some-other-lane"; gate_receipt 11111 "$FSHA"; unset RCPT_CARRIER
-  RC=0; OUT="$(OC_GH="$T/fake-gh" run_chain --sha "$FSHA" --branch feat --gated-sha "$FSHA" 2>&1)" || RC=$?
-  check_rc "receipt-wrong-carrier-refused" "$RC" 4
-  case "$OUT" in *"rc 8"*) ok "receipt-wrong-carrier-names-its-class" ;; *) bad "receipt-wrong-carrier-names-its-class: $OUT" ;; esac
-  # (e) NO CARRIER DECLARED: an unnameable instrument is refused, never assumed.
-  RCPT_CARRIER=""; gate_receipt 11111 "$FSHA"; unset RCPT_CARRIER
-  RC=0; OUT="$(OC_GH="$T/fake-gh" run_chain --sha "$FSHA" --branch feat --gated-sha "$FSHA" 2>&1)" || RC=$?
-  check_rc "receipt-no-carrier-refused" "$RC" 4
-  case "$OUT" in *"rc 2"*) ok "receipt-no-carrier-names-its-class" ;; *) bad "receipt-no-carrier-names-its-class: $OUT" ;; esac
-  # (f) STALE: age cannot make the verdict WRONG about an immutable commit, but
-  #     it erodes "the tree still looks the way it did". An unreadable ts is
-  #     refused too — "cannot bound the age" must never read as "fresh enough".
-  RCPT_TS="2020-01-01T00:00:00Z"; gate_receipt 11111 "$FSHA"; unset RCPT_TS
-  RC=0; OUT="$(OC_GH="$T/fake-gh" run_chain --sha "$FSHA" --branch feat --gated-sha "$FSHA" 2>&1)" || RC=$?
-  check_rc "receipt-stale-refused" "$RC" 4
-  case "$OUT" in *"rc 6"*) ok "receipt-stale-names-its-class" ;; *) bad "receipt-stale-names-its-class: $OUT" ;; esac
-  # (f2) UNREADABLE ts: same rc 6 as stale, DIFFERENT reason — and it must be a
-  #      separate arm, because "age beyond budget" and "cannot compute the age"
-  #      are answered by two different branches of the check. Without this arm
-  #      the unreadable branch had NO test at all: deleting it (letting an
-  #      unparseable ts fall through to the carrier check and pass) reddened
-  #      zero legs, so the "cannot bound the age is not fresh enough" invariant
-  #      was asserted only in a comment.
-  RCPT_TS="not-a-timestamp"; gate_receipt 11111 "$FSHA"; unset RCPT_TS
-  RC=0; OUT="$(OC_GH="$T/fake-gh" run_chain --sha "$FSHA" --branch feat --gated-sha "$FSHA" 2>&1)" || RC=$?
-  check_rc "receipt-ts-unreadable-refused" "$RC" 4
-  case "$OUT" in *"rc 6"*) ok "receipt-ts-unreadable-names-its-class" ;; *) bad "receipt-ts-unreadable-names-its-class: $OUT" ;; esac
-  case "$OUT" in *"unreadable"*) ok "receipt-ts-unreadable-says-why" ;; *) bad "receipt-ts-unreadable-says-why: $OUT" ;; esac
-  # (g) NOT GREEN: nothing to carry forward.
-  RCPT_VERDICT="RED"; gate_receipt 11111 "$FSHA"; unset RCPT_VERDICT
-  RC=0; OUT="$(OC_GH="$T/fake-gh" run_chain --sha "$FSHA" --branch feat --gated-sha "$FSHA" 2>&1)" || RC=$?
-  check_rc "receipt-not-green-refused" "$RC" 4
-  case "$OUT" in *"rc 4"*) ok "receipt-not-green-names-its-class" ;; *) bad "receipt-not-green-names-its-class: $OUT" ;; esac
-  # (g2) #205 P1: AN ADOPTED RECEIPT IS REFUSED — the fact that makes writing a
-  #      receipt at ADOPTION time safe. The gate now persists the identity the
-  #      moment the pin is known (state:"adopted", NO `verdict` key), so a
-  #      watcher killed mid-wait leaves an artifact `oc-gate resume` can recover
-  #      from instead of a hole. The whole design rests on this consumer refusing
-  #      that artifact: if an adopted receipt shipped, a gate that had merely
-  #      STARTED would authorize a deploy.
-  #      Written DIRECTLY rather than through gate_receipt(), because the point is
-  #      the ABSENT KEY: a fixture that emitted verdict:"" would prove only that
-  #      the empty string is refused, and the writer's own `+ {}` branch (which
-  #      omits the key) would go untested.
-  jq -n --arg schema "oc-gate-receipt/1" --arg sha "$FSHA" \
-    '{schema:$schema, state:"adopted", requested_sha:$sha, tested_sha:$sha,
-      carrier_ref:"ci/quick-build-linux", carrier_head:$sha, run_id:"11111",
-      run_url:"", jobs:[], ts:"2026-11-28T00:00:00Z"}' \
-    > "$T/state/oc-deploy/journal/gate-11111.json"
-  RC=0; OUT="$(OC_GH="$T/fake-gh" run_chain --sha "$FSHA" --branch feat --gated-sha "$FSHA" 2>&1)" || RC=$?
-  check_rc "receipt-adopted-refused" "$RC" 4
-  case "$OUT" in *"not GREEN"*) ok "receipt-adopted-says-not-green" ;; *) bad "receipt-adopted-says-not-green: $OUT" ;; esac
-  #      POSITIVE CONTROL, and it must come AFTER the refusal: the SAME sha, the
-  #      SAME run id, only the state/verdict differing. Without it, an arm that
-  #      refuses every receipt would pass (g2) while the consumer was broken in
-  #      the other direction.
-  gate_receipt 11111 "$FSHA"
-  RC=0; OUT="$(OC_GH="$T/fake-gh" run_chain --sha "$FSHA" --branch feat --gated-sha "$FSHA" 2>&1)" || RC=$?
-  check_rc "receipt-adopted-control-green-ships" "$RC" 0
-  # (h) A SKIPPED JOB IS NOT EVIDENCE: GREEN whose only job never actually ran.
-  RCPT_JOB_CONC="skipped"; gate_receipt 11111 "$FSHA"; unset RCPT_JOB_CONC
-  RC=0; OUT="$(OC_GH="$T/fake-gh" run_chain --sha "$FSHA" --branch feat --gated-sha "$FSHA" 2>&1)" || RC=$?
-  check_rc "receipt-no-success-job-refused" "$RC" 4
-  case "$OUT" in *"rc 10"*) ok "receipt-no-success-job-names-its-class" ;; *) bad "receipt-no-success-job-names-its-class: $OUT" ;; esac
-  case "$OUT" in *"not one of them concluded success"*) ok "receipt-no-success-job-says-why" ;;
-                 *) bad "receipt-no-success-job-says-why: $OUT" ;; esac
-  # (h2) MISSING BLOCKING JOB: the receipt carries NO job at all. This is a
-  #      DIFFERENT state from (h) — there a job existed and was skipped; here
-  #      nothing in the receipt attests that any job ran, so the GREEN has no
-  #      job behind it. It shares rc 5 with (h) because both mean "no job
-  #      evidence", but the message must NAME which one, or a lane cannot tell
-  #      a corrupt receipt from a skipped gate job.
-  jq 'del(.jobs)' "$T/state/oc-deploy/journal/gate-11111.json" > "$T/rcpt-nojobs.json" \
-    && mv "$T/rcpt-nojobs.json" "$T/state/oc-deploy/journal/gate-11111.json"
-  RC=0; OUT="$(OC_GH="$T/fake-gh" run_chain --sha "$FSHA" --branch feat --gated-sha "$FSHA" 2>&1)" || RC=$?
-  check_rc "receipt-missing-blocking-job-refused" "$RC" 4
-  case "$OUT" in *"rc 5"*) ok "receipt-missing-blocking-job-names-its-class" ;; *) bad "receipt-missing-blocking-job-names-its-class: $OUT" ;; esac
-  case "$OUT" in *"NO job at all"*) ok "receipt-missing-blocking-job-says-which-state" ;;
-                 *) bad "receipt-missing-blocking-job-says-which-state: $OUT" ;; esac
-  # (h3) SELF-CONTRADICTORY RECEIPT: verdict says GREEN, and a job inside it
-  #      says failure. The writer derives both fields from the same job list, so
-  #      oc-gate cannot produce this — it is a corrupt/hand-assembled receipt,
-  #      and a green over a failed job is exactly the false green the check
-  #      exists to refuse. DISTINCT code (rc 9), because the remedy is "re-run
-  #      the gate", not "the gate job was skipped".
-  gate_receipt 11111 "$FSHA"
-  jq '.jobs += [{"name":"PR-lane gates ('"$FSHA"')","conclusion":"failure"}]' \
-    "$T/state/oc-deploy/journal/gate-11111.json" > "$T/rcpt-failed.json" \
-    && mv "$T/rcpt-failed.json" "$T/state/oc-deploy/journal/gate-11111.json"
-  RC=0; OUT="$(OC_GH="$T/fake-gh" run_chain --sha "$FSHA" --branch feat --gated-sha "$FSHA" 2>&1)" || RC=$?
-  check_rc "receipt-non-success-conclusion-refused" "$RC" 4
-  case "$OUT" in *"rc 9"*) ok "receipt-non-success-conclusion-names-its-class" ;; *) bad "receipt-non-success-conclusion-names-its-class: $OUT" ;; esac
-  case "$OUT" in *"non-success conclusion"*) ok "receipt-non-success-conclusion-says-why" ;;
-                 *) bad "receipt-non-success-conclusion-says-why: $OUT" ;; esac
-  # CONTROL: an ADVISORY job (conclusion neutral) beside a successful gate job
-  # is NOT a contradiction — the carrier adds non-blocking jobs by design. If
-  # this arm reddened, the rc-9 guard would be refusing every real receipt.
-  gate_receipt 11111 "$FSHA"
-  jq '.jobs += [{"name":"PR-lane all-features tests (non-blocking)","conclusion":"neutral"}]' \
-    "$T/state/oc-deploy/journal/gate-11111.json" > "$T/rcpt-neutral.json" \
-    && mv "$T/rcpt-neutral.json" "$T/state/oc-deploy/journal/gate-11111.json"
-  RC=0; OUT="$(OC_GH="$T/fake-gh" run_chain --sha "$FSHA" --branch feat --gated-sha "$FSHA" 2>&1)" || RC=$?
-  check_rc "receipt-advisory-neutral-job-control" "$RC" 0
-  gate_receipt 11111 "$FSHA"
-  # (i) THE PASSING JOB MUST NAME THE SHA: a success for some other commit is
-  #     not evidence about this one (#631 measured what a loose name match costs).
-  RCPT_JOB_SHA="2222222222222222222222222222222222222222"; gate_receipt 11111 "$FSHA"; unset RCPT_JOB_SHA
-  RC=0; OUT="$(OC_GH="$T/fake-gh" run_chain --sha "$FSHA" --branch feat --gated-sha "$FSHA" 2>&1)" || RC=$?
-  check_rc "receipt-job-names-other-sha-refused" "$RC" 4
-  case "$OUT" in *"rc 7"*) ok "receipt-job-names-other-sha-names-its-class" ;; *) bad "receipt-job-names-other-sha-names-its-class: $OUT" ;; esac
-  # (j) MALFORMED: a corrupt receipt is a DEFECT, not an absent one — rc 2 says
-  #     re-gate, rc 1 would say the writer never ran.
-  jq -n --arg s "$FSHA" '{schema:"something-else/2", tested_sha:$s}' \
-    > "$T/state/oc-deploy/journal/gate-11111.json"
-  RC=0; OUT="$(OC_GH="$T/fake-gh" run_chain --sha "$FSHA" --branch feat --gated-sha "$FSHA" 2>&1)" || RC=$?
-  check_rc "receipt-malformed-refused" "$RC" 4
-  case "$OUT" in *"rc 2"*) ok "receipt-malformed-names-its-class" ;; *) bad "receipt-malformed-names-its-class: $OUT" ;; esac
-  # Leave a GOOD receipt behind: later arms and tests share $T/state, and a
-  # corrupt one left here would redden an unrelated leg for the wrong reason.
-  gate_receipt 11111 "$FSHA"
-  # (k) ARTIFACT-STAGE SHA BINDING (reviewer gap). A receipt that proves a GREEN
-  #     about $FSHA is worth nothing if the sha LEG4 hands to `oc-deploy ship`
-  #     is some other commit: the receipt would be evidence about a subject the
-  #     deploy never receives. LEG4 builds the ship argv from $SHA and the fake
-  #     deploy records that argv VERBATIM (it logged --wait for the 3e arm), so
-  #     the binding is assertable at the stage where it exists. The mutation
-  #     that must redden this leg is a one-line LEG4 edit handing `ship`
-  #     anything but $SHA ($GATED_SHA is empty on a fresh dispatch).
-  #     SCOPE: this arm binds the receipt's subject to the deploy's --sha — the
-  #     stage that hands the sha over. What it does NOT cover is whether the run
-  #     that went GREEN actually built that sha, or whether the bytes on disk are
-  #     the verified artifact; those two verdicts are consumed by LEG4b/LEG5b and
-  #     asserted in the "#158: LEG4b/LEG5b CONSUME THE TWO VERIFIER VERDICTS"
-  #     block below (it used to say here that `oc-ship` never invoked the two
-  #     verifiers, which was true then and is false now).
-  rm -f "$T/journal.log" "$T/deploy-argv.log"
-  RC=0; OUT="$(FAKE_SHIP_LOG="$T/deploy-argv.log" OC_GH="$T/fake-gh" run_chain --sha "$FSHA" --branch feat --gated-sha "$FSHA" 2>&1)" || RC=$?
-  check_rc "artifact-stage-chain-green" "$RC" 0
-  grep -q "LEG1 gate receipt OK" "$T/journal.log" \
-    && ok "artifact-stage-receipt-consumed" || bad "artifact-stage-receipt-consumed"
-  grep -qE -- "--sha $FSHA( |$)" "$T/deploy-argv.log" 2>/dev/null \
-    && ok "artifact-stage-sha-bound" \
-    || bad "artifact-stage-sha-bound: $(cat "$T/deploy-argv.log" 2>/dev/null || echo '<no ship call recorded>')"
-  # (l) CARRIER ABSENT vs EMPTY: the SAME class, deliberately, and this arm pins
-  #     that they are not distinguished. An empty carrier_ref (arm e) and a
-  #     receipt with NO carrier_ref key both mean "this verdict cannot be bound
-  #     to an instrument", so both refuse rc 2. The distinction that would be
-  #     wrong is the asymmetric one: reading a MISSING key as "no opinion,
-  #     therefore allow" is the loosest possible reading of an absent field, and
-  #     it is exactly the reading a corrupt writer produces.
-  jq 'del(.carrier_ref)' "$T/state/oc-deploy/journal/gate-11111.json" > "$T/rcpt-nocarrier.json" \
-    && mv "$T/rcpt-nocarrier.json" "$T/state/oc-deploy/journal/gate-11111.json"
-  RC=0; OUT="$(OC_GH="$T/fake-gh" run_chain --sha "$FSHA" --branch feat --gated-sha "$FSHA" 2>&1)" || RC=$?
-  check_rc "receipt-carrier-absent-refused" "$RC" 4
-  case "$OUT" in *"rc 2"*) ok "receipt-carrier-absent-same-class-as-empty" ;; *) bad "receipt-carrier-absent-same-class-as-empty: $OUT" ;; esac
-  # restore the good receipt for 5b and everything after it
-  gate_receipt 11111 "$FSHA"
+  # ---- #158: LEG1 CONSUMES THE GATE RECEIPT -- RETIRED (--from-main) --------
+  # Arms (a)–(l) each corrupted ONE field of a gate receipt and asserted the
+  # rc-1/2/3/4/7 refusal classes raised by the receipt check in the landing
+  # half (oc-ship :3708), plus the `artifact-stage-sha-bound` leg on the LEG4
+  # ship argv. A --from-main chain runs no LEG1 and consumes no receipt, so
+  # none of those classes is reachable. The SURVIVING #158 coverage is the
+  # LEG4b/LEG5b verifier block below, which this path does run.
+
   # ---- #158: LEG4b/LEG5b CONSUME THE TWO VERIFIER VERDICTS ----------------
-  # The receipt legs above prove the GREEN was ABOUT $FSHA. They do not prove
-  # the carrier RUN that produced the GREEN built $FSHA, nor that the bytes on
-  # disk are the artifact whose identity gates passed — and "this run is
-  # evidence about this sha" is a claim about BOTH. oc-ship therefore asks the
-  # two tools that own those questions, through their own CLIs, and refuses on
-  # their verdict (rc 4 reused: a chain bookkeeping fault, no new rc class).
+  # MIGRATED to --from-main (this was a landing-half section). The stages it
+  # asserts are oc-ship :4393 (LEG4 verify-job OK) and :4662 (LEG5
+  # verify-artifact OK) — both AFTER the retired landing half ends at :4220, so
+  # a from-main chain runs them exactly as the landing chain did. The carrier
+  # run id is read off the deploy's own `SHIP-WAIT: run 4242` line (:4386), not
+  # off a gate, so nothing here needs LEG1.
+  # WHAT THIS CAN AND CANNOT CLAIM NOW: the receipt legs that used to precede
+  # this block proved the GREEN was ABOUT the shipped sha. They are retired
+  # above with the landing half, so this block proves the surviving half of the
+  # claim — that the carrier RUN built the sha, and that the bytes on disk are
+  # the artifact whose identity gates passed. "This run is evidence about this
+  # sha" is a claim about BOTH; the second half is what a from-main chain can
+  # still be held to. oc-ship asks the two tools that own those questions,
+  # through their own CLIs, and refuses on their verdict (rc 4 reused: a chain
+  # bookkeeping fault, no new rc class).
   # Every arm below removes exactly ONE binding, so a leg that reddens on all
   # of them cannot be told from one that reddens on any.
   # The verifiers are STUBBED for the whole suite (OC_VERIFY_JOB_BIN /
@@ -1139,27 +845,27 @@ EOF
   # shells out to gh, i.e. network inside a selftest, and a real
   # oc-verify-artifact would read the box's installed binary.
   # POSITIVE CONTROL: both verdicts consumed, the chain ships, and BOTH argv
-  # lines name $FSHA — without this, every refusal arm below would pass on a
-  # stage that never executed at all.
+  # lines name the landed sha — without this, every refusal arm below would
+  # pass on a stage that never executed at all.
   rm -f "$T/journal.log" "$T/vj.log" "$T/va.log" "$T/state/deployed.sha"
-  git -C "$T/clone" reset -q --hard origin/main
-  RC=0; OUT="$(FAKE_VJ_LOG="$T/vj.log" FAKE_VA_LOG="$T/va.log" OC_GH="$T/fake-gh" \
-    run_chain --sha "$FSHA" --branch feat --gated-sha "$FSHA" 2>&1)" || RC=$?
+  _b="$(fm_land)"
+  RC=0; OUT="$(FAKE_VJ_LOG="$T/vj.log" FAKE_VA_LOG="$T/va.log" \
+    run_chain --from-main "$_b" --wait 5 2>&1)" || RC=$?
   check_rc "bind-positive-control" "$RC" 0
-  grep -q "LEG4 verify-job OK run=4242 sha=$FSHA" "$T/journal.log" \
+  grep -q "LEG4 verify-job OK run=4242 sha=$_b" "$T/journal.log" \
     && ok "bind-positive-journal-build" || bad "bind-positive-journal-build: $(grep -c . "$T/journal.log" 2>/dev/null) journal lines"
-  grep -q "LEG5 verify-artifact OK sha=$FSHA run=4242" "$T/journal.log" \
+  grep -q "LEG5 verify-artifact OK sha=$_b run=4242" "$T/journal.log" \
     && ok "bind-positive-journal-artifact" || bad "bind-positive-journal-artifact"
   # WHAT was asked, not just that something was asked: the build verdict must be
   # about the run oc-deploy polled AND the sha being shipped.
-  grep -qF "4242 $FSHA" "$T/vj.log" 2>/dev/null \
+  grep -qF "4242 $_b" "$T/vj.log" 2>/dev/null \
     && ok "bind-positive-job-asked-about-run-and-sha" \
     || bad "bind-positive-job-asked-about-run-and-sha: $(cat "$T/vj.log" 2>/dev/null || echo '<verifier never called>')"
   # The artifact verdict must name the sha as its --source AND pin the bytes it
   # expects to the identity oc-swap recorded — an unpinned artifact check would
   # verify "some binary".
   ART_SHA="$(sha256sum "$T/fake-swapped" | awk '{print $1}')"
-  grep -qF -- "--source $FSHA" "$T/va.log" 2>/dev/null \
+  grep -qF -- "--source $_b" "$T/va.log" 2>/dev/null \
     && ok "bind-positive-artifact-asked-about-sha" \
     || bad "bind-positive-artifact-asked-about-sha: $(cat "$T/va.log" 2>/dev/null || echo '<verifier never called>')"
   grep -qF -- "--run-id 4242" "$T/va.log" 2>/dev/null \
@@ -1167,49 +873,50 @@ EOF
   grep -qF -- "--expect-sha $ART_SHA" "$T/va.log" 2>/dev/null \
     && ok "bind-positive-artifact-pins-installed-bytes" \
     || bad "bind-positive-artifact-pins-installed-bytes: expected --expect-sha $ART_SHA"
-  # THE ACCEPTANCE LEG ITSELF (#158): the SAME SHA seen at all THREE stages.
-  # The three legs above each prove their own stage ran and named *a* sha; none
-  # of them proves the three stages named the SAME one, which is the whole
-  # claim ("the GREEN was about the commit whose build is the bytes on disk").
-  # Read off the ONE journal of the ONE chain above, so the three readings
-  # cannot come from three different runs. A leg that grepped only the journal
-  # for "$FSHA" would pass on a chain whose stages each named a DIFFERENT sha,
-  # so the stage prefix is part of every pattern.
-  _3_gate="$(grep -c "LEG1 gate receipt OK — run 11111 tested $FSHA GREEN" "$T/journal.log" 2>/dev/null || true)"
-  _3_build="$(grep -c "LEG4 verify-job OK run=4242 sha=$FSHA" "$T/journal.log" 2>/dev/null || true)"
-  _3_art="$(grep -c "LEG5 verify-artifact OK sha=$FSHA run=4242" "$T/journal.log" 2>/dev/null || true)"
-  if [ "${_3_gate:-0}" -ge 1 ] && [ "${_3_build:-0}" -ge 1 ] && [ "${_3_art:-0}" -ge 1 ]; then
-    ok "receipt-consumed-same-sha-at-all-three-stages"
+  # THE ACCEPTANCE LEG ITSELF (#158): the SAME SHA seen at BOTH surviving
+  # verifier stages. The legs above each prove their own stage ran and named *a*
+  # sha; neither proves they named the SAME one, which is the claim ("the build
+  # whose verdict LEG4 consumed is the artifact LEG5 checked"). Read off the ONE
+  # journal of the ONE chain above, so the two readings cannot come from two
+  # different runs, and the stage prefix is part of every pattern — a leg that
+  # grepped only for "$_b" would pass on a chain whose stages each named a
+  # DIFFERENT sha.
+  # (The third stage this leg used to include was LEG1's gate receipt. It is
+  # retired with the landing half, so the leg now asserts the two stages this
+  # verb still runs — a narrower claim, stated rather than quietly dropped.)
+  _3_build="$(grep -c "LEG4 verify-job OK run=4242 sha=$_b" "$T/journal.log" 2>/dev/null || true)"
+  _3_art="$(grep -c "LEG5 verify-artifact OK sha=$_b run=4242" "$T/journal.log" 2>/dev/null || true)"
+  if [ "${_3_build:-0}" -ge 1 ] && [ "${_3_art:-0}" -ge 1 ]; then
+    ok "verifier-stages-name-the-same-sha"
   else
-    bad "receipt-consumed-same-sha-at-all-three-stages: gate=$_3_gate build=$_3_build artifact=$_3_art (each must be >=1 in ONE journal)"
+    bad "verifier-stages-name-the-same-sha: build=$_3_build artifact=$_3_art (each must be >=1 in ONE journal)"
   fi
-  # ...and the three NAMED the sha the receipt itself pins, not merely the
-  # string the chain was told to ship: read the receipt the gate consumed and
-  # compare it to the sha both verifiers were asked about.
-  _3_rcpt_sha="$(jq -r '.tested_sha // ""' "$T/state/oc-deploy/journal/gate-11111.json" 2>/dev/null || true)"
-  if [ "$_3_rcpt_sha" = "$FSHA" ] \
-     && grep -qF "4242 $FSHA" "$T/vj.log" 2>/dev/null \
-     && grep -qF -- "--source $FSHA" "$T/va.log" 2>/dev/null; then
-    ok "receipt-subject-equals-build-and-artifact-subject"
+  # ...and both verifiers were ASKED about the same subject the swap recorded,
+  # not merely about the string the chain was told to ship.
+  if [ "$(cat "$T/state/deployed.sha" 2>/dev/null)" = "$_b" ] \
+     && grep -qF "4242 $_b" "$T/vj.log" 2>/dev/null \
+     && grep -qF -- "--source $_b" "$T/va.log" 2>/dev/null; then
+    ok "verifier-subject-equals-swapped-subject"
   else
-    bad "receipt-subject-equals-build-and-artifact-subject: receipt=$_3_rcpt_sha vj=$(tail -n 1 "$T/vj.log" 2>/dev/null) va=$(tail -n 1 "$T/va.log" 2>/dev/null)"
+    bad "verifier-subject-equals-swapped-subject: marker=$(cat "$T/state/deployed.sha" 2>/dev/null || echo '<absent>') vj=$(tail -n 1 "$T/vj.log" 2>/dev/null) va=$(tail -n 1 "$T/va.log" 2>/dev/null)"
   fi
-  # CONTROL for the leg above: the same three greps must FAIL on a sha that is
-  # not the shipped one, so the pattern set is not satisfied by any 40-hex.
+  # CONTROL for the leg above: the same greps must FAIL on a sha that is not
+  # the shipped one, so the pattern set is not satisfied by any 40-hex.
   _3_other="1111111111111111111111111111111111111111"
   if grep -q "LEG4 verify-job OK run=4242 sha=$_3_other" "$T/journal.log" 2>/dev/null \
      || grep -qF -- "--source $_3_other" "$T/va.log" 2>/dev/null; then
-    bad "three-stage-same-sha-control: an unrelated sha matched the stage patterns"
+    bad "two-stage-same-sha-control: an unrelated sha matched the stage patterns"
   else
-    ok "three-stage-same-sha-control"
+    ok "two-stage-same-sha-control"
   fi
   # BUILD REFUSAL (verifier rc 4 = REF-MISMATCH): the carrier run is GREEN but
   # it built another commit. rc 4, the verifier's own diagnosis surfaced, and
   # the chain must NOT reach the swap — the message claims "nothing was
   # swapped", so this arm MEASURES that claim instead of trusting it.
   rm -f "$T/journal.log" "$T/vj.log" "$T/va.log" "$T/state/deployed.sha"
-  RC=0; OUT="$(FAKE_VJ_RC=4 FAKE_VJ_LOG="$T/vj.log" FAKE_VA_LOG="$T/va.log" OC_GH="$T/fake-gh" \
-    run_chain --sha "$FSHA" --branch feat --gated-sha "$FSHA" 2>&1)" || RC=$?
+  _b="$(fm_land)"
+  RC=0; OUT="$(FAKE_VJ_RC=4 FAKE_VJ_LOG="$T/vj.log" FAKE_VA_LOG="$T/va.log" \
+    run_chain --from-main "$_b" --wait 5 2>&1)" || RC=$?
   check_rc "bind-job-ref-mismatch-refused" "$RC" 4
   case "$OUT" in *"BUILD-IDENTITY-UNBOUND"*) ok "bind-job-ref-mismatch-names-binding" ;;
                  *) bad "bind-job-ref-mismatch-names-binding: $OUT" ;; esac
@@ -1225,19 +932,20 @@ EOF
     || ok "bind-job-ref-mismatch-marker-absent"
   [ -s "$T/va.log" ] && bad "bind-job-ref-mismatch-artifact-verifier-ran (a refused build must not reach the artifact stage)" \
     || ok "bind-job-ref-mismatch-artifact-stage-unreached"
-  # ARTIFACT REFUSAL (verifier rc 4): the host IS swapped to $FSHA, so this arm
-  # also pins the discriminator against the arm above — the marker must be
-  # PRESENT here. Without that, "refused" and "never got there" are the same
+  # ARTIFACT REFUSAL (verifier rc 4): the host IS swapped to the landed sha, so
+  # this arm also pins the discriminator against the arm above — the marker must
+  # be PRESENT here. Without that, "refused" and "never got there" are the same
   # observation.
   rm -f "$T/journal.log" "$T/vj.log" "$T/va.log" "$T/state/deployed.sha"
-  RC=0; OUT="$(FAKE_VA_RC=4 FAKE_VJ_LOG="$T/vj.log" FAKE_VA_LOG="$T/va.log" OC_GH="$T/fake-gh" \
-    run_chain --sha "$FSHA" --branch feat --gated-sha "$FSHA" 2>&1)" || RC=$?
+  _b="$(fm_land)"
+  RC=0; OUT="$(FAKE_VA_RC=4 FAKE_VJ_LOG="$T/vj.log" FAKE_VA_LOG="$T/va.log" \
+    run_chain --from-main "$_b" --wait 5 2>&1)" || RC=$?
   check_rc "bind-artifact-mismatch-refused" "$RC" 4
   case "$OUT" in *"ARTIFACT-IDENTITY-UNBOUND"*) ok "bind-artifact-mismatch-names-binding" ;;
                  *) bad "bind-artifact-mismatch-names-binding: $OUT" ;; esac
   case "$OUT" in *"SHA-MISMATCH"*) ok "bind-artifact-mismatch-surfaces-verifier-diagnosis" ;;
                  *) bad "bind-artifact-mismatch-surfaces-verifier-diagnosis: $OUT" ;; esac
-  [ "$(cat "$T/state/deployed.sha" 2>/dev/null)" = "$FSHA" ] \
+  [ "$(cat "$T/state/deployed.sha" 2>/dev/null)" = "$_b" ] \
     && ok "bind-artifact-mismatch-swap-did-happen" \
     || bad "bind-artifact-mismatch-swap-did-happen: marker=$(cat "$T/state/deployed.sha" 2>/dev/null || echo '<absent>')"
   grep -q "DONE SWAPPED" "$T/journal.log" \
@@ -1247,8 +955,9 @@ EOF
   # build this chain verified, however green that other run was. The swap
   # records a different run in deployed.meta.json; nothing else differs.
   rm -f "$T/journal.log" "$T/vj.log" "$T/va.log" "$T/state/deployed.sha"
-  RC=0; OUT="$(FAKE_META_RUN_ID=9999 FAKE_VJ_LOG="$T/vj.log" FAKE_VA_LOG="$T/va.log" OC_GH="$T/fake-gh" \
-    run_chain --sha "$FSHA" --branch feat --gated-sha "$FSHA" 2>&1)" || RC=$?
+  _b="$(fm_land)"
+  RC=0; OUT="$(FAKE_META_RUN_ID=9999 FAKE_VJ_LOG="$T/vj.log" FAKE_VA_LOG="$T/va.log" \
+    run_chain --from-main "$_b" --wait 5 2>&1)" || RC=$?
   check_rc "bind-artifact-run-mismatch-refused" "$RC" 4
   case "$OUT" in *"ARTIFACT-IDENTITY-UNBOUND"*) ok "bind-artifact-run-mismatch-names-binding" ;;
                  *) bad "bind-artifact-run-mismatch-names-binding: $OUT" ;; esac
@@ -1265,603 +974,40 @@ EOF
   # BOTH "no deployed.meta.json" and "verifier absent", so a leg that only
   # covered the first would not notice the second being collapsed.
   rm -f "$T/journal.log" "$T/vj.log" "$T/va.log" "$T/state/deployed.sha"
-  RC=0; OUT="$(OC_VERIFY_JOB_BIN="$T/no-such-verifier" OC_GH="$T/fake-gh" \
-    run_chain --sha "$FSHA" --branch feat --gated-sha "$FSHA" 2>&1)" || RC=$?
+  _b="$(fm_land)"
+  RC=0; OUT="$(OC_VERIFY_JOB_BIN="$T/no-such-verifier" \
+    run_chain --from-main "$_b" --wait 5 2>&1)" || RC=$?
   check_rc "bind-job-verifier-absent-refused" "$RC" 4
   case "$OUT" in *"BUILD-IDENTITY-UNBOUND"*) ok "bind-job-verifier-absent-names-binding" ;;
                  *) bad "bind-job-verifier-absent-names-binding: $OUT" ;; esac
   case "$OUT" in *"never produced is not a verdict"*) ok "bind-job-verifier-absent-says-why" ;;
                  *) bad "bind-job-verifier-absent-says-why: $OUT" ;; esac
   rm -f "$T/journal.log" "$T/vj.log" "$T/va.log" "$T/state/deployed.sha"
-  RC=0; OUT="$(OC_VERIFY_ARTIFACT_BIN="$T/no-such-verifier" OC_GH="$T/fake-gh" \
-    run_chain --sha "$FSHA" --branch feat --gated-sha "$FSHA" 2>&1)" || RC=$?
+  _b="$(fm_land)"
+  RC=0; OUT="$(OC_VERIFY_ARTIFACT_BIN="$T/no-such-verifier" \
+    run_chain --from-main "$_b" --wait 5 2>&1)" || RC=$?
   check_rc "bind-artifact-verifier-absent-refused" "$RC" 4
   case "$OUT" in *"ARTIFACT-IDENTITY-UNBOUND"*) ok "bind-artifact-verifier-absent-names-binding" ;;
                  *) bad "bind-artifact-verifier-absent-names-binding: $OUT" ;; esac
   case "$OUT" in *"never produced is not a verdict"*) ok "bind-artifact-verifier-absent-says-why" ;;
                  *) bad "bind-artifact-verifier-absent-says-why: $OUT" ;; esac
-  # 5b. Duty-4 n=2520: a METADATA-ONLY rebase rewrites the sha while the patch
-  # is unchanged, so strict sha equality voided a GREEN gate by construction
-  # (measured 2026-09-25: ONE patch, THREE shas, THREE full ~25-min gates). The
-  # twin below is built by amending only the commit DATE: same tree, same
-  # parent, same diff -> same patch-id, different sha.
-  rm -f "$T/journal.log"
-  git -C "$T/clone" checkout -q --detach "$FSHA"
-  GIT_COMMITTER_DATE="2020-01-01T00:00:00Z" git -C "$T/clone" commit -q --amend --no-edit --date="2020-01-01T00:00:00Z"
-  TWIN="$(git -C "$T/clone" rev-parse HEAD)"
-  git -C "$T/clone" tag -f rebasetwin "$TWIN" >/dev/null 2>&1 || true
-  if [ "$TWIN" = "$FSHA" ]; then
-    bad "gated-sha-rebase-twin: fixture failed to build a distinct sha"
-  else
-    ok "gated-sha-rebase-twin: ${FSHA:0:8} -> ${TWIN:0:8}"
-    if oc_same_patch "$T/clone" "$FSHA" "$TWIN"; then
-      ok "gated-sha-rebase-patchid-equal"
-    else
-      bad "gated-sha-rebase-patchid-equal: twin is NOT content-identical (fixture broken)"
-    fi
-    git -C "$T/clone" checkout -q main
-    git -C "$T/clone" reset -q --hard origin/main
-    # #153: a content-identical rebase is visible on the tracker ONLY as a job
-    # name carrying the PRE-rebase sha, which is exactly the SECOND probe the
-    # exact-token scan makes ($SHA first, $GATED_SHA second). Without this the
-    # job name carries $FSHA, probe 1 matches, and the leg silently stops
-    # exercising the carry-forward path at all.
-    RC=0; OUT="$(FAKE_GH_JOB_SHA="$TWIN" OC_GH="$T/fake-gh" run_chain --sha "$FSHA" --branch feat --gated-sha "$TWIN" 2>&1)" || RC=$?
-    check_rc "gated-sha-rebase-carried" "$RC" 0
-    case "$OUT" in *"LEG1 gate MATCHED by patch-id"*) ok "gated-sha-rebase-loud" ;; *) bad "gated-sha-rebase-loud: $OUT" ;; esac
-  fi
 
-  # 5b-rcpt. #158 REVIEWER GAP: the carry-forward and the receipt TOGETHER.
-  # 5b proves a content-identical rebase CARRIES the gate forward, but it ships
-  # $FSHA while the receipt ALSO names $FSHA — so the receipt check passes on
-  # that leg and the refusal it exists for is never exercised. The state that
-  # actually happens in production is the one below: the gate ran BEFORE the
-  # rebase, so the receipt names the OLD commit by design, and the chain ships
-  # the NEW one. rc 3 must fire there, and the carry-forward line must ALREADY
-  # be on stderr — otherwise this leg would pass on a chain that refused before
-  # it ever compared patch-ids, which is a different check answering a different
-  # question ("is this sha the gated sha?", not "may this rebase carry it?").
-  rm -f "$T/journal.log"
-  git -C "$T/clone" checkout -q --detach "$FSHA"
-  GIT_COMMITTER_DATE="2020-03-03T00:00:00Z" git -C "$T/clone" commit -q --amend --no-edit --date="2020-03-03T00:00:00Z"
-  TWIN_RCPT="$(git -C "$T/clone" rev-parse HEAD)"
-  git -C "$T/clone" checkout -q main
-  git -C "$T/clone" reset -q --hard origin/main
-  if [ "$TWIN_RCPT" = "$FSHA" ]; then
-    bad "carried-forward-rebase-refused-no-receipt: fixture failed to move the sha"
-  else
-    # the receipt the gate wrote BEFORE the rebase: it names $FSHA, and the
-    # chain below ships $TWIN_RCPT.
-    gate_receipt 11111 "$FSHA"
-    RC=0; OUT="$(OC_GH="$T/fake-gh" run_chain --sha "$TWIN_RCPT" --branch feat --gated-sha "$FSHA" 2>&1)" || RC=$?
-    check_rc "carried-forward-rebase-refused-no-receipt" "$RC" 4
-    case "$OUT" in *"rc 3"*) ok "carried-forward-rebase-refusal-names-its-class" ;; *) bad "carried-forward-rebase-refusal-names-its-class: $OUT" ;; esac
-    case "$OUT" in *"MATCHED by patch-id"*) ok "carried-forward-rebase-reached-the-carry-forward" ;; *) bad "carried-forward-rebase-reached-the-carry-forward (refused before the patch-id comparison): $OUT" ;; esac
-    # ---- #325: THE JOURNAL MUST NOT PROMISE A CARRY THE NEXT CHECK REVOKES.
-    # This leg IS the #1190 incident: the receipt names the PRE-rebase sha, so the
-    # unconditional receipt check refuses rc 3 by design. Before #325 the LEG1 line
-    # read "carrying the gate forward", so a lane reading the journal was told the
-    # carry was GRANTED and then got a refusal naming the opposite conclusion --
-    # it cost three re-arms and a misdiagnosis. Two negative asserts (a re-added
-    # promise reddens them) plus the positive one above.
-    case "$OUT" in *"carrying the gate forward"*) bad "325-no-promised-carry: LEG1 still claims a carry the receipt check revokes" ;; *) ok "325-no-promised-carry" ;; esac
-    grep -q "carrying the gate forward" "$T/journal.log" && bad "325-journal-no-promised-carry: the journal still records a granted carry" || ok "325-journal-no-promised-carry"
-    # ...and the refusal must name BOTH remedies: a re-gate, and oc-land, which
-    # exists precisely to land a patch-identical rebase on the gate it earned.
-    case "$OUT" in *"oc-land"*) ok "325-refusal-names-oc-land" ;; *) bad "325-refusal-names-oc-land (the cheaper remedy is not offered): $OUT" ;; esac
-    case "$OUT" in *"--gated-run <new id>"*) ok "325-refusal-names-regate" ;; *) bad "325-refusal-names-regate: $OUT" ;; esac
-    # MUTATION GUARD: the match line must still SAY it is a match, or the leg above
-    # would pass on a chain that never compared patch-ids at all.
-    case "$OUT" in *"the carry is NOT granted here"*) ok "325-match-says-carry-not-granted" ;; *) bad "325-match-says-carry-not-granted: $OUT" ;; esac
-    # CONTROL, MEASURED 2026-12-06: the FIRST version of the negative assert above
-    # grepped $OUT for "carrying the gate forward" -- a string that only ever
-    # appeared in the JOURNAL. The stderr line said "carried forward" instead, so
-    # restoring the old printf left the suite 674/0 GREEN (mutation B, run
-    # 6561744c-f35f-405a-8165-28ac3b20be4e): the assert tested a phrasing the
-    # output could never contain. Both surfaces are now asserted with the string
-    # their own site actually emitted, and mutation B reddens this leg.
-    case "$OUT" in *"carried forward"*) bad "325-no-carried-forward-on-stderr: stderr still claims a granted carry" ;; *) ok "325-no-carried-forward-on-stderr" ;; esac
-  fi
-  # restore the good receipt: 5c and the sections after it share $T/state.
-  gate_receipt 11111 "$FSHA"
+  # §5b–§5h RETIRED (--from-main). The patch-id carry-forward (#2520/#158),
+  # its #325 journal-honesty control, the content-differs control, the #153
+  # identity-token family and the #295/#90/#317 push-arm adoption controls all
+  # measure LEG1's decision to ADOPT or CARRY a gate run — code that exists
+  # only inside the retired landing half (:3239–:4220). A --from-main chain
+  # neither dispatches nor adopts, so every arm here was unreachable.
 
-  # 5c. CONTROL: a gated-sha whose CONTENT genuinely differs must still die rc 2.
-  # Without this arm the content leg could silently degrade into a blanket
-  # acceptance of any mismatched sha, which is worse than the defect it fixes.
-  rm -f "$T/journal.log"
-  git -C "$T/clone" checkout -q main
-  git -C "$T/clone" reset -q --hard origin/main
-  # NOTE: `main` is NOT usable here — an earlier leg force-pushed it to $FSHA,
-  # so rev-parse main == SHA and the equality check passes trivially (this leg
-  # failed that way on first run). Build a twin with a REAL tree change instead.
-  git -C "$T/clone" checkout -q --detach "$FSHA"
-  printf 'control\n' >> "$T/clone/README.md"
-  git -C "$T/clone" add README.md
-  GIT_COMMITTER_DATE="2020-01-02T00:00:00Z" git -C "$T/clone" commit -q --amend --no-edit --date="2020-01-02T00:00:00Z"
-  OTHER="$(git -C "$T/clone" rev-parse HEAD)"
-  git -C "$T/clone" checkout -q main
-  git -C "$T/clone" reset -q --hard origin/main
-  if [ "$OTHER" = "$FSHA" ] || oc_same_patch "$T/clone" "$FSHA" "$OTHER"; then
-    bad "gated-sha-different-content: fixture built a CONTENT-IDENTICAL twin (control is vacuous)"
-  else
-    RC=0; OUT="$(OC_GH="$T/fake-gh" run_chain --sha "$FSHA" --branch feat --gated-sha "$OTHER" 2>&1)" || RC=$?
-    # #249: this leg asserted the DEFECTIVE rc 2 (it was the only leg pinning
-    # the mismatch path, and it pinned it at the wrong code). rc 4 is the class
-    # every sibling --gated-* pre-verify refusal uses and the one editor-ship.md
-    # documents; re-verified that the sibling arms at oc-ship:2042-2046 and the
-    # :2138 gated-sha verification all die 4 before flipping this.
-    check_rc "gated-sha-different-content" "$RC" 4
-    case "$OUT" in *"LEG1 gate MATCHED by patch-id"*) bad "gated-sha-different-content-no-carry: carried a gate across DIFFERENT content" ;; *) ok "gated-sha-different-content-no-carry" ;; esac
-  fi
-
-  # 5d. #153: IDENTITY IS A TOKEN, NOT A SUBSTRING.
-  # The pre-#153 scan matched `select(.name | contains($SHA))` on the RUN name.
-  # That is not proof of identity: it accepts an ABBREVIATED sha and it accepts
-  # any name that merely CONTAINS those bytes. GitHub exposes no dispatch inputs
-  # (`inputs: null`, measured 2026-11-23 on run 45183001870) and headSha names
-  # the CARRIER, so the job name is the sole identity carrier -- and only TOKEN
-  # EQUALITY establishes it. Leg 5 above is the POSITIVE CONTROL for this block:
-  # it keeps these three from passing on a scan that never matches anything.
-  git -C "$T/clone" checkout -q main
-  git -C "$T/clone" reset -q --hard origin/main
-
-  # (a) CONTAINS != IDENTITY. The job name carries a DIFFERENT 40-hex as its own
-  # token and $FSHA only as trailing text. `contains($SHA)` adopts this; exact
-  # token equality must refuse it.
-  _f1="${FSHA:0:1}"
-  if [ "$_f1" = "a" ]; then _nf=b; else _nf=a; fi
-  SUBSHA="$_nf${FSHA:1}"
-  if [ "$SUBSHA" = "$FSHA" ]; then
-    bad "153-substring: fixture built an identical sha"
-  else
-    rm -f "$T/journal.log"
-    RC=0; OUT="$(FAKE_GH_JOB_SHA="$SUBSHA" FAKE_GH_JOB_SUFFIX=" for $FSHA" OC_GH="$T/fake-gh" run_chain --sha "$FSHA" --branch feat --gated-sha "$FSHA" 2>&1)" || RC=$?
-    check_rc "153-substring-is-not-identity" "$RC" 4
-    # Read the JOURNAL, not $OUT: the pre-verified line is journalled, never
-    # printed, so an $OUT grep here could never go red (found by mutation:
-    # this check stayed green while M1 adopted the substituted run).
-    if grep -q "LEG1 gate pre-verified GREEN" "$T/journal.log" 2>/dev/null; then
-      bad "153-substring-was-adopted (contains() would have passed this)"
-    else
-      ok "153-substring-not-adopted"
-    fi
-  fi
-
-  # (b) AN ABBREVIATED sha is not the sha. oc_job_sha returns EMPTY for a short
-  # token, and an empty token must never compare equal to anything.
-  rm -f "$T/journal.log"
-  RC=0; OUT="$(FAKE_GH_JOB_SHA="${FSHA:0:12}" OC_GH="$T/fake-gh" run_chain --sha "$FSHA" --branch feat --gated-sha "$FSHA" 2>&1)" || RC=$?
-  check_rc "153-abbreviated-sha-refused" "$RC" 4
-  grep -q "1 job name(s) carried no 40-hex token" "$T/journal.log" && ok "153-abbreviated-counted-as-unpinned" || bad "153-abbreviated-counted-as-unpinned"
-
-  # (c) A RUN OF ANOTHER EVENT is not this gate at all. Reading one as the gate
-  # would verify a tree nobody asked about, so it is skipped and COUNTED.
-  rm -f "$T/journal.log"
-  # THE FOREIGN EVENT MOVED WITH #295: a `push` run is now a legitimate gate
-  # receipt, so pinning this leg to `push` would assert the PRE-widening reading
-  # and go red for the widening working. `pull_request` is still nobody's gate:
-  # pr-checks.yml has no pull_request trigger, so such a run cannot be evidence.
-  RC=0; OUT="$(FAKE_GH_REF="pull_request refs/pull/1/merge" OC_GH="$T/fake-gh" run_chain --sha "$FSHA" --branch feat --gated-sha "$FSHA" 2>&1)" || RC=$?
-  check_rc "153-non-carrier-event-refused" "$RC" 4
-  # FAIL-CLOSED VISIBILITY (#153): an unestablished identity must never read as
-  # "no run exists" when the real cause is "none of these runs were this gate".
-  grep -q "LEG1 identity scan:" "$T/journal.log" && ok "153-population-journalled" || bad "153-population-journalled"
-  # THE COUNT MOVED WITH THE WIDENING (#295). Run 22222 is a push run, so it is
-  # now COUNTED BY THE PUSH ARM ("1 push run(s) considered") instead of being
-  # skipped as a non-dispatch — the old "2 not a carrier workflow_dispatch"
-  # assertion pinned the pre-#295 reading, and keeping it would have made the
-  # widening look like a regression. Both halves are asserted: the dispatch arm
-  # must see ONE skip (run 11111, whose FAKE_GH_REF is overridden to push here)
-  # and the push arm must see ONE considered run.
-  # THE PRECISE CLAIM OF THE WIDENING: a push run is no longer filed under
-  # "not a carrier workflow_dispatch". Both fixture runs are push here, so that
-  # counter must be ZERO — before #295 it read 2. Asserting a specific push-arm
-  # count is left to its own leg below, because how many runs the chain scans in
-  # a given pass is incidental; what MUST hold is that push runs stopped being
-  # counted as non-dispatches.
-  # (c) overrode run 11111's event to a foreign one, so the dispatch arm sees
-  # ONE skip here (22222 is the push run, counted by the push arm).
-  grep -q "1 not a carrier workflow_dispatch" "$T/journal.log" && ok "153-population-counts-dispatch-skip" || bad "153-population-counts-dispatch-skip: $(grep -o 'LEG1 identity scan:.*' "$T/journal.log" | tail -1)"
-  grep -q "push run(s) considered" "$T/journal.log" && ok "153-population-counts-push-arm" || bad "153-population-counts-push-arm: $(grep -o 'LEG1 identity scan:.*' "$T/journal.log" | tail -1)"
-
-  # 5e. PUSH-ARM ADOPTION (factory #295). A green push run on EXACTLY the sha
-  # being shipped is a valid gate: pr-checks.yml runs on every feature-branch
-  # push now, so re-dispatching over an existing verdict is the #210 failure
-  # shape one layer up. This is the POSITIVE arm; 5f/5g are its controls.
-  rm -f "$T/journal.log"
-  # DISARM THE DISPATCH ARM: run 11111 is permanently green for $FSHA, so
-  # without this the dispatch arm adopts it first and the push arm is never
-  # reached — the leg would pass while testing nothing. Pointing that run's job
-  # token at another sha leaves the push rows as the only possible source.
-  RC=0; OUT="$(FAKE_GH_JOB_SHA="$OTHER_SHA_AT_FIXTURE" FAKE_GH_PUSH_ROWS="44444" OC_GH="$T/fake-gh" \
-    run_chain --sha "$FSHA" --branch feat --gated-sha "$FSHA" 2>&1)" || RC=$?
-  check_rc "295-push-adopt-rc" "$RC" 0
-  [ "$RC" = 0 ] || { printf 'DIAG 5e journal:\n'; sed -n '/LEG1/,$p' "$T/journal.log" | head -20; printf 'DIAG 5e out:\n%.600s\n' "$OUT"; }
-  grep -q "LEG1 gate pre-verified GREEN (gh run 44444" "$T/journal.log" && ok "295-push-adopt-journalled" || bad "295-push-adopt-journalled: $(grep -o 'LEG1 gate.*' "$T/journal.log" | tail -2)"
-  # No second gate may be dispatched on an adopted run — the whole point.
-  grep -q "LEG1 gate start" "$T/journal.log" && bad "295-push-adopt-no-redispatch (a gate was dispatched over an existing verdict)" || ok "295-push-adopt-no-redispatch"
-  # ...and the banner must say CARRIED-FORWARD, not FAST (same law as #672).
-  case "$OUT" in *"GATE MODE = CARRIED-FORWARD"*) ok "295-push-adopt-banner-carried-forward" ;; *) bad "295-push-adopt-banner-carried-forward: $OUT" ;; esac
-
-  # 5f. NEGATIVE CONTROL — the SAME green job name on a run whose head_sha is a
-  # DIFFERENT commit must be REFUSED. Without this leg, "adopt any green job
-  # whose name matches" would pass 5e and verify a tree nobody shipped.
-  rm -f "$T/journal.log"
-  RC=0; OUT="$(FAKE_GH_JOB_SHA="$OTHER_SHA_AT_FIXTURE" FAKE_GH_PUSH_ROWS="33333" FAKE_GH_PUSH_SHA="$OTHER_SHA_AT_FIXTURE" OC_GH="$T/fake-gh" \
-    run_chain --sha "$FSHA" --branch feat --gated-sha "$FSHA" 2>&1)" || RC=$?
-  check_rc "295-push-other-sha-refused" "$RC" 4
-  if grep -q "LEG1 gate pre-verified GREEN" "$T/journal.log" 2>/dev/null; then
-    bad "295-push-other-sha-not-adopted (adopted a run whose head_sha is another commit)"
-  else
-    ok "295-push-other-sha-not-adopted"
-  fi
-  grep -q "1 push run(s) on another sha" "$T/journal.log" && ok "295-push-other-sha-counted" || bad "295-push-other-sha-counted: $(grep -o 'LEG1 identity scan:.*' "$T/journal.log" | tail -1)"
-
-  # 5g. NEGATIVE CONTROL — a green run on the RIGHT sha but from ANOTHER workflow
-  # is not the gate. head_sha alone says which commit ran, never which workflow
-  # produced the verdict.
-  rm -f "$T/journal.log"
-  RC=0; OUT="$(FAKE_GH_JOB_SHA="$OTHER_SHA_AT_FIXTURE" FAKE_GH_PUSH_ROWS="44444" FAKE_GH_PUSH_PATH=".github/workflows/release.yml" OC_GH="$T/fake-gh" \
-    run_chain --sha "$FSHA" --branch feat --gated-sha "$FSHA" 2>&1)" || RC=$?
-  check_rc "295-push-other-workflow-refused" "$RC" 4
-  if grep -q "LEG1 gate pre-verified GREEN" "$T/journal.log" 2>/dev/null; then
-    bad "295-push-other-workflow-not-adopted (adopted a non-gate workflow's run)"
-  else
-    ok "295-push-other-workflow-not-adopted"
-  fi
-
-  # 5h. NEUTER CONTROL for the push arm: with the adoption write removed the
-  # positive arm 5e MUST go red. A leg that passes on a scan with the feature
-  # deleted is not testing the feature.
-  _neuter="$T/oc-ship-neutered-push"
-  sed 's/^          MATCHED_RUN="\$_prid"$/          : # NEUTERED/' "$SELF" > "$_neuter"
-  chmod +x "$_neuter"
-  if cmp -s "$SELF" "$_neuter"; then
-    bad "295-push-neuter-control: sed matched nothing (the control is vacuous)"
-  else
-    rm -f "$T/journal.log"
-    RC=0; OUT="$(FAKE_GH_JOB_SHA="$OTHER_SHA_AT_FIXTURE" FAKE_GH_PUSH_ROWS="44444" OC_GH="$T/fake-gh" \
-      OC_SHIPCHAIN_IMPL=0 OC_PRCHECKS_BIN="$T/fake-prchecks" OC_DEPLOY_BIN="$T/fake-deploy" \
-      OC_ISSUELOG_BIN="$T/fake-issuelog" OC_FORK_REPO="$T/clone" \
-      OC_TOOLS_NOLOG=0 OC_TOOLS_LOG="$_rl2" OC_SHIPCHAIN_NO_ISSUE_PROBE=1 OC_SHIPCHAIN_LEDGER="$T/journal.log" \
-      OC_SHIPCHAIN_FREEZE_OVERRIDE=1 OC_DEPLOY_STATE_DIR="$T/state" OC_SHIPCHAIN_IN_UNIT_CGROUP=0 \
-        bash "$_neuter" --sha "$FSHA" --branch feat --gated-sha "$FSHA" 2>&1)" || RC=$?
-    if grep -q "LEG1 gate pre-verified GREEN (gh run 44444" "$T/journal.log" 2>/dev/null; then
-      bad "295-push-neuter-control: the NEUTERED copy still adopted run 44444 (5e is vacuous)"
-    else
-      ok "295-push-neuter-control: neutered copy does NOT adopt (5e is not vacuous)"
-    fi
-  fi
-  rm -f "$_neuter"
-
-
-  # 6. gated-run with fake gh shim
-  cat > "$T/fake-gh-run" <<'EOF'
-#!/usr/bin/env bash
-echo "completed success success"
-exit 0
-EOF
-  chmod +x "$T/fake-gh-run"
-
-  # 1f. #92 THE WHOLE POINT, ASSERTED END TO END. A CANCELLED-superseded gate
-  # must RE-ARM AS A RESUME: the child waits on the superseder, and NO second
-  # gate is dispatched. Both halves are load-bearing -- a re-arm that merely
-  # avoids re-dispatching but waits on nothing is a silent no-op, and a resume
-  # that also re-dispatches cancels the very run it resumed.
-  cat > "$T/fake-gh-resume" <<'EOF'
-#!/usr/bin/env bash
-echo "$*" >> "${FAKE_GH_LOG:-/dev/null}"
-# #158: oc-gate resume ADOPTS the superseding run and persists its receipt
-# (#157). Without one LEG1 has nothing to bind and a green chain is refused.
-# The sha is SELF-DERIVED from the fork checkout the chain was handed, so this
-# stub needs no write-time interpolation and cannot go stale.
-_rid=""
-for a in "$@"; do case "$a" in ''|*[!0-9]*) ;; *) _rid="$a"; break ;; esac; done
-[ -n "$_rid" ] && "$(dirname "$0")/write-receipt" "$_rid"
-echo "completed success success"
-exit 0
-EOF
-  chmod +x "$T/fake-gh-resume"
-  rm -f "$T/journal.log" "$T/prchecks.log" "$T/gh.log"
-  git -C "$T/clone" checkout -q main
-  git -C "$T/clone" reset -q --hard origin/main
-  RC=0; OUT="$(OC_GH="$T/fake-gh-resume" FAKE_GH_LOG="$T/gh.log" \
-      FAKE_PRCHECKS_LOG="$T/prchecks.log" FAKE_GATE=infra6 \
-      OC_SHIPCHAIN_REARM_ALLOW_SELFTEST=1 \
-      run_chain --sha "$FSHA" --branch feat --issue 42 2>&1)" || RC=$?
-  check_rc "rearm-rc6-resume-ships" "$RC" 0
-  grep -q "gate-resume:222" "$T/journal.log" \
-    && ok "rearm-rc6-resume-journalled" \
-    || bad "rearm-rc6-resume-journalled: [$(grep 'RE-ARM' "$T/journal.log" 2>/dev/null | tr '\n' ' ')]"
-  grep -q "run view 222" "$T/gh.log" \
-    && ok "rearm-rc6-child-waits-on-superseder" \
-    || bad "rearm-rc6-child-waits-on-superseder: [$(cat "$T/gh.log" 2>/dev/null | tr '\n' ' ')]"
-  _pd="$(grep -c . "$T/prchecks.log" 2>/dev/null || true)"
-  [ "${_pd:-0}" = 1 ] && ok "rearm-rc6-dispatches-exactly-once" \
-    || bad "rearm-rc6-dispatches-exactly-once (got ${_pd:-0}: a resume must start nothing)"
-
-  # 1g. #92 GUARD 3 -- the operator opt-out still wins over a NAMED superseder.
-  # Without this arm the resume class can be wired in a way that bypasses
-  # --no-rearm, and every other arm still passes: the positive control only
-  # proves the class fires, never that it can be switched off.
-  rm -f "$T/journal.log" "$T/prchecks.log" "$T/gh.log"
-  git -C "$T/clone" checkout -q main
-  git -C "$T/clone" reset -q --hard origin/main
-  RC=0; OUT="$(OC_GH="$T/fake-gh-resume" FAKE_GH_LOG="$T/gh.log" \
-      FAKE_PRCHECKS_LOG="$T/prchecks.log" FAKE_GATE=infra6 \
-      OC_SHIPCHAIN_REARM_ALLOW_SELFTEST=1 \
-      run_chain --sha "$FSHA" --branch feat --issue 42 --no-rearm 2>&1)" || RC=$?
-  check_rc "norearm-rc6-resume-flag-exit-unchanged" "$RC" 6
-  grep -q "RE-ARM" "$T/journal.log" \
-    && bad "norearm-rc6-resume-flag-suppresses-restart" \
-    || ok "norearm-rc6-resume-flag-suppresses-restart"
-
-  # 1h. #92 GUARD 4 -- the budget bounds a resume exactly as it bounds any other
-  # re-arm. MAX=0 is the sharpest form: the class fires but no attempt is spent.
-  rm -f "$T/journal.log" "$T/prchecks.log" "$T/gh.log"
-  git -C "$T/clone" checkout -q main
-  git -C "$T/clone" reset -q --hard origin/main
-  RC=0; OUT="$(OC_GH="$T/fake-gh-resume" FAKE_GH_LOG="$T/gh.log" \
-      FAKE_PRCHECKS_LOG="$T/prchecks.log" FAKE_GATE=infra6 \
-      OC_SHIPCHAIN_REARM_ALLOW_SELFTEST=1 OC_SHIPCHAIN_REARM_MAX=0 \
-      run_chain --sha "$FSHA" --branch feat --issue 42 2>&1)" || RC=$?
-  check_rc "norearm-rc6-resume-max0-exit-unchanged" "$RC" 6
-  grep -q "RE-ARM" "$T/journal.log" \
-    && bad "norearm-rc6-resume-max0-suppresses-restart" \
-    || ok "norearm-rc6-resume-max0-suppresses-restart"
-
-  # 1i. #92 GUARD 5 -- REPLACEMENT, NOT APPEND. A pre-existing --gated-run must
-  # not survive beside the new one: two flags are last-wins at best and a silent
-  # misparse at worst, and a surviving --gated-sha would describe a DIFFERENT
-  # gate than the run actually waited on. Asserted against the real function
-  # text, extracted from this file, so the arm cannot drift from production.
-  sed -n '/^_chain_rearm_argv()/,/^}/p' "$SELF" > "$T/rearm-argv.sh"
-  if [ -s "$T/rearm-argv.sh" ]; then
-    _av="$(bash -c 'source "$1"; CHAIN_ARGV=(--sha abc --branch feat --gated-run 111 --test-threads 2); _chain_rearm_argv 222' _ "$T/rearm-argv.sh" 2>/dev/null | tr '\n' ' ')"
-    _gn="$(grep -o -- '--gated-run' <<< "$_av" | wc -l | tr -d ' ')"
-    [ "$_gn" = 1 ] && ok "rearm-rc6-argv-has-one-gated-run" \
-      || bad "rearm-rc6-argv-has-one-gated-run (got $_gn): [$_av]"
-    case "$_av" in
-      *"222"*) ok "rearm-rc6-argv-carries-superseder" ;;
-      *) bad "rearm-rc6-argv-carries-superseder: [$_av]" ;;
-    esac
-    case "$_av" in
-      *"111"*) bad "rearm-rc6-argv-drops-stale-gated-run: [$_av]" ;;
-      *) ok "rearm-rc6-argv-drops-stale-gated-run" ;;
-    esac
-  else
-    bad "rearm-rc6-argv-extract: _chain_rearm_argv not found in \$SELF"
-  fi
-
-  # 1j. #210 -- THE RE-ARM GUARD MUST SEE THE RUN IT WITNESSED. oc-gate names
-  # the run it ADOPTED on stderr, which 2>&1 folds into GATE_OUT, so an rc=4
-  # death AFTER adoption still carries a run id. Before this fix GATE_RUN_ID was
-  # populated only inside the rc=5 loop, so the guard read "nothing dispatched"
-  # and re-armed a fresh gate onto a sha whose verdict already existed (measured
-  # 2026-11-28: `adopted run=46081853162 ... pin ok` then TLS timeout then rc=4,
-  # which bought four gate runs for two shas in 40 minutes).
-  #
-  # BOTH DIRECTIONS are asserted against the REAL function text. A guard that
-  # never fires lets the storm through; a guard that always fires strands every
-  # genuine pre-dispatch infra failure, which is the class it exists for.
-  sed -n '/^chain_rearm_action()/,/^}/p' "$SELF" > "$T/rearm-action.sh"
-  if [ -s "$T/rearm-action.sh" ]; then
-    _unwitnessed="$(bash -c 'source "$1"; GATE_RUN_ID=""; CHAIN_DIE_MSG="gate infra rc=4"; chain_rearm_action 6 || true' _ "$T/rearm-action.sh" 2>/dev/null)"
-    [ "$_unwitnessed" = "gate-redispatch" ] \
-      && ok "rearm-210-unwitnessed-rc4-redispatches" \
-      || bad "rearm-210-unwitnessed-rc4-redispatches (got '$_unwitnessed'): an rc=4 naming NO run is exactly the class this guard exists for"
-    _witnessed="$(bash -c 'source "$1"; GATE_RUN_ID="46081853162"; CHAIN_DIE_MSG="gate infra rc=4"; chain_rearm_action 6 || true' _ "$T/rearm-action.sh" 2>/dev/null)"
-    [ -z "$_witnessed" ] \
-      && ok "rearm-210-witnessed-rc4-refuses-redispatch" \
-      || bad "rearm-210-witnessed-rc4-refuses-redispatch (got '$_witnessed'): a WITNESSED run must never be re-dispatched"
-  else
-    bad "rearm-210-extract: chain_rearm_action not found in \$SELF"
-  fi
-
-  rm -f "$T/journal.log"
-  git -C "$T/clone" checkout -q main
-  git -C "$T/clone" reset -q --hard origin/main
-  RC=0; OUT="$(OC_GH="$T/fake-gh-run" run_chain --sha "$FSHA" --branch feat --gated-run 11111 2>&1)" || RC=$?
-  check_rc "gated-run-green" "$RC" 0
-  grep -q "LEG1 gate pre-verified GREEN (gh run: 11111 completed success" "$T/journal.log" && ok "journal-gated-run" || bad "journal-gated-run"
-
-  # 6-tt. RETIRED (factory #181; was factory #39's INERT warning): on a
-  # CARRY-FORWARD path no gate leg dispatches HERE at all, and the flag is not
-  # forwarded on ANY path — the chain must SAY SO. The empty fake-prchecks log
-  # stays the control that no second gate was fired.
-  rm -f "$T/prchecks.log"
-  git -C "$T/clone" checkout -q main
-  git -C "$T/clone" reset -q --hard origin/main
-  RC=0; OUT="$(OC_GH="$T/fake-gh-run" FAKE_PRCHECKS_LOG="$T/prchecks.log" run_chain --sha "$FSHA" --branch feat --gated-run 11111 --test-threads 2 2>&1)" || RC=$?
-  check_rc "test-threads/inert-carry-green" "$RC" 0
-  case "$OUT" in *"NOT forwarded on any path"*) ok "test-threads/inert-declared-on-stderr" ;; *) bad "test-threads/inert-declared-on-stderr: $OUT" ;; esac
-  grep -q "retired (#181) + INERT" "$T/journal.log" && ok "test-threads/inert-journalled" || bad "test-threads/inert-journalled"
-  [ -s "$T/prchecks.log" ] && bad "test-threads/inert-dispatched-nothing" || ok "test-threads/inert: no dispatch on the carry-forward path"
-
-  # 6a. Duty-4 n=2520, the arm the editor lane ACTUALLY hit: --gated-run whose
-  # job name carries the PRE-rebase sha. The job match is by `contains($SHA)`,
-  # so a metadata-only rebase reads "no-job" and dies rc 4 by construction —
-  # exactly what voided #459's GREEN gate and forced a third full 25-min gate.
-  # The shim keys on which sha the query names: the twin is content-identical
-  # (leg 5b proved the patch-ids match), so the carry must fire.
-  # The shim models a REAL carrier run: its job NAME carries the pre-rebase sha
-  # ($TWIN), so the first job-match query (contains($SHA)) answers no-job while
-  # the jobs[]? | .name query returns the twin's job line.
-  cat > "$T/fake-gh-run-rebase" <<EOF
-#!/usr/bin/env bash
-case "\$*" in
-  *"jobs[]? | .name"*) printf 'ship / Linux amd64 (%s, telegram)\n' "$TWIN" ;;
-  *"$TWIN"*) echo "completed success success" ;;
-  *) echo "completed success no-job" ;;
-esac
-exit 0
-EOF
-  chmod +x "$T/fake-gh-run-rebase"
-  rm -f "$T/journal.log"
-  git -C "$T/clone" checkout -q main
-  git -C "$T/clone" reset -q --hard origin/main
-  RC=0; OUT="$(OC_GH="$T/fake-gh-run-rebase" run_chain --sha "$FSHA" --branch feat --gated-run 11111 2>&1)" || RC=$?
-  check_rc "gated-run-rebase-carried" "$RC" 0
-  case "$OUT" in *"LEG1 gate MATCHED by patch-id"*) ok "gated-run-rebase-loud" ;; *) bad "gated-run-rebase-loud: $OUT" ;; esac
-
-  # 6b-CONTROL: a --gated-run whose job sha is NOT content-identical must still
-  # die rc 4. Without this arm the carry could degrade into accepting any run.
-  rm -f "$T/journal.log"
-  cat > "$T/fake-gh-run-unrelated" <<'EOF'
-#!/usr/bin/env bash
-case "$*" in
-  *"jobs[]? | .name"*) echo "ship / Linux amd64 (1111111111111111111111111111111111111111, telegram)" ;;
-  *) echo "completed success no-job" ;;
-esac
-exit 0
-EOF
-  chmod +x "$T/fake-gh-run-unrelated"
-  RC=0; OUT="$(OC_GH="$T/fake-gh-run-unrelated" run_chain --sha "$FSHA" --branch feat --gated-run 11111 2>&1)" || RC=$?
-  check_rc "gated-run-unrelated-content" "$RC" 4
-  case "$OUT" in *"LEG1 gate MATCHED by patch-id"*) bad "gated-run-unrelated-no-carry: carried a gate across UNRELATED content" ;; *) ok "gated-run-unrelated-no-carry" ;; esac
-
-  # 6b-repo. factory #90: --repo is a gh SLUG, never a checkout path. A path
-  # used to reach `gh -R` verbatim, gh refused it, the refusal went to
-  # /dev/null, and the chain died rc 4 reporting a phantom status mismatch on
-  # a run that was actually green. Refuse at the arg boundary, naming the knob
-  # that DOES take a path.
-  RC=0; OUT="$(OC_GH="$T/fake-gh-run" run_chain --sha "$FSHA" --branch feat --gated-run 11111 --repo /root/opencrabs-wt/857-notify-transport-cause 2>&1)" || RC=$?
-  check_rc "repo-path-refused" "$RC" 2
-  case "$OUT" in
-    *"OC_FORK_REPO"*) ok "repo-path-names-checkout-knob" ;;
-    *) bad "repo-path-names-checkout-knob: $OUT" ;;
-  esac
-  # CONTROL: the same invocation with a real slug must NOT be refused here.
-  # Without it the arm passes on a guard that rejects every --repo.
-  RC=0; OUT="$(OC_GH="$T/fake-gh-run" run_chain --sha "$FSHA" --branch feat --gated-run 11111 --repo leshchenko1979/opencrabs 2>&1)" || RC=$?
-  check_rc "repo-slug-accepted" "$RC" 0
-
-  # 6b-ghfail. When gh CANNOT ANSWER, the chain must say so and must not read
-  # the empty answer as a RED gate. Before #90 both cases reached the same die
-  # and printed `run status '' != 'completed success success'`.
-  cat > "$T/fake-gh-run-broken" <<'EOF'
-#!/usr/bin/env bash
-echo "failed to determine base repo: expected the \"[HOST/]OWNER/REPO\" format" >&2
-exit 1
-EOF
-  chmod +x "$T/fake-gh-run-broken"
-  RC=0; OUT="$(OC_GH="$T/fake-gh-run-broken" run_chain --sha "$FSHA" --branch feat --gated-run 11111 2>&1)" || RC=$?
-  check_rc "gated-run-gh-failure-rc4" "$RC" 4
-  case "$OUT" in
-    *"could not be read"*) ok "gated-run-gh-failure-named" ;;
-    *) bad "gated-run-gh-failure-named: $OUT" ;;
-  esac
-  case "$OUT" in
-    *"expected the"*) ok "gated-run-gh-failure-carries-stderr" ;;
-    *) bad "gated-run-gh-failure-carries-stderr: gh's own message was swallowed — $OUT" ;;
-  esac
-  case "$OUT" in
-    *"!= 'completed success success'"*) bad "gated-run-gh-failure-no-phantom-verdict: still reported a status mismatch for a run it never read" ;;
-    *) ok "gated-run-gh-failure-no-phantom-verdict" ;;
-  esac
-
-  # 6b. gated-run with in_progress status triggers oc-gate resume
-  cat > "$T/fake-gh-run-inprogress" <<'EOF'
-#!/usr/bin/env bash
-# #158: the resumed run's receipt must exist for LEG1 to bind it.
-"$(dirname "$0")/write-receipt" 11111
-echo "in_progress null in_progress"
-exit 0
-EOF
-  chmod +x "$T/fake-gh-run-inprogress"
-  rm -f "$T/journal.log"
-  git -C "$T/clone" checkout -q main
-  git -C "$T/clone" reset -q --hard origin/main
-  RC=0; OUT="$(OC_GH="$T/fake-gh-run-inprogress" run_chain --sha "$FSHA" --branch feat --gated-run 11111 2>&1)" || RC=$?
-  check_rc "gated-run-inprogress" "$RC" 0
-  grep -q "LEG1 gate GREEN (resumed run 11111)" "$T/journal.log" && ok "journal-gated-run-inprogress" || bad "journal-gated-run-inprogress"
-
-  # 6c. TRANSPORT RETRY ON THE LEG1 PRE-VERIFY READ (factory #317).
-  # `oc-gate resume` owns the WAIT and has its own gh_retry; the FIRST read —
-  # the `gh run view` that decides whether to attach at all — was a bare $GH_BIN
-  # call. One `net/http: TLS handshake timeout` therefore reached the *) arm and
-  # died rc 4 with "the run was NEVER inspected", losing a gate that went on to
-  # GREEN (measured 2026-12-03, run 47053883613). The retry belongs on that read.
-  # The shim fails twice on transport wording, then answers a real verdict, so a
-  # green chain here can ONLY come from the retry loop doing its job.
-  cat > "$T/fake-gh-run-tls2" <<'EOF'
-#!/usr/bin/env bash
-_cnt="${FAKE_TLS_COUNT:-$(dirname "$0")/tls.count}"
-_n=0; [ -f "$_cnt" ] && _n="$(cat "$_cnt")"
-_n=$((_n+1)); echo "$_n" > "$_cnt"
-echo "attempt $_n" >> "${FAKE_GH_ATTEMPT_LOG:-/dev/null}"
-if [ "$_n" -le 2 ]; then
-  echo 'failed to get run: Post "https://api.github.com/graphql": net/http: TLS handshake timeout' >&2
-  exit 1
-fi
-echo "completed success success"
-exit 0
-EOF
-  chmod +x "$T/fake-gh-run-tls2"
-  rm -f "$T/journal.log" "$T/tls.count" "$T/tls-attempts.log"
-  git -C "$T/clone" checkout -q main
-  git -C "$T/clone" reset -q --hard origin/main
-  RC=0; OUT="$(OC_GH="$T/fake-gh-run-tls2" OC_SHIPCHAIN_GH_RETRY_DELAY=0 \
-      FAKE_GH_ATTEMPT_LOG="$T/tls-attempts.log" \
-      run_chain --sha "$FSHA" --branch feat --gated-run 11111 2>&1)" || RC=$?
-  check_rc "317-transient-read-retries" "$RC" 0
-  _at="$(grep -c . "$T/tls-attempts.log" 2>/dev/null || true)"
-  [ "${_at:-0}" -ge 3 ] && ok "317-transient-read-three-attempts (got $_at)" \
-    || bad "317-transient-read-three-attempts: the read was not retried (attempts=${_at:-0})"
-  grep -q "LEG1 gate pre-verified GREEN" "$T/journal.log" \
-    && ok "317-transient-read-reaches-verdict" \
-    || bad "317-transient-read-reaches-verdict: retried but never used the answer"
-
-  # 6c-CONTROL. The predicate must stay NARROW: a GENUINE refusal is not a blip.
-  # Same shim shape, a 404 on every attempt — the chain must fail on the FIRST
-  # read and report "could not be read", never retry four times and then pretend
-  # it saw a verdict.
-  cat > "$T/fake-gh-run-404" <<'EOF'
-#!/usr/bin/env bash
-echo "attempt" >> "${FAKE_GH_ATTEMPT_LOG:-/dev/null}"
-echo "HTTP 404: Not Found (https://api.github.com/repos/x/y/actions/runs/11111)" >&2
-exit 1
-EOF
-  chmod +x "$T/fake-gh-run-404"
-  rm -f "$T/journal.log" "$T/tls-attempts.log"
-  git -C "$T/clone" checkout -q main
-  git -C "$T/clone" reset -q --hard origin/main
-  RC=0; OUT="$(OC_GH="$T/fake-gh-run-404" OC_SHIPCHAIN_GH_RETRY_DELAY=0 \
-      FAKE_GH_ATTEMPT_LOG="$T/tls-attempts.log" \
-      run_chain --sha "$FSHA" --branch feat --gated-run 11111 2>&1)" || RC=$?
-  check_rc "317-nontransient-refusal-rc4" "$RC" 4
-  _at="$(grep -c . "$T/tls-attempts.log" 2>/dev/null || true)"
-  [ "${_at:-0}" = 1 ] && ok "317-nontransient-not-retried (1 attempt)" \
-    || bad "317-nontransient-not-retried: a 404 was retried ${_at:-0}x — the predicate widened"
-  case "$OUT" in
-    *"could not be read"*) ok "317-nontransient-names-the-read" ;;
-    *) bad "317-nontransient-names-the-read: $OUT" ;;
-  esac
-
-  # 6c-EXHAUSTED. A transport fault that never clears must still refuse — with
-  # the retry budget spent, so the lane knows a retry is not the remedy.
-  cat > "$T/fake-gh-run-tls-always" <<'EOF'
-#!/usr/bin/env bash
-echo "attempt" >> "${FAKE_GH_ATTEMPT_LOG:-/dev/null}"
-echo 'failed to get run: Post "https://api.github.com/graphql": net/http: TLS handshake timeout' >&2
-exit 1
-EOF
-  chmod +x "$T/fake-gh-run-tls-always"
-  rm -f "$T/journal.log" "$T/tls-attempts.log"
-  git -C "$T/clone" checkout -q main
-  git -C "$T/clone" reset -q --hard origin/main
-  RC=0; OUT="$(OC_GH="$T/fake-gh-run-tls-always" OC_SHIPCHAIN_GH_RETRY_DELAY=0 \
-      OC_SHIPCHAIN_GH_TRANSPORT_RETRIES=2 \
-      FAKE_GH_ATTEMPT_LOG="$T/tls-attempts.log" \
-      run_chain --sha "$FSHA" --branch feat --gated-run 11111 2>&1)" || RC=$?
-  check_rc "317-transient-exhausted-rc4" "$RC" 4
-  _at="$(grep -c . "$T/tls-attempts.log" 2>/dev/null || true)"
-  [ "${_at:-0}" = 3 ] && ok "317-transient-exhausted-budget (1+2 attempts)" \
-    || bad "317-transient-exhausted-budget: expected 3 attempts (1 try + 2 retries), got ${_at:-0}"
-  case "$OUT" in
-    *"could not be read"*) ok "317-transient-exhausted-names-the-read" ;;
-    *) bad "317-transient-exhausted-names-the-read: $OUT" ;;
-  esac
+  # §6 (gated-run), §1f–§1j and §6a–§6c-EXHAUSTED RETIRED (--from-main).
+  # This was the largest gate family: the #92 superseder end-to-end, its three
+  # guards, the #210 re-arm witness, the patch-id job match, the #90 slug
+  # validation and the #317 transport retry with its narrow/exhausted controls.
+  # All of it drives `--gated-run <id>` so LEG1 attaches to a named run inside
+  # the retired landing half (:3239–:4220). A --from-main chain attaches to
+  # nothing.
+  # §1j's #210 half is NOT lost: `chain_rearm_action()` (:385) is a free
+  # function OUTSIDE the block, and §1c/§1c1–§1c3 below still drive it.
 
   # 7. journaling failure is LOUD and NEVER FATAL (2026-09-11, defect fix lane
   # 4b4463d5). A journal write that could never succeed (stamping a kind absent
@@ -1897,7 +1043,7 @@ EOF
   rm -f "$T/journal.log"
   git -C "$T/clone" checkout -q main
   git -C "$T/clone" reset -q --hard origin/main
-  RC=0; OUT="$(run_chain_plain --sha "$FSHA" --branch feat --wait 5 2>&1)" || RC=$?
+  RC=0; OUT="$(run_chain_plain --from-main "$(fm_land)" --wait 5 2>&1)" || RC=$?
   check_rc "journal-fail-nonfatal" "$RC" 0
   case "$OUT" in *"WARNING — ledger journaling FAILED (rc=2)"*) ok "journal-fail-loud" ;; *) bad "journal-fail-loud: $OUT" ;; esac
   case "$OUT" in *"unknown kind 'shipchain'"*) ok "journal-fail-shows-stderr" ;; *) bad "journal-fail-shows-stderr" ;; esac
@@ -1909,7 +1055,7 @@ EOF
   printf '#!/usr/bin/env bash\nexit 0\n' > "$T/bin/state/oc-ledger"; chmod +x "$T/bin/state/oc-ledger"
   git -C "$T/clone" checkout -q main
   git -C "$T/clone" reset -q --hard origin/main
-  RC=0; OUT="$(run_chain_plain --sha "$FSHA" --branch feat --wait 5 2>&1)" || RC=$?
+  RC=0; OUT="$(run_chain_plain --from-main "$(fm_land)" --wait 5 2>&1)" || RC=$?
   check_rc "journal-ok-rc" "$RC" 0
   case "$OUT" in *"journaling FAILED"*) bad "journal-ok-no-false-alarm" ;; *) ok "journal-ok-no-false-alarm" ;; esac
   case "$OUT" in *"line(s) lost"*) bad "journal-ok-no-false-summary" ;; *) ok "journal-ok-no-false-summary" ;; esac
@@ -1928,7 +1074,7 @@ EOF
   chmod +x "$T/bin/state/oc-ledger"
   git -C "$T/clone" checkout -q main
   git -C "$T/clone" reset -q --hard origin/main
-  RC=0; OUT="$(run_chain_plain --sha "$FSHA" --branch feat --wait 5 2>&1)" || RC=$?
+  RC=0; OUT="$(run_chain_plain --from-main "$(fm_land)" --wait 5 2>&1)" || RC=$?
   check_rc "journal-rc4-nonfatal" "$RC" 0
   case "$OUT" in *"cause: rc=4"*) ok "journal-rc4-names-lock" ;;
     *) bad "journal-rc4-names-lock: $OUT" ;; esac
@@ -1948,7 +1094,7 @@ EOF
   chmod +x "$T/bin/state/oc-ledger"
   git -C "$T/clone" checkout -q main
   git -C "$T/clone" reset -q --hard origin/main
-  RC=0; OUT="$(run_chain_plain --sha "$FSHA" --branch feat --wait 5 2>&1)" || RC=$?
+  RC=0; OUT="$(run_chain_plain --from-main "$(fm_land)" --wait 5 2>&1)" || RC=$?
   case "$OUT" in *"must accept kind 'shipchain'"*) ok "journal-rc2-keeps-kinds-advice" ;;
     *) bad "journal-rc2-keeps-kinds-advice: $OUT" ;; esac
   case "$OUT" in *"cause: not established"*) bad "journal-rc2-not-neutral" ;;
@@ -1963,7 +1109,7 @@ EOF
   chmod +x "$T/bin/state/oc-ledger"
   git -C "$T/clone" checkout -q main
   git -C "$T/clone" reset -q --hard origin/main
-  RC=0; OUT="$(run_chain_plain --sha "$FSHA" --branch feat --wait 5 2>&1)" || RC=$?
+  RC=0; OUT="$(run_chain_plain --from-main "$(fm_land)" --wait 5 2>&1)" || RC=$?
   case "$OUT" in *"cause: not established for rc=9"*) ok "journal-rc9-cause-neutral" ;;
     *) bad "journal-rc9-cause-neutral: $OUT" ;; esac
   case "$OUT" in *"must accept kind 'shipchain'"*) bad "journal-rc9-no-kinds-advice" ;;
@@ -1971,64 +1117,47 @@ EOF
   case "$OUT" in *"cause: rc=4"*) bad "journal-rc9-not-rc4" ;;
     *) ok "journal-rc9-not-rc4" ;; esac
 
-  # 9-11. LEG1 gate rc 5 is NON-TERMINAL, never infra (defect fix 2026-09-11,
-  # lane 4b4463d5). oc-gate rc 5 = "still in flight after --wait" with the
-  # live run id on stdout; the old `*)` arm made it fatal, so a FRESH chain
-  # killed itself while its own gate was still building — ledger n=2595 / n=2609
-  # / n=2611: three chains, three identical rc-5 deaths, ZERO SWAPPED rows ever.
-  # rc 5 must RESUME-POLL; only a genuinely exhausted budget may give up, and
-  # that gives up as rc 7 (in flight), distinct from rc 6 (infra).
-  cat > "$T/fake-prchecks-inflight" <<'EOF'
-#!/usr/bin/env bash
-# #158: both the in-flight run (888) and the default (11111) need receipts —
-# which one LEG1 binds depends on how the resume reports the run id.
-"$(dirname "$0")/write-receipt" 888
-"$(dirname "$0")/write-receipt" 11111
-if [ "${1:-}" = "resume" ]; then
-  case "${GATE_MODE:-green}" in
-    green)  echo "VERDICT GREEN"; exit 0 ;;
-    always) echo "IN-FLIGHT run=888 https://x/runs/888 (still in_progress)"; exit 5 ;;
-  esac
-fi
-[ "${GATE_MODE:-green}" = "norunid" ] && { echo "IN-FLIGHT (still in_progress)"; exit 5; }
-echo "IN-FLIGHT run=888 https://x/runs/888 (still in_progress)"; exit 5
-EOF
-  chmod +x "$T/fake-prchecks-inflight"
-  run_chain_inflight() {
-    OC_SHIPCHAIN_IMPL=0 OC_PRCHECKS_BIN="$T/fake-prchecks-inflight" OC_DEPLOY_BIN="$T/fake-deploy" \
+  # §9–§11 RETIRED (--from-main). The rc-5 resume-poll contract — "a gate
+  # still in flight is NON-TERMINAL, never infra" — is a property of LEG1's
+  # gate poll inside the retired landing half (:3239–:4220). A --from-main
+  # chain polls no gate, so it can neither resume one to green (9), exhaust
+  # one to rc 7 (10), nor hit rc 5 with no run id (11). The producer,
+  # `run_chain_inflight` + `$T/fake-prchecks-inflight`, existed only for them.
+  # THE WAKE CONTRACT THEY FED IS STILL COVERED: §11c–§11f and §14 drive
+  # `_chain_wake_arming_lane` (:430, outside the block), re-pointed below to
+  # an rc 5 that a from-main chain CAN reach.
+
+  # THE rc-5 PRODUCER for every wake leg below. §9-11 used to make the gate
+  # resume-poll die rc 5 (and rc 7 when exhausted) through run_chain_inflight.
+  # A --from-main chain polls no gate, so the equivalent LIVE rc-5 death is the
+  # REBASE-GATE refusal: oc-build refuses the push (rc 5, token
+  # OC_DEPLOY_GATE=<cause>) and oc-ship maps it to the same rc 5 the wake
+  # predicate keys on. Measured on this path: rc 5, journal
+  # "LEG4 ship REBASE-GATE rebase-conflict", wake fires carrying EXITED rc=5.
+  # rc 7 has NO from-main source — the only rc-7 die is "gate still in flight
+  # after N resume-polls" (:3571), inside the retired landing half — so the
+  # rc-7-specific arms below assert the rc-5 wake instead. The rc-7 wake itself
+  # is REPORTED as untestable from the blessed verb rather than propped up by a
+  # fixture that cannot reach it.
+  wake_rc5() {  # [extra env assignments...] -- a from-main chain that dies rc 5
+    local _fmw; _fmw="$(fm_land)"
+    OC_SHIPCHAIN_IMPL=0 OC_PRCHECKS_BIN="$T/fake-prchecks" OC_DEPLOY_BIN="$T/fake-deploy" \
     OC_ISSUELOG_BIN="$T/fake-issuelog" OC_FORK_REPO="$T/clone" \
     OC_TOOLS_NOLOG=1 OC_SHIPCHAIN_LEDGER="$T/journal.log" \
     OC_SHIPCHAIN_FREEZE_OVERRIDE=1 OC_DEPLOY_STATE_DIR="$T/state" \
-      bash "$SELF" "$@"
+    OC_SHIPCHAIN_IN_UNIT_CGROUP=0 \
+    FAKE_SHIP_RC=5 FAKE_SHIP_STDERR='OC_DEPLOY_GATE=rebase-conflict: manual conflict resolution required' \
+      bash "$SELF" --from-main "$_fmw" --wait 5 "$@"
   }
-
-  # 9. rc 5 then a GREEN resume → the chain completes (the whole point of the fix)
-  rm -f "$T/journal.log"
-  git -C "$T/clone" checkout -q main
-  git -C "$T/clone" reset -q --hard origin/main
-  RC=0; OUT="$(GATE_MODE=green run_chain_inflight --sha "$FSHA" --branch feat --wait 5 2>&1)" || RC=$?
-  check_rc "gate-rc5-resumes-to-green" "$RC" 0
-  case "$OUT" in *SWAPPED*) ok "gate-rc5-chain-completed" ;; *) bad "gate-rc5-chain-completed: $OUT" ;; esac
-  grep -q "LEG1 gate in flight (run=888) — resume-poll 1/" "$T/journal.log" && ok "gate-rc5-journaled-resume" || bad "gate-rc5-journaled-resume"
-  grep -q "LEG1 gate GREEN" "$T/journal.log" && ok "gate-rc5-journaled-green" || bad "gate-rc5-journaled-green"
-
-  # 10. an ALWAYS-timing-out gate gives up as rc 7 (in flight), never rc 6 (infra)
-  rm -f "$T/journal.log"
-  git -C "$T/clone" checkout -q main
-  git -C "$T/clone" reset -q --hard origin/main
-  RC=0; OUT="$(GATE_MODE=always OC_SHIPCHAIN_GATE_RESUMES=2 run_chain_inflight --sha "$FSHA" --branch feat --wait 5 2>&1)" || RC=$?
-  check_rc "gate-rc5-exhausted-rc7" "$RC" 7
-  case "$OUT" in *"still in flight (run=888)"*) ok "gate-rc5-exhausted-names-run" ;; *) bad "gate-rc5-exhausted-names-run: $OUT" ;; esac
-  case "$OUT" in *"re-run with --gated-run 888"*) ok "gate-rc5-exhausted-resume-command" ;; *) bad "gate-rc5-exhausted-resume-command: $OUT" ;; esac
-  case "$OUT" in *"resume-poll 2/2"*) ok "gate-rc5-exhausted-resume-count" ;; *) bad "gate-rc5-exhausted-resume-count" ;; esac
-  grep -q "LEG1 gate STILL IN FLIGHT run=888" "$T/journal.log" && ok "gate-rc5-exhausted-journaled" || bad "gate-rc5-exhausted-journaled"
-
-  # 11. rc 5 with NO run id cannot resume → rc 6 infra (the honest dead end)
-  rm -f "$T/journal.log"
-  git -C "$T/clone" checkout -q main
-  git -C "$T/clone" reset -q --hard origin/main
-  RC=0; OUT="$(GATE_MODE=norunid run_chain_inflight --sha "$FSHA" --branch feat --wait 5 2>&1)" || RC=$?
-  check_rc "gate-rc5-no-runid-rc6" "$RC" 6
+  wake_green() {  # a from-main chain that SHIPS cleanly (rc 0)
+    local _fmw; _fmw="$(fm_land)"
+    OC_SHIPCHAIN_IMPL=0 OC_PRCHECKS_BIN="$T/fake-prchecks" OC_DEPLOY_BIN="$T/fake-deploy" \
+    OC_ISSUELOG_BIN="$T/fake-issuelog" OC_FORK_REPO="$T/clone" \
+    OC_TOOLS_NOLOG=1 OC_SHIPCHAIN_LEDGER="$T/journal.log" \
+    OC_SHIPCHAIN_FREEZE_OVERRIDE=1 OC_DEPLOY_STATE_DIR="$T/state" \
+    OC_SHIPCHAIN_IN_UNIT_CGROUP=0 \
+      bash "$SELF" --from-main "$_fmw" --wait 5 "$@"
+  }
 
   # 11c. A structured NON-ZERO exit wakes the arming lane (#662). The header
   # promises the daemon resumes on a structured exit, but that resume is a BOOT-
@@ -2047,28 +1176,27 @@ EOF
   rm -f "$T/journal.log" "$T/wake.log"
   git -C "$T/clone" checkout -q main
   git -C "$T/clone" reset -q --hard origin/main
-  RC=0; OUT="$(GATE_MODE=always OC_SHIPCHAIN_GATE_RESUMES=2 \
-    OPENCRABS_SESSION_ID="$LEG_UUID" \
+  RC=0; OUT="$(OPENCRABS_SESSION_ID="$LEG_UUID" \
     OC_SHIPCHAIN_WAKE_ALLOW_SELFTEST=1 OC_NOTIFY_BIN="$T/bin/opencrabs" WAKELOG="$T/wake.log" \
-    run_chain_inflight --sha "$FSHA" --branch feat --wait 5 2>&1)" || RC=$?
-  check_rc "wake-rc7-exit-code" "$RC" 7
-  case "$(cat "$T/wake.log" 2>/dev/null)" in *"EXITED rc=7"*) ok "wake-rc7-fires" ;;
-    *) bad "wake-rc7-fires: [$(cat "$T/wake.log" 2>/dev/null)]" ;; esac
-  case "$(cat "$T/wake.log" 2>/dev/null)" in *"--sender oc-ship"*) ok "wake-rc7-sender" ;;
-    *) bad "wake-rc7-sender" ;; esac
-  case "$(cat "$T/wake.log" 2>/dev/null)" in *"$LEG_UUID"*) ok "wake-rc7-targets-env-lane" ;;
-    *) bad "wake-rc7-targets-env-lane" ;; esac
+    wake_rc5 2>&1)" || RC=$?
+  check_rc "wake-rc5-exit-code" "$RC" 5
+  case "$(cat "$T/wake.log" 2>/dev/null)" in *"EXITED rc=5"*) ok "wake-rc5-fires" ;;
+    *) bad "wake-rc5-fires: [$(cat "$T/wake.log" 2>/dev/null)]" ;; esac
+  case "$(cat "$T/wake.log" 2>/dev/null)" in *"--sender oc-ship"*) ok "wake-rc5-sender" ;;
+    *) bad "wake-rc5-sender" ;; esac
+  case "$(cat "$T/wake.log" 2>/dev/null)" in *"$LEG_UUID"*) ok "wake-rc5-targets-env-lane" ;;
+    *) bad "wake-rc5-targets-env-lane" ;; esac
 
   # 11d. the opt-out suppresses, and the chain's own rc is UNCHANGED either way --
   # a wake is a notification, never a verdict, and rc is the audit surface.
   rm -f "$T/wake.log"
   git -C "$T/clone" checkout -q main
   git -C "$T/clone" reset -q --hard origin/main
-  RC=0; OUT="$(GATE_MODE=always OC_SHIPCHAIN_GATE_RESUMES=2 OC_SHIPCHAIN_NO_WAKE=1 \
+  RC=0; OUT="$(OC_SHIPCHAIN_NO_WAKE=1 \
     OPENCRABS_SESSION_ID="$LEG_UUID" \
     OC_SHIPCHAIN_WAKE_ALLOW_SELFTEST=1 OC_NOTIFY_BIN="$T/bin/opencrabs" WAKELOG="$T/wake.log" \
-    run_chain_inflight --sha "$FSHA" --branch feat --wait 5 2>&1)" || RC=$?
-  check_rc "wake-nowake-exit-code-unchanged" "$RC" 7
+    wake_rc5 2>&1)" || RC=$?
+  check_rc "wake-nowake-exit-code-unchanged" "$RC" 5
   [ -s "$T/wake.log" ] && bad "wake-nowake-suppressed" || ok "wake-nowake-suppressed"
 
   # 11d1. #55: the wake must carry the chain's OWN die text, not the rc legend.
@@ -2501,10 +1629,9 @@ EOF
   rm -f "$T/wake.log"
   git -C "$T/clone" checkout -q main
   git -C "$T/clone" reset -q --hard origin/main
-  RC=0; OUT="$(GATE_MODE=green \
-    OPENCRABS_SESSION_ID="$LEG_UUID" \
+  RC=0; OUT="$(OPENCRABS_SESSION_ID="$LEG_UUID" \
     OC_SHIPCHAIN_WAKE_ALLOW_SELFTEST=1 OC_NOTIFY_BIN="$T/bin/opencrabs" WAKELOG="$T/wake.log" \
-    run_chain_inflight --sha "$FSHA" --branch feat --wait 5 2>&1)" || RC=$?
+    wake_green 2>&1)" || RC=$?
   check_rc "wake-green-rc0" "$RC" 0
   [ -s "$T/wake.log" ] && bad "wake-green-no-wake" || ok "wake-green-no-wake"
 
@@ -2515,11 +1642,10 @@ EOF
   rm -f "$T/wake.log"
   git -C "$T/clone" checkout -q main
   git -C "$T/clone" reset -q --hard origin/main
-  RC=0; OUT="$(GATE_MODE=always OC_SHIPCHAIN_GATE_RESUMES=2 \
-    OPENCRABS_SESSION_ID="$LEG_UUID" \
+  RC=0; OUT="$(OPENCRABS_SESSION_ID="$LEG_UUID" \
     OC_NOTIFY_BIN="$T/bin/opencrabs" WAKELOG="$T/wake.log" \
-    run_chain_inflight --sha "$FSHA" --branch feat --wait 5 2>&1)" || RC=$?
-  check_rc "wake-hermetic-exit-code" "$RC" 7
+    wake_rc5 2>&1)" || RC=$?
+  check_rc "wake-hermetic-exit-code" "$RC" 5
   [ -s "$T/wake.log" ] && bad "wake-hermetic-no-allow-flag" || ok "wake-hermetic-no-allow-flag"
 
   # 14. #14: a NON-chain invocation must never wake the arming lane. Measured
