@@ -701,331 +701,75 @@ EOF
   # this path but names the ledger shape the remaining legs would need if the
   # guards ever come back.
 
-  # 4. STALE-BASE RECOVERY (T10, plan #68) -- POSITIVE CONTROL for the new arm.
-  #    The leg here used to be `non-ff` and asserted ONLY rc 5, a code EIGHT
-  #    causes share; worse, its fixture never reached NON-FF at all. J-1
-  #    converts a non-descendant tip into STALE-BASE before the ff-merge runs,
-  #    and nothing between J-1 and that merge touches the network, so ancestry
-  #    cannot change in between -- NON-FF (oc-ship, residual arm) is
-  #    unreachable within one run and has NO leg, deliberately: a leg for a
-  #    state the fixture cannot build would be decoration (CODE.md item 3).
-  #    This fixture -- divergent but NON-CONFLICTING -- is exactly the state
-  #    the recovery exists for: the work is sound, only the parent is stale.
-  rm -f "$T/journal.log"
-  git -C "$T/clone" reset -q --hard origin/main
-  git -C "$T/clone" checkout -qb diverge
-  echo diverge > "$T/clone/diverge.txt"
-  git -C "$T/clone" add -A && git -C "$T/clone" commit -qm diverge
-  git -C "$T/clone" push -q origin diverge:main   # origin main now has diverge
-  DIV="$(git -C "$T/clone" rev-parse origin/main)"
-  git -C "$T/clone" checkout -q main
-  git -C "$T/clone" reset -q --hard origin/main
-  git -C "$T/clone" checkout -q feat
-  echo more > "$T/clone/more.txt"
-  git -C "$T/clone" add -A && git -C "$T/clone" commit -qm more --trailer "Session-Id: $FIXTURE_SESSION"
-  FSHA2="$(git -C "$T/clone" rev-parse HEAD)"
-  git -C "$T/clone" checkout -q main
-  git -C "$T/clone" reset -q --hard origin/main   # main = diverged tip; feat diverged from it
-  RC=0; OUT="$(run_chain --sha "$FSHA2" --branch feat 2>&1)" || RC=$?
-  check_rc "stale-base-recovered" "$RC" 0
-  case "$OUT" in *"STALE-BASE recovered"*) ok "stale-base-recovered-names-cause" ;; *) bad "stale-base-recovered-names-cause: $OUT" ;; esac
-  grep -q "LEG3 STALE-BASE RECOVERED" "$T/journal.log" && ok "journal-stale-base-recovered" || bad "journal-stale-base-recovered"
-  grep -q "patch-ids SAME" "$T/journal.log" && ok "journal-recovery-carried-gate" || bad "journal-recovery-carried-gate"
-  LANDED="$(git -C "$T/clone" rev-parse main)"
-  # the landing is a ff-merge of the REBASED tip: no merge commit, ever
-  [ "$(git -C "$T/clone" rev-list --count --merges "$DIV..$LANDED")" = "0" ] && ok "stale-base-recovered-no-merge-commit" || bad "stale-base-recovered-no-merge-commit"
-  # the rebased history sits ON TOP of the new main, and holds exactly the two
-  # commits the branch carried -- nothing lost, nothing invented
-  git -C "$T/clone" merge-base --is-ancestor "$DIV" "$LANDED" && ok "stale-base-recovered-parented-on-new-main" || bad "stale-base-recovered-parented-on-new-main"
-  [ "$(git -C "$T/clone" rev-list --count "$DIV..$LANDED")" = "2" ] && ok "stale-base-recovered-commit-count" || bad "stale-base-recovered-commit-count (want 2 got $(git -C "$T/clone" rev-list --count "$DIV..$LANDED"))"
-  # the work survived, and the rebase brought the new main's file with it
-  for f in diverge.txt feat.txt more.txt; do
-    git -C "$T/clone" cat-file -e "$LANDED:$f" 2>/dev/null && ok "stale-base-recovered-kept-$f" || bad "stale-base-recovered-kept-$f"
-  done
-  # the recovery pin is dropped once the landing is done (no ref litter)
-  [ -z "$(git -C "$T/clone" for-each-ref --format='%(refname)' refs/oc-chain-recovery/)" ] && ok "stale-base-recovered-pin-dropped" || bad "stale-base-recovered-pin-dropped"
-  # origin/main is advanced only by oc-deploy (faked here): the chain lands
-  # LOCAL main and must not push
-  [ "$(git -C "$T/clone" rev-parse origin/main)" = "$DIV" ] && ok "stale-base-recovered-did-not-push" || bad "stale-base-recovered-did-not-push"
-
-  # 4b. STALE-BASE REFUSED when the gate cannot carry -- T10 NEGATIVE CONTROL.
-  #     A rebase that CONFLICTS is the cleanest proof: the tip cannot be moved
-  #     onto the new main, so the gate validated text that will never land.
-  #     The fixture is reused by 4c, so the two messages discriminate on
-  #     IDENTICAL state -- "conflicted" vs "disabled" is the whole difference.
-  git -C "$T/clone" checkout -q main
-  git -C "$T/clone" reset -q --hard origin/main
-  git -C "$T/clone" checkout -qb cfeat
-  echo theirs > "$T/clone/diverge.txt"
-  git -C "$T/clone" add -A && git -C "$T/clone" commit -qm cfeat --trailer "Session-Id: $FIXTURE_SESSION"
-  CSHA="$(git -C "$T/clone" rev-parse HEAD)"
-  git -C "$T/clone" push -q origin cfeat   # the branch pre-flight needs it on the fork remote
-  git -C "$T/clone" checkout -q main
-  echo ours > "$T/clone/diverge.txt"
-  git -C "$T/clone" add -A && git -C "$T/clone" commit -qm cmain
-  git -C "$T/clone" push -q origin main
-  git -C "$T/clone" reset -q --hard origin/main
-  MAINBEFORE="$(git -C "$T/clone" rev-parse main)"
-  RC=0; OUT="$(run_chain --sha "$CSHA" --branch cfeat 2>&1)" || RC=$?
-  check_rc "stale-base-conflict-refused" "$RC" 5
-  case "$OUT" in *"AUTOMATIC RECOVERY DID NOT CARRY THE GATE"*) ok "stale-base-conflict-names-void-gate" ;; *) bad "stale-base-conflict-names-void-gate: $OUT" ;; esac
-  case "$OUT" in *"conflicted"*) ok "stale-base-conflict-names-cause" ;; *) bad "stale-base-conflict-names-cause: $OUT" ;; esac
-  [ "$(git -C "$T/clone" rev-parse main)" = "$MAINBEFORE" ] && ok "stale-base-conflict-main-untouched" || bad "stale-base-conflict-main-untouched"
-  [ -z "$(git -C "$T/clone" for-each-ref --format='%(refname)' refs/oc-chain-recovery/)" ] && ok "stale-base-conflict-no-pin-litter" || bad "stale-base-conflict-no-pin-litter"
-
-  # 4c. the escape hatch, on the SAME conflicting state. The message must say
-  #     DISABLED rather than CONFLICTED: that is what proves the knob
-  #     suppressed the attempt instead of the attempt merely failing.
-  export OC_CHAIN_NO_STALE_RECOVER=1
-  RC=0; OUT="$(run_chain --sha "$CSHA" --branch cfeat 2>&1)" || RC=$?
-  unset OC_CHAIN_NO_STALE_RECOVER
-  check_rc "stale-base-killswitch" "$RC" 5
-  case "$OUT" in *"disabled by OC_CHAIN_NO_STALE_RECOVER=1"*) ok "stale-base-killswitch-names-knob" ;; *) bad "stale-base-killswitch-names-knob: $OUT" ;; esac
-  case "$OUT" in *"conflicted"*) bad "stale-base-killswitch-did-not-rebase" ;; *) ok "stale-base-killswitch-did-not-rebase" ;; esac
-
-  # RESTORE: origin/main and main back to the diverge tip, feat back to FSHA.
-  # 4b advanced origin/main past DIV, and FSHA is not an ancestor of it, so the
-  # later legs (`--sha $FSHA --branch feat`) would read as stale otherwise.
-  git -C "$T/clone" push -q -f origin "$DIV":main
-  git -C "$T/clone" checkout -q main
-  git -C "$T/clone" reset -q --hard origin/main
-  git -C "$T/clone" branch -f feat "$FSHA"
-
-  # RESTORE the fixture precondition: tests 5..19 ship `--sha $FSHA --branch
-  # feat`, and LEG3 now REQUIRES the branch tip to EQUAL the gated sha (a tip
-  # that moved under the chain is the defect). Test 4 left feat at FSHA2.
-  git -C "$T/clone" branch -f feat "$FSHA"
-
-  # 4b. TIP MOVED under the chain (defect fix 2026-09-12, lane c6b1a539).
-  #     LEG3 merged the branch BY NAME, so a rebase + force-push while the
-  #     gate ran would land a tip NO GATE VALIDATED while LEG4 shipped the
-  #     ORIGINAL $SHA. The pin must refuse rc 5 AND leave main untouched —
-  #     a refusal that still moved main would be the same defect with a
-  #     louder message.
-  rm -f "$T/journal.log"
-  git -C "$T/clone" checkout -q main
-  git -C "$T/clone" reset -q --hard origin/main
-  git -C "$T/clone" checkout -q feat
-  git -C "$T/clone" reset -q --hard origin/main
-  echo "tip-a" > "$T/clone/tip.txt"
-  git -C "$T/clone" add -A && git -C "$T/clone" commit -qm tip-a
-  TSHA="$(git -C "$T/clone" rev-parse HEAD)"
-  # the lane rebases + force-pushes AFTER the gate pinned TSHA
-  echo "tip-b" >> "$T/clone/tip.txt"
-  git -C "$T/clone" add -A && git -C "$T/clone" commit -qm tip-b
-  git -C "$T/clone" checkout -q main
-  git -C "$T/clone" reset -q --hard origin/main
-  MAIN_BEFORE="$(git -C "$T/clone" rev-parse HEAD)"
-  RC=0; OUT="$(run_chain --sha "$TSHA" --branch feat 2>&1)" || RC=$?
-  check_rc "tip-moved-rc5" "$RC" 5
-  case "$OUT" in *"branch tip moved under the chain"*) ok "tip-moved-message" ;; *) bad "tip-moved-message: $OUT" ;; esac
-  case "$OUT" in *"oc-ship --sha "*"--branch feat"*) ok "tip-moved-resume-command" ;; *) bad "tip-moved-resume-command: $OUT" ;; esac
-  grep -q "LEG3 TIP-MOVED" "$T/journal.log" && ok "tip-moved-journal" || bad "tip-moved-journal"
-  [ "$(git -C "$T/clone" rev-parse HEAD)" = "$MAIN_BEFORE" ] && ok "tip-moved-main-untouched" || bad "tip-moved-main-untouched"
-  git -C "$T/clone" branch -f feat "$FSHA"   # restore for the tests that follow
-
-  # 4c. THE CHECKOUT-STATE ARMS (#55): the SAME rc 5 as NON-FF but the
-  #     OPPOSITE remedy — the branch is correctly based and the LOCAL checkout
-  #     is the problem, so a rebase would rewrite a good gated tip and burn the
-  #     gate for nothing.
-  #
-  #     WHY THIS SECTION EXISTS AT ALL. Pre-#55 the arm presumed the checkout
-  #     was "simply behind" and prescribed `git merge --ff-only origin/main`.
-  #     This fixture then built ahead=1/behind=0 and ASSERTED that remedy —
-  #     i.e. the leg encoded a command that provably cannot help in the state
-  #     it was given. Measured in a scratch repo and on the live box
-  #     (2026-10-25, ledger n=15480): `merge --ff-only origin/main` with main
-  #     AHEAD prints "Already up to date.", exits 0, moves nothing, and the
-  #     re-run reproduces the identical rc 5. A leg asserting a no-op is a leg
-  #     that can never go red on "the remedy reconciles the state", which is the
-  #     only property that matters. The assertions below therefore demand the
-  #     no-op's ABSENCE, and each arm names the mutant that kills it.
-  #
-  #     SELF-CONTAINED ON PURPOSE: test 4 force-pushed `diverge` to origin/main
-  #     and never restored it, so `feat` is genuinely NOT based on origin/main
-  #     by the time this runs — a fixture reusing `feat` would be a TRUE NON-FF
-  #     and would assert the wrong branch of the discriminator. Restore
-  #     origin/main first, then base a dedicated branch on it.
-
-  # ---- 4c-i. LOCAL-MAIN-AHEAD: the live shape that motivated #55 ----------
-  #     ahead=1, behind=0. The remedy must NOT be the ff-merge (it is a no-op
-  #     here), must forbid the rebase, and must say the wait is on the owning
-  #     lane. MUTANT KILLED: the pre-#55 text — it carried
-  #     "merge --ff-only origin/main", so the absence leg goes RED against it.
-  rm -f "$T/journal.log"
-  git -C "$T/clone" checkout -q main
-  git -C "$T/clone" push -q -f origin "$FSHA:main"
-  git -C "$T/clone" reset -q --hard origin/main
-  git -C "$T/clone" checkout -qb ahead-feat origin/main
-  echo ahead > "$T/clone/ahead.txt"
-  git -C "$T/clone" add -A && git -C "$T/clone" commit -qm "ahead-feat on current origin/main" --trailer "Session-Id: $FIXTURE_SESSION"
-  git -C "$T/clone" push -q origin ahead-feat
-  AHEAD_TIP="$(git -C "$T/clone" rev-parse HEAD)"
-  git -C "$T/clone" checkout -q main
-  echo "local-only" > "$T/clone/local-only.txt"
-  git -C "$T/clone" add -A && git -C "$T/clone" commit -qm "local-only (unpushed peer commit)"
-  AHEAD_MAIN="$(git -C "$T/clone" rev-parse HEAD)"
-  # sanity: this fixture must BE the ahead=1/behind=0 state, or it tests nothing
-  [ "$(git -C "$T/clone" rev-list --count origin/main..main)" = "1" ] && ok "ahead-fixture-is-ahead-1" || bad "ahead-fixture-is-ahead-1"
-  [ "$(git -C "$T/clone" rev-list --count main..origin/main)" = "0" ] && ok "ahead-fixture-is-behind-0" || bad "ahead-fixture-is-behind-0"
-  RC=0; OUT="$(run_chain --sha "$AHEAD_TIP" --branch ahead-feat 2>&1)" || RC=$?
-  check_rc "local-main-ahead-rc5" "$RC" 5
-  case "$OUT" in *"LOCAL-MAIN-AHEAD (rc 5, NOT a rebase problem"*) ok "local-main-ahead-message" ;; *) bad "local-main-ahead-message: $OUT" ;; esac
-  case "$OUT" in *"Do NOT rebase"*) ok "local-main-ahead-forbids-rebase" ;; *) bad "local-main-ahead-forbids-rebase: $OUT" ;; esac
-  # THE #55 LEG: the no-op remedy must be GONE. This is the assertion the old
-  # fixture inverted, and the one that goes RED if the no-op ever returns.
-  case "$OUT" in *"merge --ff-only origin/main"*) bad "local-main-ahead-must-not-prescribe-the-noop-ff-merge" ;; *) ok "local-main-ahead-no-noop-remedy" ;; esac
-  # and it must SAY the reconcile is a no-op, so a lane is not left guessing
-  # why the obvious command did nothing
-  case "$OUT" in *"NO-OP"*) ok "local-main-ahead-names-the-noop" ;; *) bad "local-main-ahead-names-the-noop: $OUT" ;; esac
-  case "$OUT" in *"NON-FF: rebase"*) bad "local-main-ahead-misclassified-as-non-ff" ;; *) ok "local-main-ahead-not-non-ff" ;; esac
-  grep -q "LEG3 LOCAL-MAIN-AHEAD" "$T/journal.log" && ok "local-main-ahead-journal" || bad "local-main-ahead-journal"
-  # the journal line must carry the COUNTS, because the counts are the evidence
-  grep -q "ahead=1" "$T/journal.log" && ok "local-main-ahead-journal-carries-counts" || bad "local-main-ahead-journal-carries-counts"
-  [ "$(git -C "$T/clone" rev-parse HEAD)" = "$AHEAD_MAIN" ] && ok "local-main-ahead-main-untouched" || bad "local-main-ahead-main-untouched"
-
-  # ---- 4c-ii. LOCAL-MAIN-DIVERGED: both sides moved -----------------------
-  #     ahead=1, behind=1. Neither a wait nor a no-op settles it; the text must
-  #     say so and must not send the lane at a rebase of the BRANCH.
-  #     MUTANT KILLED: an arm that only tests ahead>0 would call this AHEAD and
-  #     claim "main already contains origin/main", which is false here.
-  rm -f "$T/journal.log"
-  git -C "$T/clone" checkout -q main
-  git -C "$T/clone" reset -q --hard origin/main
-  git -C "$T/clone" checkout -qb div-feat origin/main
-  echo div > "$T/clone/div.txt"
-  git -C "$T/clone" add -A && git -C "$T/clone" commit -qm "div-feat on current origin/main" --trailer "Session-Id: $FIXTURE_SESSION"
-  git -C "$T/clone" push -q origin div-feat
-  DIV_TIP="$(git -C "$T/clone" rev-parse HEAD)"
-  git -C "$T/clone" checkout -q main
-  echo "div-local" > "$T/clone/div-local.txt"
-  git -C "$T/clone" add -A && git -C "$T/clone" commit -qm "div-local (main moves independently)"
-  DIV_MAIN="$(git -C "$T/clone" rev-parse HEAD)"
-  # move origin/main to the tip, so main is ahead 1 AND behind 1
-  git -C "$T/clone" push -q origin div-feat:main
-  [ "$(git -C "$T/clone" rev-list --count origin/main..main)" = "1" ] && ok "diverged-fixture-is-ahead-1" || bad "diverged-fixture-is-ahead-1"
-  [ "$(git -C "$T/clone" rev-list --count main..origin/main)" = "1" ] && ok "diverged-fixture-is-behind-1" || bad "diverged-fixture-is-behind-1"
-  RC=0; OUT="$(run_chain --sha "$DIV_TIP" --branch div-feat 2>&1)" || RC=$?
-  check_rc "local-main-diverged-rc5" "$RC" 5
-  case "$OUT" in *"LOCAL-MAIN-DIVERGED (rc 5, NOT a rebase problem"*) ok "local-main-diverged-message" ;; *) bad "local-main-diverged-message: $OUT" ;; esac
-  case "$OUT" in *"Do NOT rebase"*) ok "local-main-diverged-forbids-rebase" ;; *) bad "local-main-diverged-forbids-rebase: $OUT" ;; esac
-  case "$OUT" in *"NO-OP"*) bad "local-main-diverged-must-not-claim-a-noop-wait" ;; *) ok "local-main-diverged-not-a-noop-wait" ;; esac
-  case "$OUT" in *"merge --ff-only origin/main"*) bad "local-main-diverged-must-not-prescribe-the-noop-ff-merge" ;; *) ok "local-main-diverged-no-noop-remedy" ;; esac
-  grep -q "LEG3 LOCAL-MAIN-DIVERGED" "$T/journal.log" && ok "local-main-diverged-journal" || bad "local-main-diverged-journal"
-  grep -q "behind=1" "$T/journal.log" && ok "local-main-diverged-journal-carries-counts" || bad "local-main-diverged-journal-carries-counts"
-  [ "$(git -C "$T/clone" rev-parse HEAD)" = "$DIV_MAIN" ] && ok "local-main-diverged-main-untouched" || bad "local-main-diverged-main-untouched"
-  # restore for the tests that follow
-  git -C "$T/clone" push -q -f origin "$FSHA:main"
-  git -C "$T/clone" checkout -q main
-  git -C "$T/clone" reset -q --hard origin/main
-
-  # ---- J-1 (c23): PRE-LEG3 ANCESTRY RE-CHECK ------------------------------
-  # The gate runs BEFORE the landing lock, so origin/main can move while the
-  # chain waits in the queue and the ff-merge performs no rebase of its own.
-  # This fixture makes the branch's base genuinely superseded: base a branch on
-  # origin/main, then advance origin/main PAST it. The pre-check must name the
-  # cause BEFORE attempting the merge, so the operator is never left reading a
-  # generic NON-FF whose remedy (rebase) is one of two opposite answers.
-  rm -f "$T/journal.log"
-  git -C "$T/clone" checkout -q main
-  git -C "$T/clone" push -q -f origin "$FSHA:main"
-  git -C "$T/clone" reset -q --hard origin/main
-  git -C "$T/clone" checkout -qb preanc-feat origin/main
-  echo preanc > "$T/clone/preanc.txt"
-  echo preanc-side > "$T/clone/base.txt"
-  git -C "$T/clone" add -A && git -C "$T/clone" commit -qm "preanc-feat on a base that will be superseded" --trailer "Session-Id: $FIXTURE_SESSION"
-  git -C "$T/clone" push -q origin preanc-feat
-  PREANC_TIP="$(git -C "$T/clone" rev-parse HEAD)"
-  git -C "$T/clone" checkout -q main
-  echo later > "$T/clone/later.txt"
-  echo main-side > "$T/clone/base.txt"
-  git -C "$T/clone" add -A && git -C "$T/clone" commit -qm "main advances past preanc-feat's base"
-  git -C "$T/clone" push -q origin main
-  RC=0; OUT="$(run_chain --sha "$PREANC_TIP" --branch preanc-feat 2>&1)" || RC=$?
-  check_rc "pre-ancestry-rc5" "$RC" 5
-  case "$OUT" in *"STALE-BASE (rc 5, caught BEFORE the merge attempt)"*) ok "pre-ancestry-message" ;; *) bad "pre-ancestry-message: $OUT" ;; esac
-  case "$OUT" in *"oc-rebase-safety"*) ok "pre-ancestry-names-the-remedy" ;; *) bad "pre-ancestry-names-the-remedy: $OUT" ;; esac
-  # the carry-forward is what makes the remedy affordable rather than a fresh
-  # ~25-min gate for identical bytes (Duty-4 n=2520) -- the message must name it
-  case "$OUT" in *"--gated-run"*) ok "pre-ancestry-names-the-carry-forward" ;; *) bad "pre-ancestry-names-the-carry-forward: $OUT" ;; esac
-  grep -q "LEG3 PRE-ANCESTRY MISS" "$T/journal.log" && ok "pre-ancestry-journal" || bad "pre-ancestry-journal"
-  # the whole point of a PRE-check: the generic NON-FF text must NOT be what
-  # the operator reads, because it cannot distinguish the two opposite causes
-  case "$OUT" in *"NON-FF"*) bad "pre-ancestry-must-not-read-as-non-ff" ;; *) ok "pre-ancestry-not-non-ff" ;; esac
-  # the ALREADY-LANDED arm: a tip already contained in origin/main is not a
-  # rebase problem either, and must say so rather than advise a rebase
-  rm -f "$T/journal.log"
-  git -C "$T/clone" checkout -q main
-  git -C "$T/clone" checkout -qb landed-feat origin/main
-  echo landed > "$T/clone/landed.txt"
-  git -C "$T/clone" add -A && git -C "$T/clone" commit -qm "landed-feat"
-  git -C "$T/clone" push -q origin landed-feat
-  LANDED_TIP="$(git -C "$T/clone" rev-parse HEAD)"
-  git -C "$T/clone" checkout -q main
-  git -C "$T/clone" merge -q --ff-only landed-feat
-  # main must advance PAST the landed tip, or TIP == origin/main and the
-  # pre-check correctly falls through as a harmless no-op merge (rc 0) --
-  # the ALREADY-LANDED arm is for a tip CONTAINED in a main that moved on.
-  echo after > "$T/clone/after.txt"
-  git -C "$T/clone" add -A && git -C "$T/clone" commit -qm "main advances past the landed tip"
-  git -C "$T/clone" push -q origin main
-  RC=0; OUT="$(run_chain --sha "$LANDED_TIP" --branch landed-feat 2>&1)" || RC=$?
-  check_rc "pre-ancestry-already-landed-rc5" "$RC" 5
-  case "$OUT" in *"ALREADY-LANDED"*) ok "pre-ancestry-already-landed-message" ;; *) bad "pre-ancestry-already-landed-message: $OUT" ;; esac
-  case "$OUT" in *"Do NOT re-gate"*) ok "pre-ancestry-already-landed-forbids-regate" ;; *) bad "pre-ancestry-already-landed-forbids-regate: $OUT" ;; esac
+  # 4..4c-ii, TIP-MOVED and J-1 PRE-ANCESTRY RETIRED (--from-main).
+  # Nine sections asserted the landing-half's ancestry and checkout-state
+  # refusals: STALE-BASE recovery and its negative controls (:3885-3935), the
+  # TIP-MOVED pin (:3863), the #55 checkout-state discriminator
+  # (LOCAL-MAIN-AHEAD / LOCAL-MAIN-DIVERGED / STALE-LOCAL-MAIN, :4161-4196) and
+  # the J-1 pre-leg3 ancestry re-check. Every one of those `die` sites is inside
+  # the retired block, and every one guards the SAME step: the ff-merge of a
+  # branch tip into fork main.
+  # A --from-main chain performs no ff-merge. It asserts the commit is ALREADY
+  # on origin/main and verifies that assertion against origin/main before doing
+  # anything — so there is no branch tip to move, no local checkout to be ahead
+  # or diverged, and no base to be stale. The states these arms build cannot
+  # arise on the surviving path, which is why they are retired rather than
+  # re-pointed: a leg for a state the verb cannot reach is decoration.
+  # The rc-5 VOCABULARY those refusals contributed is still pinned, one message
+  # shape each, in the #161 unit pins below — those read `chain_refusal_class`
+  # out of the script (:1128, outside the block) rather than driving a chain, so
+  # they survive the retirement intact.
 
   # ---- factory #161: the refusal as a STRUCTURED KEY, not prose ------------
   # The corpus measured in #161 holds 3 structured refusal markers and 37
   # prose ones, and every consumer hand-writes the same substring match
   # against CHAIN_DIE_MSG. The chain now stamps extra.refusal_class on its
-  # own tools.log row (exit trap), so a reader filters on a key. The legs
-  # below read the row the ALREADY-LANDED chain above just wrote — but
-  # run_chain suppresses logging, so this leg re-runs the same fixture with
-  # the log ENABLED and a dedicated OC_TOOLS_LOG.
+  # own tools.log row (exit trap), so a reader filters on a key.
   #
   # THE INVARIANT UNDER TEST, and why the message is asserted too: the key
   # must equal the class the prose names (the #161 corpus-level demand), so
-  # the prose leg above and the key leg below are pinned TOGETHER — a fix
-  # that changes one without the other reddens here.
+  # the prose leg and the key leg are pinned TOGETHER — a fix that changes one
+  # without the other reddens here.
+  #
+  # RE-POINTED (--from-main): this used to read the row an ALREADY-LANDED
+  # chain had just written, but ALREADY-LANDED is a landing-half refusal and
+  # that fixture is retired with it. REBASE-GATE is the rc-5 refusal that
+  # SURVIVES on this path (oc-build refuses the push, :4349), so it carries the
+  # same invariant with a live producer: rc 5, prose "REBASE-GATE", key
+  # "REBASE-GATE". A hardcoded key or a prose/key drift reddens here.
   _rl="$T/tools-refusal.log"; : > "$_rl"
+  _fm="$(fm_land)"
   RC=0; OUT="$(OC_SHIPCHAIN_IMPL=0 OC_PRCHECKS_BIN="$T/fake-prchecks" OC_DEPLOY_BIN="$T/fake-deploy" \
     OC_ISSUELOG_BIN="$T/fake-issuelog" OC_FORK_REPO="$T/clone" \
     OC_TOOLS_NOLOG=0 OC_TOOLS_LOG="$_rl" OC_SHIPCHAIN_NO_ISSUE_PROBE=1 OC_SHIPCHAIN_LEDGER="$T/journal.log" \
     OC_SHIPCHAIN_FREEZE_OVERRIDE=1 OC_DEPLOY_STATE_DIR="$T/state" OC_SHIPCHAIN_IN_UNIT_CGROUP=0 \
-      bash "$SELF" --sha "$LANDED_TIP" --branch landed-feat 2>&1)" || RC=$?
+    FAKE_SHIP_RC=5 FAKE_SHIP_STDERR='OC_DEPLOY_GATE=rebase-conflict: manual conflict resolution required' \
+      bash "$SELF" --from-main "$_fm" 2>&1)" || RC=$?
   check_rc "refusal-class-chain-rc5" "$RC" 5
   _rl_row="$(grep '"exit":5' "$_rl" 2>/dev/null | tail -1)"
-  if [ -n "$_rl_row" ] && jq -e '.extra.refusal_class == "ALREADY-LANDED"' >/dev/null 2>&1 <<<"$_rl_row"; then
+  if [ -n "$_rl_row" ] && jq -e '.extra.refusal_class == "REBASE-GATE"' >/dev/null 2>&1 <<<"$_rl_row"; then
     ok "refusal-class-key-on-row"
   else bad "refusal-class-key-on-row: row=$(printf '%s' "$_rl_row" | cut -c1-200)"; fi
   # ... and the key must AGREE with the prose the same run printed
-  case "$OUT" in *"ALREADY-LANDED"*) ok "refusal-class-matches-prose" ;; *) bad "refusal-class-matches-prose: $OUT" ;; esac
+  case "$OUT" in *"REBASE-GATE"*) ok "refusal-class-matches-prose" ;; *) bad "refusal-class-matches-prose: $OUT" ;; esac
   # SUPPRESSION ARM: a SUCCESS row must carry NO refusal_class — a field
   # present-but-empty lies about being present.
   _rl2="$T/tools-refusal-ok.log"; : > "$_rl2"
-  # The fixture cannot reuse $FSHA: the ALREADY-LANDED leg above advanced
-  # origin/main and a re-ship of it is a TRUE rc 5 about the FIXTURE, not about
-  # this leg. Same shape as the START-row leg: a fresh branch off the CURRENT
-  # origin/main, pushed, then shipped.
-  git -C "$T/clone" checkout -q main
-  git -C "$T/clone" reset -q --hard origin/main
-  git -C "$T/clone" checkout -qb refusal-ok
-  echo refusalclean > "$T/clone/refusal-ok.txt"
-  git -C "$T/clone" add -A && git -C "$T/clone" commit -qm 'refusal-ok fixture' --trailer "Session-Id: $FIXTURE_SESSION"
-  _ROSHA="$(git -C "$T/clone" rev-parse HEAD)"
-  git -C "$T/clone" push -q origin refusal-ok
-  git -C "$T/clone" checkout -q main
+  _fm="$(fm_land)"
   RC=0; OUT="$(OC_SHIPCHAIN_IMPL=0 OC_PRCHECKS_BIN="$T/fake-prchecks" OC_DEPLOY_BIN="$T/fake-deploy" \
     OC_ISSUELOG_BIN="$T/fake-issuelog" OC_FORK_REPO="$T/clone" \
     OC_TOOLS_NOLOG=0 OC_TOOLS_LOG="$_rl2" OC_SHIPCHAIN_NO_ISSUE_PROBE=1 OC_SHIPCHAIN_LEDGER="$T/journal.log" \
     OC_SHIPCHAIN_FREEZE_OVERRIDE=1 OC_DEPLOY_STATE_DIR="$T/state" OC_SHIPCHAIN_IN_UNIT_CGROUP=0 \
-      bash "$SELF" --sha "$_ROSHA" --branch refusal-ok --wait 5 2>&1)" || RC=$?
+      bash "$SELF" --from-main "$_fm" --wait 5 2>&1)" || RC=$?
   check_rc "refusal-class-success-rc" "$RC" 0
   if grep '"exit":0' "$_rl2" 2>/dev/null | tail -1 | jq -e '.extra.refusal_class == null' >/dev/null 2>&1; then
     ok "refusal-class-absent-on-success"
   else bad "refusal-class-absent-on-success: $(grep '"exit":0' "$_rl2" 2>/dev/null | tail -1 | cut -c1-200)"; fi
   # UNIT PINS on the register itself: every rc-5 vocabulary word the header
   # promises, one message-shape each, read off the die sites (not invented).
+  # These do not drive a chain — they eval `chain_refusal_class` (:1128, which
+  # is OUTSIDE the retired block) — so the whole rc-5 vocabulary stays pinned
+  # even though the landing-half refusals that produce half of it are retired.
   _crc() { # $1=rc $2=msg — awk-EXTRACT chain_refusal_class from $SELF and eval it
     local _body; _body="$(awk '/^chain_refusal_class\(\) \{/{f=1} f{print} f && /^\}$/{exit}' "$SELF")"
     [ -n "$_body" ] || { echo "NO-FUNCTION"; return; }
@@ -1056,12 +800,6 @@ EOF
   rm -f "$T/journal.log"
   git -C "$T/clone" checkout -q main
   git -C "$T/clone" reset -q --hard origin/main
-  # NOTE (#55): the stale-feat branch cleanup that used to live here is GONE with
-  # the leg that created it. The old 4c fixture built an AHEAD main on `stale-feat`
-  # and then asserted the ff-merge no-op as its remedy; 4c-i/4c-ii now build
-  # ahead-feat / div-feat and assert the no-op's ABSENCE. Deleting a branch that
-  # no longer exists aborts the whole battery under `set -e` -- which is exactly
-  # how this was found (battery died at 109 legs, not on an assertion).
 
   # 5. gated-sha with fake gh shim
   # #153: IDENTITY IS A TOKEN, NOT A SUBSTRING. oc-ship no longer reads the
