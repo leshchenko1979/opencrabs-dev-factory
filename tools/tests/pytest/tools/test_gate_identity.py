@@ -84,6 +84,30 @@ case "$*" in
 esac
 """
 
+# #387 — THE UNREADABLE INSTRUMENT. Every read this stub serves SUCCEEDS except
+# the one ``oc-verify-job`` makes for the run, which fails the way a box that
+# could not ASK fails: a TRANSPORT fault, not a 404.
+#
+# The distinction is the whole point. ``oc-verify-job`` decides "the run is
+# ABSENT" only on gh's own 404 wording (``vj_classify_failure``: ``*404*`` /
+# ``*Not Found*`` / ``*not found*``); anything else is rc 6 UNREADABLE. So the
+# stub's stderr must carry a pattern from the tool's narrow transport list
+# (``TLS handshake timeout``, ``dial tcp``, ``502 Bad Gateway``, ...) and MUST
+# NOT carry any of the absence wording — otherwise the leg would be pinning
+# rc 5, the arm #383 already split off, and would prove nothing about rc 6.
+#
+# The gate's OWN verdict read (``gh api repos/<fork>/actions/runs/<id>``) still
+# answers completed/success, because that read must succeed for the chain to
+# reach the identity arm at all: a fixture that broke BOTH reads would redden
+# the leg at ``gate-inflight``/``gate-missing`` and never exercise rc 6.
+TRANSPORT_GH_STUB = """#!/usr/bin/env bash
+case "$*" in
+  *"run view"*) printf '%s\\n' 'Post "https://api.github.com/repos/leshchenko1979/opencrabs/actions/runs/424242": net/http: TLS handshake timeout' >&2; exit 1 ;;
+  *"actions/runs/"*)        printf '{"status":"completed","conclusion":"success"}\\n' ;;
+  *) echo '{}' ;;
+esac
+"""
+
 # The carrier yml the fixture repo serves. Same bytes the live carrier carries:
 # a `features:` input with a `default:`, which is the only thing `oc-features`
 # extracts. Held here rather than read from the checkout so the leg cannot go
@@ -260,3 +284,71 @@ def test_a_missing_jobverify_is_named_as_a_tree_fault(run_tool, landing):
     assert "jobverify-missing" in res.combined, (
         "a missing identity tool was not named as a LOCAL TREE fault:\n%s"
         % res.combined[-1200:])
+
+def test_an_unreadable_identity_read_is_not_a_mismatch(run_tool, landing):
+    """#387 THE LEG: rc 6 UNREADABLE must NOT wear the mismatch token.
+
+    ``oc-verify-job`` returns rc 6 when the box could not ASK — transport, auth,
+    rate limit, 5xx — and rc 5/4 when the API ANSWERED (run absent / built
+    another sha). ``oc-build`` splits those into two tokens because they carry
+    OPPOSITE remedies: ``gate-identity-mismatch`` says "that run built another
+    commit, re-gate", while ``gate-identity-unreadable`` says "the instrument
+    failed, RETRY the read and dispatch nothing".
+
+    Collapsing the rc 6 arm back into the mismatch branch is the exact #383
+    defect: a TLS blip told a lane its already-GREEN build did not exist and
+    cost a ~25 min re-dispatch. Every other leg in this module stays green
+    under that collapse, which is why this one exists — it is the only
+    assertion that reddens.
+
+    The stub below fails ONLY the ``gh run view`` read (the identity read) and
+    answers the gate's own ``gh api .../actions/runs/<id>`` verdict read with
+    completed/success, so the chain genuinely reaches the identity arm and dies
+    there. Its stderr is a transport fault, never 404 wording — otherwise this
+    would be pinning rc 5, the arm #383 already split off.
+    """
+    repo, remote, sha, state, _stub, val, carrier_env = landing
+    transport_gh = state / "gh-transport"
+    transport_gh.write_text(TRANSPORT_GH_STUB)
+    os.chmod(transport_gh, 0o755)
+
+    # Hold the remote behind the sha so "did not push" is a real observation.
+    repo.git("push", "-q", "-f", str(remote), sha + "~1:refs/heads/main")
+    before = repo.git("--git-dir", str(remote), "rev-parse",
+                      "refs/heads/main").stdout.strip()
+    res = run_tool(
+        ["bash", str(BUILD), "ship", "--sha", sha, "--execute", "--wait", "0",
+         "--gated-run", GATED_RUN],
+        timeout=300, cwd=repo,
+        env={
+            "OC_DEPLOY_STATE_DIR": str(state),
+            "OC_DEPLOY_REMOTE": str(remote),
+            "OC_DEPLOY_VALIDATE": str(val),
+            "OC_DEPLOY_GH": str(transport_gh),
+            "OC_TEST_GATED_SHA": sha,
+            # The instrument must retry inside oc-verify-job (#383) but the leg
+            # must not spend seconds doing it: 0 delay keeps the four attempts
+            # (1 + the 3 default retries) instantaneous.
+            "OC_VERIFY_JOB_RETRY_DELAY": "0",
+            "OC_SHIPCHAIN_FREEZE_OVERRIDE": "1",
+            "OC_TOOLS_NOLOG": "1",
+            **carrier_env,          # #291: OC_CARRIER_REPO / OC_CARRIER_GH / FX
+        })
+    after = repo.git("--git-dir", str(remote), "rev-parse",
+                     "refs/heads/main").stdout.strip()
+
+    assert res.rc == 2, (
+        "an UNREADABLE identity read did not refuse the landing with rc 2 "
+        "(rc=%s)\n%s" % (res.rc, res.combined[-1500:]))
+    assert "OC_DEPLOY_GATE=gate-identity-unreadable" in res.combined, (
+        "rc 6 was not carried out as the UNREADABLE token, so the lane is told "
+        "the run built another commit when in fact nobody ever asked:\n%s"
+        % res.combined[-1500:])
+    assert "OC_DEPLOY_GATE=gate-identity-mismatch" not in res.combined, (
+        "the UNREADABLE arm collapsed into the MISMATCH branch — the #383 "
+        "defect: a transport blip now reads as 'that run built another "
+        "commit', whose remedy (re-dispatch) burns a gate cycle on a build "
+        "that may already be GREEN:\n%s" % res.combined[-1500:])
+    assert after == before, (
+        "remote main MOVED (%s -> %s) although the identity was never checked"
+        % (before[:8], after[:8]))
