@@ -3249,7 +3249,22 @@ fi
 # receipt (measured 2026-09-28, lane c2ba4ef2: --gated-sha printed FAST while
 # carrying run 36401057885 forward, whose "Run tests" step ran 9970 passed / 0
 # failed). CARRIED-FORWARD states only what is true: no leg ran HERE.
-if [ "$GATE_SKIPPED_DOCS" = "1" ]; then
+# --from-main: NO GATE LEG RUNS IN THIS CHAIN AT ALL, and this arm is the
+# ONLY production path that reaches this banner (the --gated-sha/--gated-run
+# paths are refused by the fence before it, and under --from-main oc-build logs
+# `from-main-landing-skipped` and never evaluates them). The sha is already on
+# main and this chain enters at LEG4, so the gate that qualified it was the
+# branch gate of its own push run -- not a leg here, and this chain neither
+# dispatched it nor read its run id. Reporting FAST/FULL here (what FAST_GATE
+# alone yields, and what the batch-1 hoist made VISIBLE where the pre-cut
+# binary printed no banner at all) claimed a gate leg this chain never ran.
+# NO-GATE-LEG is the truthful token, in #672's own vocabulary: "no gate leg ran
+# in THIS chain". The note still NAMES the skip, so a lane cannot quote this
+# run as CI-gate evidence.
+if [ "$FROM_MAIN" = "1" ]; then
+  SHIP_GATE_MODE="NO-GATE-LEG"
+  SHIP_GATE_NOTE="no gate leg ran in THIS chain -- --from-main enters at LEG4, and the sha's gate was its push-run branch gate, not a leg of this chain. The all-features TEST leg does NOT run here, so this chain is NOT CI-gate evidence"
+elif [ "$GATE_SKIPPED_DOCS" = "1" ]; then
   SHIP_GATE_MODE="SKIPPED-DOCS"
   SHIP_GATE_NOTE="the gate did NOT run in THIS chain -- docs-only commit (owner ruling 2026-09-12); this chain is NOT CI-gate evidence"
 elif [ "$GATE_CARRIED_FORWARD" = "1" ]; then

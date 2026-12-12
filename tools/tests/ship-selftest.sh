@@ -485,15 +485,28 @@ EOF
   RC=0; OUT="$(FAKE_PRCHECKS_LOG="$T/prchecks.log" run_chain --from-main "$FM_LANDED" --wait 5 2>&1)" || RC=$?
   check_rc "full-chain-green" "$RC" 0
   case "$OUT" in *SWAPPED*) ok "swapped-marker" ;; *) bad "swapped-marker: $OUT" ;; esac
-  # Gate-mode marker (Design E, #415 step 11). The default gate is FAST and the
-  # all-features test leg does NOT run, so the mode must be STATED on the ship
-  # surface, journalled, AND carried on the final line — otherwise a lane cites
-  # a run as CI-gate evidence while the test leg skipped (run 35449400784:
-  # step 8 fmt success, step 9 clippy success, step 11 "Run tests" SKIPPED).
-  case "$OUT" in *"GATE MODE = FAST"*) ok "gate-mode-stated-fast" ;; *) bad "gate-mode-stated-fast: $OUT" ;; esac
-  case "$OUT" in *"does NOT run"*) ok "gate-mode-fast-names-the-skip" ;; *) bad "gate-mode-fast-names-the-skip: $OUT" ;; esac
-  grep -q "GATE MODE FAST" "$T/journal.log" && ok "gate-mode-journal-fast" || bad "gate-mode-journal-fast"
-  case "$OUT" in *"SWAPPED sha=$FM_LANDED gate=FAST"*) ok "gate-mode-on-final-line" ;; *) bad "gate-mode-on-final-line: $OUT" ;; esac
+  # Gate-mode marker (Design E, #415 step 11). CORRECTED 2026-12-12: these four
+  # arms run on a `--from-main` chain (`:485`), where NO gate leg runs at all --
+  # the chain enters at LEG4. They used to assert `GATE MODE = FAST`, i.e. that a
+  # FAST gate had run, which is the exact lie D1/D3 report: FAST_GATE only says
+  # what the gate WOULD have been, and no prchecks dispatch exists to confirm it
+  # (`from-main-dispatches-no-gate` below measures that absence). So this is the
+  # ONE sanctioned case of changing a test's expectation -- the production claim
+  # was false and the oracle had been written to match it. This CORRECTS the
+  # oracle; it does not loosen a check. The arms keep their SHAPE (banner stated,
+  # skip named, journalled, carried on the final line) and gain a negative
+  # control, so coverage is preserved and the old token cannot come back.
+  case "$OUT" in *"GATE MODE = NO-GATE-LEG"*) ok "gate-mode-stated-no-gate-leg" ;; *) bad "gate-mode-stated-no-gate-leg: $OUT" ;; esac
+  case "$OUT" in *"does NOT run"*) ok "gate-mode-no-gate-leg-names-the-skip" ;; *) bad "gate-mode-no-gate-leg-names-the-skip: $OUT" ;; esac
+  grep -q "GATE MODE NO-GATE-LEG" "$T/journal.log" && ok "gate-mode-journal-no-gate-leg" || bad "gate-mode-journal-no-gate-leg"
+  case "$OUT" in *"SWAPPED sha=$FM_LANDED gate=NO-GATE-LEG"*) ok "gate-mode-on-final-line" ;; *) bad "gate-mode-on-final-line: $OUT" ;; esac
+  # Negative control for the correction above: the pre-fix claim must be GONE
+  # from both surfaces, not merely joined by a truthful one. Without this an
+  # implementation that printed BOTH would pass every arm above.
+  case "$OUT" in *"gate=FAST"*) bad "gate-mode-does-not-claim-fast: the from-main final line still claims a FAST gate" ;; *) ok "gate-mode-does-not-claim-fast" ;; esac
+  grep -q "GATE MODE FAST" "$T/journal.log" \
+    && bad "gate-mode-journal-does-not-claim-fast: the journal still records a FAST gate on a chain that ran none" \
+    || ok "gate-mode-journal-does-not-claim-fast"
   # The chain's own final line is now the ONLY SWAPPED token in this test:
   # the stub no longer prints one, so a regression to a stdout-token
   # predicate dies here instead of passing on a fixture that lies.
