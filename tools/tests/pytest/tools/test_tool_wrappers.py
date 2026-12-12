@@ -73,6 +73,7 @@ import hashlib
 import os
 import json
 import pathlib
+import re
 import tempfile
 
 import pytest
@@ -115,11 +116,43 @@ TOOLS = [
     ("oc-start",                300),   #  14.8 s
     ("oc-smoke",                300),   #  37.3 s
     # #190: both carry hermetic offline fixture suites (17 and 11 legs) and a
-    # deliberate concurrency race in the vacuum's receipt leg. Bounds carry the
-    # same ~4x headroom as their neighbours: measured 12-14 s quiet each, and the
-    # vacuum leg retries up to 6 times to make its race land.
-    ("oc-db-verify",            180),   #  13.0 s
-    ("oc-db-vacuum",            180),   #  12.0 s
+    # deliberate concurrency race in the vacuum's receipt leg, which retries up
+    # to 6 times to make its race land.
+    #
+    # SIZED ON THE LOADED FIGURE (#381). These two rows used to read 180 s with a
+    # QUIET wall in the comment (13.0 s / 12.0 s), which is 13.8x on the number
+    # written down but only 1.05x and 1.00x on the LOADED walls actually observed
+    # -- so both red a loaded box by construction, the exact defect this module's
+    # header says a bound exists to prevent. The old note here claimed "~4x
+    # headroom", which was wrong in both directions: it matched neither the
+    # quiet ratio (13.8x) nor the loaded one (~1x).
+    #
+    # Measured on this 4-core box with the battery at `-n 4` (factory #381, box
+    # at load1 12.84, load5 13.52, psi_cpu avg10 21.89 -- the run that produced
+    # the 909/2 red):
+    #   oc-db-verify   171.27 s loaded  -> bound 420 s = 2.45x
+    #   oc-db-vacuum   >180 s  loaded   -> KILLED at the old 180 s bound, so that
+    #                   is a LOWER bound on its loaded wall, never a measurement.
+    #                   Sized at 600 s -- ABOVE oc-db-verify's 420 s -- because
+    #                   this leg carries the retry-to-6 concurrency race, so its
+    #                   true loaded wall is plausibly higher still. 600 s is 3.33x
+    #                   the 180 s floor and stays >= 2x even if the truth is 300 s;
+    #                   480 s would have fallen under 2x at a 240 s true wall.
+    #
+    # Re-measured 2026-12-12 from the landing worktree for this issue, and the
+    # pathology did NOT reproduce: at load1 12.7-15.1, `-n 4`, oc-db-verify took
+    # 7.0-7.4 s and oc-db-vacuum 15.5-16.7 s, and a FULL battery at load1 15.6
+    # graded vacuum at 16.65 s. So the 171 s regime is sibling-lane contention
+    # inside the pytest cgroup, not load average alone, and it cannot be conjured
+    # on demand. The bounds are therefore sized on the INCIDENT figure, which is
+    # the only measurement of the regime that actually reds -- deliberately the
+    # pessimistic reading, not the friendly one.
+    #
+    # The `loaded=` token below is machine-readable on purpose: the guard at the
+    # foot of this file parses it out of THIS table and refuses any bound under
+    # 2x it, so the comments and the bounds cannot drift apart again.
+    ("oc-db-verify",            420),   #  13.0 s quiet / loaded=171.27 s @load1 12.84
+    ("oc-db-vacuum",            600),   #  12.0 s quiet / loaded=180.00 s killed at 180 (floor)
     # -- slow: minutes, not seconds. Deselected by -m "not slow" -----------
     # oc-notify-fanout belongs HERE, not with the fast tools: 266 s standalone
     # and 223 s under load, i.e. SLOWER than oc-gate. A 300 s bound would be
@@ -941,3 +974,109 @@ def test_one_slot_is_still_available_and_byte_identical(monkeypatch):
     assert _wrapper_slots() == 1, (
         "OC_WRAPPER_SLOTS=1 must resolve to exactly 1 slot on any cap; got %d"
         % _wrapper_slots())
+
+# ---------------------------------------------------------------------------
+# #381: THE SIZING LAW, ENFORCED AGAINST THE TABLE'S OWN COMMENTS
+# ---------------------------------------------------------------------------
+# The header states the law ("each bound is sized on the LOADED figure, with
+# >= 2x headroom"), and until #381 nothing checked it. `oc-db-verify` and
+# `oc-db-vacuum` sat at 180 s against loaded walls of 171.27 s and >180 s --
+# 1.05x and 1.00x -- so they red a loaded box by construction while the comment
+# beside them recorded a QUIET 13.0 s / 12.0 s and a stale note claimed "~4x".
+# A table whose comments drift from its bounds is the class; no arm reached it.
+#
+# So the guard is a REAL PARSE of this file's source, not a prose grep: it pulls
+# each row's tool name and bound out of the table, pulls the `loaded=<seconds>`
+# token out of that same row's comment, and asserts the ratio. A row that
+# records a loaded figure the bound does not cover is a red here.
+#
+# The parse cannot pass vacuously, which is what makes it worth having:
+#   * the parsed bounds are cross-checked against the LIVE ``TIMEOUTS`` dict, so
+#     a regex that stopped matching the table (a reformat, a rename) reds instead
+#     of silently finding nothing;
+#   * every row in the table must be parsed, so a row cannot escape by being
+#     written in a shape the regex misses;
+#   * the two rows #381 resized are pinned as required declarations, so the
+#     loaded= coverage cannot be deleted without a red.
+
+_ROW_RE = re.compile(r'^\s*\("(?P<tool>[A-Za-z0-9_-]+)",\s*(?P<bound>\d+)\)\s*,'
+                     r'\s*#(?P<comment>.*)$', re.MULTILINE)
+# A loaded figure is declared as `loaded=<seconds>`, optionally suffixed with
+# `s`. Deliberately narrow: `loaded=` is a contract, so it is not matched by
+# accident inside prose.
+_LOADED_RE = re.compile(r'loaded=(?P<secs>\d+(?:\.\d+)?)\s*s?')
+
+# The rows #381 exists for. Pinned so the guard's coverage cannot evaporate.
+_REQUIRED_LOADED_DECLARATIONS = ("oc-db-verify", "oc-db-vacuum")
+
+MIN_LOADED_HEADROOM = 2.0
+
+
+def _parsed_tool_rows():
+    """``{tool: (bound, comment)}`` parsed out of this module's own source.
+
+    ``__file__`` is the source of truth on purpose: the question is what the
+    table SAYS, and reading the module's ``TOOLS`` object would answer a
+    different one (and would let a comment drift freely from its bound).
+    """
+    source = pathlib.Path(__file__).read_text(encoding="utf-8")
+    rows = {}
+    for m in _ROW_RE.finditer(source):
+        rows[m.group("tool")] = (int(m.group("bound")), m.group("comment"))
+    return rows
+
+
+def test_every_table_row_is_parsed_so_no_row_escapes_the_sizing_guard():
+    """The parse must see the WHOLE table, or the guard is decorative.
+
+    Two independent ways for this to be false, both caught: a row written in a
+    shape ``_ROW_RE`` does not match (count mismatch), and a row whose parsed
+    bound disagrees with what the module actually enforces (drift between the
+    table text and ``TIMEOUTS``).
+    """
+    parsed = _parsed_tool_rows()
+    assert len(parsed) == len(TOOLS), (
+        "the sizing guard parsed %d rows but TOOLS has %d -- a row is written in "
+        "a shape the guard cannot read, so it escapes the #381 law entirely:\n"
+        "  parsed only: %s\n  missed: %s"
+        % (len(parsed), len(TOOLS),
+           sorted(set(parsed) - {t for t, _ in TOOLS}),
+           sorted({t for t, _ in TOOLS} - set(parsed))))
+    for tool, bound in TOOLS:
+        assert parsed[tool][0] == bound, (
+            "%s: the table row says %d s but TIMEOUTS enforces %d s -- the "
+            "comment and the bound have already drifted apart (#381)"
+            % (tool, parsed[tool][0], bound))
+
+
+def test_every_declared_loaded_figure_has_at_least_2x_headroom():
+    """THE LAW: ``bound / loaded_comment >= 2.0``, checked per declaring row.
+
+    This is the assertion #381 was filed for. A row that records a loaded figure
+    and then bounds under 2x it is red on a loaded box by construction -- the
+    failure mode that trained two lanes to hunt a bug that did not exist.
+    """
+    parsed = _parsed_tool_rows()
+    checked, failures = [], []
+    for tool, (bound, comment) in sorted(parsed.items()):
+        m = _LOADED_RE.search(comment)
+        if not m:
+            continue
+        loaded = float(m.group("secs"))
+        assert loaded > 0, "%s declares a non-positive loaded figure: %r" % (tool, comment)
+        checked.append(tool)
+        ratio = bound / loaded
+        if ratio < MIN_LOADED_HEADROOM:
+            failures.append(
+                "%s: bound %d s / loaded %.2f s = %.2fx, under the %.1fx the "
+                "module's own header requires (#381)" % (tool, bound, loaded, ratio, MIN_LOADED_HEADROOM))
+    assert not failures, (
+        "a bound is sized under the loaded figure it records:\n  "
+        + "\n  ".join(failures))
+    # Non-vacuity: the rows this issue resized must be among the checked set, so
+    # deleting their `loaded=` token turns this into a red rather than a no-op.
+    missing = [t for t in _REQUIRED_LOADED_DECLARATIONS if t not in checked]
+    assert not missing, (
+        "these rows no longer declare a machine-readable loaded figure, so the "
+        "#381 law can no longer be checked against them: %s (checked: %s)"
+        % (missing, checked))
