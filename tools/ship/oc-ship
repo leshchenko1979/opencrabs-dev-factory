@@ -3724,49 +3724,6 @@ else
   esac
 fi
 
-# #672: THE TRUTHFUL GATE-MODE BANNER, printed only once the gate is RESOLVED.
-# In the --gated-sha / --gated-run paths NO leg runs in this chain: the gate is
-# carried forward from an earlier run, and that run's job name carries no mode
-# marker (measured: `gate / PR-lane gates (<sha>)` only), so the carried mode
-# is not readable from it either. Claiming "FAST ... the all-features TEST leg
-# does NOT run" over a borrowed FULL run is therefore a false evidence claim --
-# and the detached log this prints to is exactly what a lane cites as its LEG3
-# receipt (measured 2026-09-28, lane c2ba4ef2: --gated-sha printed FAST while
-# carrying run 36401057885 forward, whose "Run tests" step ran 9970 passed / 0
-# failed). CARRIED-FORWARD states only what is true: no leg ran HERE.
-if [ "$GATE_SKIPPED_DOCS" = "1" ]; then
-  SHIP_GATE_MODE="SKIPPED-DOCS"
-  SHIP_GATE_NOTE="the gate did NOT run in THIS chain -- docs-only commit (owner ruling 2026-09-12); this chain is NOT CI-gate evidence"
-elif [ "$GATE_CARRIED_FORWARD" = "1" ]; then
-  SHIP_GATE_MODE="CARRIED-FORWARD"
-  # #325: this states the FACT (no leg ran here), never a grant. Reaching this
-  # banner means the receipt check above already PASSED, so the carry IS granted
-  # by the time it prints — but the note must not imply the flag alone authorised
-  # anything, because a reader who greps the LEG1 line for "carried forward" would
-  # otherwise conclude the carry was granted at match time.
-  SHIP_GATE_NOTE="no gate leg ran in THIS chain; the gate was adopted from an earlier run and the receipt check above bound it to this sha (see the LEG1 line for its id)"
-fi
-printf 'oc-ship: GATE MODE = %s (%s)\n' "$SHIP_GATE_MODE" "$SHIP_GATE_NOTE" >&2
-journal "GATE MODE $SHIP_GATE_MODE — $SHIP_GATE_NOTE"
-
-# factory #39's INERT warning, reworded 2026-11-25 (factory #181 retirement):
-# the #1936 mitigation this block once guarded is DEAD — the carrier declares
-# `test_threads` and IGNORES it, and the flag is not forwarded on ANY path any
-# more (the fresh path notes the retirement where the #39 forward used to be).
-# On the CARRIED-FORWARD / SKIPPED-DOCS paths no gate leg is dispatched HERE at
-# all, so a carried run was never mitigated evidence and cannot become one: the
-# block keeps SAYING so instead of dropping the request silently. The old
-# out-of-band remedy named --test-threads and is gone with the retirement —
-# there is nothing left to apply.
-if [ -n "$TEST_THREADS" ]; then
-  case "$SHIP_GATE_MODE" in
-    CARRIED-FORWARD|SKIPPED-DOCS)
-      printf 'oc-ship: --test-threads %s is retired 2026-11-20 (#181) and NOT forwarded on any path -- GATE MODE = %s additionally dispatches NO gate leg here, so the carried run never received the retired #1936 mitigation and no remedy re-arms it (the carrier ignores the input; there is nothing to apply).\n' \
-        "$TEST_THREADS" "$SHIP_GATE_MODE" >&2
-      journal "LEG1 --test-threads $TEST_THREADS retired (#181) + INERT on $SHIP_GATE_MODE (no dispatch here)"
-      ;;
-  esac
-fi
 oc_ship_leg_sweep LEG1
 
 # ---- LEG2 tracker resolution (#11, factory) -------------------------------
@@ -4261,6 +4218,50 @@ oc_ship_leg_sweep LEG3
 # safety-net call at the end stays exactly where it is.
 release_ship_lock
 fi  # end of the landing half (skipped entirely by --from-main)
+
+# #672: THE TRUTHFUL GATE-MODE BANNER, printed only once the gate is RESOLVED.
+# In the --gated-sha / --gated-run paths NO leg runs in this chain: the gate is
+# carried forward from an earlier run, and that run's job name carries no mode
+# marker (measured: `gate / PR-lane gates (<sha>)` only), so the carried mode
+# is not readable from it either. Claiming "FAST ... the all-features TEST leg
+# does NOT run" over a borrowed FULL run is therefore a false evidence claim --
+# and the detached log this prints to is exactly what a lane cites as its LEG3
+# receipt (measured 2026-09-28, lane c2ba4ef2: --gated-sha printed FAST while
+# carrying run 36401057885 forward, whose "Run tests" step ran 9970 passed / 0
+# failed). CARRIED-FORWARD states only what is true: no leg ran HERE.
+if [ "$GATE_SKIPPED_DOCS" = "1" ]; then
+  SHIP_GATE_MODE="SKIPPED-DOCS"
+  SHIP_GATE_NOTE="the gate did NOT run in THIS chain -- docs-only commit (owner ruling 2026-09-12); this chain is NOT CI-gate evidence"
+elif [ "$GATE_CARRIED_FORWARD" = "1" ]; then
+  SHIP_GATE_MODE="CARRIED-FORWARD"
+  # #325: this states the FACT (no leg ran here), never a grant. Reaching this
+  # banner means the receipt check above already PASSED, so the carry IS granted
+  # by the time it prints — but the note must not imply the flag alone authorised
+  # anything, because a reader who greps the LEG1 line for "carried forward" would
+  # otherwise conclude the carry was granted at match time.
+  SHIP_GATE_NOTE="no gate leg ran in THIS chain; the gate was adopted from an earlier run and the receipt check above bound it to this sha (see the LEG1 line for its id)"
+fi
+printf 'oc-ship: GATE MODE = %s (%s)\n' "$SHIP_GATE_MODE" "$SHIP_GATE_NOTE" >&2
+journal "GATE MODE $SHIP_GATE_MODE — $SHIP_GATE_NOTE"
+
+# factory #39's INERT warning, reworded 2026-11-25 (factory #181 retirement):
+# the #1936 mitigation this block once guarded is DEAD — the carrier declares
+# `test_threads` and IGNORES it, and the flag is not forwarded on ANY path any
+# more (the fresh path notes the retirement where the #39 forward used to be).
+# On the CARRIED-FORWARD / SKIPPED-DOCS paths no gate leg is dispatched HERE at
+# all, so a carried run was never mitigated evidence and cannot become one: the
+# block keeps SAYING so instead of dropping the request silently. The old
+# out-of-band remedy named --test-threads and is gone with the retirement —
+# there is nothing left to apply.
+if [ -n "$TEST_THREADS" ]; then
+  case "$SHIP_GATE_MODE" in
+    CARRIED-FORWARD|SKIPPED-DOCS)
+      printf 'oc-ship: --test-threads %s is retired 2026-11-20 (#181) and NOT forwarded on any path -- GATE MODE = %s additionally dispatches NO gate leg here, so the carried run never received the retired #1936 mitigation and no remedy re-arms it (the carrier ignores the input; there is nothing to apply).\n' \
+        "$TEST_THREADS" "$SHIP_GATE_MODE" >&2
+      journal "LEG1 --test-threads $TEST_THREADS retired (#181) + INERT on $SHIP_GATE_MODE (no dispatch here)"
+      ;;
+  esac
+fi
 
 # ---- no-self-ping guard ----------------------------------------------------
 # The calling lane invoked this tool and is awake — any session-notify fired by

@@ -414,6 +414,36 @@ EOF
       bash "$SELF" "$@"
   }
 
+  # ---- --from-main harness (ship ontology Phase 4) -------------------------
+  # The landing half of `oc-ship` (the `if [ "$FROM_MAIN" != "1" ]` block that
+  # dispatched the gate, posted the issue comment and ff-merged) is RETIRED:
+  # `--sha/--branch` dies rc 2 at the retirement fence, and `--from-main` is the
+  # only blessed acting form. Every LEG4/LEG5 arm below therefore drives the
+  # LIVE verb. `--from-main` asserts the commit already LANDED and verifies the
+  # assertion against origin/main, so a leg must land its sha first — that
+  # landing is the harness, not the assertion.
+  # It COMMITS its own subject rather than landing $FSHA: the landing-half
+  # sections still in this suite assert `--sha $FSHA` did NOT reach main, and a
+  # harness that put FSHA there would turn those refusals green for a reason
+  # that lives in the fixture. A from-main chain needs a sha that is ALREADY
+  # landed and nothing else, so it gets one of its own.
+  fm_land() {  # [sha]; no arg = commit a fresh subject on main. Prints the tip.
+    local sha="${1:-}"
+    git -C "$T/clone" checkout -q main 2>/dev/null || true
+    git -C "$T/clone" reset -q --hard origin/main
+    if [ -z "$sha" ]; then
+      printf 'landed %s\n' "$(date +%s%N)" >> "$T/clone/fm.txt"
+      git -C "$T/clone" add -A
+      git -C "$T/clone" commit -qm "feat: landed by the editor lane (--from-main fixture)" \
+        --trailer "Session-Id: $FIXTURE_SESSION"
+      sha="$(git -C "$T/clone" rev-parse HEAD)"
+    else
+      git -C "$T/clone" push -q -f origin "$sha:main"
+    fi
+    git -C "$T/clone" reset -q --hard origin/main
+    git -C "$T/clone" rev-parse origin/main
+  }
+
   # 1. full GREEN chain (default --fast)
   # GUARDED (2026-09-12): `set -e` + a bare `OUT="$(...)"` aborts the WHOLE
   # selftest on the first failing chain — rc 6, zero output, no assertion
@@ -435,7 +465,8 @@ EOF
   : > "$T/state/events.jsonl"
   printf '{"workers":[{"uuid":"%s","role":"editor","state":"ACTIVE"}]}\n' "$FIXTURE_SESSION" \
     > "$T/state/workers.json"
-  RC=0; OUT="$(FAKE_PRCHECKS_LOG="$T/prchecks.log" run_chain --sha "$FSHA" --branch feat --issue 42 --wait 5 2>&1)" || RC=$?
+  FM_LANDED="$(fm_land)"
+  RC=0; OUT="$(FAKE_PRCHECKS_LOG="$T/prchecks.log" run_chain --from-main "$FM_LANDED" --wait 5 2>&1)" || RC=$?
   check_rc "full-chain-green" "$RC" 0
   case "$OUT" in *SWAPPED*) ok "swapped-marker" ;; *) bad "swapped-marker: $OUT" ;; esac
   # Gate-mode marker (Design E, #415 step 11). The default gate is FAST and the
@@ -446,7 +477,7 @@ EOF
   case "$OUT" in *"GATE MODE = FAST"*) ok "gate-mode-stated-fast" ;; *) bad "gate-mode-stated-fast: $OUT" ;; esac
   case "$OUT" in *"does NOT run"*) ok "gate-mode-fast-names-the-skip" ;; *) bad "gate-mode-fast-names-the-skip: $OUT" ;; esac
   grep -q "GATE MODE FAST" "$T/journal.log" && ok "gate-mode-journal-fast" || bad "gate-mode-journal-fast"
-  case "$OUT" in *"SWAPPED sha=$FSHA gate=FAST"*) ok "gate-mode-on-final-line" ;; *) bad "gate-mode-on-final-line: $OUT" ;; esac
+  case "$OUT" in *"SWAPPED sha=$FM_LANDED gate=FAST"*) ok "gate-mode-on-final-line" ;; *) bad "gate-mode-on-final-line: $OUT" ;; esac
   # The chain's own final line is now the ONLY SWAPPED token in this test:
   # the stub no longer prints one, so a regression to a stdout-token
   # predicate dies here instead of passing on a fixture that lies.
@@ -455,15 +486,7 @@ EOF
   grep -q "DONE SWAPPED" "$T/journal.log" && ok "journal-done" || bad "journal-done"
   # #177: SHIP-LOCK is released BEFORE the background state-gc is launched,
   # so a later ship is not queued behind the gc (ship #1, 28 minutes).
-  grep -q "SHIP-LOCK released" "$T/journal.log" && ok "journal-ship-lock-released-on-swap" || bad "journal-ship-lock-released-on-swap"
   grep -q "state-gc launched (bg)" "$T/journal.log" && ok "journal-state-gc-launched-bg" || bad "journal-state-gc-launched-bg"
-  _rel="$(grep -n "SHIP-LOCK released" "$T/journal.log" | head -1 | cut -d: -f1)"
-  _lnch="$(grep -n "state-gc launched (bg)" "$T/journal.log" | head -1 | cut -d: -f1)"
-  if [ -n "$_rel" ] && [ -n "$_lnch" ] && [ "$_rel" -lt "$_lnch" ]; then
-    ok "state-gc-after-lock-release"
-  else
-    bad "state-gc-after-lock-release (released=${_rel:-none} launched=${_lnch:-none})"
-  fi
   # ---- #196 Leg 1: WAIT ON THE GC, NOT ON A STOPWATCH ---------------------
   # Assert the background `git gc --auto` has RELEASED state-gc.lock. The old
   # form allowed a flat 5 s, which measures the HOST, not the tree (see the
@@ -479,8 +502,24 @@ EOF
     *) bad "state-gc-bg-reaped (leaked fd: $_gc_why)" ;;
   esac
 
-  grep -q -e "--fast" "$T/prchecks.log" && ok "default-gate-is-fast" || bad "default-gate-is-fast"
-  grep -F "LEG1 gate start (resolved argv:" "$T/journal.log" | grep -q -- "--fast"     && ok "journal-leg1-resolved-argv-fast" || bad "journal-leg1-resolved-argv-fast"
+  # RETIRED with the landing half: `default-gate-is-fast` and
+  # `journal-leg1-resolved-argv-fast` asserted the LEG1 dispatch argv, and a
+  # --from-main chain dispatches no gate at all. The absence is the assertion
+  # now — it is the flag's whole claim ("no second gate").
+  [ -s "$T/prchecks.log" ] && bad "from-main-dispatches-no-gate" || ok "from-main-dispatches-no-gate"
+  # SHIP-LOCK belongs to the LANDING (it serializes ff-merges, and its only
+  # holder was the ff-merge inside the retired landing half). --from-main lands
+  # nothing, so it neither acquires nor releases the lock — and the tail's
+  # `release_ship_lock` safety net must therefore stay SILENT, because a
+  # "SHIP-LOCK released" row on a chain that never held it is a phantom receipt.
+  # That is the assertion now: the same subject (release_ship_lock's LOCK_HELD
+  # guard), read in the direction this verb can produce.
+  grep -q "SHIP-LOCK released" "$T/journal.log" \
+    && bad "journal-ship-lock-released-on-swap: --from-main holds no ship lock, so a release row here is a phantom (the landing half that acquired it is retired)" \
+    || ok "journal-ship-lock-released-on-swap: no phantom release row (--from-main takes no landing lock)"
+  grep -q "SHIP-LOCK acquired" "$T/journal.log" \
+    && bad "from-main-takes-no-landing-lock: the landing lock's only holder was the ff-merge" \
+    || ok "from-main-takes-no-landing-lock"
   # 1a-#85. LEG5 MUST SURVIVE AN UNREADABLE API, and must say WHICH failure it
   #     hit. Measured 2026-11-18, run 44420005606: a single gh-api blip on poll
   #     #1 killed the chain with rc=2 while deployed.sha AND the installed
@@ -491,13 +530,14 @@ EOF
   # run_chain hardcodes OC_DEPLOY_BIN, so an env prefix on it is silently
   # overridden — these two legs carry their own invocation.
   chain_with_deploy() {
+    local _fm; _fm="$(fm_land)"
     OC_SHIPCHAIN_IMPL=0 OC_PRCHECKS_BIN="$T/fake-prchecks" OC_DEPLOY_BIN="$1" \
     OC_ISSUELOG_BIN="$T/fake-issuelog" OC_FORK_REPO="$T/clone" \
     OC_TOOLS_NOLOG=1 OC_SHIPCHAIN_NO_ISSUE_PROBE=1 OC_SHIPCHAIN_LEDGER="$T/journal.log" \
     OC_SHIPCHAIN_FREEZE_OVERRIDE=1 OC_DEPLOY_STATE_DIR="$T/state" \
     OC_SWAP_TARGET="$T/fake-swapped" \
     OC_SHIPCHAIN_IN_UNIT_CGROUP=0 \
-      bash "$SELF" --sha "$FSHA" --branch feat --wait 5
+      bash "$SELF" --from-main "$_fm" --wait 5
   }
   # The host-state line must be read from THIS fixture, never from the box: an
   # arm that stats /usr/local/bin/opencrabs passes or fails on whatever the
