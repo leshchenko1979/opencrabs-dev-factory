@@ -358,8 +358,7 @@ _pr_find_by_sha() { # $1 = full 40-hex sha
 }
 
 _pr_write_checkpoint() {
-  local actor="${OC_ACTOR:-unknown}"
-  [ "$actor" = "unknown" ] && [ -n "${OPENCRABS_SESSION_ID:-}" ] && actor="$OPENCRABS_SESSION_ID"
+  local actor="${OPENCRABS_SESSION_ID:-${OC_ACTOR:-unknown}}"
   [ -n "$RUN_ID" ] || return 0
   mkdir -p "$CHECKPOINT_DIR" 2>/dev/null || return 0
   CHECKPOINT_FILE="$CHECKPOINT_DIR/${actor}.json"

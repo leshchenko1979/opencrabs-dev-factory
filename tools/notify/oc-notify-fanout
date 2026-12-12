@@ -1415,8 +1415,8 @@ excluded() { # $1=uuid $2=topic -> 0 if excluded (8-char prefix or full uuid or 
 if [ -z "$self_uuid" ]; then
   if [ -n "${OC_FANOUT_SELF:-}" ]; then
     self_uuid="$OC_FANOUT_SELF"
-  elif [ -n "${OC_ACTOR:-${OPENCRABS_SESSION_ID:-}}" ]; then
-    local_actor="${OC_ACTOR:-${OPENCRABS_SESSION_ID:-}}"
+  elif [ -n "${OPENCRABS_SESSION_ID:-${OC_ACTOR:-}}" ]; then
+    local_actor="${OPENCRABS_SESSION_ID:-${OC_ACTOR:-}}"
     self_uuid="${local_actor##* }"
   else
     die "self identity unresolved: pass --self <uuid> (or export OC_ACTOR=<your session uuid>); refusing to guess — a wrong self silently drops a real lane from the wave"
@@ -1721,7 +1721,7 @@ if [ "$stamp" = 1 ] && [ "$dry" = 0 ] && [ "$sent" -gt 0 ]; then
   # --by fallback (#19, 2026-09-12): oc-ledger refuses an anonymous row, so a
   # wave stamps under the caller's OC_ACTOR (or OPENCRABS_SESSION_ID) when set, else under the tool name.
   bash "$SKILL_DIR/tools/state/oc-ledger" stamp notify-fanout \
-    --by "${OC_ACTOR:-${OPENCRABS_SESSION_ID:-oc-notify-fanout}}" \
+    --by "${OPENCRABS_SESSION_ID:-${OC_ACTOR:-oc-notify-fanout}}" \
     "fanout '$title': sent=$sent skipped=$skipped failed=$failed ids: ${ids:-none}" || true
 fi
 if [ "$failed" -gt 0 ]; then

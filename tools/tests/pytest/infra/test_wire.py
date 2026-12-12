@@ -66,7 +66,17 @@ def test_previously_unlogged_tools_write_a_row(tool, argv, scratch, run_tool):
 
     run_tool([str(cf.tool_path(tool)), *argv], timeout=300,
              env={"OC_TOOLS_NOLOG": "0", "OC_TOOLS_LOG": str(log),
-                  "OC_ACTOR": "battery-wire-739"})
+                  # BOTH identities: the tool reads
+                  # `${OPENCRABS_SESSION_ID:-${OC_ACTOR:-}}`, so a lane's own
+                  # ambient id wins over the OC_ACTOR this leg sets and the row
+                  # carries the WRONG actor -- which reads as "no row written"
+                  # against a filter on the actor. Same law as
+                  # test_ledger_edge.py's anonymity leg (measured 2026-12-12:
+                  # the leg went red the moment the actor precedence was
+                  # repaired, because it had only ever been hermetic by
+                  # accident).
+                  "OC_ACTOR": "battery-wire-739",
+                  "OPENCRABS_SESSION_ID": ""})
     rows = [r for r in _rows(log)
             if r.get("tool") == tool and r.get("actor") == "battery-wire-739"]
     assert rows, "%s wrote NO unified-log row (#739)" % tool
