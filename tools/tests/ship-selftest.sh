@@ -507,7 +507,18 @@ EOF
   grep -q "GATE MODE FAST" "$T/journal.log" \
     && bad "gate-mode-journal-does-not-claim-fast: the journal still records a FAST gate on a chain that ran none" \
     || ok "gate-mode-journal-does-not-claim-fast"
-  # The chain's own final line is now the ONLY SWAPPED token in this test:
+  # D2: the justification carried into LEG4 must describe THIS chain. On
+  # --from-main no LEG1 runs, so the old text ("LEG1 returned GREEN but this
+  # chain could not resolve the gate run id from prchecks stdout") asserted a
+  # bookkeeping failure on a leg that was never dispatched and a stdout that
+  # was never read -- and it was journalled as if it were true. Assert both
+  # directions: the from-main reason is present AND the LEG1 fiction is gone.
+  grep -q "LEG4 gate carried into ship: .*FROM-MAIN: no gate leg runs in this chain" "$T/journal.log" \
+    && ok "leg4-from-main-justification-is-truthful" \
+    || bad "leg4-from-main-justification-is-truthful: the LEG4 row does not declare the from-main arrangement"
+  grep -q "LEG1 returned GREEN but this chain could not resolve the gate run id" "$T/journal.log" \
+    && bad "leg4-from-main-justification-does-not-claim-leg1: the journal claims a LEG1 verdict on a chain that dispatched no gate" \
+    || ok "leg4-from-main-justification-does-not-claim-leg1"
   # the stub no longer prints one, so a regression to a stdout-token
   # predicate dies here instead of passing on a fixture that lies.
   grep -q "LEG5 swap poll start" "$T/journal.log" && ok "leg5-ran" || bad "leg5-ran"

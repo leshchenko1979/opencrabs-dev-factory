@@ -3321,7 +3321,21 @@ GATE_ARGS=()
 # auto-rebased into an UNGATED sha (oc-build:377) — the exact corruption the
 # flag exists to avoid.
 [ "$FROM_MAIN" = "1" ] && GATE_ARGS+=(--from-main)
-if [ -n "$GATED_RUN" ]; then
+# D2: --from-main says NOTHING about LEG1, because this chain ran no LEG1.
+# The else-branch below used to be reached on --from-main and journalled
+# "LEG1 returned GREEN but this chain could not resolve the gate run id from
+# prchecks stdout" -- a bookkeeping failure on a leg that was never dispatched
+# and a stdout that was never read. State the actual arrangement instead: the
+# sha is already on main (oc-build re-verifies that containment and dies rc 5
+# with `from-main-not-ancestor` if it is not), it was gated by its own push-run
+# branch gate, and oc-build skips its OWN landing half under this flag
+# (oc-build:667-675, `from-main-landing-skipped` at :732) so no push occurs and
+# --allow-ungated-push is not even evaluated (its only read is :809, inside
+# that skipped half). The justification is therefore a declaration of fact, not
+# an override of a gate check.
+if [ "$FROM_MAIN" = "1" ]; then
+  GATE_ARGS+=(--allow-ungated-push "FROM-MAIN: no gate leg runs in this chain -- $SHA is already on fork main and was gated by its own push-run branch gate; oc-build skips its own landing half under --from-main, so no push occurs and no gate check is evaluated here")
+elif [ -n "$GATED_RUN" ]; then
   GATE_ARGS+=(--gated-run "$GATED_RUN")
 elif [ -n "$GATED_SHA" ]; then
   GATE_ARGS+=(--gated-sha "$GATED_SHA")
