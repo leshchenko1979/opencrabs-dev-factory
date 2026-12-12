@@ -1764,29 +1764,15 @@ EOF
   # The pushed branch must still pass — the pre-flight is not a blanket block.
   RC=0; OUT="$(run_chain --sha "$FSHA" --branch feat --dry-run 2>&1)" || RC=$?
   check_rc "branch-preflight-pushed-passes" "$RC" 0
-  # oc-gate rc 2 is its documented USAGE/PRECONDITION class ("usage /
-  # sha-shape / unknown ref / repo-path-no-origin"), never infra — the rc-6
-  # contract lists only prchecks 4/7/8 as infra. It must not be funnelled into
-  # "gate infra" rc 6 (the reporter's second finding).
-  cat > "$T/fake-prchecks-rc2" <<'EOF2'
-#!/usr/bin/env bash
-echo "oc-gate: sha deadbeef not found on leshchenko1979/opencrabs" >&2
-exit 2
-EOF2
-  chmod +x "$T/fake-prchecks-rc2"
-  RC=0; OUT="$(OC_SHIPCHAIN_IMPL=0 OC_PRCHECKS_BIN="$T/fake-prchecks-rc2" OC_DEPLOY_BIN="$T/fake-deploy" \
-      OC_ISSUELOG_BIN="$T/fake-issuelog" OC_FORK_REPO="$T/clone" OC_TOOLS_NOLOG=1 \
-      OC_SHIPCHAIN_LEDGER="$T/journal.log" OC_SHIPCHAIN_FREEZE_OVERRIDE=1 \
-      bash "$SELF" --sha "$FSHA" --branch feat --wait 5 2>&1)" || RC=$?
-  check_rc "gate-precondition-rc2-not-infra" "$RC" 3
-  case "$OUT" in
-    *"NOT an infrastructure fault"*) ok "gate-precondition-message" ;;
-    *) bad "gate-precondition-message: $OUT" ;;
-  esac
-  case "$OUT" in
-    *"gate infra"*) bad "gate-precondition-not-labelled-infra" ;;
-    *) ok "gate-precondition-not-labelled-infra" ;;
-  esac
+  # RETIRED with the landing half: `gate-precondition-rc2-not-infra`,
+  # `gate-precondition-message` and `gate-precondition-not-labelled-infra`
+  # asserted how a LEG1 gate dispatch translated an oc-gate rc 2 (usage /
+  # sha-shape / unknown ref) into the chain's rc 3 precondition class, and that
+  # the prose said "NOT an infrastructure fault". That translation lived in the
+  # LEG1 arm of the deleted block (:3239-4220) and NO gate is dispatched on any
+  # surviving path, so an oc-gate rc 2 can no longer be produced -- the state is
+  # unreachable, not merely unasserted. The fixture (`fake-prchecks-rc2`) went
+  # with it: its only caller was the leg above.
 
   # #495 (lane 2fbfb2f8 report): an ABBREVIATED --sha must converge. Pre-fix the
   # abbreviation reached oc-gate, which refused it as "short sha refused
@@ -1854,44 +1840,18 @@ EOF2
     *"SWAPPED sha=$FSHA"*) ok "short-sha-every-leg-uses-the-full-sha" ;;
     *) bad "short-sha-every-leg-uses-the-full-sha: $OUT" ;;
   esac
-  # The rc-2 MESSAGE split (#495 defect 1). Normalisation makes this arm
-  # unreachable by the --sha route, so drive it directly: a stub that refuses rc
-  # 2 while the chain still holds a NON-40 sha. OC_SHIPCHAIN_SHA_AS_IS=1 is the
-  # documented bypass that models "the abbreviation survived" — without it the
-  # assertion would be about a state the fix removed, which is not a control.
-  cat > "$T/fake-prchecks-short-refuse" <<'EOF2'
-#!/usr/bin/env bash
-echo "oc-gate: short sha refused (carrier inputs are FULL-sha-bound; got 9 chars)" >&2
-exit 2
-EOF2
-  chmod +x "$T/fake-prchecks-short-refuse"
-  RC=0; OUT="$(OC_SHIPCHAIN_SHA_AS_IS=1 OC_SHIPCHAIN_IMPL=0 OC_PRCHECKS_BIN="$T/fake-prchecks-short-refuse" \
-      OC_DEPLOY_BIN="$T/fake-deploy" OC_ISSUELOG_BIN="$T/fake-issuelog" OC_FORK_REPO="$T/clone" \
-      OC_TOOLS_NOLOG=1 OC_SHIPCHAIN_LEDGER="$T/journal.log" OC_SHIPCHAIN_FREEZE_OVERRIDE=1 \
-      OC_SHIPCHAIN_IN_UNIT_CGROUP=0 OC_DEPLOY_STATE_DIR="$T/state" \
-      bash "$SELF" --sha "$SHORT_SHA" --branch feat --wait 5 2>&1)" || RC=$?
-  check_rc "short-sha-rc2-arm-still-rc3" "$RC" 3
-  # THE DEFECT: the old text blamed the remote and told the lane to push.
-  case "$OUT" in
-    *"push it and re-run"*) bad "short-sha-message-does-not-blame-the-remote" ;;
-    *) ok "short-sha-message-does-not-blame-the-remote" ;;
-  esac
-  case "$OUT" in
-    *"ABBREVIATION"*"FULL-sha-bound"*) ok "short-sha-message-names-the-real-cause" ;;
-    *) bad "short-sha-message-names-the-real-cause: $OUT" ;;
-  esac
-  # ...and the remediation CONVERGES: it prints the full sha, not the
-  # abbreviation it was handed.
-  case "$OUT" in
-    *"oc-ship --sha $FSHA --branch feat"*) ok "short-sha-remediation-converges" ;;
-    *) bad "short-sha-remediation-converges (want --sha $FSHA): $OUT" ;;
-  esac
-  # Control: the NON-short rc-2 shape keeps the push instruction, so the split
-  # is discriminating rather than a blanket rewrite.
-  case "$OUT" in
-    *"NOT an infrastructure fault"*) ok "short-sha-keeps-the-not-infra-clause" ;;
-    *) bad "short-sha-keeps-the-not-infra-clause: $OUT" ;;
-  esac
+  # RETIRED with the landing half: `short-sha-rc2-arm-still-rc3`,
+  # `short-sha-message-does-not-blame-the-remote`, `short-sha-message-names-the-
+  # real-cause`, `short-sha-remediation-converges` and
+  # `short-sha-keeps-the-not-infra-clause` all asserted the rc-2 MESSAGE SPLIT
+  # that lived in the LEG1 gate-dispatch arm of the deleted block: an oc-gate
+  # rc 2 on a 9-char ref became "ABBREVIATION ... FULL-sha-bound ... re-run with
+  # the full 40-char sha" (rc 3) rather than the generic "push it and re-run".
+  # No gate is dispatched on any surviving path, so that split cannot run.
+  # The five arms ABOVE are untouched and still LIVE: entry NORMALISATION
+  # (:3006) happens before the block, so an abbreviated --sha still converges to
+  # the full sha on --from-main and every downstream leg sees one canonical
+  # value. That is the half of #495 this verb can still produce.
 
   # 1c. #78 RE-ARM SUPERVISOR -- tested DIRECTLY, because on `--from-main` its
   # trigger is UNREACHABLE.
@@ -2923,30 +2883,42 @@ DRIVER
   #
   # The arm is built as a PAIR, because rc alone cannot discriminate: a chain
   # that exits 143 AFTER completing its work also reads 143. The signal is sent
-  # while LEG1's gate child is still running, so a chain that resumes goes on to
-  # print the completion marker -- and its ABSENCE is what proves termination
-  # rather than a late exit.
+  # while the CARRIER SHIP is still running (the only slow leg left on
+  # --from-main), so a chain that resumes goes on to print the completion marker
+  # -- and its ABSENCE is what proves termination rather than a late exit.
+  #
+  # THE SHA MUST BE FRESHLY LANDED, not the long-lived $FSHA: earlier fixture
+  # legs force-push onto origin/main, so $FSHA stops being an ancestor and the
+  # --from-main ancestry check dies rc 5 before the carrier is ever dispatched
+  # (measured: rc 5 in 0.5s, no signal sent). The suite's own recipe is a fresh
+  # branch cut at the point of use; fm_land commits one on main.
   rm -f "$T/journal.log" "$T/prchecks-sig.log" "$T/sig.out"
   git -C "$T/clone" checkout -q main
   git -C "$T/clone" reset -q --hard origin/main
+  _SIGSHA="$(fm_land)"
   cat > "$T/sig-driver.sh" <<'DRIVER'
 #!/usr/bin/env bash
 T="$1"; SELF="$2"; SHA="$3"
-FAKE_SLOW_GATE=2 FAKE_PRCHECKS_LOG="$T/prchecks-sig.log" \
+# MIGRATED (--from-main): FAKE_SLOW_GATE was a GATE latency, and this verb
+# dispatches no gate -- the window to SIGTERM inside is the CARRIER SHIP, so
+# the knob is FAKE_SLOW_SHIP and the marker is the LEG4 start row. Without both
+# moves the driver killed an ALREADY-EXITED chain (rc 0, no signal at all),
+# which is how this arm first reddened after the landing half was deleted.
+FAKE_SLOW_SHIP=3 \
 OC_SHIPCHAIN_IMPL=0 OC_PRCHECKS_BIN="$T/fake-prchecks" OC_DEPLOY_BIN="$T/fake-deploy" \
 OC_ISSUELOG_BIN="$T/fake-issuelog" OC_FORK_REPO="$T/clone" \
 OC_TOOLS_NOLOG=0 OC_TOOLS_LOG="$T/tools-sig.log" OC_SHIPCHAIN_NO_ISSUE_PROBE=1 OC_SHIPCHAIN_LEDGER="$T/journal.log" \
 OC_SHIPCHAIN_FREEZE_OVERRIDE=1 OC_DEPLOY_STATE_DIR="$T/state" OC_SHIPCHAIN_IN_UNIT_CGROUP=0 \
-  bash "$SELF" --sha "$SHA" --branch feat --wait 5 >"$T/sig.out" 2>&1 &
+  bash "$SELF" --from-main "$SHA" --wait 5 >"$T/sig.out" 2>&1 &
 pid=$!
 i=0
-while [ "$i" -lt 400 ]; do [ -s "$T/prchecks-sig.log" ] && break; i=$((i+1)); sleep 0.02; done
+while [ "$i" -lt 400 ]; do grep -q "LEG4 ship start" "$T/journal.log" 2>/dev/null && break; i=$((i+1)); sleep 0.02; done
 kill -TERM "$pid" 2>/dev/null
 wait "$pid"
 echo "rc=$?"
 DRIVER
   chmod +x "$T/sig-driver.sh"
-  SIGLINE="$(bash "$T/sig-driver.sh" "$T" "$SELF" "$FSHA" 2>/dev/null | tail -1)"
+  SIGLINE="$(bash "$T/sig-driver.sh" "$T" "$SELF" "$_SIGSHA" 2>/dev/null | tail -1)"
   check_rc "signal-term-exit-code" "${SIGLINE#rc=}" 143
   # The completion marker is the journal's, matching the detach arms' convention:
   # a chain that RESUMED after the signal runs LEG2 to the end and writes it.
