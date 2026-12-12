@@ -4538,6 +4538,21 @@ if [ "${#SHA}" -ne 40 ]; then
   die "LEG5 cannot poll without a build identity: \$SHA is '${SHA}' — ${#SHA} chars, not the full 40-char commit id oc-status's identity ranking compares against. An abbreviated sha matches NO run exactly, so the poll would fall back to RECENCY and could arm the swap for a peer lane's build (#332)." 6
 fi
 
+# leg5_read_deployed_sha: the host's deployed sha, read from `oc-status status --json`.
+# Extracted from the two byte-identical read+sed pairs in the LEG5 poll loop and its
+# deadline re-read. They were the same expression twice, which is a drift hazard: the
+# loop and the deadline verdict must never disagree about what "deployed" means.
+# The sed range scopes the match to the `deployed` OBJECT, so a future sibling sha
+# field cannot satisfy the check by accident. Prints nothing when the marker is
+# absent or unreadable — callers compare against "$SHA" and treat empty as "not yet".
+leg5_read_deployed_sha() {
+  local out
+  set +e
+  out="$(cd "$FORK_REPO" && OC_TOOLS_NOLOG=1 NOTIFY_SESSION= "$STATUS_BIN" status --json 2>/dev/null)"
+  set -e
+  printf '%s\n' "$out" | sed -n '/"deployed"[[:space:]]*:/,/}/s/.*"sha"[[:space:]]*:[[:space:]]*"\([0-9a-f]\{40\}\)".*/\1/p' | head -1
+}
+
 while [ "$SWAP_WAITED" -lt "$SWAP_WAIT" ]; do
   set +e
   # #332: --sha is what makes this a poll about THIS CHAIN's build rather than a
@@ -4580,12 +4595,9 @@ while [ "$SWAP_WAITED" -lt "$SWAP_WAIT" ]; do
     esac
     die "swap poll failed rc=$POLL_RC — oc-status's own diagnosis: ${POLL_CAUSE_ALL:-none on stdout} — $(leg5_host_state) — $HINT" 6
   }
-  set +e
-  ST_OUT="$(cd "$FORK_REPO" && OC_TOOLS_NOLOG=1 NOTIFY_SESSION= "$STATUS_BIN" status --json 2>/dev/null)"
-  set -e
   # The sed range scopes the match to the `deployed` object, so a future
   # sibling sha field cannot satisfy the check by accident.
-  CUR_DEPLOYED="$(printf '%s\n' "$ST_OUT" | sed -n '/"deployed"[[:space:]]*:/,/}/s/.*"sha"[[:space:]]*:[[:space:]]*"\([0-9a-f]\{40\}\)".*/\1/p' | head -1)"
+  CUR_DEPLOYED="$(leg5_read_deployed_sha)"
   if [ "$CUR_DEPLOYED" = "$SHA" ]; then SWAPPED=1; break; fi
   sleep "$SWAP_POLL_EVERY"
   SWAP_WAITED=$((SWAP_WAITED + SWAP_POLL_EVERY))
@@ -4594,10 +4606,7 @@ if [ "$SWAPPED" != "1" ]; then
   # THE LAST READ IS A READ, NOT A SLEEP (the loop exits on a sleep). Re-read
   # the marker once at the deadline so the verdict describes the host as it is
   # NOW, not as it was one cadence ago.
-  set +e
-  ST_OUT="$(cd "$FORK_REPO" && OC_TOOLS_NOLOG=1 NOTIFY_SESSION= "$STATUS_BIN" status --json 2>/dev/null)"
-  set -e
-  CUR_DEPLOYED="$(printf '%s\n' "$ST_OUT" | sed -n '/"deployed"[[:space:]]*:/,/}/s/.*"sha"[[:space:]]*:[[:space:]]*"\([0-9a-f]\{40\}\)".*/\1/p' | head -1)"
+  CUR_DEPLOYED="$(leg5_read_deployed_sha)"
   if [ "$CUR_DEPLOYED" = "$SHA" ]; then
     SWAPPED=1
   fi
