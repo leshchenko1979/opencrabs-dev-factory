@@ -2212,7 +2212,7 @@ fi
 # INHERITED marker (see the wake guard's note above), never on the args.
 if [ "$FROM_MAIN" != "1" ] && [ "$DRY" != "1" ] \
    && [ "${OC_SHIPCHAIN_SELFTEST:-0}" != "1" ]; then
-  die "THE LANDING VERB IS RETIRED: '--sha S --branch B' no longer runs the landing chain (gate -> issue-log -> ff-merge). Land with 'git push origin <sha>:main' — the branch gate fires on that push — then ship the landed sha with ONE verb: oc-ship --from-main <sha>. To rehearse without acting, add --dry-run. (owner order 2026-12-06; shipper.md §The tick)" 2
+  die "THE LANDING VERB IS RETIRED: '--sha S --branch B' no longer runs the landing chain (gate -> issue-log -> ff-merge). Land with 'tools/ship/oc-land --sha <full-sha> --run <gate-run>' — it carries the branch-gate verdict across the landing and re-runs on TRUNK-MOVED — then ship the landed sha with ONE verb: oc-ship --from-main <sha>. To rehearse without acting, add --dry-run. (owner order 2026-12-06; shipper.md §The tick)" 2
 fi
 
 CHAIN_INTENT=1

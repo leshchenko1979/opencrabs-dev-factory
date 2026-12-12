@@ -4502,6 +4502,22 @@ EOF
     *"--from-main"*) ok "retired-landing-verb-points-at-from-main" ;;
     *) bad "retired-landing-verb-points-at-from-main" ;;
   esac
+  # D6: the fence must name the SANCTIONED landing verb, not a bare ff-push.
+  # `oc-land` has been THE landing verb since 23b75b5de (2026-12-03), three
+  # days BEFORE this fence was written (92651b0b1, 2026-12-06), yet the die
+  # prescribed `git push origin <sha>:main` -- a path with no patch-identity
+  # audit, no carried gate verdict and no TRUNK-MOVED re-run affordance. A
+  # lane obeying it lands ungated, which is the exact failure oc-land exists
+  # to prevent. Both directions are asserted: oc-land is NAMED, and the bare
+  # push is GONE (an implementation naming both would still mislead).
+  case "$OUT" in
+    *"oc-land --sha"*) ok "retired-landing-verb-names-oc-land" ;;
+    *) bad "retired-landing-verb-names-oc-land: the fence does not prescribe oc-land" ;;
+  esac
+  case "$OUT" in
+    *"git push origin"*) bad "retired-landing-verb-does-not-prescribe-bare-push: the fence still tells the caller to ff-push by hand" ;;
+    *) ok "retired-landing-verb-does-not-prescribe-bare-push" ;;
+  esac
   # NEGATIVE CONTROL: the SAME invocation with --dry-run must PASS THE FENCE.
   # The assertion is deliberately about the FENCE, not about the rehearsal's
   # own exit code: the dry path still runs the real pre-flights (fork checkout
