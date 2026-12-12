@@ -2338,7 +2338,7 @@ EOF
   # 2026-09-12, toolsmith). A tool that ALREADY KNOWS the owning session MUST
   # default the actor to it — an `(unattributed — pass --by or export OC_ACTOR)`
   # row is a TOOL defect, not lane sloppiness. The chain is handed the commit it
-  # ships (--sha) and every editor commit carries a `Session-Id: <uuid>`
+  # ships and every editor commit carries a `Session-Id: <uuid>`
   # trailer, so the owning session is ON DISK inside a sha the chain already
   # holds. 34 unattributed rows landed in the 2026-09-12 night shift (n=3515
   # class) with that trailer sitting in the very commit shipped.
@@ -2373,11 +2373,30 @@ EOF
     FAKE_ACTOR_FILE="$1" \
       bash "$SELF" "${@:2}"
   }
+  # §12 needs a sha that is BOTH on origin/main and carrying a Session-Id
+  # trailer, because that is what ship_chain_default_actor reads (:2691). The
+  # no-arg fm_land form commits locally and does not push (it only promises an
+  # ANCESTOR of origin/main), so it cannot serve here: an unpushed commit is
+  # discarded by the reset and the landed tip carries no trailer. Land an
+  # explicit one — `fm_land <sha>` pushes, which is exactly the landing.
+  _afm_land() {  # commit a trailer-carrying subject on main, land it, print the tip
+    git -C "$T/clone" checkout -q main
+    git -C "$T/clone" reset -q --hard origin/main
+    printf 'landed %s\n' "$(date +%s%N)" >> "$T/clone/fm.txt"
+    git -C "$T/clone" add -A
+    git -C "$T/clone" commit -qm "feat: landed by the editor lane (--from-main fixture)" \
+      --trailer "Session-Id: $FIXTURE_SESSION"
+    fm_land "$(git -C "$T/clone" rev-parse HEAD)"
+  }
   rm -f "$T/journal.log" "$T/actor.seen"
   git -C "$T/clone" checkout -q main
   git -C "$T/clone" reset -q --hard origin/main
-  # (a) OC_ACTOR unset in the caller's env -> the --sha trailer supplies it
-  RC=0; OUT="$( unset OC_ACTOR; actor_probe "$T/actor.seen" --sha "$FSHA" --branch feat --wait 5 2>&1 )" || RC=$?
+  # (a) OC_ACTOR unset in the caller's env -> the SHIPPED sha's Session-Id
+  #     trailer supplies it. `--from-main` is the only acting verb (the landing
+  #     half is dead), and ship_chain_default_actor runs at oc-ship:2698, BEFORE
+  #     that block, so this precedence is live on the surviving path.
+  _afm="$(_afm_land)"
+  RC=0; OUT="$( unset OC_ACTOR; actor_probe "$T/actor.seen" --from-main "$_afm" --wait 5 2>&1 )" || RC=$?
   check_rc "actor-default-rc" "$RC" 0
   SEEN="$(cat "$T/actor.seen" 2>/dev/null || true)"
   [ "$SEEN" = "$FIXTURE_SESSION" ] && ok "actor-default-from-sha-trailer" \
@@ -2386,9 +2405,10 @@ EOF
     && ok "actor-default-journaled" || bad "actor-default-journaled"
   # (b) an explicit OC_ACTOR WINS over the trailer (the caller knows better)
   rm -f "$T/journal.log" "$T/actor.seen"
-  git -C "$T/clone" checkout -q main
+  # (fm_land also resets the clone onto origin/main; keep the rm above.)
   git -C "$T/clone" reset -q --hard origin/main
-  RC=0; OUT="$( export OC_ACTOR="11111111-2222-3333-4444-555555555555"; actor_probe "$T/actor.seen" --sha "$FSHA" --branch feat --wait 5 2>&1 )" || RC=$?
+  _afm="$(_afm_land)"
+  RC=0; OUT="$( export OC_ACTOR="11111111-2222-3333-4444-555555555555"; actor_probe "$T/actor.seen" --from-main "$_afm" --wait 5 2>&1 )" || RC=$?
   check_rc "actor-env-wins-rc" "$RC" 0
   SEEN="$(cat "$T/actor.seen" 2>/dev/null || true)"
   [ "$SEEN" = "11111111-2222-3333-4444-555555555555" ] && ok "actor-env-wins-over-trailer" \
@@ -2401,27 +2421,33 @@ EOF
   echo notrailer > "$T/clone/nt.txt"
   git -C "$T/clone" add -A && git -C "$T/clone" commit -qm notrailer
   NTSHA="$(git -C "$T/clone" rev-parse HEAD)"
-  git -C "$T/clone" branch -f feat HEAD
-  git -C "$T/clone" push -q -f origin feat
-  git -C "$T/clone" reset -q --hard origin/main
+  # land the untrailered commit: --from-main only accepts an ANCESTOR of origin/main
+  fm_land "$NTSHA" >/dev/null
   rm -f "$T/journal.log" "$T/actor.seen"
-  RC=0; OUT="$( unset OC_ACTOR; actor_probe "$T/actor.seen" --sha "$NTSHA" --branch feat --wait 5 2>&1 )" || RC=$?
-  # (c) #755 re-aim: an untrailered tip is now refused by the LEG3 SIGNATURE
-  # pre-check (rc 3) BEFORE the merge, so the deploy leg never runs. The
-  # 'never invent an actor' invariant still holds, asserted two ways: the fake
-  # deploy wrote no actor, and the chain journaled no 'actor defaulted' row.
-  # (Before #755 the chain proceeded with the actor unset — same invariant,
-  # reached one leg later; gate 4 refused the tip at LEG4 and stranded main.)
-  check_rc "actor-no-trailer-rc" "$RC" 3
+  RC=0; OUT="$( unset OC_ACTOR; actor_probe "$T/actor.seen" --from-main "$NTSHA" --wait 5 2>&1 )" || RC=$?
+  # (c) MIGRATED (--from-main): the LEG3 SIGNATURE pre-check that used to refuse
+  # an untrailered tip (rc 3) lived inside the dead landing half, so this arm no
+  # longer has that refusal to assert. The INVARIANT it protected is unchanged and
+  # is what is asserted here: the chain invents nothing. The deploy child sees
+  # <unset> (the probe's own marker for 'the chain exported no OC_ACTOR'), and no
+  # 'actor defaulted' row is journalled for a sha that carries no trailer.
+  check_rc "actor-no-trailer-rc" "$RC" 0
   SEEN="$(cat "$T/actor.seen" 2>/dev/null || true)"
-  [ -z "$SEEN" ] && ok "actor-never-invented" \
-    || bad "actor-never-invented (want '' got '$SEEN')"
+  [ "$SEEN" = "<unset>" ] && ok "actor-never-invented" \
+    || bad "actor-never-invented (want '<unset>' got '$SEEN')"
   grep -q "actor defaulted" "$T/journal.log" && bad "actor-no-trailer-no-fabrication" \
     || ok "actor-no-trailer-no-fabrication"
 
-  # 20. DOCS-ONLY GATE SKIP (owner ruling 2026-09-12 11:04Z). A commit whose
-  #     every changed path is markdown NOT compiled into the binary must skip
-  #     LEG1 — journaled + visible, never a silent absence of a gate.
+  # 20/20b/20c/20e RETIRED (--from-main). The docs-only SKIP is decided at
+  # `oc-ship:3243` and announced at `:3250-3252` with GATE_SKIPPED_DOCS set at
+  # `:3251` — all INSIDE the dead landing half (:3239-:4220). A `--from-main`
+  # chain never enters that block, so it can neither skip a gate nor journal a
+  # skip; the arms asserting GATE-SKIPPED-DOCS / 'gate receipt NOT REQUIRED' /
+  # 'GATE SKIPPED' stderr were asserting a branch the live verb cannot reach.
+  # The PREDICATE itself (shipchain_docs_only, :1325) and the standalone
+  # inspector (--eval-docs-skip, :2159) are both LIVE, and §20d below is where
+  # that coverage now lives: it exercises the same fixtures against the verb
+  # that survives. The fixtures are still built here because §20d reads them.
   rm -f "$T/journal.log" "$T/prchecks.log"
   git -C "$T/clone" checkout -q main
   git -C "$T/clone" reset -q --hard origin/main
@@ -2440,99 +2466,11 @@ EOF
   git -C "$T/clone" push -q -f origin compiled-md-fixture
   git -C "$T/clone" checkout -q main
   git -C "$T/clone" reset -q --hard origin/main
-  RC=0; OUT="$(FAKE_PRCHECKS_LOG="$T/prchecks.log" run_chain --sha "$DOCS_SHA" --branch docs-fixture --wait 5 2>&1)" || RC=$?
-  check_rc "docs-only-chain-green" "$RC" 0
-  grep -q "GATE-SKIPPED-DOCS sha=$DOCS_SHA" "$T/journal.log" && ok "docs-only-skip-journaled" || bad "docs-only-skip-journaled"
-  grep -q "reason=" "$T/journal.log" && ok "docs-only-skip-names-reason" || bad "docs-only-skip-names-reason"
-  grep -q "ONTOLOGY.md" "$T/journal.log" && ok "docs-only-skip-names-paths" || bad "docs-only-skip-names-paths"
-  [ -s "$T/prchecks.log" ] && bad "docs-only-dispatched-no-gate" || ok "docs-only-dispatched-no-gate"
-  grep -q "LEG1 gate start" "$T/journal.log" && bad "docs-only-no-gate-start" || ok "docs-only-no-gate-start"
-  # #158 REVIEWER GAP: the docs-only path SKIPS the receipt check, and "skipped"
-  # must not be readable as "claimed". Two assertions, because either alone is
-  # satisfied by the wrong implementation: the journal must SAY no receipt is
-  # required (a silently absent check is not evidence of a decision), and it
-  # must NOT say one was consumed (a check that ran and passed here would be
-  # claiming evidence for a gate that never ran in this chain).
-  # Positive control: `receipt-consumed-positive-control` above proves the OK
-  # line IS emitted when a real receipt exists — without it, "not claimed" would
-  # pass on a chain that never emits the line under any condition.
-  grep -q "gate receipt NOT REQUIRED (docs-only skip" "$T/journal.log" \
-    && ok "docs-only-no-receipt-claimed" || bad "docs-only-no-receipt-claimed"
-  grep -q "LEG1 gate receipt OK" "$T/journal.log" \
-    && bad "docs-only-must-not-claim-a-consumed-receipt" || ok "docs-only-claims-no-consumed-receipt"
-  case "$OUT" in *SWAPPED*) ok "docs-only-chain-completed" ;; *) bad "docs-only-chain-completed: $OUT" ;; esac
-  case "$OUT" in *"GATE SKIPPED"*) ok "docs-only-skip-visible-on-stderr" ;; *) bad "docs-only-skip-visible-on-stderr" ;; esac
-
-  # 20b. NEGATIVE CASE: README.md IS include_str!'d from src/lib.rs, so a commit
-  #      touching it changes compiled output and MUST still gate. If this ever
-  #      skips, the skip predicate has become an extension check.
-  rm -f "$T/journal.log" "$T/prchecks.log"
-  git -C "$T/clone" reset -q --hard origin/main
-  RC=0; OUT="$(FAKE_PRCHECKS_LOG="$T/prchecks.log" run_chain --sha "$CMDSHA" --branch compiled-md-fixture --wait 5 2>&1)" || RC=$?
-  check_rc "compiled-md-chain-green" "$RC" 0
-  grep -q "GATE-SKIPPED-DOCS" "$T/journal.log" && bad "compiled-md-not-skipped" || ok "compiled-md-not-skipped"
-  grep -q "$CMDSHA" "$T/prchecks.log" && ok "compiled-md-gate-dispatched" || bad "compiled-md-gate-dispatched"
-
-  # 20c. the escape hatch: OC_SHIPCHAIN_NO_DOCS_SKIP=1 forces the gate even for a
-  #      docs-only sha (a gate that can vanish needs a way to summon it back).
-  rm -f "$T/journal.log" "$T/prchecks.log"
-  git -C "$T/clone" reset -q --hard origin/main
-  RC=0; OUT="$(OC_SHIPCHAIN_NO_DOCS_SKIP=1 FAKE_PRCHECKS_LOG="$T/prchecks.log" run_chain --sha "$DOCS_SHA" --branch docs-fixture --wait 5 2>&1)" || RC=$?
-  check_rc "docs-skip-override-chain-green" "$RC" 0
-  grep -q "GATE-SKIPPED-DOCS" "$T/journal.log" && bad "docs-skip-override-disables" || ok "docs-skip-override-disables"
-  grep -q "$DOCS_SHA" "$T/prchecks.log" && ok "docs-skip-override-gates" || bad "docs-skip-override-gates"
-
-  # 20e. THE RELEASE-NOTE SHAPE (#155). The issue's claim is that the mandatory
-  #      changelog commit re-enters the full CI gate for prose the gate does not
-  #      enforce. That claim was AUDITED before it was implemented, and the
-  #      predicate already answers correctly: CHANGELOG.md is not in the derived
-  #      compiled-md set, so a range that contains ONLY the release note is
-  #      docs-only and skips. What the suite lacked was any arm proving it for
-  #      THIS path, on the shape #975 actually hit — the note committed AFTER the
-  #      code it documents has already landed on main.
-  #
-  #      Two halves, because "skips" alone is satisfied by a predicate that skips
-  #      everything:
-  #        (1) changelog-only on top of landed code -> ZERO dispatches, and the
-  #            journal carries the auditable link (sha + the path that earned it)
-  #        (2) the same note bundled WITH code -> EXACTLY ONE dispatch. The count
-  #            is the assertion, not the presence: #155 is a claim about a
-  #            REDUNDANT cycle, so "a gate ran" cannot discriminate it.
-  rm -f "$T/journal.log" "$T/prchecks.log"
-  git -C "$T/clone" checkout -q main
-  git -C "$T/clone" reset -q --hard origin/main
-  # (1) the release note alone, on top of the landed tree.
-  git -C "$T/clone" checkout -qB changelog-fixture main
-  printf '\n## v0.4.999\n- release prose only\n' >> "$T/clone/CHANGELOG.md"
-  git -C "$T/clone" add -A && git -C "$T/clone" commit -qm "docs: changelog for the shipped range" --trailer "Session-Id: $FIXTURE_SESSION"
-  CL_SHA="$(git -C "$T/clone" rev-parse HEAD)"
-  git -C "$T/clone" push -q -f origin changelog-fixture
-  git -C "$T/clone" checkout -q main
-  git -C "$T/clone" reset -q --hard origin/main
-  RC=0; OUT="$(FAKE_PRCHECKS_LOG="$T/prchecks.log" run_chain --sha "$CL_SHA" --branch changelog-fixture --wait 5 2>&1)" || RC=$?
-  check_rc "changelog-only-chain-green" "$RC" 0
-  grep -q "GATE-SKIPPED-DOCS sha=$CL_SHA" "$T/journal.log" \
-    && ok "changelog-only-skip-journaled" || bad "changelog-only-skip-journaled"
-  grep -q "CHANGELOG.md" "$T/journal.log" \
-    && ok "changelog-only-skip-names-the-path" || bad "changelog-only-skip-names-the-path"
-  [ -s "$T/prchecks.log" ] && bad "changelog-only-dispatch-count (want 0 got $(wc -l < "$T/prchecks.log"))" \
-    || ok "changelog-only-dispatch-count"
-  # (2) the same note bundled with code: exactly ONE dispatch, never two.
-  rm -f "$T/journal.log" "$T/prchecks.log"
-  git -C "$T/clone" checkout -qB changelog-code-fixture main
-  printf '\n## v0.4.998\n- note\n' >> "$T/clone/CHANGELOG.md"
-  printf 'pub fn x() {}\n' >> "$T/clone/src/lib.rs"
-  git -C "$T/clone" add -A && git -C "$T/clone" commit -qm "feat: code plus its changelog" --trailer "Session-Id: $FIXTURE_SESSION"
-  CC_SHA="$(git -C "$T/clone" rev-parse HEAD)"
-  git -C "$T/clone" push -q -f origin changelog-code-fixture
-  git -C "$T/clone" checkout -q main
-  git -C "$T/clone" reset -q --hard origin/main
-  RC=0; OUT="$(FAKE_PRCHECKS_LOG="$T/prchecks.log" run_chain --sha "$CC_SHA" --branch changelog-code-fixture --wait 5 2>&1)" || RC=$?
-  check_rc "changelog-code-chain-green" "$RC" 0
-  grep -q "GATE-SKIPPED-DOCS" "$T/journal.log" && bad "changelog-code-not-skipped" || ok "changelog-code-not-skipped"
-  _cc_disp="$(grep -c "$CC_SHA" "$T/prchecks.log" 2>/dev/null || echo 0)"
-  [ "$_cc_disp" -eq 1 ] && ok "changelog-code-gate-exactly-once" \
-    || bad "changelog-code-gate-exactly-once (want 1 got $_cc_disp)"
+  # §20/20b/20c/20e chain arms RETIRED here (--from-main): the skip branch they
+  # drove lives at oc-ship:3243-3252 inside the dead landing half, so no live
+  # verb can reach it. The FIXTURES above are kept because §20d reads DOCS_SHA
+  # and CMDSHA; the skip PREDICATE keeps its coverage through the standalone
+  # --eval-docs-skip verb asserted below.
 
   # 20d. --eval-docs-skip standalone inspection verb (Defect #20 / Reviewer J-7).
   #      rc 0 = docs-only (prints paths); rc 1 = gate-required; rc 2 = missing sha;
