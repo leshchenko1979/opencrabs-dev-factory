@@ -276,7 +276,18 @@ printf '%s\n' "$*" >> "${FAKE_VJ_LOG:-/dev/null}"
 json=0
 for a in "$@"; do [ "$a" = "--json" ] && json=1; done
 if [ "${FAKE_VJ_RC:-0}" != 0 ]; then
-  echo "oc-verify-job: REF-MISMATCH: job embed sha ${FAKE_VJ_EMBED_SHA:-9999999999999999999999999999999999999999} != expected ${2:-?} (run ${1:-?}) (fake)" >&2
+  # #387: the DIAGNOSIS must match the CLASS, because the chain prints the
+  # verifier's own last stderr line as its "why". The real tool speaks one
+  # sentence per class (oc-verify-job:134 / :130): rc 5 is a VERDICT ("run not
+  # found"), rc 6 is a BLINDNESS ("could not ASK"). A stub that answered every
+  # non-zero rc with the REF-MISMATCH wording would let a leg pass while the
+  # chain quoted a mismatch for a run it never read — fixture dishonesty of the
+  # same class the rc-3 and poll comments above record.
+  case "${FAKE_VJ_RC}" in
+    6) echo "oc-verify-job: UNREADABLE: could not ASK for the job list of run ${1:-?} — gh exited 6 with: TLS handshake timeout (fake)" >&2 ;;
+    5) echo "oc-verify-job: RUN-NOT-FOUND: run ${1:-?} is not on the API — the API answered 404 while reading the job list (fake)" >&2 ;;
+    *) echo "oc-verify-job: REF-MISMATCH: job embed sha ${FAKE_VJ_EMBED_SHA:-9999999999999999999999999999999999999999} != expected ${2:-?} (run ${1:-?}) (fake)" >&2 ;;
+  esac
   exit "$FAKE_VJ_RC"
 fi
 if [ "$json" = 1 ]; then
@@ -1844,6 +1855,82 @@ EOF
     || ok "bind-job-ref-mismatch-marker-absent"
   [ -s "$T/va.log" ] && bad "bind-job-ref-mismatch-artifact-verifier-ran (a refused build must not reach the artifact stage)" \
     || ok "bind-job-ref-mismatch-artifact-stage-unreached"
+  # ---- #387: rc 6 UNREADABLE IS NOT rc 3/4/5 UNBOUND ----------------------
+  # #383 split the verifier's rc 5 (NOT-FOUND — the API ANSWERED 404) from rc 6
+  # (UNREADABLE — the box could not ASK), because the two carry OPPOSITE
+  # remedies: rc 3/4/5 are verdicts ("this run is not the evidence you need"),
+  # rc 6 is a blindness ("the instrument failed — retry the LOOKUP, and never
+  # re-dispatch a build that may already be GREEN"). LEG4 is the only consumer
+  # of that split on the ship side, and its pass-through is a verbatim
+  # `return "$rc"` (shipchain_verify_job_binding), so nothing but an END-TO-END
+  # leg pins the arm: a refactor that folded rc 6 back into the unbound arm
+  # would restore the exact #383 defect — measured 2026-12-12, a TLS blip told
+  # a lane its four-minute-GREEN build did not exist and cost a ~25 min
+  # re-dispatch — with every other leg in this file still green.
+  #
+  # The two arms below are asserted as a PAIR and that pairing is the point:
+  # either one alone is satisfied by a chain that treats both codes the same
+  # way (both refused, both die non-zero, both say "identity"). Only the pair
+  # proves the codes land in DISTINCT arms, which is what #383 bought.
+  # rc 6 -> die 6, BUILD-IDENTITY-UNREADABLE, and the unbound token ABSENT.
+  rm -f "$T/journal.log" "$T/vj.log" "$T/va.log" "$T/state/deployed.sha"
+  RC=0; OUT="$(FAKE_VJ_RC=6 FAKE_VJ_LOG="$T/vj.log" FAKE_VA_LOG="$T/va.log" OC_GH="$T/fake-gh" \
+    run_chain --sha "$FSHA" --branch feat --gated-sha "$FSHA" 2>&1)" || RC=$?
+  check_rc "bind-job-unreadable-dies-6" "$RC" 6
+  case "$OUT" in *"BUILD-IDENTITY-UNREADABLE"*) ok "bind-job-unreadable-names-unreadable" ;;
+                 *) bad "bind-job-unreadable-names-unreadable: $OUT" ;; esac
+  # THE COLLAPSE DETECTOR: the token this arm must NOT speak. On the #383
+  # regression the chain prints UNBOUND for rc 6, and every other assertion in
+  # this block (a non-zero rc, a refusal, "identity" in the message, no swap)
+  # still holds — which is precisely why the absence assert is the one that
+  # carries the issue.
+  case "$OUT" in *"BUILD-IDENTITY-UNBOUND"*) bad "bind-job-unreadable-not-unbound: rc 6 fell into the rc 3/4/5 arm (the #383 collapse)" ;;
+                 *) ok "bind-job-unreadable-not-unbound" ;; esac
+  # The remedy is the half that makes the split worth having: rc 6 must tell
+  # the lane to retry the READ and explicitly forbid the re-dispatch.
+  case "$OUT" in *"Retry the LOOKUP, not the build"*) ok "bind-job-unreadable-names-the-remedy" ;;
+                 *) bad "bind-job-unreadable-names-the-remedy: $OUT" ;; esac
+  case "$OUT" in *"do NOT re-dispatch a build"*) ok "bind-job-unreadable-forbids-redispatch" ;;
+                 *) bad "bind-job-unreadable-forbids-redispatch: $OUT" ;; esac
+  # ...and the OPPOSITE instruction must not appear, or the two arms share text
+  # and the leg above passes on the wrong one.
+  case "$OUT" in *"the verdict-with-no-subject"*) bad "bind-job-unreadable-not-the-unbound-wording: the rc 3/4/5 arm's text was emitted for rc 6" ;;
+                 *) ok "bind-job-unreadable-not-the-unbound-wording" ;; esac
+  case "$OUT" in *"UNREADABLE"*) ok "bind-job-unreadable-surfaces-verifier-diagnosis" ;;
+                 *) bad "bind-job-unreadable-surfaces-verifier-diagnosis: $OUT" ;; esac
+  grep -q "LEG4 verify-job UNREADABLE rc=6" "$T/journal.log" \
+    && ok "bind-job-unreadable-journal-class" || bad "bind-job-unreadable-journal-class: $(grep -c . "$T/journal.log" 2>/dev/null) journal lines"
+  grep -q "LEG4 verify-job REFUSED" "$T/journal.log" \
+    && bad "bind-job-unreadable-journal-not-refused: rc 6 was journalled as a refusal" \
+    || ok "bind-job-unreadable-journal-not-refused"
+  grep -q "LEG5 swap poll start" "$T/journal.log" \
+    && bad "bind-job-unreadable-swapped-anyway: chain reached LEG5 after an unreadable identity" \
+    || ok "bind-job-unreadable-stopped-before-swap"
+  [ -f "$T/state/deployed.sha" ] \
+    && bad "bind-job-unreadable-marker-written: $(cat "$T/state/deployed.sha")" \
+    || ok "bind-job-unreadable-marker-absent"
+  # COMPANION, and the discriminator for the leg above: rc 5 (NOT-FOUND, a real
+  # verdict) must keep dying 4 with BUILD-IDENTITY-UNBOUND. Without this, a
+  # chain that answered EVERY verifier failure with the rc-6 arm would satisfy
+  # the block above while making a genuinely missing run look like a transport
+  # fault — the inverse defect, equally expensive.
+  rm -f "$T/journal.log" "$T/vj.log" "$T/va.log" "$T/state/deployed.sha"
+  RC=0; OUT="$(FAKE_VJ_RC=5 FAKE_VJ_LOG="$T/vj.log" FAKE_VA_LOG="$T/va.log" OC_GH="$T/fake-gh" \
+    run_chain --sha "$FSHA" --branch feat --gated-sha "$FSHA" 2>&1)" || RC=$?
+  check_rc "bind-job-not-found-dies-4" "$RC" 4
+  case "$OUT" in *"BUILD-IDENTITY-UNBOUND"*) ok "bind-job-not-found-names-unbound" ;;
+                 *) bad "bind-job-not-found-names-unbound: $OUT" ;; esac
+  case "$OUT" in *"BUILD-IDENTITY-UNREADABLE"*) bad "bind-job-not-found-not-unreadable: rc 5 was folded into the rc-6 arm" ;;
+                 *) ok "bind-job-not-found-not-unreadable" ;; esac
+  # The rc the arm NAMES is part of the contract: a reader triaging the failure
+  # needs to know which verifier class refused it.
+  case "$OUT" in *"BUILD-IDENTITY-UNBOUND (verify-job rc 5)"*) ok "bind-job-not-found-names-its-class" ;;
+                 *) bad "bind-job-not-found-names-its-class: $OUT" ;; esac
+  grep -q "LEG4 verify-job REFUSED rc=5" "$T/journal.log" \
+    && ok "bind-job-not-found-journal-refused" || bad "bind-job-not-found-journal-refused"
+  [ -f "$T/state/deployed.sha" ] \
+    && bad "bind-job-not-found-marker-written: $(cat "$T/state/deployed.sha")" \
+    || ok "bind-job-not-found-marker-absent"
   # ARTIFACT REFUSAL (verifier rc 4): the host IS swapped to $FSHA, so this arm
   # also pins the discriminator against the arm above — the marker must be
   # PRESENT here. Without that, "refused" and "never got there" are the same
