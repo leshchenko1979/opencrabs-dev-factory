@@ -615,11 +615,22 @@ EOF
   [ -s "$T/prchecks.log" ] && bad "test-threads/shape-dispatched-nothing" || ok "test-threads/shape: rc 2 and NO dispatch"
   case "$OUT" in *"non-negative integer"*) ok "test-threads/shape-names-the-contract" ;; *) bad "test-threads/shape-names-the-contract: $OUT" ;; esac
 
+  # 3. LEG4 rc map — LIVE on the --from-main path.
+  #    Every arm below asserts a branch of the `case "$SHIP_RC"` that follows
+  #    the LEG4 ship call at :4324, which is OUTSIDE the retired landing half:
+  #    a from-main chain runs it. What changed is only the ENTRY — these legs
+  #    used to arrive via the gate dispatch (`--sha/--branch`), and now land
+  #    their own sha and enter at LEG4. The rc mapping, the journal lines and
+  #    the INFRA/carrier-RED/WAIT-TIMEOUT discrimination are untouched, so
+  #    they are migrated rather than retired: deleting them would drop the only
+  #    coverage of the rc register on the path that still runs.
+  #
   # 3. carrier RED -> exit 4. ship rc 6 IS the real carrier-RED signal; the
   #    fixture used to return rc 3, a code no oc-deploy ship path emits, and
   #    the chain's dead rc-3 arm translated it into "carrier RED" (#336).
   rm -f "$T/journal.log"
-  RC=0; OUT="$(FAKE_CARRIER=red run_chain --sha "$FSHA" --branch feat 2>&1)" || RC=$?
+  _fm="$(fm_land)"
+  RC=0; OUT="$(FAKE_CARRIER=red run_chain --from-main "$_fm" 2>&1)" || RC=$?
   check_rc "carrier-red" "$RC" 4
   grep -q "LEG4 carrier RED" "$T/journal.log" && ok "journal-carrier-red" || bad "journal-carrier-red"
 
@@ -627,7 +638,8 @@ EOF
   #     journal line, and NOT the INFRA branch: "the build is slow" and "the
   #     build is broken" must not share an exit code (#336).
   rm -f "$T/journal.log"
-  RC=0; OUT="$(FAKE_SHIP_RC=5 run_chain --sha "$FSHA" --branch feat 2>&1)" || RC=$?
+  _fm="$(fm_land)"
+  RC=0; OUT="$(FAKE_SHIP_RC=5 run_chain --from-main "$_fm" 2>&1)" || RC=$?
   check_rc "ship-wait-timeout" "$RC" 8
   grep -q "LEG4 ship WAIT-TIMEOUT" "$T/journal.log" && ok "journal-ship-wait-timeout" || bad "journal-ship-wait-timeout"
   case "$OUT" in *SHIP-WAIT-TIMEOUT*) ok "ship-wait-timeout-msg" ;; *) bad "ship-wait-timeout-msg: $OUT" ;; esac
@@ -638,7 +650,8 @@ EOF
   #     must NOT be reported as WAIT-TIMEOUT — the discrimination is the
   #     OC_DEPLOY_GATE= token oc-deploy writes on stderr.
   rm -f "$T/journal.log"
-  RC=0; OUT="$(FAKE_SHIP_RC=5 FAKE_SHIP_STDERR='OC_DEPLOY_GATE=rebase-conflict: manual conflict resolution required' run_chain --sha "$FSHA" --branch feat 2>&1)" || RC=$?
+  _fm="$(fm_land)"
+  RC=0; OUT="$(FAKE_SHIP_RC=5 FAKE_SHIP_STDERR='OC_DEPLOY_GATE=rebase-conflict: manual conflict resolution required' run_chain --from-main "$_fm" 2>&1)" || RC=$?
   check_rc "ship-rebase-gate" "$RC" 5
   grep -q "LEG4 ship REBASE-GATE rebase-conflict" "$T/journal.log" && ok "journal-ship-rebase-gate" || bad "journal-ship-rebase-gate"
   case "$OUT" in *SHIP-WAIT-TIMEOUT*) bad "rebase-gate-not-timeout" ;; *) ok "rebase-gate-not-timeout" ;; esac
@@ -647,7 +660,8 @@ EOF
   #     catch-all must stay reachable, or a future oc-deploy rc would be
   #     silently swallowed as a success.
   rm -f "$T/journal.log"
-  RC=0; OUT="$(FAKE_SHIP_RC=4 run_chain --sha "$FSHA" --branch feat 2>&1)" || RC=$?
+  _fm="$(fm_land)"
+  RC=0; OUT="$(FAKE_SHIP_RC=4 run_chain --from-main "$_fm" 2>&1)" || RC=$?
   check_rc "ship-infra-other-rc" "$RC" 6
   grep -q "LEG4 ship INFRA rc=4" "$T/journal.log" && ok "journal-ship-infra" || bad "journal-ship-infra"
 
@@ -656,7 +670,8 @@ EOF
   #     gate fault (rc 4) instead of the INFRA bucket (rc 6). Before the fix
   #     the producer emitted no token and the catch-all mislabelled it INFRA.
   rm -f "$T/journal.log"
-  RC=0; OUT="$(FAKE_SHIP_RC=2 FAKE_SHIP_STDERR='OC_DEPLOY_GATE=order-gate-failed: ORDER gates failed post-push (see validator exit code)' run_chain --sha "$FSHA" --branch feat 2>&1)" || RC=$?
+  _fm="$(fm_land)"
+  RC=0; OUT="$(FAKE_SHIP_RC=2 FAKE_SHIP_STDERR='OC_DEPLOY_GATE=order-gate-failed: ORDER gates failed post-push (see validator exit code)' run_chain --from-main "$_fm" 2>&1)" || RC=$?
   check_rc "ship-order-gate-failed" "$RC" 4
   grep -q "LEG4 ship ORDER-GATE-FAILED" "$T/journal.log" && ok "journal-ship-order-gate-failed" || bad "journal-ship-order-gate-failed"
   grep -q "LEG4 ship INFRA" "$T/journal.log" && bad "order-gate-not-infra" || ok "order-gate-not-infra"
@@ -668,7 +683,8 @@ EOF
   #     records its own argv, so this asserts the DEFAULT and not a flag the
   #     test passed.
   rm -f "$T/journal.log" "$T/ship-argv.log"
-  RC=0; OUT="$(FAKE_SHIP_LOG="$T/ship-argv.log" run_chain --sha "$FSHA" --branch feat 2>&1)" || RC=$?
+  _fm="$(fm_land)"
+  RC=0; OUT="$(FAKE_SHIP_LOG="$T/ship-argv.log" run_chain --from-main "$_fm" 2>&1)" || RC=$?
   check_rc "default-wait-green" "$RC" 0
   grep -q -- "--wait 2700" "$T/ship-argv.log" 2>/dev/null \
     && ok "default-ship-wait-2700" || bad "default-ship-wait-2700: $(cat "$T/ship-argv.log" 2>/dev/null)"
