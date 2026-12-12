@@ -20,6 +20,14 @@ A lane reading only `:157` would not know `oc-gate resume <id>` exists — and `
 
 `editor.md`: **437 L / 52,197 B → 437 L / 53,045 B** (+848 B, two lines extended, none added).
 
+**Also in this release** — three commits from other lanes that landed after the v0.4.390 stamp and are bundled by this sync, named here because the version record is the only place a bundled commit's ship date exists:
+
+| sha | what it did |
+|---|---|
+| `dd27c8d29` | #379 — the skill gate's `globs:` covered the skill's own body (12.2% of the before-population) and missed `~/oc-wt/**` (25.0% of the after-population); the registration census was worse still, 35 of 39 worktrees under `~/oc-wt` |
+| `c6c4cf24a` | `SKILL.md:289` told every lane `oc-ledger mode --factory` still existed as dead code; the verb had been removed 91.8 min after that sentence was written, so the line taught the backwards reading |
+| `60632a441` | the two surfaces a compaction actually leaves — `prompt_builder.rs:21` and `tool_loop.rs:1493` — still named a bare `fleet-directives.md`; both now name the `reference-fleet-*` companions |
+
 ## v0.4.393 — the always-loaded anchor stopped carrying one factory's procedure
 
 Owner order: *"ops agents.md should not contain any knowledge that pertains to the opencrabs dev factory"* — and the file condemned itself, at its own `:57` and `:77`: *"a factory's own rule → that factory's skill, never this file."* It then carried 6,889 B of exactly that.
