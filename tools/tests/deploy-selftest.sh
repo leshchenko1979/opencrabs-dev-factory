@@ -384,6 +384,16 @@ case "$*" in
   # would refuse every landing with rc 5 (run-not-found) — a fixture gap that
   # reads as a tool defect.
   "run view"*)
+    # #387: THE UNREADABLE INSTRUMENT. `oc-verify-job` returns rc 6 when the box
+    # could not ASK (transport/auth/rate-limit/5xx) and only claims ABSENCE
+    # (rc 5) on gh's own 404 wording. This knob makes the IDENTITY read fail the
+    # way a transport fault fails — the exact stderr pattern in the tool's
+    # narrow retry list, and NO 404 wording — so leg 7e can drive rc 6 through
+    # oc-build's gate. UNSET (every other leg): the arm answers as it always has.
+    if [ -n "${OC_TEST_GATED_UNREADABLE:-}" ]; then
+      printf '%s\n' 'Post "https://api.github.com/repos/leshchenko1979/opencrabs/actions/runs/777": net/http: TLS handshake timeout' >&2
+      exit 1
+    fi
     case "$*" in
       *"--json jobs"*)
         printf '{"jobs":[{"name":"ORDER gates"},{"name":"Linux amd64 (%s, telegram)"}]}\n' "${OC_TEST_GATED_SHA:-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb}" ;;
@@ -1718,6 +1728,33 @@ CYML
   check_has "gate-identity-mismatch-token" "$out" "OC_DEPLOY_GATE=gate-identity-mismatch"
   [ "$(git -C "$T/remote.git" rev-parse refs/heads/main 2>/dev/null)" = "$R_TIP_BEFORE" ]\
     && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: gate-identity-did-not-push: remote main MOVED although the green run pinned a DIFFERENT sha"; }
+
+  # 7c-bis. #387 — AN UNREADABLE INSTRUMENT IS NOT A MISMATCH.
+  #     `oc-verify-job` answers rc 6 when the box could not ASK (transport,
+  #     auth, rate limit, 5xx) and rc 5/4 only when the API ANSWERED. oc-build
+  #     splits those into two tokens because the remedies are OPPOSITE:
+  #     `gate-identity-mismatch` says "that run built another commit — re-gate",
+  #     `gate-identity-unreadable` says "the instrument failed — RETRY the read
+  #     and dispatch nothing". Collapsing rc 6 back into the mismatch branch is
+  #     the #383 defect itself: a TLS blip told a lane its already-GREEN build
+  #     did not exist and cost a ~25 min re-dispatch. 7c above stays green under
+  #     that collapse, which is exactly why this leg exists — it is the only
+  #     assertion that reddens.
+  #     The stub knob fails ONLY the identity read (`gh run view`), and its
+  #     stderr is a transport fault with NO 404 wording, so this drives rc 6 and
+  #     not the rc 5 arm #383 already split off. OC_VERIFY_JOB_RETRY_DELAY=0
+  #     keeps the tool's internal retries (#383) from adding seconds.
+  git -C "$T/repo" push -q -f "$T/remote.git" "$SHA2~1:refs/heads/main"
+  R_TIP_BEFORE="$(git -C "$T/remote.git" rev-parse refs/heads/main 2>/dev/null)"
+  out="$(cd "$T/repo" && OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_REMOTE="$T/remote.git" \
+    OC_DEPLOY_VALIDATE="$SD/tools/val-ok" OC_DEPLOY_GH="$SD/gh" OC_DEPLOY_CARRIER="$SD/tools/carrier" \
+    OC_TEST_GATED_UNREADABLE=1 OC_VERIFY_JOB_RETRY_DELAY=0 \
+    "$BUILD_BIN" ship --sha "$SHA2" --execute --wait 0 --gated-run 777 2>&1)"; rc=$?
+  check_rc "gate-identity-unreadable-refused-rc" $rc 2
+  check_has "gate-identity-unreadable-token" "$out" "OC_DEPLOY_GATE=gate-identity-unreadable"
+  check_lacks "gate-identity-unreadable-not-a-mismatch" "$out" "OC_DEPLOY_GATE=gate-identity-mismatch"
+  [ "$(git -C "$T/remote.git" rev-parse refs/heads/main 2>/dev/null)" = "$R_TIP_BEFORE" ]\
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: gate-identity-unreadable-did-not-push: remote main MOVED although the identity was NEVER checked"; }
 
   # 7d. THE POSITIVE CONTROL for 7c: the SAME green run, now pinning the sha
   #     being landed, must pass and push. Without this leg 7c would also be
