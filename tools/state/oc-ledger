@@ -2418,6 +2418,18 @@ EOF
 # rc-semantics register, far over the 32 KiB law cap (see the exclusion list
 # above for the full reason and the measured size) — it is out on purpose, and
 # named here so the next reader cannot mistake silence for coverage.
+# #376 (2026-12-11): the seven `reference-fleet-*.md` companions of the
+# fleet-directives split (c171a5faf) join this array, matching `oc-lint-laws`
+# DEFAULT_CORPUS name for name. They are law by every test this array applies:
+# lanes are told to load them, an edit changes what a lane is held to, and they
+# are all well inside the 500L/32 KiB cap (63–169 L, 10–20 KB). Leaving them out
+# meant a version stamp could ship while 122,458 B of law moved underneath it —
+# the #351 shape exactly, reopened by new files instead of by drift.
+# What remains corpus-only, with the reason at its own name above: README.md
+# (partly the Toolsmith's tool-fleet surface) and tools/docs/RC-CONTRACT.md (the
+# rc register, 10x over cap). Those two are the WHOLE difference between the
+# rosters — `test_law_rosters.py` asserts exactly that, so the next divergence
+# cannot be argued into a comment.
 LAW_FILES=(
   SKILL.md editor.md editor-smoke.md hq.md triage.md
   toolsmith.md
@@ -2426,6 +2438,10 @@ LAW_FILES=(
   reference-glossary.md reference-tools.md
   reference-backstops.md
   shipper.md reference-ship-traps.md
+  reference-fleet-attribution.md reference-fleet-build-ship.md
+  reference-fleet-delivery.md reference-fleet-design-gate.md
+  reference-fleet-ops.md reference-fleet-reload.md
+  reference-fleet-routing.md
   tools/docs/HEALTH-CHECKS.md
   tools/docs/HEALTH-CLASSES.md
   tools/docs/TRACKER-ROUTING.md

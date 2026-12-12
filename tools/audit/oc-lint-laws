@@ -132,7 +132,16 @@ host_tool_path() {
 # name the same law. RC-CONTRACT.md stays the one declared exclusion (a 10x-over-
 # cap rc register, not law-sized prose) and that declaration lives at the
 # oc-ledger LAW_FILES array, where the exclusion is taken.
-DEFAULT_CORPUS="SKILL.md README.md fleet-directives.md editor.md editor-smoke.md hq.md triage.md toolsmith.md shipper.md review-lenses.md s2-swap-journal-spec.md session-notify.md environment.md reference-glossary.md reference-tools.md tools/docs/RC-CONTRACT.md reference-backstops.md tools/docs/HEALTH-CHECKS.md tools/docs/HEALTH-CLASSES.md tools/docs/TRACKER-ROUTING.md reference-ship-traps.md"
+# #376 (2026-12-11): the seven `reference-fleet-*.md` companions of the
+# fleet-directives split (c171a5faf) are named below. Until they were, 122,458 B
+# of law — the whole subject index of the split — sat outside the size gate that
+# MOTIVATED the split, so the companions could re-bloat silently and the rule
+# that exists to prevent it (#270) had no view of the split's own output.
+# This is the FIFTH time this roster went stale behind a law move, and every one
+# of the five was found by a human diffing `ls *.md` against the array. The
+# pytest leg `test_law_rosters.py` now derives the invariant from disk, so a
+# sixth split reddens the battery instead of waiting to be noticed.
+DEFAULT_CORPUS="SKILL.md README.md fleet-directives.md editor.md editor-smoke.md hq.md triage.md toolsmith.md shipper.md review-lenses.md s2-swap-journal-spec.md session-notify.md environment.md reference-glossary.md reference-tools.md tools/docs/RC-CONTRACT.md reference-backstops.md tools/docs/HEALTH-CHECKS.md tools/docs/HEALTH-CLASSES.md tools/docs/TRACKER-ROUTING.md reference-ship-traps.md reference-fleet-attribution.md reference-fleet-build-ship.md reference-fleet-delivery.md reference-fleet-design-gate.md reference-fleet-ops.md reference-fleet-reload.md reference-fleet-routing.md"
 
 usage() { awk 'NR>2 && /^#/ { sub(/^# ?/, ""); print; next } NR>2 { exit }' "$SELF"; exit 0; }
 
