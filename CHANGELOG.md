@@ -1,5 +1,29 @@
 <!-- rotation: entries older than v0.4.379 are in tools/docs/archive/CHANGELOG-v0.4.354-v0.4.378.md and tools/docs/archive/CHANGELOG-pre-v0.4.354.md -->
 
+## v0.4.391 — the reload demand's fix reached the file that points, not the surfaces that matter
+
+An EDITOR lane reported that v0.4.388's fix landed in `reference-fleet-reload.md` and stopped there.
+`SKILL.md:252` (Context Manifest Curation) still named bare `fleet-directives.md` in the retain list —
+`grep -c "reference-fleet-" SKILL.md` returned 0 — and ops `AGENTS.md:62` (the always-loaded reload
+anchor) still said "`SKILL.md` + your role file + `fleet-directives.md`".
+
+Why this outranks the defect it fixed: those two are the ONLY surfaces a compacted lane still has
+(`prompt_builder.rs:21` ALWAYS_LOADED_FILES; `tool_loop.rs:1493` re-injects the skill body every turn).
+`reference-fleet-reload.md` is itself only opened by a lane that already knows to open it. So a lane
+following the always-loaded text literally reloads the INDEX and believes it complied — "a list
+satisfied is indistinguishable from the right list", inside the fix for that exact trap.
+
+Both now name `fleet-directives.md` as an INDEX and point at the `reference-fleet-*` companions.
+
+| file | before | after |
+|---|---|---|
+| `SKILL.md` | 308L / 32,650 B | 308L / 32,746 B |
+| ops `AGENTS.md` | 126L / 32,623 B | 126L / 32,678 B |
+
+No count is stated: "the six companions" was written first and removed from `SKILL.md` in favour of
+the derived phrase, because a prose count is a copy of an enumeration and this register's own law
+already forbids it.
+
 ## v0.4.390 — two law commits landed after the v0.4.389 stamp; published as a version
 
 The daily heartbeat's law-digest leg fired: every version field agreed at 0.4.389 while the law corpus
