@@ -280,6 +280,14 @@ AFFINITY_KEYWORDS = {
     "skills": ["skill", "manifest", "compaction", "slash", "prompt", "context", "instruction"],
     "notify": ["notify", "queue", "delivery", "router", "session", "push", "wake", "stall", "drain"],
     "harvest": ["harvest", "upstream", "port", "cherry-pick", "census", "sweep"],
+    # The GENERIC EDITOR domain (Triage, 2026-12-12). DECLARATION-ONLY: the
+    # keyword list is EMPTY on purpose. `core` is ordinary English ("core dump",
+    # "core loop") and a prose arm over it would fire on most of the corpus --
+    # the same measured failure as `options` (#615) and bare `goal` (16 fires,
+    # 44% precision). It is reachable ONLY through a `(core)`/`(compaction)`/
+    # `(ci)`/`(brain)` scope prefix, which is a deliberate statement of surface,
+    # and it is attached to editor LANES by role in lane_domains_for.
+    "core": [],
     # The tools/ CLI surface (fork #342). Keywords were chosen by MEASUREMENT, not
     # guesswork: scored over the 125 open fork issues against ground truth "names a
     # path that exists under tools/**" (45 issues), this list fires on exactly
@@ -1619,8 +1627,8 @@ def _domains_for_text(text):
 # deliberate: a scope prefix is a DECLARATION, not a mention. "fix(daemon): not
 # (tools): ..." declares daemon; there is no polarity to resolve.
 _SCOPE_PREFIX_RE = re.compile(
-    r"^\s*(?:fix|feat|chore|bug|refactor|docs|test|perf|ci|build|style)"
-    r"\s*\(\s*([^)]+?)\s*\)\s*:", re.I)
+    r"^\s*(?:fix|feat|chore|bug|refactor|docs|test|perf|ci|build|style|obs|defect)"
+    r"\s*(?:[a-zA-Z_-]+\s*)?\(\s*([^)]+?)\s*\)\s*:", re.I)
 
 #: Scope -> affinity domain. A scope is mapped ONLY when it names a domain this
 #: classifier actually holds affinity for; an UNMAPPED scope is not an error and
@@ -1657,6 +1665,24 @@ SCOPE_DOMAINS = {
     "codegraph": "memory", "embedding": "memory",
     "settings": "config", "toml": "config", "read_config": "config",
     "shell": "bash", "subshell": "bash", "spill": "bash",
+    # --- MEASURED 2026-12-12 (Triage, owner order "fix the domains") -----------
+    # 71 of 149 prefixed open issues declared a scope this table did not hold, so
+    # the declaration arm returned EMPTY and routing silently fell back to prose
+    # mentions. 24 of the 30 unmapped scope words hit NO domain in any keyword
+    # list at all -- structurally unreachable, not merely unmapped.
+    #
+    # The rule for every entry below is the file's own standing rule: map a scope
+    # ONLY to a domain some lane actually owns. These all name editor territory
+    # (src/**), which is why `core` is introduced below and bound to the editor
+    # ROLE rather than left to prose.
+    "compaction": "core", "compact": "core", "recall": "core", "brain": "core",
+    "core": "core", "ci": "core", "tests": "core", "test": "core", "utils": "core",
+    "deps": "core", "adr": "core", "docs": "core", "archive": "core", "evolve": "core",
+    "recovery": "core", "eval": "core", "usage": "core", "logging": "core",
+    "startup": "core", "environment": "core", "profile": "config",
+    "subagent": "notify", "runs": "notify", "background-tasks": "notify",
+    "session-notify": "notify", "notify-queue": "notify", "alerts": "notify",
+    "hq": "skills", "prompts": "skills", "review": "skills",
 }
 
 
@@ -1802,18 +1828,36 @@ def _names_fleet_tool(text):
     return False
 
 def detect_issue_domains(issue):
-    """Domains an issue touches: body surfaces, then the DECLARED prefix.
+    """Domains an issue touches: the DECLARED prefix, else body surfaces.
 
-    The `(tools):` scope is CONFIRM-ONLY (#641): it spans two repos, so it may
-    not establish the domain on its own. Every other scope keeps #551's
-    behaviour (the declaration ADDS a domain, which is what preserves the
-    zero-empty-domain invariant for the mapped scopes).
+    PRECEDENCE REVERSED (Triage, 2026-12-12, owner order "fix the domains").
+    The old rule ADDED the declaration to the prose arm. Measured over the 176
+    open fork issues (with bodies): avg 4.02 domains/issue and 107 of 176 (61%)
+    carrying 4 or more, because the keyword arm matches any MENTION anywhere in
+    a 3.4 KB median body. A domain gate over a set that broad passes for almost
+    any lane -- which is how `feat core(harness):` (scopes `core` and `harness`,
+    neither mapped) acquired `tools` from prose and scored 90 against the
+    toolsmith lane, whose own reply was "that is EDITOR territory".
+
+    The `type(scope):` prefix is a DELIBERATE statement of ownership; prose
+    mentions are not. So a declaration that names a real domain now DECIDES,
+    and prose is the fallback only for the 27 issues that declare nothing.
+
+    `(tools):` stays CONFIRM-ONLY (#641) and is unchanged by the reversal: the
+    label spans two repos (tools/** vs src/brain/tools/**) and so may not
+    establish the domain on its own -- a body naming a real oc-* script still
+    does. That is why a declaration of `tools` alone falls through to prose.
     """
     text = issue.get("title", "") + " " + issue.get("body", "")
+    declared = declared_scope_domains(issue)
+    if declared - {"tools"}:
+        doms = set(declared) - {"tools"}
+        if "tools" in declared and _names_fleet_tool(text):
+            doms.add("tools")
+        return doms
     doms = _domains_for_text(text)
     if _names_fleet_tool(text):
         doms.add("tools")
-    doms |= (declared_scope_domains(issue) - {"tools"})
     return doms
 
 def title_disagrees(issue):
@@ -1843,8 +1887,21 @@ def lane_domains_for(lane):
 
     ONE predicate, shared by score_affinity's arithmetic and select_best_lane's
     domain gate (#668) -- a second copy is what lets the two disagree.
+
+    `core` is the GENERIC EDITOR domain (Triage, 2026-12-12): src/** work --
+    compaction, ci, subagent, eval, recovery, deps, utils -- belongs to an
+    editor, but no editor's feature prose names it, so those issues matched NO
+    lane and were unroutable (measured: 24 of 30 unmapped scope words hit no
+    domain in any keyword list). It is added HERE and deliberately NOT to
+    ROLE_DOMAINS: ownership is what lets a BUSY lane stay a candidate
+    (owner_candidate_for), and 80 editors all "owning" core would defeat the
+    busy gate for most of the backlog. Scoring identity only -- every editor
+    banks the same +20, so prose still decides WHICH editor.
     """
-    return _domains_for_text(lane.get("feature", "").lower()) | role_owned_domains(lane)
+    doms = _domains_for_text(lane.get("feature", "").lower()) | role_owned_domains(lane)
+    if (lane.get("raw") or {}).get("role") == "editor":
+        doms.add("core")
+    return doms
 
 def owner_candidate_for(lane, issue_domains):
     """True when this lane's ROLE owns one of the issue's domains (fork #342).
@@ -3064,12 +3121,21 @@ def run_selftest():
     assert_eq("#551 a prefix-less issue reads EXACTLY as the prose arm did",
               sorted(detect_issue_domains(_plain)),
               sorted(_domains_for_text(_plain["title"] + " " + _plain["body"])))
-    # ...and a PREFIXED issue is a SUPERSET of the prose arm, never a subset.
+    # REVERSED 2026-12-12 (Triage, owner order "fix the domains"). This leg used
+    # to require a prefixed issue to be a SUPERSET of the prose arm. Measured
+    # over the 176 open fork issues WITH bodies, that property is the defect:
+    # every mention anywhere in a 3.4 KB median body joined the set, giving
+    # avg 4.02 domains/issue and 61% of issues at 4+ -- a gate that broad passes
+    # for almost any lane. A declaration is a DELIBERATE statement of surface,
+    # so it now DECIDES and prose is the fallback for the prefix-less only.
     _pref = {"number": 3, "labels": [], "title": "fix(telegram): cron flakiness",
              "body": "telegram cron tools"}
-    assert_true("#551 a prefixed issue is a SUPERSET of the prose arm",
-                _domains_for_text(_pref["title"] + " " + _pref["body"])
-                <= detect_issue_domains(_pref))
+    assert_eq("#551/#1200 a MAPPED declaration DECIDES -- prose cannot widen it",
+              sorted(detect_issue_domains(_pref)), ["telegram"])
+    # The mutation guard for the leg above: a prefix-less issue is still the
+    # prose arm exactly, so the reversal cannot silently narrow the whole corpus.
+    assert_true("#551/#1200 ...while a prefix-less issue still reads the prose arm",
+                _domains_for_text("telegram cron tools") == {"telegram", "cron"})
     # Every target in the map must be a domain a lane can actually own, or the
     # arm would hand out affinity no role holds.
     _real_domains = set(AFFINITY_KEYWORDS)
