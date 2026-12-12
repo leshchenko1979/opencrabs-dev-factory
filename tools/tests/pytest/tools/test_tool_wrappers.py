@@ -169,7 +169,13 @@ TOOLS = [
     # -- coverage gap closed (#270): tools whose --selftest no pytest leg drove.
     # Each wall time below was MEASURED standalone on 2026-11-30, not inherited;
     # the bound is ~3x that so a loaded box does not red them spuriously.
-    ("oc-poll",                  60),   #   6.0 s
+    # #382: the selftest grew 117 -> 181 assertions when the watcher landed, so
+    # the pre-rewrite 6.0 s figure is 6x stale. Sized on the LOADED wall, per the
+    # header law: 42-52 s observed standalone on a loaded box (load1 10.2-13.9,
+    # psi_cpu avg10 77-90), so 180 s is 3.46x on the worst of them. The old 60 s
+    # bound was 1.15-1.43x on that regime and red a healthy tool by construction
+    # -- the same defect class as #381, caught in the same battery.
+    ("oc-poll",                 180),   #   6.0 s quiet / loaded=52.00 s @load1 13.9
     ("oc-fmt",                   90),   #  18.2 s
     ("oc-issue-close",           90),   #  22.3 s
     # #348: oc-harvest-census (117.5 s) and oc-harvest-dispatch (473.0 s) were
@@ -1007,7 +1013,7 @@ _ROW_RE = re.compile(r'^\s*\("(?P<tool>[A-Za-z0-9_-]+)",\s*(?P<bound>\d+)\)\s*,'
 _LOADED_RE = re.compile(r'loaded=(?P<secs>\d+(?:\.\d+)?)\s*s?')
 
 # The rows #381 exists for. Pinned so the guard's coverage cannot evaporate.
-_REQUIRED_LOADED_DECLARATIONS = ("oc-db-verify", "oc-db-vacuum")
+_REQUIRED_LOADED_DECLARATIONS = ("oc-db-verify", "oc-db-vacuum", "oc-poll")
 
 MIN_LOADED_HEADROOM = 2.0
 
