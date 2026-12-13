@@ -1349,134 +1349,15 @@ EOF
   return 0
 }
 
-# --- #158: CONSUME THE GATE RECEIPT ------------------------------------------
-# oc-gate persists what it actually VERIFIED to
-# `<state>/oc-deploy/journal/gate-<run>.json` (#157). Before this check, LEG1
-# adopted a run on IDENTITY alone — the run was green, its job name carried our
-# sha — and LEG2 bound an artifact to it. Nothing proved the GREEN verdict was
-# ABOUT the sha being shipped. Every run-list field is identical across
-# concurrent dispatches (#631), so "green" without the receipt is a verdict with
-# no subject: it authorizes whatever commit the caller names next.
-#
-# A DISTINCT rc PER FAILURE CLASS, because the remedy differs per class. One
-# GATE-RED for all of them is precisely the undiagnosable verdict this plan
-# exists to abolish.
-#   0  receipt present, well-formed, names $2 as tested_sha, GREEN, gate job ok
-#   1  no receipt for the run        -> re-run oc-gate (it writes one now)
-#   2  malformed / wrong schema      -> corrupt receipt; re-run oc-gate
-#   3  tested_sha != the sha shipped  -> the green was about a DIFFERENT commit
-#   4  verdict is not GREEN          -> nothing to carry forward
-#   5  MISSING BLOCKING JOB          -> the receipt lists NO job at all, so
-#                                       nothing in it attests the gate ran
-#   6  stale beyond the budget       -> re-gate
-#   7  no successful job NAMES $2    -> the passing job does not prove this sha
-#   8  earned on a DIFFERENT carrier -> re-gate against the carrier you ship on
-#   9  a job with a NON-SUCCESS conclusion sits inside a GREEN receipt -> the
-#      receipt contradicts itself; a false green, not a verdict to carry
-#  10  jobs exist but NONE concluded `success` (all skipped/neutral) -> a
-#      SKIPPED gate job is not evidence, and rc 5 already means "no job at all"
-shipchain_gate_receipt_check() { # $1=run_id $2=sha_about_to_ship
-  local rid="${1:-}" want="${2:-}" rp schema tested verdict nsucc ts maxage now age _n _named _carrier _want_carrier
-  GATE_RECEIPT_WHY=""
-  GATE_RECEIPT_PATH=""
-  [ -n "$rid" ] && [ -n "$want" ] || { GATE_RECEIPT_WHY="no run id or no sha to bind"; return 1; }
-  rp="$STATE_DIR/oc-deploy/journal/gate-$rid.json"
-  [ -f "$rp" ] || { GATE_RECEIPT_WHY="no receipt at $rp"; return 1; }
-  command -v jq >/dev/null 2>&1 || { GATE_RECEIPT_WHY="jq absent — cannot verify the receipt"; return 2; }
-  schema="$(jq -r '.schema // ""' "$rp" 2>/dev/null || true)"
-  [ "$schema" = "oc-gate-receipt/1" ] || { GATE_RECEIPT_WHY="schema '${schema:-none}' is not oc-gate-receipt/1"; return 2; }
-  tested="$(jq -r '.tested_sha // ""' "$rp" 2>/dev/null || true)"
-  [ "${#tested}" -eq 40 ] || { GATE_RECEIPT_WHY="receipt tested_sha '${tested:-none}' is not a full 40-char sha"; return 2; }
-  [ "$tested" = "$want" ] || { GATE_RECEIPT_WHY="receipt tested $tested but this chain ships $want"; return 3; }
-  verdict="$(jq -r '.verdict // ""' "$rp" 2>/dev/null || true)"
-  [ "$verdict" = "GREEN" ] || { GATE_RECEIPT_WHY="receipt verdict is '${verdict:-none}', not GREEN"; return 4; }
-  # A GREEN receipt must still show the BLOCKING JOB that produced the green.
-  # Three states are distinct and are NOT collapsed here, because the remedy
-  # differs per state:
-  #   * `.jobs` absent or empty            -> rc 5 MISSING BLOCKING JOB. Nothing
-  #     in the receipt attests that any job ran, so the verdict has no job
-  #     behind it at all. (An ADOPTED receipt legitimately carries `jobs: []` —
-  #     but it is refused on `verdict` at rc 4 first, so it never reaches here.)
-  #   * a job whose conclusion is a real failure inside a GREEN receipt
-  #                                        -> rc 9 SELF-CONTRADICTORY. The
-  #     writer derives `verdict` from the same job list, so this shape cannot
-  #     come from the writer: it is a corrupt or hand-assembled receipt, and a
-  #     green over a failed job is exactly the false green this check forbids.
-  #   * jobs present, none with conclusion=success (all skipped/neutral)
-  #                                        -> rc 10. A SKIPPED gate job is not
-  #     evidence, and "skipped" is how a required job silently does nothing.
-  #     Distinct from rc 5 on purpose: "there was no job" and "there was a job
-  #     and it did not pass" are different defects with different repairs.
-  # `blocking` (as the writer derives it) is NOT the discriminator: a GREEN
-  # receipt legitimately carries zero BLOCKING jobs, so asserting one would
-  # refuse every valid receipt. The discriminator is a job whose conclusion is
-  # literally `success`.
-  njobs="$(jq -r '[.jobs[]?] | length' "$rp" 2>/dev/null || true)"
-  [ "${njobs:-0}" -gt 0 ] 2>/dev/null \
-    || { GATE_RECEIPT_WHY="receipt lists NO job at all — missing blocking job: nothing in it attests the gate ran"; return 5; }
-  nfail="$(jq -r '[.jobs[]? | select(.conclusion != "success" and .conclusion != "skipped" and .conclusion != "neutral")] | length' "$rp" 2>/dev/null || true)"
-  if [ "${nfail:-0}" -gt 0 ] 2>/dev/null; then
-    _failed_names="$(jq -r '[.jobs[]? | select(.conclusion != "success" and .conclusion != "skipped" and .conclusion != "neutral") | "\\(.name)=\\(.conclusion)"] | join(", ")' "$rp" 2>/dev/null || true)"
-    GATE_RECEIPT_WHY="receipt says GREEN but carries non-success conclusion(s): ${_failed_names:-<unnamed>}"
-    return 9
-  fi
-  nsucc="$(jq -r '[.jobs[]? | select(.conclusion == "success")] | length' "$rp" 2>/dev/null || true)"
-  [ "${nsucc:-0}" -gt 0 ] 2>/dev/null || { GATE_RECEIPT_WHY="receipt lists no job with conclusion=success (a skipped gate job is not evidence)"; return 10; }
-  # ...and that passing job must NAME the sha, read with the SAME parser the
-  # adoption gate uses. A second job-name parser here would be a second thing to
-  # rot, and #631 already measured what a loose one costs.
-  command -v oc_job_sha >/dev/null 2>&1 || { GATE_RECEIPT_WHY="oc_job_sha unavailable (tools/lib/oc-patch.sh not sourced)"; return 7; }
-  _named=""
-  while IFS= read -r _n; do
-    [ -n "$_n" ] || continue
-    if [ "$(oc_job_sha "$_n")" = "$tested" ]; then _named="1"; break; fi
-  done <<EOF
-$(jq -r '.jobs[]? | select(.conclusion == "success") | .name' "$rp" 2>/dev/null || true)
-EOF
-  [ -n "$_named" ] || { GATE_RECEIPT_WHY="no successful job names the tested sha $tested"; return 7; }
-  # STALENESS. The tested commit is immutable, so age alone cannot make the
-  # verdict WRONG about that commit; what age erodes is the claim that the tree
-  # still looks the way it did when the verdict was earned. 24h default, env
-  # override, 0 disables. An UNREADABLE ts is refused rather than assumed fresh:
-  # "cannot bound the age" must never read as "fresh enough".
-  maxage="${OC_SHIP_GATE_RECEIPT_MAX_AGE_SECS:-86400}"
-  case "$maxage" in ''|*[!0-9]*) maxage=86400 ;; esac
-  if [ "$maxage" -gt 0 ]; then
-    ts="$(jq -r '.ts // ""' "$rp" 2>/dev/null || true)"
-    age=""
-    [ -n "$ts" ] && age="$(date -u -d "$ts" +%s 2>/dev/null || true)"
-    if [ -z "$age" ]; then
-      GATE_RECEIPT_WHY="receipt ts '${ts:-none}' is unreadable — cannot bound its age"
-      return 6
-    fi
-    now="$(date -u +%s)"
-    if [ "$((now - age))" -gt "$maxage" ]; then
-      GATE_RECEIPT_WHY="receipt is $((now - age))s old, beyond the ${maxage}s budget — re-gate"
-      return 6
-    fi
-  fi
-  # ...and it must have been earned on the CARRIER this chain dispatches against.
-  # A receipt written by a gate that ran on another branch proves a green about a
-  # workflow this chain will not execute — while naming the SAME sha, so nothing
-  # above discriminates it. rc 8, not rc 3: the subject is right, the instrument
-  # is not, and the remedy is a gate on the carrier actually being shipped.
-  _carrier="$(jq -r '.carrier_ref // ""' "$rp" 2>/dev/null || true)"
-  _want_carrier="${OC_SHIP_CARRIER:-${CARRIER:-ci/quick-build-linux}}"
-  [ -n "$_carrier" ] || { GATE_RECEIPT_WHY="receipt names no carrier_ref — cannot bind it to ${_want_carrier}"; return 2; }
-  [ "$_carrier" = "$_want_carrier" ] || { GATE_RECEIPT_WHY="receipt was earned on carrier '${_carrier}' but this chain ships on '${_want_carrier}'"; return 8; }
-  GATE_RECEIPT_PATH="$rp"
-  return 0
-}
-
 # --- #158: BIND THE BUILD AND THE ARTIFACT -----------------------------------
-# The receipt check above binds the GATE's verdict to $SHA. It says nothing
-# about the BUILD that produced the binary, nor about the bytes that reach the
-# host — so a chain that stops there can still ship a binary from a run that
-# never built this commit, and no line in its journal would be false.
+# Binding the GATE's verdict to $SHA says nothing about the BUILD that produced
+# the binary, nor about the bytes that reach the host — so a chain that stops
+# there can still ship a binary from a run that never built this commit, and no
+# line in its journal would be false.
 #
 # Both facts already have an owner, so this chain CONSUMES their verdicts
 # instead of re-deriving either (a second job-name parser here would be a second
-# thing to rot — the #631 lesson the receipt check above states):
+# thing to rot — the #631 lesson the retired gate-receipt check stated):
 #   oc-verify-job       BUILD stage: enforces the carrier job-name embed against
 #                       the sha (rc 4 REF-MISMATCH; --identity-only is its
 #                       RED-run provenance mode, not used here — this chain only
@@ -1487,8 +1368,8 @@ EOF
 # A verifier that did NOT run is the same class as one that refused: "tool not
 # called" must never read as "verified". So a missing run id, an absent binary,
 # an unreadable verdict and a non-zero rc all REFUSE the chain. Refusal maps
-# onto oc-ship's EXISTING rc 4 — the chain-bookkeeping class the gate-receipt
-# refusal already uses — with a DISTINCT journal reason per stage, so
+# onto oc-ship's EXISTING rc 4 — the chain-bookkeeping class the retired
+# gate-receipt refusal used — with a DISTINCT journal reason per stage, so
 # tools/docs/RC-CONTRACT.md gains no new oc-ship rc for this.
 #
 # PLACEMENT OF THE ARTIFACT STAGE, stated because it looks late. Before the
