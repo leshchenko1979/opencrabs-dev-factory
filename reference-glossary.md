@@ -47,17 +47,15 @@
   and never tracked. Sweeping it would commit a continuously-appended file on every ledger
   mutation. **Not recoverable from git is its correct property, not a gap** — the durable record
   is the ledger, and `tools/docs/RC-CONTRACT.md` owns the log's schema.
-- **single-flight** — the one box-wide LANDING lock (`$STATE_DIR/ship.lock`,
-  `flock -n`). It serializes **landings, never gate dispatches**: it is taken at
-  LEG3 (ff-merge) and released from the exit trap after LEG5 (swap poll), so it
-  is held across a real carrier build, not across the CI gate — LEG1 runs
-  unlocked, and concurrent gates are normal. Budget `SHIP_LOCK_WAIT` =
-  `WAIT + 600` s (3300 s), i.e. it OUTLASTS the hold it waits on; a budget
-  shorter than the hold expires every queued chain by construction. Env
-  `SHIP_LOCK_TIMEOUT` wins over the default; `OC_SHIPCHAIN_LOCK_WAIT` is the
-  file's own-prefix alias. Contention is a QUEUE condition, not a fault: it
-  exits **rc 9 SHIP-LOCK-TIMEOUT**, and the chain re-arms that class itself
-  (`OC_SHIPCHAIN_REARM_MAX`, default 2).
+- **single-flight** — the one-active-build invariant, carried by the carrier workflow's GitHub
+  Actions `concurrency: group:` (1 active + 1 pending; a further dispatch cancels and replaces the
+  pending run). It serializes **builds**, never landings and never gate dispatches: `oc-status`
+  and `oc-ship` accept descendant builds by ancestry matching, so pushes landing during a build
+  coalesce into it instead of queueing behind it. **The landing lock was RETIRED 2026-12-12**:
+  `acquire_ship_lock` had zero callers (`--from-main` takes no lock and the landing half that held
+  it is gone), so `$STATE_DIR/ship.lock`, `SHIP_LOCK_TIMEOUT`, `OC_SHIPCHAIN_LOCK_WAIT` and
+  `rc 9 SHIP-LOCK-TIMEOUT` all went with it — do not raise either env var, and do not read rc 9
+  as a queue condition. `RC-CONTRACT.md` keeps the rc-9 row as history only.
 - **CI gate** — the `pr-checks.yml` dispatch on a worktree/PR head branch: four jobs —
   `fmt` (soft-fail) + `clippy --all-features` + the blocking verdict `pr-gates-nextest`
   (`cargo nextest run --cargo-profile ci --features <shipped set>`) + a SEPARATE

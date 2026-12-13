@@ -1,6 +1,6 @@
 # REFERENCE — the ship chain's trap stack
 
-**Owns:** the `oc-ship` / `oc-build` failure-mode and rc register, the exit-code actions, the conflict-quality gate, the post-landing-lock ancestor re-check, the docs-only LEG1 skip, post-rewrite swap recovery, carrier coalescence, the features-compat gate and the abort levers.
+**Owns:** the `oc-ship` / `oc-build` failure-mode and rc register, the exit-code actions, the conflict-quality gate, the pre-LEG3 ancestor re-check, the docs-only LEG1 skip, post-rewrite swap recovery, carrier coalescence, the features-compat gate and the abort levers.
 
 **Load when:** you are the SHIPPER reconciling a chain, or an EDITOR reading a red that came back to you. It is REFERENCE, not role procedure — `editor.md` and `shipper.md` are the procedures.
 
@@ -18,9 +18,9 @@ arming a chain is an ORDER-gate violation, not a preference — the split routes
 enrolled workers and leaves the other 72 able to run it silently. Override:
 `OC_SHIP_ROLE_OVERRIDE=<role>`, journalled like `OC_SHIPCHAIN_NO_DOCS_SKIP`.
 2. **Leg 2 (Issue Log) — SKIPPED on the shipper's path** (`--from-main` skips LEG1–LEG3 as a unit). On a branch-chain call, `--issue <N>` posts the per-commit implementation comment via `oc-issue-log`.
-3. **Leg 3 (Fast-Forward Merge) — SKIPPED on the shipper's path**, because the sha is already on `main`. On a branch-chain call it fetches fork `main`, verifies fast-forwardability and pushes `<branch>:main`, serialized via `ship.lock`. Its `--ff-only` refusal is the designed signal for a lane to rebase.
+3. **Leg 3 (Fast-Forward Merge) — SKIPPED on the shipper's path**, because the sha is already on `main`. On a branch-chain call it fetches fork `main`, verifies fast-forwardability and pushes `<branch>:main`. Its `--ff-only` refusal is the designed signal for a lane to rebase. **No landing lock** (`acquire_ship_lock` deleted 2026-12-12, zero callers).
 4. **Leg 4 (Carrier Ship) — ADOPTS, does not dispatch.** The landing already fired a push-triggered carrier run (`quick-build-linux.yml`, `on: push: branches: [main]`); LEG4 looks it up by `head_sha` and adopts it, passing the id onward. It dispatches `oc-build ship --sha <sha> --execute` **only when no run exists for that sha**, and a run already at terminal RED is a refusal (`oc-build` rc 6 CARRIER-RED), never a second dispatch — a fresh dispatch onto a live ref cancels the run the chain waits for. Truth: `adoptable_push_run_for_sha` in `oc-build`.
-5. **Leg 5 (Swap & Seal):** Bounded-polls carrier execution (`oc-status poll --execute --wait <sec>`) until the binary is live and swapped. Ship-wait default **2700 s** (`OC_SHIPCHAIN_SHIP_WAIT`). A shorter budget mislabels a still-building run as **SHIP-WAIT-TIMEOUT — `rc 8`, not `rc 6`**: rc 8 means the run is still BUILDING and must NOT be dispatched again, while rc 6 is a poll verdict on a run already terminal. After the swap the landing lock is released and `git gc --auto` of the state repo runs in the background at idle I/O priority (`ionice -c3 nice -n 19`) — never awaited, deduped while one runs, no cron or timer, and a failed gc does not fail the ship (factory #177).
+5. **Leg 5 (Swap & Seal):** Bounded-polls carrier execution (`oc-status poll --execute --wait <sec>`) until the binary is live and swapped. Ship-wait default **2700 s** (`OC_SHIPCHAIN_SHIP_WAIT`). A shorter budget mislabels a still-building run as **SHIP-WAIT-TIMEOUT — `rc 8`, not `rc 6`**: rc 8 means the run is still BUILDING and must NOT be dispatched again, while rc 6 is a poll verdict on a run already terminal. After the swap, state-repo housekeeping runs in the background at idle I/O priority (`ionice -c3 nice -n 19`) — never awaited, deduped while one runs, no cron or timer, and a failed gc does not fail the ship (factory #177; byte-aware trigger since #149).
 
 **Carrier Coalescence & Ancestry Matching (v0.4.148):** no lane serializes on a
 carrier lock before dispatch — descendant builds are accepted via ancestry matching, host swaps
@@ -79,7 +79,7 @@ Failures and interruptions follow the mechanical automation vs. manual resolutio
 3. Grep for duplicate imports and doubled tests the resolution left behind.
 4. **Prove nothing was lost** (finding `6cd8175f`, cycle `20260919-c21`): `git diff <new-base> HEAD --stat` must list ONLY files this branch changed. **`oc-rebase-safety audit` DOES settle this after a rebase onto a MOVED main (corrected 2026-12-03; the pre-#275 clause said it could not):** #275 replaced the `C..A` vs `C..B` range-diff against the OLD base with per-commit patch-ids diffed against each commit's OWN parent (`-U0`, one file), so main's edits interleaved around a branch hunk never enter the compare, and a lossless rebase onto a main touching the SAME file reads `SAME`, rc 0. A `CHANGED` / `DROPPED` row is therefore a verdict on the branch's OWN patches, not indeterminacy: `tools/ship/oc-land` refuses it as `AUDIT-LOSS` (rc 4), and the remedy is to keep every branch patch intact across the rebase (no squash, no edit, no dropped commit), re-gate once, land.
 
-**Post-landing-lock ancestor re-check — MANDATORY before LEG3 lands (finding `127429e6`, cycle `20260919-c21`):** the gate (LEG1) runs BEFORE the landing lock is taken, so "gate green" → "lock acquired" is unprotected — and LEG3 is a bare `git merge --ff-only` with **no rebase of its own**. Any lane landing on fork `main` in that window makes your branch a non-fast-forward and LEG3 dies `rc 5` (cause **(a)** above). **A chain queued on `ship.lock` is doomed if `origin/main` moved while it waited** — it takes the lock, then refuses. After acquiring the lock, re-check ancestry against the CURRENT remote tip:
+**Pre-LEG3 ancestor re-check — a LANE owes this on a branch-chain call (finding `127429e6`, cycle `20260919-c21`; re-scoped 2026-12-13 when the landing lock was deleted):** LEG3 is a bare `git merge --ff-only` with **no rebase of its own**, so any lane landing on fork `main` between your gate and your merge makes your branch a non-fast-forward and LEG3 dies `rc 5` (cause **(a)** above). **No lock serializes you against that window** and nothing re-checks for you. Before merging, re-check ancestry against the CURRENT remote tip:
 
 ```bash
 git -C ~/opencrabs-wt/<task> fetch origin
@@ -143,7 +143,7 @@ onto the gated ref (which cancels live runs) and never an arm.
 - **Concurrency semantics:** `ci/quick-build-linux` runs under `concurrency: group: quick-build-linux` with default queuing (1 active + 1 pending; further dispatches cancel and replace the pending run). Editors push to `origin/main` immediately — no carrier lock before dispatch.
 - **Coalescence:** `oc-build`/`oc-status` and `oc-ship` accept descendant builds by ancestry matching (`git merge-base --is-ancestor "$SHA" "$CAND_SHA"`), so pushes landing while a build runs coalesce into one build and every contributing editor recognises its commit as deployed without a redundant dispatch.
 - **Host swap mutex:** host binary swaps stay strictly serialized and monotonic via `host-swap.lock` (`flock -x $STATE_DIR/host-swap.lock`) plus lineage verification — a stale binary cannot overwrite a newer one.
-- **Merge serialization:** `oc-ship` serializes Leg 3 (fast-forward merge) via `ship.lock`.
+- **Merge serialization:** none — LEG3 is a bare `git merge --ff-only`; the landing lock died 2026-12-12. A concurrent landing is `rc 5`, not a queue.
 
 ## Features-compat gate — no silent feature-loss swaps (HQ ruling 2026-09-04, MANDATORY) [LANE]
 
