@@ -4,21 +4,38 @@
 # Born from the 2026-08-29 ghost incident + the 16:45Z "all four persisted"
 # correction: a report that lives only in session memory is NOT persisted.
 #
-# usage: oc-review-persist <lens> <text | @file | -> [--dir DIR]
+# usage: oc-review-persist <lens> <text | @file | -> --dir DIR
 #   lens ∈ A-J + self + named lenses (see LENSES whitelist below)
 #          deletion-safety
 #   @file reads the report body from a file; - reads stdin; anything else is
 #         literal report text (quote it).
-#   DIR defaults to the I-5.1 CORPUS: reviews/<YYYYMMDD>-cycle/reports/ in the
-#   skill repo (cycle-local index.log - the one that wins on divergence).
-#   OC_REVIEW_DIR=/tmp restores the volatile fallback. Writes
+#   DIR is REQUIRED, and it must be the directory the CENSUS GATE reads:
+#   <cycle>/reports. `check-cycle` resolves its read root there and nowhere else
+#   (RD in this file), so a report written anywhere else is invisible to the
+#   gate that decides whether the cycle may close. Writes
 #   skill-review-<lens>-<YYYYMMDD>.md (same-day
 #   re-run OVERWRITES, noted in the file header) and appends ONE index line:
 #       skill-review-index.log:  ts|lens|path|sha256|bytes
 #   The index line is the receipt Duty-6/7 quote — no receipt, no "persisted".
 #
-# Exit codes: 0 persisted + re-read verified · 2 usage (bad lens/empty input)
-#   · 3 re-read sha256 mismatch (storage NOT trusted) · 4 write failure.
+#   #390: an unreadable target is REFUSED (rc 2), never warned. Three shapes:
+#   no --dir at all (the old implicit default was the FROZEN skill-repo
+#   reviews/ tree — three laws forbid writing it, and the gate cannot read it);
+#   a DIR that is not a `reports` directory (the gate reads <cycle>/reports, so
+#   the write lands one level high and comes back MISSING); a DIR inside the
+#   frozen tree. Every refusal NAMES the path the gate can read. A warning is
+#   not a fix here: the caller is a sub-agent that reads "persisted" and stops,
+#   which is exactly how c32 minted 18 receipts for 11 reports.
+#   OC_REVIEW_DIR may stand in for --dir and obeys the SAME guards — so the old
+#   "OC_REVIEW_DIR=/tmp" volatile fallback now loses to R3 whenever it would land
+#   in the frozen tree. The guards are SHAPE-based, not "must be named reports":
+#   a bare scratch directory is still accepted, because check-cycle's own
+#   fallback (`RD="$CY/reports"; [ -d "$RD" ] || RD="$CY"`) does read it. Only
+#   the shapes the gate provably cannot read are refused.
+#
+# Exit codes: 0 persisted + re-read verified · 2 usage (bad lens/empty input,
+#   target directory the gate cannot read) · 3 re-read sha256 mismatch (storage
+#   NOT trusted) · 4 write failure.
 #
 # usage: oc-review-persist check-cycle <cycle-dir> [--catalog DIR] [--strict-receipt]
 #   The Duty-6 CENSUS GATE (I-6.1 remedy 2, v0.4.162). "Did every catalog lens
@@ -74,7 +91,7 @@ trap 'oc_log_finish $?' EXIT
 
 LENSES=" A B C D E F G H I J self redundancy-ontology efficiency-creep cli-automation deletion-safety brain-scrub "   # E F G added v0.4.72; H (ledger health) v0.4.114; I (meta-review) v0.4.115; J (mechanical enforcement) v0.4.161 — whitelist var itself missed in v0.4.114 (message-only edit), fixed v0.4.115. F-6 v0.4.119: single letters A–J are now ENFORCED whitelist entries — adding a letter here is the only path to accepting it (previously the case-glob short-circuit made these 9 entries dead). v0.4.161: the case-globs in the dispatch below MUST widen in the same edit — a whitelist-only change leaves J accepted (via the *) arm) while J1 still dies on the stale [A-I][0-9] glob.
 die() { echo "oc-review-persist: $2" >&2; exit "$1"; }
-[ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ] && { echo "usage: oc-review-persist <lens> <text | @file | -> [--dir DIR]"; echo "       oc-review-persist check-cycle <cycle-dir> [--catalog DIR] [--strict-receipt]"; echo "Exit: 0 persisted + re-read verified / 2 usage / 3 re-read sha-mismatch / 4 write-fail"; echo "       oc-review-persist validate <cycle-dir|state.json> [--schema FILE] [--json]"; echo "      check-cycle: 0 census complete / 2 usage / 3 catalog underivable / 5 lenses missing (with --strict-receipt: unreceipted/unpersisted)"; echo "      validate (KEY-SET CLOSURE): 0 every key ⊆ the ruled set / 2 usage / 3 schema underivable / 5 unknown key(s)"; exit 0; }  # C-#3: help=0
+[ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ] && { echo "usage: oc-review-persist <lens> <text | @file | -> --dir <cycle>/reports"; echo "       oc-review-persist check-cycle <cycle-dir> [--catalog DIR] [--strict-receipt]"; echo "Exit: 0 persisted + re-read verified / 2 usage (incl. a --dir the census gate cannot read) / 3 re-read sha-mismatch / 4 write-fail"; echo "       oc-review-persist validate <cycle-dir|state.json> [--schema FILE] [--json]"; echo "      check-cycle: 0 census complete / 2 usage / 3 catalog underivable / 5 lenses missing (with --strict-receipt: unreceipted/unpersisted)"; echo "      validate (KEY-SET CLOSURE): 0 every key ⊆ the ruled set / 2 usage / 3 schema underivable / 5 unknown key(s)"; exit 0; }  # C-#3: help=0
 
 # ---- check-cycle (I-6.1 remedy 2, v0.4.162) ------------------------------------
 # Gate, not memory. See the exit-code block at the top of this file for the
@@ -373,7 +390,12 @@ fi
 # ---- selftest (44 cases + validate legs) ---------------------------------------
 if [ "${1:-}" = "--selftest" ] || [ "${1:-}" = "selftest" ]; then
   export OC_TOOLS_NOLOG=1
-  T="$(mktemp -d)"; P=0; F=0; day="$(date -u +%Y%m%d)"
+  # #390: the scratch root is a `reports`-named directory, because that is the
+  # only shape the census gate can read and the tool now REFUSES anything else.
+  # (The suite's own targets were `$T` = a bare mktemp dir before this change,
+  # which is exactly the shape the tool had to stop certifying.)
+  MROOT="$(mktemp -d)"; T="$MROOT/reports"; mkdir -p "$T"
+  P=0; F=0; day="$(date -u +%Y%m%d)"
   chk() { if [ "$2" = "$3" ]; then P=$((P+1)); else F=$((F+1)); echo "  FAIL rp - $1 (want rc=$2 got rc=$3)" >&2; fi; }
   okf() { if eval "$1" >/dev/null 2>&1; then P=$((P+1)); else F=$((F+1)); echo "  FAIL rp - $2" >&2; fi; }
   ME="$0"
@@ -414,8 +436,8 @@ if [ "${1:-}" = "--selftest" ] || [ "${1:-}" = "selftest" ]; then
   # reviews dir, not $T, so absence in $T is true even for the defect).
   bash "$ME" B "typo swallowed nothing" --dirr "$T" >/dev/null 2>&1; chk "typo-flag-persists-nothing" 2 $?
   # --dir itself keeps working on the lens path (the advertised contract).
-  bash "$ME" C "dir honoured" --dir "$T/d250" >/dev/null 2>&1; chk "dir-honoured" 0 $?
-  okf "[ -f '$T/d250/skill-review-C-$day.md' ]" "dir-honoured-writes-there"
+  bash "$ME" C "dir honoured" --dir "$T/d250/reports" >/dev/null 2>&1; chk "dir-honoured" 0 $?
+  okf "[ -f '$T/d250/reports/skill-review-C-$day.md' ]" "dir-honoured-writes-there"
   # lens J (v0.4.161, HQ order d72bd52d; owner order: "make it a separate
   # lens"). This case asserted J REJECTED until v0.4.161 -- it is INVERTED, not
   # deleted. J alone proves only the whitelist; J1 proves the case-globs widened
@@ -435,17 +457,63 @@ if [ "${1:-}" = "--selftest" ] || [ "${1:-}" = "selftest" ]; then
   okf "grep -q 'from file' '$T/skill-review-B-$day.md'" "at-file-content"
   bash "$ME" A "report two" --dir "$T" >/dev/null 2>&1; chk "same-day-overwrite" 0 $?
   okf "grep -q 'report two' '$T/skill-review-A-$day.md' && grep -q 'same-day overwrite' '$T/skill-review-A-$day.md'" "overwrite-noted"
-  # I-5.1 CORPUS default (v0.4.127): unset OC_REVIEW_DIR must land in
-  # reviews/<cycle>/reports/ under the skill repo, NOT /tmp root.
-  # For selftest: run inside an isolated mock skill root to protect live reports.
+  # ---- #390: the tool REFUSES a target the census gate cannot read -----------
+  # The defect: `--dir` was honoured VERBATIM while check-cycle reads
+  # `<cycle>/reports` and nowhere else, so a compliant lane got rc 0 + a receipt
+  # line + the word "persisted" and the gate then called its lens MISSING.
+  # Measured on c32: 11 of 11 lenses, 18 receipt rows for 11 reports, filed
+  # independently three times (C-12, D-7, I-7). A warning is not a fix — the
+  # caller is a sub-agent that reads "persisted" and stops — so the write is
+  # REFUSED (rc 2) and the refusal NAMES the path the gate reads.
+  #
+  # ARM 2 (the BRIEF's own command): `--dir <cycle>` where `<cycle>/reports`
+  # exists. Nothing may be written; rc must be 2; the message must name
+  # `<cycle>/reports`, not merely complain.
+  A390="$T/a390"; mkdir -p "$A390/reports"
+  bash "$ME" A "arm2 cycle-root probe" --dir "$A390" >"$T/v390.out" 2>&1; chk "refuse-cycle-root-rc" 2 $?
+  grep -qF -- "--dir $A390/reports" "$T/v390.out" && P=$((P+1)) || { F=$((F+1)); echo "  FAIL rp - refuse-cycle-root-names-correct-path" >&2; }
+  # The refusal must be TOTAL: rc 2 alone is satisfiable by a tool that writes
+  # first and complains after, and a report sitting in the cycle root is the
+  # defect itself. Assert the directory the gate does NOT read stayed empty.
+  okf "[ ! -f '$A390/skill-review-A-$day.md' ] && [ ! -f '$A390/skill-review-index.log' ]" "refuse-cycle-root-writes-nothing"
+  # ARM 1 (the correct command): the SAME lens, one segment down, must succeed
+  # and must leave a file + an index row the gate can find. This is the control
+  # that proves the refusal discriminates on the path and not on the body.
+  bash "$ME" A "arm1 correct probe" --dir "$A390/reports" >/dev/null 2>&1; chk "accept-reports-dir-rc" 0 $?
+  okf "[ -f '$A390/reports/skill-review-A-$day.md' ]" "accept-reports-dir-writes-there"
+  okf "grep -qF '|A|$A390/reports/skill-review-A-$day.md|' '$A390/reports/skill-review-index.log'" "accept-reports-dir-index"
+  # ARM 3 (reachable by OMISSION): no --dir, OC_REVIEW_DIR unset. The old tool
+  # wrote to the FROZEN skill-repo reviews/ tree — three laws forbid it and the
+  # gate cannot read it. It must now REFUSE, and it must refuse BEFORE mkdir, so
+  # the frozen tree gains neither a directory nor a file. Fixture is a mock skill
+  # root so the live reports tree is never touched even if the leg regresses.
   MOCK_SKILL="$(mktemp -d -t oc-skill-mock.XXXXXX)"
-  mkdir -p "$MOCK_SKILL/tools/state" "$MOCK_SKILL/reviews/$(date -u +%Y%m%d)-cycle/reports"
+  mkdir -p "$MOCK_SKILL/tools/state"
   cp "$ME" "$MOCK_SKILL/tools/state/oc-review-persist"
   chmod +x "$MOCK_SKILL/tools/state/oc-review-persist"
-  OC_REVIEW_DIR= bash "$MOCK_SKILL/tools/state/oc-review-persist" C "corpus-default probe" >/dev/null 2>&1; chk "corpus-default-rc" 0 $?
-  MOCK_CORPUS="$MOCK_SKILL/reviews/$(date -u +%Y%m%d)-cycle/reports"
-  [ -f "$MOCK_CORPUS/skill-review-C-$day.md" ] && P=$((P+1)) || { F=$((F+1)); echo "  FAIL rp - corpus-default-file" >&2; }
-  grep -qF "|C|$MOCK_CORPUS/skill-review-C-$day.md|" "$MOCK_CORPUS/skill-review-index.log" 2>/dev/null && P=$((P+1)) || { F=$((F+1)); echo "  FAIL rp - corpus-default-index" >&2; }
+  OC_REVIEW_DIR= OC_DEV_STATE="$MOCK_SKILL/state" bash "$MOCK_SKILL/tools/state/oc-review-persist" C "arm3 omission probe" >"$T/v390b.out" 2>&1
+  chk "refuse-no-dir-rc" 2 $?
+  # Pin the refusal to R1 SPECIFICALLY. An earlier draft only matched "--dir ",
+  # which R3's message also contains — so mutating R1 back to a silent default
+  # (DIR="$DEFAULT_DIR") left every arm-3 leg GREEN while the tool once again
+  # wrote into the frozen tree's shape. The message must be the NO-DIR refusal
+  # and must name the live root, not the frozen one.
+  grep -qF "no --dir:" "$T/v390b.out" && grep -qF -- "--dir $MOCK_SKILL/state/reviews/<cycle>/reports" "$T/v390b.out" && P=$((P+1)) || { F=$((F+1)); echo "  FAIL rp - refuse-no-dir-names-the-correct-path" >&2; }
+  okf "[ ! -e '$MOCK_SKILL/reviews' ]" "refuse-no-dir-writes-nothing-to-frozen-tree"
+  # ARM 3b: an EXPLICIT --dir into the frozen tree is refused too — omission is
+  # not the only route, and a lane that copy-pastes the old default must not
+  # succeed either. Here the frozen tree EXISTS, which is the real-world shape.
+  mkdir -p "$MOCK_SKILL/reviews/20260101-cycle/reports"
+  OC_DEV_STATE="$MOCK_SKILL/state" bash "$MOCK_SKILL/tools/state/oc-review-persist" C "frozen probe" --dir "$MOCK_SKILL/reviews/20260101-cycle/reports" >"$T/v390c.out" 2>&1
+  chk "refuse-frozen-tree-rc" 2 $?
+  okf "[ -z \"\$(ls -A '$MOCK_SKILL/reviews/20260101-cycle/reports' 2>/dev/null)\" ]" "refuse-frozen-tree-writes-nothing"
+  # ARM 3c: POSITIVE CONTROL for the frozen check. The SAME path under a state
+  # root that IS the skill root (the mktemp-fixture shape the suite itself uses)
+  # must be ALLOWED — otherwise the guard is just "refuse everything under
+  # reviews/", which would break every fixture and teach the next reader to
+  # delete it.
+  OC_DEV_STATE="$MOCK_SKILL" bash "$MOCK_SKILL/tools/state/oc-review-persist" C "coincident-root probe" --dir "$MOCK_SKILL/reviews/20260101-cycle/reports" >/dev/null 2>&1
+  chk "frozen-check-allows-coincident-roots" 0 $?
   rm -rf "$MOCK_SKILL"
   # ---- check-cycle (I-6.1 remedy 2, v0.4.162) --------------------------------
   # Fixture is an ISOLATED mock skill root -- the live catalog is never touched.
@@ -598,25 +666,122 @@ JSON
 fi
 
 # ---- main ----------------------------------------------------------------------
-lens="${1:-}"; src="${2:-}"; # I-5.1 CORPUS default (v0.4.127): unset OC_REVIEW_DIR -> durable corpus
-# reviews/<YYYYMMDD-cycle>/reports/ under the skill repo (index is cycle-local,
-# which wins over the root index). Volatile /tmp only by explicit override.
-_SKILL_ROOT="$(cd "$_OC_DIR/.." && pwd)"
+lens="${1:-}"; src="${2:-}"
+# #390: the target is the directory the CENSUS GATE reads, and the tool REFUSES
+# any target it has already decided is unreadable. `check-cycle` computes its
+# read root as `<cycle>/reports` (falling back to `<cycle>` only when that
+# directory is absent) — in this same file, from the same arguments. Accepting a
+# `--dir` outside that root and then printing a receipt that says "persisted" is
+# the tool certifying a write it knows the gate cannot see: c32 measured 11 of 11
+# lenses, 18 receipt rows for 11 reports, three lenses filing it independently
+# (C-12, D-7, I-7). A warning is not a fix — the caller is a sub-agent that reads
+# "persisted" and stops. Refuse, rc 2, naming the path the gate can read.
+#
+# Three refusals, each naming the CORRECT path:
+#   R1 no target at all. The old implicit default was
+#      <skill root>/reviews/<date>-cycle/reports — the FROZEN skill-repo tree
+#      (hq.md's two-root rule forbids writing a new file into it) AND a
+#      date-named directory no cycle record names, so the gate for the cycle
+#      actually under review could not read it either. Refusing is the only
+#      honest answer: a default that "works" still lands where the gate for THIS
+#      cycle does not look, which is the same defect in a quieter hat.
+#   R2 the target is a CYCLE directory — it has a `reports/` child. The gate
+#      reads <cycle>/reports and nowhere else, so the report would land one level
+#      high: rc 0, a receipt, "persisted", then MISSING at the gate. This is the
+#      exact command every cycle BRIEF handed out (arm 2).
+#   R3 the target is inside the frozen skill-repo `reviews/` tree while the live
+#      state root is a DIFFERENT tree. FROZEN EVIDENCE is read-only; the live
+#      root is $OC_DEV_STATE/reviews/. When the two roots coincide (a mktemp
+#      fixture standing in for both) there is nothing frozen to protect.
+# NB: `a && b || c && d` parses as `((a&&b)||c)&&d` — the first draft of this
+# line ran `pwd` twice and captured TWO lines, so _FROZEN carried a newline and
+# R3's case-glob never matched the target (the frozen-tree refusal silently
+# did nothing). Resolve once, with an explicit fallback.
+_SKILL_ROOT="$(cd "$_OC_DIR/.." 2>/dev/null && pwd -P)" || _SKILL_ROOT="$_OC_DIR/.."
+_STATE_ROOT="${OC_DEV_STATE:-$HOME/.opencrabs/profiles/ops/opencrabs-dev}"
+# Named ONLY for the refusal message (R1): this is the path the tool used to
+# write to by default, and a reader who meets the refusal needs to see it.
 DEFAULT_DIR="$_SKILL_ROOT/reviews/$(date -u +%Y%m%d)-cycle/reports"
-DIR="${OC_REVIEW_DIR:-$DEFAULT_DIR}"; shift 2 2>/dev/null || true
+DIR="${OC_REVIEW_DIR:-}"; EXPLICIT_DIR=0
+[ -n "$DIR" ] && EXPLICIT_DIR=1
+shift 2 2>/dev/null || true
 while [ $# -gt 0 ]; do
   case "$1" in
-    --dir) [ $# -ge 2 ] || die 2 "--dir needs a value"; DIR="${2:-}"; shift 2 ;;
+    --dir) [ $# -ge 2 ] || die 2 "--dir needs a value"; DIR="${2:-}"; EXPLICIT_DIR=1; shift 2 ;;
     # #250: the old `*) shift ;;` silently swallowed ANY unknown token —
     # measured live: `--dirr <path>` (typo) persisted the report to the DEFAULT
     # directory with rc 0, which reads exactly like a successful --dir and
     # silently changes where the report lands. A swallow that cannot be
     # distinguished from an honoured flag is the accepted-but-misread class.
-    *)     die 2 "unknown argument: '$1' (flags: --dir DIR; usage: oc-review-persist <lens> <text | @file | -> [--dir DIR])" ;;
+    *)     die 2 "unknown argument: '$1' (flags: --dir DIR; usage: oc-review-persist <lens> <text | @file | -> --dir <cycle>/reports)" ;;
   esac
 done
 
-[ -n "$lens" ] || die 2 "usage: oc-review-persist <lens> <text | @file | -> [--dir DIR]"
+[ -n "$lens" ] || die 2 "usage: oc-review-persist <lens> <text | @file | -> --dir <cycle>/reports"
+
+# ---- #390: certify ONLY a target the census gate can read ----------------------
+# `check-cycle` resolves its read root to `<cycle>/reports` and nowhere else, in
+# this same file, from the same filesystem. A persist that lands outside it and
+# still returns rc 0 + a receipt is the tool asserting a success it has already
+# decided is unreadable. Refuse (rc 2), naming the path the gate reads.
+_abs() {  # absolute + normalised; symlinks resolved where the path exists
+  case "$1" in /*) _a="$1" ;; *) _a="$PWD/$1" ;; esac
+  if command -v realpath >/dev/null 2>&1; then
+    realpath -m -- "$_a" 2>/dev/null && return 0
+  fi
+  while [ "${#_a}" -gt 1 ] && [ "${_a%/}" != "$_a" ]; do _a="${_a%/}"; done
+  if [ -d "$_a" ]; then (cd "$_a" 2>/dev/null && pwd -P) && return 0; fi
+  _suf=""; _p="$_a"
+  while [ "$_p" != "/" ] && [ ! -d "$_p" ]; do _suf="/${_p##*/}$_suf"; _p="${_p%/*}"; [ -n "$_p" ] || _p="/"; done
+  printf '%s%s\n' "$(cd "$_p" 2>/dev/null && pwd -P || printf '%s' "$_p")" "$_suf"
+}
+_CORRECT="$_STATE_ROOT/reviews/<cycle>/reports"
+
+# R1 — no target at all. Refusing beats defaulting: the old default was the
+# FROZEN skill-repo reviews/ tree (hq.md: FROZEN EVIDENCE, never write a new file
+# into it), and its `<date>-cycle` name matches no cycle record, so even a
+# "working" default wrote where the gate for the cycle under review cannot look.
+# This is arm 3, and it was reachable by OMISSION: OC_REVIEW_DIR is unset in a
+# lane shell, so a lane that simply left the flag off wrote into the frozen tree.
+[ -n "$DIR" ] || die 2 "no --dir: the target directory is REQUIRED and must be the one the census gate reads. Refusing rather than defaulting — the implicit default was '$DEFAULT_DIR', the FROZEN skill-repo reviews/ tree: three laws forbid writing it, and check-cycle cannot read it, so the write would be certified rc 0 and then reported MISSING. Re-run with: --dir $_CORRECT"
+DIR="$(_abs "$DIR")"
+
+# R2 — the target is OUTSIDE the gate's read root. `check-cycle` resolves that
+# root as `RD="$CY/reports"; [ -d "$RD" ] || RD="$CY"` — so for a target X:
+#   * X ends in `reports`                     -> the gate reads X itself. OK.
+#   * X has a `reports/` child                -> the gate reads X/reports, NOT X.
+#                                                A report written to X is
+#                                                invisible: rc 0 + receipt here,
+#                                                MISSING at the gate. This is the
+#                                                arm-2 command every cycle BRIEF
+#                                                handed out, and it is what c32
+#                                                measured 11 of 11 lenses doing.
+#   * X sits directly under a `reviews/` root -> X is a CYCLE dir by this
+#                                                factory's layout. It may pass the
+#                                                fallback today only because
+#                                                reports/ has not been created
+#                                                yet, and goes invisible the
+#                                                moment it is. Refuse the shape,
+#                                                not just the state.
+if [ "$(basename "$DIR")" != "reports" ]; then
+  if [ -d "$DIR/reports" ]; then
+    die 2 "refusing to persist into '$DIR': it is a CYCLE directory, and check-cycle reads its '$DIR/reports' child and nothing else — a report here returns rc 0 and the gate then calls it MISSING. Re-run with: --dir ${DIR%/}/reports"
+  fi
+  if [ "$(basename "$(dirname "$DIR")")" = "reviews" ]; then
+    die 2 "refusing to persist into '$DIR': it sits directly under a reviews/ root, i.e. it is a CYCLE directory, and check-cycle reads '$DIR/reports' only — a report here returns rc 0 and the gate then calls it MISSING. Re-run with: --dir ${DIR%/}/reports"
+  fi
+fi
+
+# R3 — the target is inside the FROZEN skill-repo `reviews/` tree while the live
+# state root is a DIFFERENT tree. FROZEN EVIDENCE is read-only (hq.md's two-root
+# rule); the live root is $OC_DEV_STATE/reviews/. When the two roots coincide —
+# a mktemp fixture standing in for both — there is nothing frozen to protect, so
+# the write is allowed.
+_FROZEN="$(_abs "$_SKILL_ROOT/reviews")"; _LIVE="$(_abs "$_STATE_ROOT/reviews")"
+case "$DIR" in
+  "$_FROZEN"|"$_FROZEN"/*)
+    [ "$_FROZEN" = "$_LIVE" ] || die 2 "refusing to persist into '$DIR': the skill-repo reviews/ tree ('$_FROZEN') is FROZEN EVIDENCE and no new file may be written into it. The live root is '$_LIVE'. Re-run with: --dir $_CORRECT" ;;
+esac
 # F-6 (v0.4.119): single letters route through the LENSES whitelist too —
 # the old [A-I] case-glob short-circuit made the 9 letter entries dead and a
 # letter-only whitelist edit silently no-op (the v0.4.114 failure mode).
