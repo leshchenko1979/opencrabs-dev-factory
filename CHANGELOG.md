@@ -1,5 +1,25 @@
 <!-- rotation: entries older than v0.4.379 are in tools/docs/archive/CHANGELOG-v0.4.354-v0.4.378.md and tools/docs/archive/CHANGELOG-pre-v0.4.354.md -->
 
+## v0.4.398 — traps carries the failure-mode table, RC-CONTRACT the rc register
+
+TOOLSMITH's #380, landed as filed: row 5 inserted, the gate-cancel tail moved out to pay for it, every pointer that called `reference-ship-traps.md` "the rc register" re-pointed.
+
+| file | before | after | delta |
+|---|---|---|---|
+| `reference-ship-traps.md` | 32,764 B | 31,875 B | −889 |
+| `editor.md` | 53,156 B | 53,332 B | +176 |
+| `tools/docs/RC-CONTRACT.md` | 327,296 B | 328,863 B | +1,567 |
+
+traps sits **893 B under** the 32,768 cap (`tools/audit/oc-lint-laws:204`). Lint keeps its four pre-existing FILE-OVERSIZE findings and gains none — the corpus was left as red as found, per TOOLSMITH's instruction; no attempt was made to green it.
+
+**The gap in the plan, and why the move is not a move.** The destination `oc-gate` row in RC-CONTRACT contained `oc-gate resume` 0, `PUSH AGAIN` 0, `chain_rearm_action` 0, `GATE_SUPERSEDING` 0, `norearm-gate-infra-6-cancelled` 0. Relocating the 1,566 B tail verbatim would have put a 174 B pointer in traps aiming at a row that narrates the recovery without naming a single verb that reaches it — the text would have survived the move and the *action* would not. Those facts are appended in the same edit, so the pointer resolves to something a lane can execute.
+
+- **`reference-ship-traps.md` row 5** — *Carrier CANCELLED, no verdict*, `rc=4` `CARRIER-SUPERSEDED` / `CARRIER-CANCELLED-UNKNOWN`, verbatim from TOOLSMITH, inserted after row 4. Two rc-4 tokens that row 2's "fix, push, re-run" prescription gets wrong.
+- **`reference-ship-traps.md:72`** — the 1,566 B gate-cancel tail replaced by a 174 B pointer to the `oc-gate` row. Not deleted: relocated, with its four recovery facts added at the destination.
+- **`editor.md:338`** — the editor's rc register is `tools/docs/RC-CONTRACT.md` (one row per tool); traps carries the failure-mode **table**, whose coarse rc buckets cannot distinguish `CARRIER-RED` from `CARRIER-SUPERSEDED`, both rc 4.
+
+Refs #380.
+
 ## v0.4.397 — the landing lock is retired from law, and the v0.4.396 entry loses its duplicate
 
 **The landing lock.** `acquire_ship_lock` was deleted from `oc-ship` on 2026-12-12: it had zero callers, because `--from-main` takes no landing lock and the landing half that held it is retired. The law did not follow. `reference-ship-traps.md:82` still ordered a **MANDATORY** ancestor re-check "after acquiring the lock", so a shipper obeying it went looking for a mechanism that does not exist, to protect a leg that never runs on its path.
