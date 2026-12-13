@@ -320,7 +320,15 @@ change only on census evidence + owner word (ship-time fold, §FAMILY: META).
      one this subject protects). Evidence format unchanged: every finding cites
      the ledger row n + the verifiable artifact (git/gh/log) that confirms or
      breaks it — quote-or-no-finding. H reviews the JOURNAL, never edits it;
-     corrections land as new rows or law edits via HQ.
+     corrections land as new rows or law edits via HQ. **Every H lens shell runs
+     with `OC_LEDGER_READONLY=1` exported.** `sweep-closed-claims` is a WRITE verb
+     (it stamps an addressed `unclaim` per closed issue) and must be invoked with
+     `--dry-run`, or not at all; the same holds for `stamp`, `ack` and `unclaim`.
+     A reviewer that stamps a row has contaminated the object of review; the
+     correction is an HQ note row, never a second write by the reviewer (c32:
+     n=27642/n=27645 by lens H, corrected in n=27665). Until the tool honours the
+     guard, this is a rule the lens keeps by hand — the `_ro_guard` code half is
+     ROUTED to Toolsmith.
 
 #### FAMILY: META — review machinery and catalog (added v0.4.114)
 
