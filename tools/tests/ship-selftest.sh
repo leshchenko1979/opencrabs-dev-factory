@@ -855,6 +855,14 @@ EOF
   # the fallback: an rc-5 message the register does not know is NAMED as
   # unclassified, never guessed
   [ "$(_crc 5 "some future message")" = "RC5-UNCLASSIFIED" ] && ok "refusal-class-rc5-fallback-names-itself" || bad "refusal-class-rc5-fallback-names-itself"
+  # #391 F-5: NOT-ANCESTOR is the ONE rc 5 reachable on the surviving --from-main
+  # path, and it used to fall to RC5-UNCLASSIFIED -- so the only refusal a
+  # shipper can actually hit had no remedy where it was needed. Driven with the
+  # die message's own opening shape, not a token copied from the arm. MUTANT
+  # KILLED: deleting the arm turns this RED (verified by running it, not by
+  # reading); the RC5-UNCLASSIFIED leg directly above stays green, so the pair
+  # discriminates rather than both merely existing.
+  [ "$(_crc 5 "--from-main: 1a2b3c4 is NOT an ancestor of origin/main (5d6e7f8) — the flag asserts the commit already LANDED")" = "NOT-ANCESTOR" ] && ok "refusal-class-not-ancestor" || bad "refusal-class-not-ancestor"
   # rc 3/4/6/7/8/9 map to their code classes. NOTE (2026-12-12): rc 7 and rc 9
   # no longer have a PRODUCER in oc-ship (D5 + orphan cleanup removed their only
   # die sites), but `chain_refusal_class` is a live pure function and these two
@@ -1362,8 +1370,8 @@ EOF
   [ -s "$T/wake.log" ] && bad "wake-nowake-suppressed" || ok "wake-nowake-suppressed"
 
   # 11d1. #55: the wake must carry the chain's OWN die text, not the rc legend.
-  # The legend is keyed on the CODE, and rc 5 covers EIGHT causes with opposite
-  # remedies, so a legend can contradict the very run that armed it. Measured
+  # The legend is keyed on the CODE, and rc 5's vocabulary covers causes with
+  # opposite remedies, so a legend can contradict the very run that armed it. Measured
   # 2026-10-25 (ledger n=15480): the wake said "rebase onto fork main and
   # re-gate" while the same run's journal said "Do NOT rebase" -- following the
   # wake would have rewritten a correctly-based gated tip and burned a ~26-min
@@ -1378,11 +1386,15 @@ EOF
   case "$(cat "$T/wake.log" 2>/dev/null)" in *"sentinel-die-text"*) ok "wake-carries-the-die-text" ;;
     *) bad "wake-carries-the-die-text: [$(cat "$T/wake.log" 2>/dev/null)]" ;; esac
   # #55 MUTANT: make _rem fall back to chain_remedy unconditionally -> this leg
-  # must go RED. It forbids the LEGEND's own marker ("EIGHT causes"), not the
-  # pre-#55 wording "rebase onto fork main": that string no longer exists in the
-  # legend at all, so forbidding it could never fail and the leg would have been
-  # decoration (CODE.md item 3). Caught by running the mutant, not by reading.
-  case "$(cat "$T/wake.log" 2>/dev/null)" in *"EIGHT causes"*) bad "wake-must-not-carry-the-legend-when-a-die-text-exists" ;;
+  # must go RED. It forbids the LEGEND's own marker ("its own message is
+  # unavailable"), not the pre-#55 wording "rebase onto fork main": that string
+  # no longer exists in the legend at all, so forbidding it could never fail and
+  # the leg would have been decoration (CODE.md item 3). Caught by running the
+  # mutant, not by reading. NOTE: the marker moved here from "EIGHT causes" when
+  # #391 F-5 retired that count -- the two legs below are a PAIR (one forbids,
+  # one requires) and a marker rename must move BOTH, or the forbid-leg passes
+  # vacuously while the require-leg reddens.
+  case "$(cat "$T/wake.log" 2>/dev/null)" in *"its own message is unavailable"*) bad "wake-must-not-carry-the-legend-when-a-die-text-exists" ;;
     *) ok "wake-prefers-die-text-over-legend" ;; esac
   # ...and with NO die text (a signal, or a wrapped tool's own rc) the legend is
   # still the fallback: the disclosure must not become a silence.
@@ -1391,7 +1403,7 @@ EOF
     OPENCRABS_SESSION_ID="$LEG_UUID" OC_SHIPCHAIN_WAKE_ALLOW_SELFTEST=1 \
     OC_NOTIFY_BIN="$T/bin/opencrabs" WAKELOG="$T/wake.log" CHAIN_INTENT=1 \
     _chain_wake_arming_lane 5 ) >/dev/null 2>&1 || true
-  case "$(cat "$T/wake.log" 2>/dev/null)" in *"EIGHT causes"*) ok "wake-falls-back-to-legend-without-a-die-text" ;;
+  case "$(cat "$T/wake.log" 2>/dev/null)" in *"its own message is unavailable"*) ok "wake-falls-back-to-legend-without-a-die-text" ;;
     *) bad "wake-falls-back-to-legend-without-a-die-text: [$(cat "$T/wake.log" 2>/dev/null)]" ;; esac
 
   # 11d2. #695 + #137/#138: the wake's STATE CLAIM must be READ, not asserted.

@@ -162,20 +162,35 @@
 #   rc 7 in LEG1's resume-poll loop, rc 9 in acquire_ship_lock -- and neither has
 #   a surviving `die`/`exit`. Their remedy arms are deleted with them, and
 #   RC-CONTRACT.md marks both rows NO LONGER EMITTED (history, not a path).
-#   5 — EIGHT distinguishable causes, each a LANE fix; the message and journal name
-#   which one (remedies differ, severity does not):
+#   5 — the causes below, each a LANE fix; the message and journal name which
+#   one (remedies differ, severity does not):
+#     NOT-ANCESTOR        --from-main was told the commit already landed and it
+#                         is NOT in origin/main; land it first, never re-gate
+#     REBASE-GATE         oc-build's own auto-rebase refused; same fix as NON-FF
 #     NON-FF              rebase via oc-rebase-safety, then re-run
 #     STALE-BASE          origin/main moved since the gate; rebase with patch-id
 #                         carry-forward — the gated sha will NOT survive
 #     ALREADY-LANDED      nothing to land; do NOT re-gate
 #     TIP-MOVED           tip != --sha (rebase+force-push mid-gate); re-gate
-#     REBASE-GATE         oc-build's own auto-rebase refused; same fix as NON-FF
 #     LOCAL-MAIN-AHEAD    the checkout's main is ahead of origin/main — wait for the
 #                         owning lane; `merge --ff-only` is a silent no-op here
 #     LOCAL-MAIN-DIVERGED both sides moved; settle with the owner of the ahead commits
 #     STALE-LOCAL-MAIN    the WORKING TREE refused it, not history — read
 #                         `git -C <fork> status`, clear it, re-run
-#   Keep the count equal to `grep -c 'die ".*" 5$'` or delete the number.
+#
+#   WHICH OF THESE CAN ACTUALLY HAPPEN is a property of the ENTRY POINT, and it
+#   is not the same for both. On `--from-main` (LEG1-LEG3 skipped) exactly TWO
+#   are reachable — NOT-ANCESTOR and REBASE-GATE — and those are the two this
+#   file still `die`s 5 from. The other seven are the retired landing half's
+#   vocabulary: their die sites went with it on 2026-12-12 (`d85700875`), but
+#   `chain_refusal_class` keeps the label arms and `ship-selftest.sh` pins every
+#   one of them, because a label costs nothing and a wrapped tool's own message
+#   can still arrive carrying one. So do NOT "correct" the list to two and do
+#   NOT restore a count: the number was wrong at BOTH ends of that change (it
+#   read EIGHT while NINE dies existed, then EIGHT while two did). The list is a
+#   VOCABULARY, not a census — this file's old rule ("keep the count equal to
+#   `grep -c 'die ".*" 5$'`") was unsatisfiable by construction and is retired
+#   with this note (#391 F-5).
 #
 # Re-arms (factory #78) — the classes this tool redoes BY ITSELF; a re-arm `exec`s a
 #   fresh chain from the EXIT handler, so the wake below it is unreachable and the
@@ -342,7 +357,7 @@ chain_remedy() { # $1 = exit code
   case "${1:-}" in
     3) printf '%s' "a PRECONDITION refused before any gate ran, so no gate name can satisfy it -- fix the condition the journal line names (checkout not main, dirty tree, branch not pushed, missing Session-Id signature), then re-arm. Do NOT pass --gated-run: there is no gate to carry." ;;
     4) printf '%s' "a GATE or ORDER verdict, not infra -- read the run/validator output. If the branch was rebased since the gate, re-gate. A run id binds a LANDING, so it belongs on the verb that lands: oc-land --sha <sha> --run <id> (it refuses unless that run names the sha, oc-land:240). On oc-ship --from-main there is no landing left, so --gated-run is REFUSED there by name (#394) -- never a fix for a gate verdict on this path." ;;
-    5) printf '%s' "an rc 5 the chain did not classify, so its own message is unavailable -- and rc 5 covers EIGHT causes with OPPOSITE remedies (ALREADY-LANDED says do NOT re-gate; STALE-LOCAL-MAIN, LOCAL-MAIN-AHEAD and LOCAL-MAIN-DIVERGED say do NOT rebase; NON-FF says rebase). Read the journal line that names the LEG3 cause before acting; a blind rebase here rewrites a possibly correct gated tip and burns the gate." ;;
+    5) printf '%s' "an rc 5 the chain did not classify, so its own message is unavailable -- and rc 5's vocabulary covers causes with OPPOSITE remedies (ALREADY-LANDED says do NOT re-gate; STALE-LOCAL-MAIN, LOCAL-MAIN-AHEAD and LOCAL-MAIN-DIVERGED say do NOT rebase; NON-FF says rebase). Read the journal line that names the LEG3 cause before acting; a blind rebase here rewrites a possibly correct gated tip and burns the gate." ;;
     6) printf '%s' "INFRASTRUCTURE, not a gate -- the wrapped tool's own message is in the journal, so read THAT line; naming a gate cannot fix a dead user bus, a failed handoff or a refused swap. Fix the cause, then resume the leg the journal names. The chain re-arms this class ONLY by MESSAGE: a pre-dispatch prchecks code (4/7/8) with no gate run witnessed, or #92 resuming a named superseder -- never a generic rc 6, so a LEG4 verify-job UNREADABLE (#383) stops here rather than re-dispatching a build for a run that already exists. Either way do NOT re-dispatch a gate that already ran; for an UNREADABLE identity the remedy is to RETRY THE READ." ;;
     8) printf '%s' "the carrier build did not reach a terminal state inside the LEG4 --wait budget -- do NOT re-dispatch it; wait, then resume with: oc-status poll --sha <sha> --execute --wait <sec>." ;;
     *) printf '%s' "re-read the chain journal for the failing leg -- the cause is in its last lines, not in a flag." ;;
@@ -626,7 +641,7 @@ _chain_wake_arming_lane() { # $1 = exit code
   #
   # #55: the chain's OWN die text WINS over the code legend. A legend keyed on
   # the code cannot speak for a code that covers several causes with OPPOSITE
-  # remedies, and rc 5 covers EIGHT: ALREADY-LANDED says do NOT re-gate,
+  # remedies, and rc 5's vocabulary covers several: ALREADY-LANDED says do NOT re-gate,
   # STALE-LOCAL-MAIN and LOCAL-MAIN-AHEAD say do NOT rebase, NON-FF says
   # rebase. Measured 2026-10-25 (ledger n=15480): the wake carried "rebase onto
   # fork main and re-gate" while the SAME run's journal said "Do NOT rebase",
@@ -1121,8 +1136,9 @@ REBASE_SAFETY_BIN="${OC_REBASE_SAFETY_BIN:-$OC_TOOLS_DIR/git/oc-rebase-safety}"
 usage() { awk 'NR==1{next} /^#/{sub(/^# ?/,""); print; next} {exit}' "$SELF" || :; exit 0; }
 # #55: the message is RECORDED before exiting so the EXIT-trap wake can carry
 # the cause the chain actually found instead of a code-wide legend. One rc can
-# cover several causes with OPPOSITE remedies -- rc 5 has EIGHT die sites (keep
-# this equal to `grep -c 'die ".*" 5$'`), where ALREADY-LANDED says do NOT
+# cover several causes with OPPOSITE remedies -- rc 5's register carries a label
+# per cause (its arms outlive the landing half's die sites, and ship-selftest
+# pins every one), where ALREADY-LANDED says do NOT
 # re-gate and the checkout-state arms say do NOT rebase while NON-FF says
 # rebase -- so a legend keyed on the CODE can only be
 # a fallback for an exit that never reached a die (a signal, or a wrapped
@@ -1155,6 +1171,12 @@ chain_refusal_class() { # $1 = exit code, $2 = die message -> prints the class, 
          "STALE-LOCAL-MAIN"*)  printf '%s' "STALE-LOCAL-MAIN" ;;
          "branch tip moved under the chain"*) printf '%s' "TIP-MOVED" ;;
          "NON-FF"*)            printf '%s' "NON-FF" ;;
+         # #391 F-5: the ONE rc 5 reachable on the surviving --from-main path.
+         # Without this arm the only refusal a shipper can actually hit fell to
+         # RC5-UNCLASSIFIED, so its remedy was unavailable exactly where it was
+         # needed. Matched on the token, not the prose: the message opens with
+         # "--from-main: <sha> is NOT an ancestor of origin/main".
+         "--from-main:"*"NOT an ancestor"*) printf '%s' "NOT-ANCESTOR" ;;
          *) printf '%s' "RC5-UNCLASSIFIED" ;;
        esac ;;
     6) printf '%s' "INFRA" ;;
