@@ -216,6 +216,33 @@ do_selftest() {
   if [ "$RC" -eq 3 ] && grep -q "NOT a worktree of" <<< "$OUT" ; then
     t_ok "T-4 adopt refuses a plain directory (not a worktree)"
   else t_bad "T-4 plain-dir adopt (rc=$RC out=$OUT)"; fi
+  # 12e-bis. D7 (#361): the remedy that refusal prints is the ONLY place oc-wt
+  # tells a reader to run a raw `rm -rf`, and it printed it UNQUOTED — while
+  # HEALTH-CHECKS.md §2 forbids raw `rm -rf` precisely because the copy-paste is
+  # destructive when the path is empty or carries a space. Assert the emitted
+  # remedy is SHELL-SAFE by PARSING it the way a shell would (eval of the
+  # argument list only — never of `rm -rf`): the operand must resolve to exactly
+  # ONE word equal to the real path. The base deliberately carries a SPACE, so
+  # the old unquoted form parses to two operands and this leg reddens — that is
+  # the mutation control.
+  SPBASE="$D/base with space"
+  mkdir -p "$SPBASE/t-adopt-space"
+  OUT="$(env OC_TOOLS_NOLOG=1 OC_WT_BASE="$SPBASE" "$SELF" add t-adopt-space feat-x --adopt --repo "$D/repo" 2>&1)"; RC=$?
+  REM="$(printf '%s\n' "$OUT" | sed -n 's/^  remove it: rm -rf \(-- \)\{0,1\}//p' | sed 's/   (.*$//')"
+  # Parse it the way a copy-pasting shell would. `eval` on tool output is only
+  # safe because the output is this tool's own `printf %q` rendering; the case
+  # guard below refuses to evaluate anything carrying a shell metacharacter, so
+  # a remedy that grows a `$(...)` fails this leg instead of executing here.
+  set --
+  case "$REM" in
+    *';'*|*'&'*|*'|'*|*'`'*|*'$('*|*'>'*|*'<'*|'') : ;;   # unparseable -> 0 operands
+    *) eval "set -- $REM" 2>/dev/null || set -- ;;
+  esac
+  if [ "$RC" -eq 3 ] && [ "$#" -eq 1 ] && [ "${1:-}" = "$SPBASE/t-adopt-space" ] \
+     && printf '%s\n' "$OUT" | grep -q "^  inspect it: ls -ld -- "; then
+    t_ok "D7 raw-rm-rf remedy is shell-safe (1 operand, inspected first)"
+  else t_bad "D7 rm-rf remedy not shell-safe (rc=$RC operands=$# path=${1:-none})"; fi
+  rm -rf "$SPBASE" 2>/dev/null || true
   rmdir "$HOME/opencrabs-wt/t-adopt-plain" 2>/dev/null || true
 
   # 12f. T-4 adopt with NO tree names the create form (the other direction).
@@ -544,7 +571,15 @@ if [ "$VERB" = "add" ]; then
     ADOPT_BR="$(worktree_branch_of "$WT")" || ADOPT_BR=""
     if [ -z "$ADOPT_BR" ]; then
       echo "$PROG: --adopt: $WT exists but is NOT a worktree of $REPO — refusing to adopt a plain directory." >&2
-      echo "  remove it: rm -rf $WT   (then: oc-wt add $TASK $BRANCH --repo $REPO)" >&2
+      # D7 (#361): this remedy is the ONE place oc-wt tells a reader to run a raw
+      # `rm -rf`, which HEALTH-CHECKS.md §2 forbids ("never use raw rm -rf") —
+      # and `oc-wt remove` cannot help here because there is no worktree to
+      # unregister. So the remedy stays, but it must be SAFE to copy-paste:
+      # $WT is printed QUOTED and behind `--`, because an unquoted empty or
+      # space-bearing $WT expands to `rm -rf` alone (deleting the cwd) or to two
+      # separate operands. Look at the path first; delete it second.
+      printf '  inspect it: ls -ld -- %s\n' "$(printf '%q' "$WT")" >&2
+      printf '  remove it: rm -rf -- %s   (only after the listing shows the tree you mean)\n' "$(printf '%q' "$WT")" >&2
       exit 3
     fi
     if [ "$ADOPT_BR" = "(detached)" ]; then
