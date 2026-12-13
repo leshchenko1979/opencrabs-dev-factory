@@ -215,6 +215,18 @@ _oc_exit() { local rc=$?; _oc_cleanup_tmp; oc_log_finish "$rc"; }
 trap '_oc_exit' EXIT
 
 SKILL_DIR="${OC_SKILL_DIR:-$(cd "$_OC_DIR/.." && pwd)}"
+# factory #377: the ONE derivation of the AGENTS.md law-file population, shared
+# with oc-lint-laws DEFAULT_CORPUS. Sourced, never re-implemented — two copies
+# would drift the day a profile layout changed. Absent helper -> an EMPTY
+# population (a tree with no profiles is legitimately empty), never an error:
+# law_digest then digests exactly the declared LAW_FILES, which is the
+# pre-#377 behaviour and is correct for a fixture tree.
+if [ -f "$_OC_DIR/lib/oc-law-corpus.sh" ]; then
+  . "$_OC_DIR/lib/oc-law-corpus.sh"
+else
+  oc_law_agents_files() { return 0; }
+  oc_law_agents_list() { printf '%s: 0 derived AGENTS.md member(s) (helper absent)\n' "${1:-AGENTS}"; return 0; }
+fi
 STATE_DIR_DEFAULT="${OC_DEV_STATE:-$HOME/.opencrabs/profiles/ops/opencrabs-dev}"
 LEDGER=""
 SELFTEST=0
@@ -429,6 +441,63 @@ worktree_ledger_refusal() { # $1 = verb name; dies rc 7 when the ledger would fo
   echo "oc-ledger:   If this fork is deliberate: OC_LEDGER_ALLOW_WORKTREE=1, or put --allow-worktree-ledger" >&2
   echo "oc-ledger:   BEFORE the verb (it is a global flag: oc-ledger --allow-worktree-ledger $1 ...)." >&2
   die 7 "ledger: refusing to use a forked ledger from a linked worktree (factory #213)"
+}
+
+# --- factory #389 defect 1: READ-ONLY IS A GATE, NOT A BRIEF ------------------
+# Measured 2026-12-13T10:25Z (cycle 20261213-c32, lens H): a Duty-6 reviewer
+# briefed READ-ONLY on the ledger ran `oc-ledger sweep-closed-claims` with no
+# --dry-run, and the tool stamped two unclaim rows, committed them and
+# mirror-pushed to origin/main. Every lens brief says read-only; nothing enforced
+# it. A reviewer is the LEAST trusted writer in the system — it reads 250+
+# corpus files and its instructions forbid editing — so it has no mechanical
+# reason not to write, only a sentence telling it not to.
+#
+# THE FIX IS MECHANICAL AND LIVES IN THE TOOL. A brief is prose; prose is what
+# failed. `OC_LEDGER_READONLY=1` makes every WRITE verb refuse before it reads a
+# single row, so a reviewer shell that picks up ANY write verb is contained, not
+# just the one it happened to run. Lens briefs export it; nothing else needs to
+# change.
+#
+# PLACED HERE, BEFORE DISPATCH, for the same reason as worktree_ledger_refusal:
+# a guard installed inside each cmd_* would be a guard with N homes and N
+# chances to rot. The verb SET is the one fact that must be right, and it sits
+# in one place.
+#
+# rc 7, NO NEW CODE, same reasoning as the worktree refusal one function up:
+# rc 7 is already the "this write must not happen here — fix the invocation or
+# opt in" class, and the message is what discriminates it from a forked ledger.
+# rc 5 is the battery gate and rc 4 is a write/LAW-CORPUS fault; borrowing
+# either would tell a caller something false about WHY the write was refused.
+#
+# THE OVERRIDE IS DELIBERATE AND NAMED. A shell that exported the flag and then
+# genuinely needs to write (an operator re-running a cadence verb in the same
+# session) unsets it — `OC_LEDGER_READONLY=0 oc-ledger stamp ...`, or simply
+# `env -u OC_LEDGER_READONLY`. An override that could not be stated would make
+# the flag a trap; one that is stated in the refusal is a door.
+#
+# ONLY `1` IS READ-ONLY. An empty or `0` value is a writable shell, so an
+# unset-by-default export cannot silently disarm the ledger. The predicate is
+# an exact string compare, not a truthiness test, for the same reason.
+ledger_readonly_refusal() { # $1 = verb name; rest = its args; dies rc 7 when read-only
+  [ "${OC_LEDGER_READONLY:-0}" = "1" ] || return 0
+  # --dry-run is the READ-ONLY form of a write verb, and refusing it would
+  # refuse a read: a reviewer that wants to SEE what the sweep would release is
+  # doing exactly what its brief asks. The gate refuses MUTATION, not the verb's
+  # name. (A write verb with no --dry-run arm simply never matches this.)
+  local _a
+  for _a in "${@:2}"; do
+    [ "$_a" = "--dry-run" ] && return 0
+  done
+  echo "oc-ledger: REFUSED — '$1' is a WRITE verb and this shell is READ-ONLY (OC_LEDGER_READONLY=1)." >&2
+  echo "oc-ledger:   no row was written, nothing was committed, nothing was pushed." >&2
+  echo "oc-ledger:   This flag is exported by review-lens briefs so a read-only reviewer cannot" >&2
+  echo "oc-ledger:   mutate the shared journal (factory #389: a Duty-6 lens ran a live sweep)." >&2
+  echo "oc-ledger:   Read verbs are unaffected: claims, events, tail, show, roster, workers, ok," >&2
+  echo "oc-ledger:   law-digest, check-version, cadence, lessons, duplicates, claim-ref — and any" >&2
+  echo "oc-ledger:   write verb's --dry-run form, which writes nothing by definition." >&2
+  echo "oc-ledger:   If you are the operator and this write is intended: run it with" >&2
+  echo "oc-ledger:   OC_LEDGER_READONLY=0 (or: env -u OC_LEDGER_READONLY oc-ledger $1 ...)." >&2
+  die 7 "ledger: refusing a write verb in a read-only shell (factory #389)"
 }
 
 # ledger_ok — the CHEAP append gate (#177).
@@ -2471,6 +2540,27 @@ law_digest() {
     fi
     out="$out$f:$h"$'\n'
   done
+  # factory #377: the AGENTS.md population is DERIVED (#377), appended to the
+  # digest here rather than added to LAW_FILES above. Measured 2026-12-13:
+  # LAW_FILES n=19 members matching AGENTS: [] — so an AGENTS.md law change
+  # shipped without moving the digest. The two populations stay APART on
+  # purpose: a LAW_FILES name is DECLARED and must be present (the refusal
+  # above), while a derived name is present BY CONSTRUCTION (the helper prints
+  # only files that exist), so it can never carry that refusal and must never
+  # be able to trigger it. Merging them would make a missing brain dir look
+  # like a deleted law file.
+  #
+  # The path is ABSOLUTE and keyed by its own name in the digest line, because
+  # the population spans several profiles and a bare `AGENTS.md` would collide
+  # across them (two profiles' files would hash into one entry).
+  local _af
+  while IFS= read -r _af; do
+    [ -n "$_af" ] || continue
+    h="$(sha256sum "$_af" 2>/dev/null | cut -d' ' -f1)"
+    out="$out${_af#"$HOME"/}:$h"$'\n'
+  done <<LAWDGEOF
+$(oc_law_agents_files)
+LAWDGEOF
   if [ -n "$miss" ]; then
     local first rest
     first="${miss%% *}"; rest="${miss#"$first"}"; rest="${rest# }"
@@ -3692,6 +3782,17 @@ cmd_selftest() {
   export OC_TOOLS_NOLOG=1
   local T P=0 F=0
   T="$(mktemp -d)"; mkdir -p "$T/state" "$T/skill/tools/tests"
+  # factory #377: the AGENTS.md population is DERIVED from $HOME/.opencrabs, so a
+  # selftest that did not redirect it would read — and DIGEST — the box's real
+  # brain files. Two consequences, both bad: the legs stop being hermetic, and
+  # `law-digest-moves-with-law` could pass or fail depending on whether someone
+  # edited a live AGENTS.md. Point the derivation at a fixture corpus instead,
+  # shaped like the real one (a home AGENTS.md plus a per-profile one) so the
+  # population legs below measure the derivation rather than a single file.
+  export OC_LAW_AGENTS_HOME="$T/brain"
+  mkdir -p "$T/brain/profiles/ops"
+  printf '# fixture AGENTS (home)\n' > "$T/brain/AGENTS.md"
+  printf '# fixture AGENTS (ops profile)\n' > "$T/brain/profiles/ops/AGENTS.md"
   # v0.4.157: keep tools/ TRACKED in the fixture. An entirely-untracked directory
   # collapses to `?? tools/` in porcelain, which the stray-guard would (correctly)
   # read as an unrelated dirty path — a fixture artifact, not a guard bug. A .keep
@@ -4430,6 +4531,33 @@ EOF
   mv "$T/skill/editor.md.gone" "$T/skill/editor.md"
   bash "$ME" law-digest >/dev/null 2>&1; chk "law-digest-restored-rc2" 0 $?
   bash "$ME" check-version >/dev/null 2>&1; chk "check-version-restored-rc" 0 $?
+  # ---- factory #377: the digest must COVER the AGENTS.md population ----------
+  # The measured hole: LAW_FILES n=19, members matching AGENTS: [] — so an edit
+  # to the single most expensive law file in the system moved no digest, and
+  # `check-version` reported "all fields agree" while the law underneath had
+  # changed. The population is DERIVED from $OC_LAW_AGENTS_HOME (pointed at
+  # "$T/brain" above: a home AGENTS.md plus one profile's), so the discriminator
+  # is the same one the declared half uses — EDIT the file and the digest must
+  # move. A digest that merely "includes" the file without hashing it would
+  # still be blind, so this leg changes CONTENT, not presence.
+  _ldg0="$(bash "$ME" law-digest --json 2>/dev/null | jq -r '.current')"
+  printf '# fixture AGENTS (home) — EDITED\n' > "$T/brain/AGENTS.md"
+  _ldg1="$(bash "$ME" law-digest --json 2>/dev/null | jq -r '.current')"
+  if [ -n "$_ldg0" ] && [ -n "$_ldg1" ] && [ "$_ldg0" != "$_ldg1" ]; then ok; else bad "law-digest-moves-with-AGENTS-md (#377: home AGENTS.md edit must move the digest)"; fi
+  # …and a PROFILE's AGENTS.md counts too, which is the half a single-file
+  # implementation would miss (and the reason the key is profile-qualified).
+  printf '# fixture AGENTS (ops profile) — EDITED\n' > "$T/brain/profiles/ops/AGENTS.md"
+  _ldg2="$(bash "$ME" law-digest --json 2>/dev/null | jq -r '.current')"
+  if [ -n "$_ldg2" ] && [ "$_ldg2" != "$_ldg1" ]; then ok; else bad "law-digest-moves-with-profile-AGENTS-md (#377: a profile AGENTS.md is law too)"; fi
+  # The derivation must NOT have become a way to smuggle the declared half's
+  # refusal: an EMPTY population is legal (a tree with no profiles), and the
+  # digest must still compute. A derivation that errored on an empty root would
+  # make every fixture without a brain dir red for the wrong reason.
+  _ldg_empty="$(OC_LAW_AGENTS_HOME="$T/nobrain" bash "$ME" law-digest --json 2>/dev/null | jq -r '.current')"
+  if [ -n "$_ldg_empty" ] && [ "$_ldg_empty" != "null" ]; then ok; else bad "law-digest-empty-population-still-computes"; fi
+  # restore the fixture corpus so later legs see the state they expect
+  printf '# fixture AGENTS (home)\n' > "$T/brain/AGENTS.md"
+  printf '# fixture AGENTS (ops profile)\n' > "$T/brain/profiles/ops/AGENTS.md"
   # 2026-12-02 (toolsmith): the UNDECLARED direction — the mirror of the refusal
   # above, and the half nothing guarded. law_digest refuses a DECLARED name that
   # is absent (the phantom: #71 war-stories.md, editor-ship.md), but a root law
@@ -6899,6 +7027,92 @@ EOF
   OC_LEDGER="$SW" bash "$ME" claims 63 > "$T/sweep-c63.out" 2>/dev/null
   grep -q "33333333" "$T/sweep-c63.out" && ok || bad "sweep-open-issue-claim-released"
 
+  # ---- factory #389 defect 2: THE SWEEP MUST NOT INVENT ITS ACTOR -----------
+  # Measured 2026-12-13 (cycle 20261213-c32, lens H): the verb called
+  # `cmd_stamp unclaim "..."` with NO --by, so `derive_by` fell through to the
+  # INVOKING SESSION. A lens reviewer's session is not enrolled, so the rows it
+  # wrote recorded `unrostered-actor <uuid>` — provenance naming nobody an
+  # operator can route to. The rows above are the same fixture: the actor they
+  # now carry is the discriminator, and it must be the NAMED SYSTEM ACTOR, not
+  # whatever shell ran this selftest. $OC_ACTOR is set to a ROSTERED uuid
+  # earlier in this suite, so a regression to the caller shows up as that uuid
+  # (or `unrostered-actor`), never as the system actor by accident.
+  chkeq "sweep-actor-is-system-actor" "oc-ledger-sweep" \
+    "$(jq -r '[.events[] | select(.kind == "unclaim")][0].by // ""' "$SW")"
+  chkeq "sweep-actor-on-every-row" "2" \
+    "$(jq '[.events[] | select(.kind == "unclaim") | select((.by // "") == "oc-ledger-sweep")] | length' "$SW")"
+  grep -q -- "the rows would be stamped by 'oc-ledger-sweep'" "$T/sweep-dry.out" \
+    && ok || bad "sweep-dry-run-names-system-actor"
+  # An operator who owns the cadence can attribute the rows to a ROSTERED role.
+  # Same fixture, fresh copy: --by "hq <uuid>" must be recorded verbatim.
+  jq -n '{workers:[{uuid:"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",role:"hq",topic_id:1,state:"ACTIVE"}],
+          events:[{n:1,t:"2026-09-18T00:00:00Z",by:"editor 11111111-1111-1111-1111-111111111111",kind:"claim",what:"CLAIM #61 — stale, lane A"}]}' > "$UAT/sweep_by2.json"
+  PATH="$T/mock_bin2:$PATH" OC_LEDGER="$UAT/sweep_by2.json" \
+    bash "$ME" sweep-closed-claims --by "hq aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee" >/dev/null 2>&1
+  chk "sweep-explicit-rostered-by-rc" 0 $?
+  chkeq "sweep-explicit-rostered-by-recorded" "hq aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee" \
+    "$(jq -r '[.events[] | select(.kind == "unclaim")][0].by // ""' "$UAT/sweep_by2.json")"
+  # …but a UUID-SHAPED actor that names NO roster worker is REFUSED (rc 2) and
+  # must leave the ledger untouched: a phantom actor is worse than a refusal.
+  jq -n '{workers:[{uuid:"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",role:"hq",topic_id:1,state:"ACTIVE"}],
+          events:[{n:1,t:"2026-09-18T00:00:00Z",by:"editor 11111111-1111-1111-1111-111111111111",kind:"claim",what:"CLAIM #61 — stale, lane A"}]}' > "$UAT/sweep_phantom2.json"
+  _ph_before="$(jq '.events | length' "$UAT/sweep_phantom2.json")"
+  PATH="$T/mock_bin2:$PATH" OC_LEDGER="$UAT/sweep_phantom2.json" \
+    bash "$ME" sweep-closed-claims --by "deadbeef-0000-0000-0000-000000000000" > "$T/sweep-phantom.out" 2>&1
+  chk "sweep-unrostered-uuid-refused-rc" 2 $?
+  grep -q "names no roster worker" "$T/sweep-phantom.out" && ok || bad "sweep-unrostered-names-the-cause"
+  chkeq "sweep-unrostered-wrote-nothing" "$_ph_before" "$(jq '.events | length' "$UAT/sweep_phantom2.json")"
+  # …and the documented escape writes, so the refusal above is not a dead end.
+  PATH="$T/mock_bin2:$PATH" OC_LEDGER="$UAT/sweep_phantom2.json" \
+    bash "$ME" sweep-closed-claims --by "deadbeef-0000-0000-0000-000000000000" \
+      --allow-unattributed "cadence probe: deliberate unattributed sweep" >/dev/null 2>&1
+  chk "sweep-allow-unattributed-rc" 0 $?
+
+  # ---- factory #389 defect 1: READ-ONLY MUST BE A GATE, NOT A HABIT --------
+  # Measured 2026-12-13: a Duty-6 lens briefed READ-ONLY ran a LIVE
+  # `sweep-closed-claims` and wrote two rows to the shared journal, because
+  # "read-only" was a convention in a brief and nothing in the tool enforced it.
+  # The flag is now exported by those briefs (OC_LEDGER_READONLY=1) and the gate
+  # sits in DISPATCH, before any cmd_* — so it precedes argument validation too:
+  # a write verb with no args still refuses rc 7 rather than dying rc 2 on usage.
+  # That ordering is the leg set below: `sync`, `claim` and friends are called
+  # BARE, and a gate installed inside each cmd_* would let the usage check win.
+  local ROF="$T/ro-ledger.json"
+  printf '{"workers":[],"events":[]}\n' > "$ROF"
+  for _v in stamp sync ack enroll promote retire commit-pending claim confirm migrate sweep-closed-claims; do
+    OC_LEDGER="$ROF" OC_LEDGER_READONLY=1 bash "$ME" "$_v" >/dev/null 2>&1
+    chk "readonly-refuses-$_v" 7 $?
+  done
+  # NO partial state: the refusal must precede the write, not follow it.
+  chkeq "readonly-wrote-nothing" "0" "$(jq '.events | length' "$ROF")"
+  # The refusal must say WHY and name the override, or it is a trap rather than
+  # a door — a lane that cannot state the remedy will edit the tool instead.
+  OC_LEDGER="$ROF" OC_LEDGER_READONLY=1 bash "$ME" stamp note "ro probe" >"$T/ro-stamp.out" 2>&1
+  grep -q "is a WRITE verb and this shell is READ-ONLY" "$T/ro-stamp.out" && ok || bad "readonly-names-the-mode"
+  grep -q "OC_LEDGER_READONLY=0" "$T/ro-stamp.out" && ok || bad "readonly-states-the-override"
+  grep -q "factory #389" "$T/ro-stamp.out" && ok || bad "readonly-cites-the-finding"
+  # READ verbs are untouched: the gate refuses MUTATION, not the tool.
+  for _v in claims events tail workers law-digest check-version cadence lessons duplicates claim-ref; do
+    OC_LEDGER="$ROF" OC_LEDGER_READONLY=1 bash "$ME" "$_v" >/dev/null 2>&1
+    if [ "$?" = 7 ]; then bad "readonly-must-not-refuse-read-verb-$_v"; else ok; fi
+  done
+  # --help is exempt (a refused help leaves a lane unable to read the remedy
+  # from the very tool that refused it) …
+  OC_LEDGER="$ROF" OC_LEDGER_READONLY=1 bash "$ME" stamp --help >/dev/null 2>&1; chk "readonly-help-exempt" 0 $?
+  # … and so is --dry-run, the READ form of a write verb: a reviewer asking to
+  # SEE what a sweep would release is doing exactly what its brief asks. This
+  # leg is a false-positive guard, not a discriminator — it must NOT be 7.
+  jq -n '{workers:[],events:[{n:1,t:"2026-09-18T00:00:00Z",by:"editor 11111111-1111-1111-1111-111111111111",kind:"claim",what:"CLAIM #61 — stale"}]}' > "$T/ro-sweep.json"
+  PATH="$T/mock_bin2:$PATH" OC_LEDGER="$T/ro-sweep.json" OC_LEDGER_READONLY=1 \
+    bash "$ME" sweep-closed-claims --dry-run >/dev/null 2>&1
+  chk "readonly-dry-run-exempt" 0 $?
+  # ONLY `1` is read-only. An exported-but-empty flag must not silently disarm
+  # the journal, and an explicit 0 must write.
+  OC_LEDGER="$ROF" OC_LEDGER_READONLY= bash "$ME" stamp note "empty-flag probe" >/dev/null 2>&1
+  chk "readonly-empty-flag-is-writable" 0 $?
+  OC_LEDGER="$ROF" OC_LEDGER_READONLY=0 bash "$ME" stamp note "explicit-0 probe" >/dev/null 2>&1
+  chk "readonly-explicit-0-is-writable" 0 $?
+
   # 54e (v0.4.284, toolsmith 2fae1230; #349 retired the third): TWO LIVE
   # trackers, OVERLAPPING number spaces. The sweep must (a) RELEASE a claim whose issue is closed on a home
   # tracker other than the fork, and (b) NEVER release one that is open on ANY
@@ -8717,7 +8931,7 @@ sys.exit(0)
   _cleanup_unified
   return $_src
 }
-cmd_sweep_closed_claims() { # oc-ledger sweep-closed-claims [--dry-run]
+cmd_sweep_closed_claims() { # oc-ledger sweep-closed-claims [--dry-run] [--by <actor>]
   # Release OPEN claim rows whose issue is CLOSED on a home tracker and OPEN on
   # none (v0.4.284 -- two live trackers, overlapping number spaces; see the probe
   # below for the fail-safe rule).
@@ -8750,15 +8964,77 @@ cmd_sweep_closed_claims() { # oc-ledger sweep-closed-claims [--dry-run]
   # A `gh` failure is LOUD (rc 4), never a silent clean: an empty closed_map
   # from a failed probe used to print "All open claims map to OPEN issues." —
   # absence read as a verdict (see the probe-vs-silence rule in AGENTS.md).
-  local dry_run=0
+  local dry_run=0 sweep_by="" sweep_allow_unattr=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --dry-run) dry_run=1; shift ;;
-      -h|--help) echo "usage: oc-ledger sweep-closed-claims [--dry-run]"; exit 0 ;;
+      # factory #389 defect 2: the actor is EXPLICIT, never the invoking session.
+      # `--by` lets the operator who owns this cadence attribute the rows to
+      # their rostered role; the default is the named SYSTEM ACTOR below.
+      --by) [ $# -ge 2 ] || die 2 "sweep-closed-claims: --by needs a value"; sweep_by="$2"; shift 2 ;;
+      --by=*) sweep_by="${1#*=}"; shift ;;
+      --allow-unattributed) [ $# -ge 2 ] || die 2 "sweep-closed-claims: --allow-unattributed needs a reason"; sweep_allow_unattr="$2"; shift 2 ;;
+      -h|--help) echo "usage: oc-ledger sweep-closed-claims [--dry-run] [--by <actor>] [--allow-unattributed <reason>]"; exit 0 ;;
       *) die 2 "sweep-closed-claims: unknown argument '$1'" ;;
     esac
   done
   ledger_ok || die 3 "ledger missing or unparseable: $LEDGER"
+
+  # ---- factory #389 defect 2: A WRITE VERB MUST NOT INVENT ITS ACTOR --------
+  # Measured 2026-12-13T10:25Z (cycle 20261213-c32, lens H): this verb called
+  #   cmd_stamp unclaim "#$iss — closed-issue stale claim sweep"
+  # with NO --by, so `stamp` fell through to derive_by, which defaulted to the
+  # INVOKING SESSION. A lens reviewer's session is not enrolled, so the two rows
+  # it wrote (n=27642, n=27645) carry `unrostered-actor <uuid>` — a provenance
+  # value naming nobody an operator can route to. The content was right and the
+  # attribution was not, and the correction cost a further hand-written row
+  # (n=27665).
+  #
+  # THE HONEST ACTOR IS A NAMED SYSTEM ACTOR, not the caller. This is a CADENCE
+  # verb: HQ runs it deliberately, on a schedule, to reconcile the record with
+  # the trackers. What the rows describe is an act of THIS TOOL, so the tool is
+  # what they name — `oc-ledger-sweep` — which is deterministic, routable (it
+  # names the verb an operator can read and the cadence that produced it), and
+  # independent of which shell happened to invoke it. The same shape as
+  # `oc-notify-fanout`'s `--by "${OC_ACTOR:-oc-notify-fanout}"`, with the
+  # caller-dependence REMOVED: #389 is exactly the finding that defaulting to
+  # the caller is wrong here.
+  #
+  # An operator who owns the cadence can still attribute the rows to their own
+  # rostered role with --by, and THAT is where the #236 gate applies: an
+  # explicit actor that is UUID-SHAPED and resolves to no roster row is REFUSED
+  # (rc 2, no rows written), because it would record a phantom. A non-uuid LABEL
+  # is legal as-is (derive_by's own label boundary) — that is the shape the
+  # default system actor takes, so the default path can never be refused by its
+  # own gate. The documented escape is --allow-unattributed "<reason>", matching
+  # `stamp`'s existing flag and `claim`'s --allow-unrostered.
+  local sweep_actor
+  if [ -n "$sweep_by" ]; then
+    sweep_actor="$sweep_by"
+  else
+    sweep_actor="oc-ledger-sweep"
+  fi
+  if [ -z "$sweep_allow_unattr" ] && [ "$sweep_actor" != "oc-ledger-sweep" ]; then
+    # Same predicate as `claim`'s #236 gate, and the same rc: an explicit actor
+    # that names no worker is a usage fault at the caller's boundary, and a
+    # refusal must leave NO partial state (the stamp happens after this).
+    local _sw_cand
+    case "$sweep_actor" in *\ *) _sw_cand="${sweep_actor##* }" ;; *) _sw_cand="$sweep_actor" ;; esac
+    _sw_cand="$(printf '%s' "$_sw_cand" | tr 'A-F' 'a-f')"
+    case "$_sw_cand" in
+      *[!0-9a-f-]*) : ;;   # a LABEL (the system actor's shape) — legal, verbatim
+      *)
+        if [ "${#_sw_cand}" -ge 4 ]; then
+          local _sw_hit
+          _sw_hit="$(jq_roster -r --arg p "$_sw_cand" '[.workers[] | select((.uuid // "") | startswith($p))] | length' 2>/dev/null || true)"
+          case "${_sw_hit:-0}" in
+            0) die 2 "sweep-closed-claims: REFUSED — --by '${sweep_actor}' is UUID-SHAPED but names no roster worker, so every row it wrote would record a phantom actor (#389/#236). Fix: oc-ledger enroll ${_sw_cand} <role> [--topic N], or pass a rostered role (--by \"<role> <uuid>\"), or omit --by to stamp the system actor 'oc-ledger-sweep'. Deliberate: --allow-unattributed \"<reason>\"." ;;
+            *) : ;;
+          esac
+        fi
+        ;;
+    esac
+  fi
 
   local pairs unres
   _prepare_unified || die 3 "sweep-closed-claims: cannot load ledger"
@@ -8911,16 +9187,20 @@ sys.stdout.write("S\t%d\t%d\t%d\t%d\n"
 
   if [ "$dry_run" = 1 ]; then
     echo "--dry-run: no ledger rows written. Re-run without --dry-run to release these claims."
+    echo "--dry-run: the rows would be stamped by '${sweep_actor}'."
     exit 0
   fi
 
   local iss released=0
   for iss in $issues; do
-    cmd_stamp unclaim "#$iss — closed-issue stale claim sweep" \
+    # #389 defect 2: --by is ALWAYS explicit. Never let this fall through to
+    # derive_by, which defaults to the invoking session and stamps an
+    # unrostered lens shell as `unrostered-actor <uuid>`.
+    cmd_stamp unclaim "#$iss — closed-issue stale claim sweep" --by "$sweep_actor" \
       || die 4 "sweep-closed-claims: unclaim stamp failed for #$iss"
     released=$(( released + 1 ))
   done
-  echo "Released $released closed issue(s) — one unclaim row addressed to each."
+  echo "Released $released closed issue(s) — one unclaim row addressed to each, stamped by '${sweep_actor}'."
   exit 0
 }
 
@@ -9740,6 +10020,31 @@ case "$sub" in
   roster)
     case "${rest[0]:-}" in
       repair) worktree_ledger_refusal "roster repair" ;;
+    esac ;;
+esac
+# factory #389 defect 1: the READ-ONLY gate. Placed beside the worktree guard
+# and for the same reason — before dispatch, so no verb can forget it. The verb
+# SET is the four the issue names plus every other mutating verb this tool
+# exposes, because a containment that covers only the verb a reviewer happened
+# to run is not a containment. `--help` is exempt (a refused help leaves a lane
+# unable to read the remedy from the tool that refused it) and so is --dry-run
+# (handled inside the predicate: it is the read form of a write verb).
+# Read verbs are deliberately absent: claims, events, tail, show, roster,
+# workers, worker, ok, law-digest, check-version, cadence, lessons, duplicates,
+# claim-ref never reach this list.
+case "$sub" in
+  stamp|fixture|sync|ack|enroll|promote|retire|commit-pending|claim|confirm|migrate|sweep-closed-claims)
+    case "${rest[0]:-}" in
+      -h|--help) ;;
+      *) ledger_readonly_refusal "$sub" "${rest[@]+"${rest[@]}"}" ;;
+    esac ;;
+  roster)
+    case "${rest[0]:-}" in
+      repair)
+        case "${rest[1]:-}" in
+          -h|--help) ;;
+          *) ledger_readonly_refusal "roster repair" "${rest[@]:1}" ;;
+        esac ;;
     esac ;;
 esac
 case "$sub" in
