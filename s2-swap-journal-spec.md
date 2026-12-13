@@ -48,8 +48,8 @@ exhaustive):
 |---|---|---|
 | `priority` | class, nice, ioprio, applied | immediately after journal init — the scheduling class the swap ran under |
 | `guard` | reason + per-reason fields (`deployed_sha`/`deployed_features`/`requested_features`, `current_deployed`/`incoming_sha`/`rewritten_twin`, `justification`/`actor`) | same-sha / already-deployed / lineage guards; exit=2 rows are refusals |
-| `sidecar-unit` | unit, action, old_sha256, new_sha256 (or restart_exit) | per-sidecar bounce, only when sidecar sync is opted in |
-| `sidecar-sync` | restarted, in_sync, failed, detail[] | after the sidecar pass (or `{"skipped":…}` when disabled) |
+| `sidecar-unit` | unit, action, old_sha256, new_sha256 (or restart_exit) | per-sidecar bounce, on every GREEN swap — there is NO opt-in switch (owner order 2026-12-09, ruling 1273 RETIRED) |
+| `sidecar-sync` | restarted, in_sync, failed, detail[] | after the sidecar pass; the ONLY skip is a DRILL, which writes `{"skipped":"drill"}` |
 | `fanout` | run | after the notify fan-out fires |
 | `publish` | rc, issue, nonfatal, rolling_tag | rolling-tag publish; non-fatal by design |
 

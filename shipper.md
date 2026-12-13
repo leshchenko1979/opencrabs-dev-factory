@@ -105,12 +105,14 @@ least attributable after the fact.
 2. `oc-ship --in-flight` for owned chains — **TSV**, `CHAIN/ISSUE/SHA/PID/LAST/AT/VERDICT`.
    There is no `--json` on this verb; asking for one is how a reader concludes the tool is broken.
 3. `oc-ship-reconcile --json` for gaps — **read-only**, reconciled against the above.
-4. Per unarmed delta sha: arm **once** — `oc-ship --from-main <sha>`, **in its own transient
-   unit** (`--unit=… --collect`). ⚠️ **The launch surface is load-bearing:** a chain armed via
-   the harness's `background:true` mode dies `rc=143` (SIGTERM) ~75 s after the wrapper exits,
-   even inside its own user scope; armed as a `systemd-run --unit=… --collect` transient unit it
-   survives and polls. The cause is not established — the discriminator is. The cost is not just
-   a lost chain: the killed run leaves its gate/build `in_progress` with nobody polling it.
+4. Per unarmed delta sha: arm **once** — `oc-ship --from-main <sha>`. **The launch surface is
+   load-bearing and it is not a flag.** `oc-ship` has no `--unit`/`--collect`; it detaches itself
+   via `OC_SHIPCHAIN_DETACH_CMD` (default `systemd-run --user --scope --collect`, `oc-ship:2273`)
+   and re-execs out of any cgroup its launcher owns. ⚠️ A chain armed via the harness's
+   `background:true` mode dies `rc=143` (SIGTERM) ~75 s after the wrapper exits, even inside its
+   own user scope; the fix is to let `oc-ship` do its own re-exec (do not wrap it in a cgroup you
+   then tear down). The cost is not just a lost chain: the killed run leaves its gate/build
+   `in_progress` with nobody polling it.
    ⚠️ **Never pass `--test-threads` or set `OC_SHIPCHAIN_TEST_THREADS`** — the carrier declares
    `test_threads` and ignores it (#178, #181); that input is retired.
 
@@ -135,9 +137,14 @@ least attributable after the fact.
    evidence of life — it is not RUNNING, and it is not DEAD either. Re-arm it only after
    reading the journal for that chain id; a blind re-arm on UNKNOWN is how a live chain
    gets a second ship.
-6. Stamp one `kind=note` row per tick: `shipper tick chains=<n> stale=<n> rearmed=<n>`.
-   This is what makes "no interventions" distinguishable from "the shipper is dead" — a
-   deliberate pause reads as a **gap in the series**, not as a clean run of zero findings.
+6. Stamp one `kind=note` row per tick, in the dialect of the tool that ran it:
+   `watch: chains=<n> running=<n> stale=<n> terminal=<n> unknown=<n>` from `oc-ship-watch`, or
+   `WATCHDOG wake-dispatched tier=<t> chain=<CHAIN-id>` when the tick dispatched a wake.
+   **`oc-ship-watch` is the tick's pacemaker and its only counter surface** — the cron
+   `ship-watch-chain-probe` runs it every 15 minutes with `--wake --apply --probe`. A row shape no
+   installed tool prints is not a row. This is what makes "no interventions" distinguishable from
+   "the shipper is dead" — a deliberate pause reads as a **gap in the series**, not as a clean run
+   of zero findings.
 
 **Idempotence is a counting assertion, not a hope.** A second pass over the same delta
 must produce neither an arm nor a write: the first arm's own ledger row is what makes the

@@ -325,8 +325,8 @@ Your answer is always the SAME sequence:
 1. **DRY GATE (§Phase 3 binds unchanged)**: before editing any file you MUST run
    `index_search scope="files"` over `/root/opencrabs/src/**/*.rs` to map callers and symbol definitions.
 
-2. `oc-wt add <task> <branch>` — fresh worktree at the relevant sha (§Phase 2 lifecycle).
-3. reproduce → fix → `oc-commit -m "<msg>"` — the gated wrapper takes `Session-Id` from the
+2. `tools/git/oc-wt add <task> <branch>` — fresh worktree at the relevant sha (§Phase 2 lifecycle).
+3. reproduce → fix → `tools/git/oc-commit -m "<msg>"` — the gated wrapper takes `Session-Id` from the
    ambient session, derives `Issue-Ref` from your latest ledger claim, and folds the
    implementation comment in (§Phase 4 signing laws).
 4. push the branch and watch the gate to green (§Phase 5 beats 1–2); on green land with
