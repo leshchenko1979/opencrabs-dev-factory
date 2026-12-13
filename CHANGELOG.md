@@ -26,6 +26,9 @@ The other two carry law *and* code in the same commit — `45dd28399` (the ambie
 | `8601ff6fa` | an UNREADABLE dispatch row is not an ABSENT one (#388) |
 | `02fca5d97` / `444860e0d` | LEG4's verify-job rc 6 arm pinned, and `oc-build`'s gate arm with it (#387) |
 | `d6441af59` | reverted in `739524158` — `oc-skill-lint` never shipped |
+| `fa388c879` | LEG4's remedies prescribe the live verb; two phantom commands retired |
+| `4d6cbe9a3` | `oc-ship-watch` renders the remedy hint; the ceiling guard caught its own prose |
+| `46aa02b06` / `a31853d8c` | battery receipts for `3465fd42f` and `1f3a6afe5` — 921 passed, 2 skipped, 0 failed each |
 
 **No tag gap to repair.** `v0.4.391`–`v0.4.393` have no tags by design: ledger row n=27266 is a `--catch-up` from 0.4.390 that names them as skipped, so the absence is recorded, not lost. `v0.4.394` is present and points at a tree whose SKILL.md says `0.4.394`.
 
