@@ -430,7 +430,14 @@ What STAYS at this factory:
   `reviews/` absent entirely, 0 of 85 sidecars included). A corpus brief MUST name its exclusions
   and require `NOT ASSESSABLE (corpus exclusion)` rather than `CLEAN` for them, because a
   reviewer cannot distinguish "I found nothing" from "I was never given that class" — and the
-  brief is the only surface that can tell them.
+  brief is the only surface that can tell them. **A brief that hands out a persistence command
+  must name the directory the GATE reads, not the one that looks right.** `oc-review-persist`
+  takes `--dir` verbatim and appends nothing (`tools/state/oc-review-persist:609`), while
+  `check-cycle` reads `<cycle>/reports` and falls back to the cycle root only when that
+  directory is absent (`:123`) — so a command naming the cycle dir writes the report one level
+  high, returns rc 0, mints a receipt, and the gate then calls that report MISSING. Spell the
+  `--dir` down to `/reports` and say in the brief that the verb does not append it. This is
+  how c32 minted 18 receipts for 11 reports.
 - **KEY-SET CLOSURE STAYS HERE — and now HAS A CARRIER (factory #230, 2026-11-29).**
   `tools/state/oc-review-persist validate <cycle-dir|state.json>` closes the "every key ⊆ the
   ruled set" check mechanically: it reads the cycle's `state.json`, derives the ruled key set from
