@@ -2517,6 +2517,108 @@ EOF
   grep -q "LEG3 SKIPPED (--from-main) NOT-ANCESTOR" "$T/journal.log" \
     && bad "from-main-non-ancestor-dryrun-wrote-journal" || ok "from-main-non-ancestor-dryrun-wrote-journal"
 
+  # ---- factory #394: A GATE ID CANNOT ACCOMPANY --from-main ----------------
+  # THE DEFECT: `--from-main` and the gate knobs (`--gated-run`, `--gated-sha`,
+  # $GATE_RUN_ID) shared ONE if/elif chain at LEG4, so the --from-main arm
+  # SHADOWED them. The flag was parsed (:1905), stored (:1204) and then
+  # DISCARDED -- no stderr, no journal row -- while the GATE-NOT-GREEN remedy
+  # prescribed `oc-ship --from-main <sha> --gated-run <id>`, the exact command
+  # where it died. The chosen behaviour is a rc-2 REFUSAL at the arg boundary,
+  # and the arms below pin each half of it: the code, the named flag, the verb
+  # that DOES consume a run id, the absence of any dispatch, and the rehearsal.
+  #
+  # MUTATION CONTROL: restore the pre-#394 production file and every `-rc2` arm
+  # here goes RED on rc=0 -- the chain proceeds and the flag vanishes, which is
+  # the defect itself. A leg that only asserted "a message was printed" would
+  # stay green on that mutant; these assert the CODE and the ABSENCE of the old
+  # prescription, so they cannot.
+  rm -f "$T/prchecks.log" "$T/journal.log"
+  FM_MAIN_SHA="$(git -C "$T/clone" rev-parse origin/main)"
+  RC=0; OUT="$(run_chain --from-main "$FM_MAIN_SHA" --gated-run 999999 2>&1)" || RC=$?
+  check_rc "394-gated-run-with-from-main-rc2" "$RC" 2
+  # The refusal must NAME the knob it refused: "unknown arg" or a bare usage
+  # line would leave the caller hunting the wrong flag (the #63 class).
+  case "$OUT" in *"--gated-run 999999"*) ok "394-refusal-names-the-flag" ;;
+                 *) bad "394-refusal-names-the-flag: [$(printf '%s' "$OUT" | tr '\n' ' ' | cut -c1-240)]" ;; esac
+  # ...and name what to do INSTEAD. `oc-land --sha ... --run ...` is the verb
+  # that actually reads a run id and binds it to the sha (oc-land:240); without
+  # this the refusal is a wall, not a remedy.
+  case "$OUT" in *"oc-land --sha"*) ok "394-refusal-names-oc-land" ;;
+                 *) bad "394-refusal-names-oc-land: the refusal prescribes no verb that consumes a run id" ;; esac
+  # The refusal must say WHY it is not merely ignored -- the shape the issue is
+  # about. An "accepted, not forwarded" notice (the #181 --test-threads form)
+  # would be the wrong answer here and would match this absence arm.
+  case "$OUT" in *"REFUSED rather than dropped"*) ok "394-refusal-names-the-dropped-flag-class" ;;
+                 *) bad "394-refusal-names-the-dropped-flag-class: [$(printf '%s' "$OUT" | tr '\n' ' ' | cut -c1-240)]" ;; esac
+  # NOTHING was dispatched and nothing was journalled: the refusal is a
+  # pre-flight usage error, and a "no gate leg runs" journal row would mean the
+  # chain had started believing it was shipping.
+  [ -s "$T/prchecks.log" ] && bad "394-refusal-dispatched-nothing (prchecks was called: $(cat "$T/prchecks.log" 2>/dev/null | head -2))" \
+    || ok "394-refusal-dispatched-nothing"
+  [ -s "$T/journal.log" ] && bad "394-refusal-wrote-journal ($(wc -l < "$T/journal.log") rows)" \
+    || ok "394-refusal-wrote-journal"
+
+  # The SIBLING knobs take the same road: --gated-sha, and $GATE_RUN_ID (the
+  # env-carried form the re-arm/resume path sets). One arm each, because a
+  # guard written only against $GATED_RUN leaves the other two dropping
+  # silently -- exactly the defect, one variable over.
+  RC=0; OUT="$(run_chain --from-main "$FM_MAIN_SHA" --gated-sha "$FSHA" 2>&1)" || RC=$?
+  check_rc "394-gated-sha-with-from-main-rc2" "$RC" 2
+  case "$OUT" in *"--gated-sha $FSHA"*) ok "394-refusal-names-gated-sha" ;;
+                 *) bad "394-refusal-names-gated-sha: [$(printf '%s' "$OUT" | tr '\n' ' ' | cut -c1-240)]" ;; esac
+  RC=0; OUT="$(GATE_RUN_ID=777 run_chain --from-main "$FM_MAIN_SHA" 2>&1)" || RC=$?
+  check_rc "394-gate-run-id-env-with-from-main-rc2" "$RC" 2
+  case "$OUT" in *"--gated-run 777"*) ok "394-refusal-names-the-env-run-id" ;;
+                 *) bad "394-refusal-names-the-env-run-id: a GATE_RUN_ID reached a --from-main chain unrefused" ;; esac
+
+  # THE REHEARSAL REFUSES TOO. `--dry-run` exits at :2999, far above the LEG4
+  # drop site, so a guard placed where the defect lived would leave every
+  # rehearsal silent about the flag the real run discards -- and the rehearsal
+  # is the ONE invocation a lane uses to check its command line. This arm is
+  # why the guard sits in pre-flight.
+  RC=0; OUT="$(run_chain --from-main "$FM_MAIN_SHA" --dry-run --gated-run 999999 2>&1)" || RC=$?
+  check_rc "394-dryrun-refuses-too-rc2" "$RC" 2
+  # POSITIVE CONTROL, and it is load-bearing: the SAME verb with no gate knob
+  # must still pass. Without it, a guard that refused every --from-main
+  # invocation would satisfy every arm above while breaking the fleet's only
+  # acting form.
+  RC=0; OUT="$(run_chain --from-main "$FM_MAIN_SHA" --dry-run 2>&1)" || RC=$?
+  check_rc "394-from-main-without-a-gate-knob-still-ok" "$RC" 0
+  case "$OUT" in *"would enter at LEG4"*) ok "394-positive-control-enters-at-leg4" ;;
+                 *) bad "394-positive-control-enters-at-leg4: [$(printf '%s' "$OUT" | tr '\n' ' ' | cut -c1-240)]" ;; esac
+
+  # ---- the TWO LIVE REMEDIES (#394 requirement 2) --------------------------
+  # A refusal is only half a fix: the surfaces that TOLD a lane to pass the
+  # dropped flag must stop telling it. Both are asserted from their real
+  # production text -- the GATE-NOT-GREEN die by driving the arm that emits it,
+  # the rc-4 legend by extracting chain_remedy and calling it -- so a reworded
+  # remedy reddens here instead of drifting back.
+  rm -f "$T/journal.log"
+  RC=0; OUT="$(FAKE_SHIP_RC=2 FAKE_SHIP_STDERR='OC_DEPLOY_GATE=gate-missing: no gate for this sha (fake)' \
+    run_chain --from-main "$FM_MAIN_SHA" 2>&1)" || RC=$?
+  check_rc "394-gate-not-green-still-rc4" "$RC" 4
+  case "$OUT" in *"oc-land --sha"*) ok "394-gate-not-green-remedy-names-oc-land" ;;
+                 *) bad "394-gate-not-green-remedy-names-oc-land: the GATE-NOT-GREEN arm prescribes no verb that binds a run id" ;; esac
+  # The OLD prescription, verbatim: the flag after --from-main. Its absence is
+  # the assertion -- the wording may change, the dead instruction may not
+  # return.
+  case "$OUT" in *"--from-main $FM_MAIN_SHA --gated-run"*) bad "394-gate-not-green-does-not-prescribe-the-dropped-form: the remedy still says '--from-main <sha> --gated-run <id>'" ;;
+                 *) ok "394-gate-not-green-does-not-prescribe-the-dropped-form" ;; esac
+  # The rc-4 LEGEND (chain_remedy :344), read from the function itself: the
+  # wake falls back to it whenever a chain exits without a die text, so it is a
+  # live surface even though this file's own dies usually win.
+  _legend4="$( (eval "$(awk '/^chain_remedy\(\)/,/^}/' "$SELF")"; chain_remedy 4) 2>/dev/null )"
+  case "$_legend4" in *"oc-land --sha"*) ok "394-legend-rc4-names-oc-land" ;;
+                      *) bad "394-legend-rc4-names-oc-land: [$_legend4]" ;; esac
+  case "$_legend4" in *"correct ONLY when that run still names"*) bad "394-legend-rc4-drops-the-unchecked-promise: the legend still promises a check no reachable path performs" ;;
+                      *) ok "394-legend-rc4-drops-the-unchecked-promise" ;; esac
+  # ...and it must state the REFUSAL, not leave a reader to infer that the flag
+  # is still the fix on this path. The old sentence ("--gated-run <id> is
+  # correct ONLY when that run still names the sha being landed") promised a
+  # check no reachable path performs; the new one says the flag is refused.
+  case "$_legend4" in *"REFUSED"*) ok "394-legend-rc4-states-the-refusal" ;;
+                      *) bad "394-legend-rc4-states-the-refusal: [$_legend4]" ;; esac
+
   # 20d-ter (#69). "Is this a git checkout?" must be answered by GIT's predicate,
   # not by a proxy. A LINKED WORKTREE has a `.git` FILE (a gitdir pointer), so the
   # old `[ -d "$FORK_REPO/.git" ]` pre-flight refused a valid checkout as "not
