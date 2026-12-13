@@ -83,6 +83,160 @@ def _cache_module():
 pytest_plugins = ("lib.cache",)
 
 # =============================================================================
+# the battery's own scheduling priority (#378 — restores factory#76's setter)
+# =============================================================================
+# factory#76 lowered the battery to nice 19 / I/O class idle in the shell
+# harness (``tools/tests/run.sh``, ac9c25b9) so that BACKGROUND work loses every
+# race against the daemon; the incident it answered was a one-hour host stall on
+# 2026-11-17 (disk 86-95 % busy, swap 250 MB -> 1 GB, 16 daemon threads blocked
+# on page faults). That file was DELETED when the gate flipped to pytest
+# (4b54d3c7d) and the SETTER went with it, while ``lib/receipt.py`` kept
+# READING the fields: a month of gate receipts reported ``"nice": "0"``
+# truthfully, which is exactly the defect — a gate that was deliberately lowered
+# ran at the same priority as user-facing work.
+#
+# WHY ``pytest_configure`` ON THE CONTROLLER. It is after ``lib/cgroup``'s
+# ``pytest_cmdline_main`` re-exec (so the value lands in the transient scope,
+# not in a process that then replaces itself) and BEFORE
+# ``pytest_sessionstart``, which is where xdist forks its workers. Every worker,
+# and every tool subprocess a leg spawns, therefore inherits both classes at
+# fork from ONE call. Workers skip it (``workerinput``): re-applying it there
+# would only restate what inheritance already guaranteed.
+#
+# ABSOLUTE (``os.setpriority``), NOT RELATIVE (``os.nice``). ``nice(19)`` ADDS
+# to the current value, so a controller whose launcher had already reniced it
+# (#76's own pattern, and how this box runs the gate) would be pushed to 38 and
+# the receipt would report a number nobody asked for. ``setpriority`` states the
+# value, which makes the call idempotent and the receipt's number meaningful.
+#
+# BEST EFFORT, NEVER RED — #76's rule, kept: a harness that refuses to run
+# because it cannot renice is worse than one running at the wrong class. But a
+# failure is RECORDED, not swallowed: ``nice`` becomes a ``set-failed(...)``
+# string instead of a clean number, because "we asked for 19 and the kernel said
+# no" must not read as "we asked for 19 and got it" (#378 item 3).
+#
+# THE OTHER HALF OF #76 (``jobs=1``) IS NOT RESTORED, DELIBERATELY (#378 item 2).
+# #76 shipped two things: a priority and a worker count. Only the priority was
+# lost by accident — ``jobs=1`` was SUPERSEDED ON PURPOSE by #289, which measured
+# the gate at six arms and adopted ``-n 4`` (warm 175.9 s vs 294.7 s at ``-n 2``,
+# a 40 % cut; cold 276.4 s vs 283.2 s), and ``harness/test_gate_defaults.py``
+# pins that value as load-bearing. Reverting to one worker would red that leg and
+# needs new full-battery measurements to justify, which is not what this issue is
+# about. The two halves are also not equivalent: ``jobs=1`` bought safety by
+# making the battery slow, while nice 19 / I/O idle buys it by making the battery
+# YIELD — which keeps working at 4 workers, because the scheduler demotes all
+# four. Measured here on one module (test_usage_rc.py, 23 legs, 3 runs each):
+# serial 10.1 s best vs ``-n 4`` 11.3 s best — a tie at this size, where xdist's
+# ~4 s startup dominates 6 s of work, and therefore no evidence either way for
+# the full battery, whose ~1000 s leg-sum is where #289's 3.5x parallelism lives.
+NO_PRIORITY_ENV = "OC_BATTERY_NO_PRIORITY"        # #76's contract, verbatim
+NO_PRIORITY_ENV_ALIAS = "OC_PYTEST_NO_PRIORITY"   # the OC_PYTEST_* spelling
+PRIORITY_NICE = 19
+PRIORITY_WARNING_ENV = "OC_PYTEST_PRIORITY_WARNING"
+PRIORITY_STATE_ENV = "OC_PYTEST_PRIORITY_STATE"
+
+def _warn_priority(msg: str) -> None:
+    print("pytest-priority: WARNING: %s" % msg, file=sys.stderr)
+    os.environ[PRIORITY_WARNING_ENV] = msg
+
+def lower_priority() -> dict:
+    """Drop THIS process to nice 19 / I/O class idle; return what was SET.
+
+    The keys are the receipt's own field names (``nice``, ``ioprio``) so the
+    session-finish hook can hand the dict straight to ``receipt_overrides``.
+    ``state``/``warning`` are for the console and for a later reader of the env.
+    An empty value means "do not override" — the receipt then reports its own
+    honest reading, which is what an opt-out should show.
+    """
+    rec = {"nice": "", "ioprio": "", "state": "", "warning": ""}
+    if (os.environ.get(NO_PRIORITY_ENV) == "1"
+            or os.environ.get(NO_PRIORITY_ENV_ALIAS) == "1"):
+        rec["state"] = "opted-out"
+        os.environ[PRIORITY_STATE_ENV] = "opted-out"
+        return rec
+    os.environ[PRIORITY_STATE_ENV] = "set"
+
+    # -- CPU: nice 19 ------------------------------------------------------
+    try:
+        os.setpriority(os.PRIO_PROCESS, 0, PRIORITY_NICE)
+    except (AttributeError, OSError) as exc:
+        # Not fatal: the run continues at whatever class it already had, and the
+        # receipt says so instead of reporting that class as if it were asked for.
+        detail = getattr(exc, "strerror", None) or str(exc)
+        rec["nice"] = "set-failed(%s)" % detail
+        rec["warning"] = ("setpriority(%d) failed: %s — the battery runs at "
+                          "whatever priority it inherited (#378)"
+                          % (PRIORITY_NICE, detail))
+        _warn_priority(rec["warning"])
+    else:
+        try:
+            rec["nice"] = str(os.getpriority(os.PRIO_PROCESS, 0))
+        except OSError:                       # pragma: no cover - defensive
+            rec["nice"] = "set-unverified"
+        if rec["nice"] != str(PRIORITY_NICE):
+            rec["warning"] = ("setpriority(%d) left the process at nice %s"
+                              % (PRIORITY_NICE, rec["nice"]))
+            _warn_priority(rec["warning"])
+
+    # -- I/O: class idle (``-c3``) -----------------------------------------
+    # ``ionice`` is util-linux, absent on a minimal image; that is a WARNING and
+    # never a red (same rule as the nice half), and the receipt says
+    # ``unset(...)`` rather than the empty string a reader could mistake for
+    # "class none, prio 0" — which is what an unread process reports.
+    exe = shutil.which("ionice")
+    if not exe:
+        rec["ioprio"] = "unset(no ionice)"
+        rec["warning"] = (rec["warning"] + "; " if rec["warning"] else "") + (
+            "no ionice on PATH — I/O priority unchanged (#378)")
+        _warn_priority("no ionice on PATH — I/O priority unchanged (#378)")
+        return rec
+    try:
+        proc = subprocess.run([exe, "-c3", "-p", str(os.getpid())],
+                              capture_output=True, text=True, timeout=5)
+        ok = proc.returncode == 0
+        detail = (proc.stderr or proc.stdout or "").strip()
+    except (OSError, subprocess.SubprocessError) as exc:
+        ok, detail = False, str(exc)
+    if not ok:
+        rec["ioprio"] = "set-failed(%s)" % (detail or "ionice rc!=0")
+        rec["warning"] = (rec["warning"] + "; " if rec["warning"] else "") + (
+            "ionice -c3 failed — I/O priority unchanged (#378)")
+        _warn_priority("ionice -c3 failed — I/O priority unchanged (#378)")
+        return rec
+    # Read it BACK through the same probe the receipt uses, so the recorded
+    # string is the one a reader will see on the next run.
+    rec["ioprio"] = _receipt.read_ioprio() or "set-unverified"
+    if rec["ioprio"] != "idle":
+        rec["warning"] = (rec["warning"] + "; " if rec["warning"] else "") + (
+            "ionice -c3 left I/O class %r, not idle" % rec["ioprio"])
+        _warn_priority(rec["warning"])
+    if not rec["warning"]:
+        # Said once, on stderr, in the same voice as ``pytest-cgroup``'s line: a
+        # reader of the console learns the class the run actually took without
+        # opening the receipt.
+        print("pytest-priority: nice=%s ioprio=%s — battery yields to the "
+              "daemon (factory#76, #378)" % (rec["nice"], rec["ioprio"]),
+              file=sys.stderr)
+    return rec
+
+def record_priority(config) -> None:
+    """Merge what ``lower_priority`` SET into the receipt's overrides (#378).
+
+    The receipt already carries ``nice``/``ioprio`` fields, and ``build()``
+    applies ``receipt_overrides`` last — so this is where "what we asked for"
+    replaces "what the reader happens to see", and where a failed set becomes
+    visible as a failure rather than as a clean ``0``.
+    """
+    rec = getattr(config, "_oc_priority", None)
+    run = getattr(config, "_oc_run", None)
+    if not rec or run is None or hasattr(config, "workerinput"):
+        return                       # controller only, same rule as the receipt
+    overrides = run.extra.setdefault("receipt_overrides", {})
+    for field in ("nice", "ioprio"):
+        if rec.get(field):
+            overrides[field] = rec[field]
+
+# =============================================================================
 # Constants
 # =============================================================================
 PYTEST_DIR = _PYTEST_DIR
@@ -1458,6 +1612,16 @@ def cached_selftest(request, run_selftest):
 # implementations live in lib/ and are DELEGATED here.
 # =============================================================================
 def pytest_configure(config):
+    # LOWER THIS PROCESS FIRST, before anything else it does (#378). The value
+    # must be in place before xdist forks (``pytest_sessionstart``) and it costs
+    # one syscall, so it goes ahead of the receipt arming and the scratch sweep —
+    # the sweep's walk is background work too, and a run that reaps at nice 0 is
+    # the same defect one layer down. Workers skip it via ``workerinput`` inside
+    # ``lower_priority``'s caller (``record_priority``); the SETTER itself is
+    # idempotent, so a double call would be harmless even if it fired.
+    if not hasattr(config, "workerinput"):
+        config._oc_priority = lower_priority()   # type: ignore[attr-defined]
+
     # Which xdist_group values this run actually carries. Collected from the
     # NODES, never from a list kept by hand: a hardcoded tuple in the census
     # module silently stops covering a group the moment someone adds one, and a
@@ -1535,9 +1699,12 @@ def pytest_runtest_logreport(report):
 
 
 def pytest_sessionfinish(session, exitstatus):
-    # Order matters: cgroup records its receipt overrides, then the receipt is
+    # Order matters: cgroup records its receipt overrides, then the priority
+    # this run SET (#378 — a failed set must reach the receipt as a failure, not
+    # as the clean ``0`` the reader would otherwise see), then the receipt is
     # written once (controller only, enforced inside each).
     _cgroup.pytest_sessionfinish(session, exitstatus)
+    record_priority(session.config)
     _receipt.pytest_sessionfinish(session, exitstatus)
 
 
