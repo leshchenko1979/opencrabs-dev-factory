@@ -79,6 +79,21 @@
 #   An existing answer is refused without --replace; --replace APPENDS a second
 #   index row and NEVER erases the first — the history is the audit trail.
 #
+#   PROVENANCE (#391). Before writing, `answer` judges <uuid> against the SAME
+#   frozen target set `status` calls `targeted` (targets.txt + wave-*.targets),
+#   so the write side and the join can never disagree about who was targeted:
+#     * a uuid IN that set (delivered or not) -> written, receipted, rc 0. This
+#       deliberately still permits TARGETED-BUT-UNDELIVERED: `status` must be able
+#       to report that class, and a refusal here would make it uncreatable.
+#     * a uuid ABSENT from a list that WAS READ -> written and RECEIPT-RAW'd, but
+#       NO `receipt:` line and a stderr warning naming the class, rc 5. The write
+#       is kept so `answered-but-not-targeted` stays observable; withholding the
+#       self-check line is what stops a lane believing it answered a poll that
+#       never named it. (Accept-and-announce, the `--test-threads` precedent.)
+#     * a target list that exists but CANNOT BE READ -> rc 6, NOTHING written.
+#       #383: a blind read is not the answer "never minted".
+#     * no targets.txt at all -> rc 2 (not a poll directory).
+#
 # usage: oc-poll status <dir>
 #   Read-only over frozen files. Prints the three counts and the set
 #   differences, naming each uuid:
@@ -117,10 +132,23 @@
 #      refusal is argument-level (the missing --force), not an IO fault.
 #   3  `answer` refusing to overwrite an existing answer without --replace
 #   4  write/IO failure (copy, temp write, sha verify, rename, index append)
+#   5  `answer` RECORDED a uuid that is ABSENT from a target list that WAS read
+#      (#391). The answer and its index.log row are written — so `status` still
+#      names it under `answered-but-not-targeted` — but NO `receipt:` line is
+#      minted and the provenance warning goes to stderr. Accept-and-announce, not
+#      refuse: a state that cannot be created cannot be reported. A uuid that IS
+#      a target (delivered or not) is rc 0.
+#   6  `answer` could not READ the target list — so it cannot tell whether the
+#      uuid was ever minted, and NOTHING is written. #383: absence and
+#      unreadability are DIFFERENT answers, and a blind read must never be
+#      reported as "never minted" (that sends a lane to re-open a live poll).
+#      `oc-verify-job` draws the same line (5 absent / 6 unreadable).
 #
 # --selftest runs the offline fixture suite in a mktemp -d: PASS=n FAIL=m,
 # exit non-zero on any FAIL. OC_POLL_FAULT=truncate|rename injects a write-stage
-# fault so the truncation arm can prove no partial file survives.
+# fault so the truncation arm can prove no partial file survives; =unreadable
+# makes the target list unreadable so the rc-6 arm is reachable even when the
+# suite runs as root (DAC override defeats a chmod 000 wall).
 # =============================================================================
 set -u
 set -o pipefail
@@ -174,6 +202,8 @@ usage: oc-poll open <dir> --targets <file> [--since <ts>] [--force]
   summary  re-derive the summary from the same join, at any time
   brief    print the receipt-gated lane brief (carries no deadline)
 Exit: 0 ok · 2 usage/argument error · 3 answer exists without --replace · 4 write/IO failure
+      5 answer recorded for a uuid ABSENT from the target list (no receipt line)
+      6 target list UNREADABLE — could not tell; nothing written (#383)
 USAGE
 }
 
@@ -374,6 +404,72 @@ cmd_open() {
   echo "wake: <dir>/summary.md (path only — the summary is never in the message)"
 }
 
+# ---- answer provenance (#391 C-1/C-8) -----------------------------------------
+# WHERE THE TARGET SET COMES FROM — and it is the SAME set the join uses.
+#
+# `status` builds `targeted` from targets.txt PLUS wave-*.targets, and the header
+# calls that union "the frozen target list". `answer` used to enforce NOTHING on
+# the write side, so a uuid the fence never minted got a full, valid-looking
+# `receipt:` — the lane believed it had answered a poll that never named it. The
+# write side now asks the SAME question the join asks, from the SAME two files,
+# so the two can never disagree about who is a target (#391 C-1).
+#
+# WHY THIS IS NOT A BLANKET REFUSAL. The tool exists to REPORT four diagnostic
+# categories, and a refusal that makes a state uncreatable destroys the ability
+# to observe it. So the ruling is drawn at the one place where observation is
+# NOT the point:
+#   * uuid IN the target set, delivered or not -> accepted, receipted, rc 0.
+#     `answered-but-not-delivered` and `targeted-but-undelivered` both need this
+#     state to exist, so refusing it would blind two of the four categories.
+#   * uuid ABSENT from a target list that WAS READ -> ACCEPTED AND ANNOUNCED.
+#     The answer and the index row are written (so `answered-but-not-targeted`
+#     stays observable) but the `receipt:` self-check line is WITHHELD — the one
+#     line `brief` tells a lane to grep for — and a provenance warning naming the
+#     class goes to stderr, rc 5. This is the `--test-threads` accept-and-announce
+#     precedent (tools/ship/oc-ship): the state is recorded, the caller is told
+#     its class, and silence is the only option ruled out.
+#   * the target list EXISTS but cannot be READ -> rc 6, NOTHING written. #383:
+#     absence and unreadability are DIFFERENT answers, and reporting "never
+#     minted" for a list we could not read would send a lane to re-open a poll
+#     that was fine. `oc-verify-job` draws the same line (rc 5 absent / rc 6
+#     unreadable), and so does this verb.
+#   * NO targets.txt at all -> rc 2. A directory with no frozen denominator is
+#     not a poll (`status` says so too), so there is no target set to judge
+#     against and minting a receipt here would be the original defect.
+#
+# The union is the SAME definition the join uses (`$dir/targets.txt` +
+# `$dir/wave-*.targets` + `$dir/run/wave-*.targets`, `#` lines dropped), NOT a
+# second one that could drift. Only the POLL DIR is read: a shared-store wave is
+# attributed to this poll by TIME, which is a read-side inference, and a write
+# that trusted it would admit a foreign uuid as a target.
+# $1=poll dir, $2=out file. rc 0 = the set was read (possibly empty); rc 1 = a
+# target list EXISTS but could not be READ (rc 6 at the call site); rc 3 = there
+# is no targets.txt at all, i.e. this is not a poll dir (rc 2 at the call site).
+# #383: absent and unreadable are different answers, so they are different rc's
+# here too — collapsing them would report "never minted" over a blind read.
+_oc_target_set() {
+  local dir="$1" out="$2" f
+  [ -f "$dir/targets.txt" ] || return 3
+  : > "$out" || return 1
+  # Fault injection, the SAME precedent as OC_POLL_FAULT=truncate|rename below.
+  # A permission wall is not reproducible when the suite runs as root (DAC
+  # override reads a 000 file), so without this the unreadable branch would be
+  # unreachable from the selftest and any leg aimed at it would be green on both
+  # arms. This makes the branch REACHABLE; it does not change what it does.
+  [ "${OC_POLL_FAULT:-}" = "unreadable" ] && return 1
+  for f in "$dir/targets.txt" "$dir"/wave-*.targets "$dir"/run/wave-*.targets; do
+    [ -f "$f" ] || continue
+    # A list that exists and cannot be READ is BLINDNESS, never absence (#383).
+    # sed's status is checked on its own: the join's `for f in <glob>` loop could
+    # not fail, so this distinction is new here, not a restatement.
+    sed -e 's/[[:space:]]*$//' -e '/^[[:space:]]*$/d' -e '/^[[:space:]]*#/d' "$f" >> "$out" || return 1
+  done
+  # sort -u is the join's own canonicalisation; a failure here is unreadability
+  # too, never an empty set.
+  sort -u "$out" -o "$out" || return 1
+  return 0
+}
+
 # ---- answer -------------------------------------------------------------------
 cmd_answer() {
   local dir="" uuid="" body="" replace=0 npos=0
@@ -396,6 +492,33 @@ cmd_answer() {
   case "$uuid" in */*|.|..) die 2 "answer: invalid uuid '$uuid' — a uuid names exactly one file, no path separators" ;; esac
   [ -f "$body" ] || die 2 "answer: body file not found: $body"
   [ -s "$body" ] || die 2 "answer: body file is empty: $body"
+
+  # ---- PROVENANCE: judge this uuid against the frozen target set (#391) -----
+  # The set is built by the SAME helper the join's definition matches, from the
+  # poll dir's own targets.txt + wave-*.targets. FOUR outcomes, and the second is
+  # the whole point: the answer is written EITHER WAY, because a state that
+  # cannot be created cannot be reported (see the block above the helper).
+  local tset prov=0 _tsrc
+  tset="$(mktemp "${TMPDIR:-/tmp}/.oc-poll-targets.XXXXXX")" || die 4 "answer: cannot create a temp file for the target set"
+  _oc_target_set "$dir" "$tset"; _tsrc=$?
+  case "$_tsrc" in
+    3) rm -f "$tset"
+       die 2 "answer: no targets.txt in $dir — not a poll directory (a poll is created by 'oc-poll open'; with no frozen target list there is no denominator to answer into)" ;;
+    1) rm -f "$tset"
+       die 6 "answer: UNREADABLE target list in $dir — could not READ targets.txt/wave-*.targets, so this verb cannot tell whether '$uuid' was ever minted. NOTHING was written. This is a box/instrument fault (permissions, IO), NOT a verdict on the uuid: retry the answer, and do NOT re-open the poll on the strength of this read (#383: absence and unreadability are different answers, and a blind read must never be turned into an absence verdict)." ;;
+  esac
+  # `--`: a uuid is never an option, and grep's usage on STDOUT would corrupt a
+  # caller's parse of this verb's output. The rc is READ, not discarded: grep 1
+  # is "no such line" (an ANSWER about the set) while grep 2 is "could not read"
+  # (a BLINDNESS), and #383 says those two may never share a verdict.
+  grep -qxF -- "$uuid" "$tset"
+  case $? in
+    0) prov=0 ;;   # IN the target set, delivered or not -> accepted and receipted
+    1) prov=1 ;;   # ABSENT from a list that WAS READ -> accepted and ANNOUNCED
+    *) rm -f "$tset"
+       die 6 "answer: UNREADABLE target list in $dir — the target set was built but could not be searched for '$uuid'. NOTHING was written. This is a box/instrument fault, NOT a verdict on the uuid: retry (#383)." ;;
+  esac
+  rm -f "$tset"
 
   local dest="$dir/$uuid.md" src_sha src_bytes tmp rsum ts note=""
   if [ -e "$dest" ] && [ "$replace" = 0 ]; then
@@ -434,8 +557,21 @@ cmd_answer() {
   # sibling defect class (a brief prescribing an invocation that does not exist)
   # is why the two are written from one template. The audit row in index.log
   # keeps its pipe form, which is the machine's copy of the same four facts.
-  echo "receipt: $uuid sha256=$src_sha bytes=$src_bytes ts=$ts"
+  #
+  # A uuid ABSENT from the target set is recorded but NOT receipted (#391).
+  # Withholding the ONE line `brief` tells a lane to grep for is the whole
+  # announcement: a lane that self-checks (the behaviour the brief asks for)
+  # sees no receipt, and a caller that reads the rc sees 5. `answered:` and
+  # `receipt-raw:` still print, because the write really happened and the
+  # machine row really exists — silence about that would be the opposite lie.
+  if [ "$prov" = 0 ]; then
+    echo "receipt: $uuid sha256=$src_sha bytes=$src_bytes ts=$ts"
+    echo "receipt-raw: $ts|$uuid|$src_sha|$src_bytes"
+    return 0
+  fi
   echo "receipt-raw: $ts|$uuid|$src_sha|$src_bytes"
+  echo "$PROG: answer: PROVENANCE '$uuid' is NOT in this poll's frozen target list (targets.txt / wave-*.targets) — the answer and its index.log row WERE written, so the join reports it under answered-but-not-targeted, but NO receipt line is minted: this uuid was never a target of this poll, so a receipt for it would be the #391 defect (an answer entering the census for a lane the fence never delivered). rc 5." >&2
+  exit 5
 }
 
 # ---- the join ------------------------------------------------------------------
@@ -829,6 +965,9 @@ POLL ${pid} — answer required
 3. Check the receipt it prints:
      receipt: <uuid> sha256=<hex> bytes=<n>
    No receipt line = NOT answered. The poller counts receipts, not files.
+   If the poll has no record of you as a target, 'answer' still records your
+   file but prints NO receipt line and exits 5 — that means the fence never
+   minted you, not that your answer was lost.
 
 (oc-poll is not on PATH: the absolute path in step 2 is runnable from any cwd.
  Your answer is accepted whenever you send it — there is no cut-off to race.)
@@ -1513,6 +1652,116 @@ STUBEOF
   leak=0
   for d in "$D22" "$D23" "$D24" "$D25a" "$D25b" "$D26" "$D27"; do wgone "$d" || leak=$((leak+1)); done
   eqv "28-no-watcher-outlives-the-suite" "0" "$leak"
+
+  # ===========================================================================
+  # #391 C-1/C-8 — ANSWER-SIDE PROVENANCE. Before these arms the whole section
+  # was BYTE-IDENTICAL across a patch that added the write-side fence: nothing
+  # reached the new lines. `answer` used to hand a full, valid-looking `receipt:`
+  # to ANY uuid, including one the fence never minted.
+  # ===========================================================================
+
+  # --- arm 29a: a TARGET is still answered and receipted (the fence must not
+  # break the ordinary path). Delivered or not is irrelevant here: this poll
+  # delivers NOTHING, so it is also the TARGETED-BUT-UNDELIVERED class that a
+  # blanket refusal would have made uncreatable.
+  D29="$T/p29"; tlist "$T/t29.txt" "$A" "$B"
+  bash "$ME" open "$D29" --targets "$T/t29.txt" >/dev/null 2>&1; chk "29a-open" 0 $?
+  o="$(bash "$ME" answer "$D29" "$A" "$T/bodyA.md" 2>&1)"; chk "29a-target-answer-rc" 0 $?
+  has "$o" "receipt: $A sha256=" "29a-target-answer-prints-receipt"
+  eqv "29a-target-answer-row-written" "1" "$(wc -l < "$D29/index.log" | tr -d ' ')"
+  # ... and it is counted even though nothing was delivered (no delivery record
+  # is no evidence of non-delivery), which is what keeps the class reportable
+  has "$(bash "$ME" status "$D29" 2>&1)" "answered=1" "29a-target-answer-counted"
+
+  # --- arm 29b: a NON-TARGET uuid is RECORDED but NOT RECEIPTED, rc 5 --------
+  # This is the defect itself: B is absent from targets.txt, so pre-fix it got a
+  # receipt and a row that read exactly like a real answer. The write is KEPT
+  # (so `answered-but-not-targeted` stays observable) but the one line `brief`
+  # tells a lane to grep for is WITHHELD and the rc says 5.
+  o="$(bash "$ME" answer "$D29" "$Z" "$T/bodyZ.md" 2>&1)"; chk "29b-nontarget-answer-rc" 5 $?
+  hasnt "$o" "receipt: $Z" "29b-nontarget-answer-withholds-receipt"
+  has   "$o" "PROVENANCE" "29b-nontarget-answer-announces-the-class"
+  has   "$o" "answered-but-not-targeted" "29b-nontarget-answer-names-the-join-section"
+  has   "$o" "answered: uuid=$Z" "29b-nontarget-answer-still-reports-the-write"
+  eqv "29b-nontarget-row-still-written" "2" "$(wc -l < "$D29/index.log" | tr -d ' ')"
+  eqv "29b-nontarget-answer-file-written" "1" "$([ -f "$D29/$Z.md" ] && echo 1 || echo 0)"
+  # the JOIN still names it, which is the whole reason the write was not refused
+  has "$(bash "$ME" status "$D29" 2>&1)" "answered-but-not-targeted (1):" "29b-nontarget-still-observable"
+  has "$(bash "$ME" status "$D29" 2>&1)" "answered=1" "29b-nontarget-not-counted"
+
+  # --- arm 29c: POSITIVE CONTROL — a TARGETED uuid that was NEVER DELIVERED is
+  # receipted rc 0. Without this leg, a fix that refused every undelivered uuid
+  # would pass 29a (delivered) and 29b (refused) while destroying the tool's
+  # ability to report `answered-but-not-delivered` at all — the exact failure
+  # mode the brief warns a blanket `die` would cause.
+  D29c="$T/p29c"; tlist "$T/t29c.txt" "$A" "$B"
+  bash "$ME" open "$D29c" --targets "$T/t29c.txt" >/dev/null 2>&1; chk "29c-open" 0 $?
+  printf '%s\n' "$A" "$B" > "$D29c/wave-001.targets"   # targeted …
+  printf '%s\n' "$A"     > "$D29c/wave-001.sent"       # … but B never sent
+  o="$(bash "$ME" answer "$D29c" "$B" "$T/bodyB.md" 2>&1)"; chk "29c-undelivered-target-answer-rc" 0 $?
+  has "$o" "receipt: $B sha256=" "29c-undelivered-target-prints-receipt"
+  o="$(bash "$ME" status "$D29c" 2>&1)"
+  eqv "29c-undelivered-target-named" "$B" "$(diffuuids "$o" 'answered-but-not-delivered')"
+  # the delivery fence APPLIES here (delivered is non-empty), so the receipted
+  # undelivered answer is named and NOT counted — the state is still observable,
+  # which is the property a blanket refusal would have destroyed
+  has "$o" "answered=0" "29c-undelivered-target-not-counted-under-the-fence"
+  has "$o" "delivered=1" "29c-delivery-fence-still-applies"
+
+  # --- arm 29d: a TARGET LIST THAT CANNOT BE READ is rc 6, and NOTHING is
+  # written (#383). Absence and unreadability are different answers: a blind
+  # read must never be reported as "never minted", or a lane re-opens a poll
+  # that was fine. OC_POLL_FAULT=unreadable makes the branch reachable from a
+  # root-run suite, where a chmod 000 file is still readable (DAC override).
+  D29d="$T/p29d"; tlist "$T/t29d.txt" "$A"
+  bash "$ME" open "$D29d" --targets "$T/t29d.txt" >/dev/null 2>&1; chk "29d-open" 0 $?
+  o="$(OC_POLL_FAULT=unreadable bash "$ME" answer "$D29d" "$A" "$T/bodyA.md" 2>&1)"; chk "29d-unreadable-target-list-rc" 6 $?
+  has "$o" "UNREADABLE" "29d-unreadable-answer-says-unreadable"
+  # #383's whole point: the blind read must not be turned into the ABSENCE
+  # verdict. Assert the absence CLAIM is absent, not the word "minted" (the
+  # message says "cannot tell whether … was ever minted", which is the opposite).
+  hasnt "$o" "is NOT in this poll's frozen target list" "29d-unreadable-does-not-claim-absence"
+  hasnt "$o" "receipt:" "29d-unreadable-mints-no-receipt"
+  eqv "29d-unreadable-writes-no-row" "0" "$([ -f "$D29d/index.log" ] && wc -l < "$D29d/index.log" | tr -d ' ' || echo 0)"
+  eqv "29d-unreadable-writes-no-answer-file" "0" "$([ -f "$D29d/$A.md" ] && echo 1 || echo 0)"
+  # POSITIVE CONTROL for the instrument: with the fault OFF the SAME uuid and
+  # the SAME poll is receipted rc 0, so 29d is not passing on a tool that is
+  # simply broken for every answer.
+  o="$(bash "$ME" answer "$D29d" "$A" "$T/bodyA.md" 2>&1)"; chk "29d-control-readable-rc" 0 $?
+  has "$o" "receipt: $A sha256=" "29d-control-readable-receipts"
+
+  # --- arm 29e: NO targets.txt is NOT a poll dir -> rc 2, nothing written ----
+  # `status` already refuses this shape; `answer` must agree rather than mint a
+  # receipt against a denominator that does not exist.
+  mkdir -p "$T/p29e"
+  o="$(bash "$ME" answer "$T/p29e" "$A" "$T/bodyA.md" 2>&1)"; chk "29e-no-targets-rc" 2 $?
+  has "$o" "not a poll directory" "29e-no-targets-names-the-reason"
+  eqv "29e-no-targets-writes-nothing" "0" "$(ls -A "$T/p29e" | wc -l | tr -d ' ')"
+
+  # --- arm 29f: the fence reads wave-*.targets TOO, exactly as the join does --
+  # A uuid that is not in targets.txt but IS in a wave-*.targets is a TARGET:
+  # the join calls it `targeted`, so `answer` must not withhold its receipt.
+  # A fence built from targets.txt alone would redden here — that is the
+  # drift this leg exists to prevent.
+  D29f="$T/p29f"; tlist "$T/t29f.txt" "$A"
+  bash "$ME" open "$D29f" --targets "$T/t29f.txt" >/dev/null 2>&1; chk "29f-open" 0 $?
+  printf '%s\n' "$B" > "$D29f/wave-001.targets"
+  o="$(bash "$ME" answer "$D29f" "$B" "$T/bodyB.md" 2>&1)"; chk "29f-wave-target-answer-rc" 0 $?
+  has "$o" "receipt: $B sha256=" "29f-wave-target-prints-receipt"
+
+  # --- arm 29g: a REPLACE of an untargeted answer stays untargeted (rc 5) ----
+  # The provenance verdict is per-WRITE, not per-file: --replace must not
+  # launder a non-target uuid into a receipted answer.
+  o="$(bash "$ME" answer "$D29" "$Z" "$T/bodyZ.md" --replace 2>&1)"; chk "29g-nontarget-replace-rc" 5 $?
+  hasnt "$o" "receipt: $Z" "29g-nontarget-replace-withholds-receipt"
+
+  # --- arm 29h: the BRIEF's own words agree with what `answer` now does ------
+  # A brief is text nobody re-reads before sending, so its step 3 must not
+  # promise a receipt for a class that no longer gets one. Asserted rather than
+  # trusted: the two are written from one template precisely so they cannot
+  # drift (#382 sibling defect class).
+  o="$(bash "$ME" brief "$D29" 2>&1)"; chk "29h-brief-rc" 0 $?
+  has "$o" "exits 5" "29h-brief-explains-the-provenance-exit"
 
   # --- rc contract: --help is 0 ----------------------------------------------
   bash "$ME" --help >/dev/null 2>&1; chk "help-rc" 0 $?
