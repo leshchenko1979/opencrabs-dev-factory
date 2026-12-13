@@ -371,6 +371,42 @@ pin_dispatched_carrier_run() { # $1=repo $2=sha $3=dispatch instant -> ADOPT_WAI
 
 
 
+# ---- #363: PUSH-FAILURE CLASSIFICATION ------------------------------------
+# The push used to run with `2>/dev/null`, and its retry branch printed "push
+# failed (concurrent update)" for EVERY failure. That sentence was never
+# measured: with stderr discarded, an auth refusal, a pre-receive/protected-
+# branch hook, a network fault and a genuine non-fast-forward all wore the one
+# cause whose remedy (fetch + auto-rebase) is right for exactly ONE of them and
+# actively wrong for the rest — a rebase cannot fix a credential, and it tells
+# the operator to go fix the thing that was never wrong. Same class as #383: an
+# unread answer becoming a confident negative.
+#
+# These two helpers are the whole classifier, kept pure (a FILE in, a verdict
+# out) so the selftest can pin each real git wording without driving a ship.
+push_refusal_line() { # $1 = file holding git push's stderr -> the first CAUSE line
+  local _l=""
+  [ -f "$1" ] || { printf '%s' "(git push wrote no stderr)"; return 0; }
+  while IFS= read -r _l; do
+    case "${_l//[[:space:]]/}" in '') continue ;; esac   # blank
+    # `To <remote>` is git's addressing header (it names the DESTINATION, not
+    # the reason) and it is the first line of every rejected push, so quoting it
+    # as "the cause" would be the same defect one line down.
+    case "$_l" in "To "*) continue ;; esac
+    printf '%s' "$_l"; return 0
+  done < "$1"
+  printf '%s' "(git push wrote no diagnostic line)"
+}
+
+push_refusal_is_nonff() { # $1 = file holding git push's stderr; rc 0 ONLY for a real non-FF
+  [ -s "${1:-}" ] || return 1
+  # git's own three spellings of "you are behind, integrate first": the
+  # porcelain rejection line, the `(fetch first)` variant (a ref updated by
+  # someone else under the same branch), and the hint paragraph. Anchored to
+  # git's vocabulary — never "does the word push appear", which every failure
+  # satisfies.
+  grep -qE 'non-fast-forward|\(fetch first\)|\[rejected\].*(fetch first|non-fast-forward)' "$1"
+}
+
 # ============================================================================
 # main — everything ABOVE defined functions; everything BELOW runs.
 # ============================================================================
@@ -814,13 +850,42 @@ case "$MODE" in
             die 2 "OC_DEPLOY_GATE=gate-$GATE_STATE: refusing to push $SHA to refs/heads/main — gate=$GATE_SRC, verdict=$GATE_STATE. Land only a GREEN-gated sha (--gated-run <id> / --gated-sha <sha>, the oc-ship contract). If the landing is genuinely justified, override explicitly and audibly: --allow-ungated-push \"<justification>\"."
           fi ;;
       esac
+      # ---- #363: A PUSH FAILURE MUST BE READ, NOT ASSUMED -----------------
+      # This push used to run with `2>/dev/null`, and the retry branch then
+      # printed "push failed (concurrent update)" for EVERY failure. That cause
+      # was never measured: with stderr discarded, an auth refusal, a
+      # pre-receive / protected-branch rejection, a network fault and a genuine
+      # non-fast-forward all wore the one sentence whose remedy (fetch +
+      # auto-rebase) is right for exactly ONE of them and actively wrong for the
+      # rest — a rebase cannot fix a credential, and it sends the operator to
+      # repair the thing that was never wrong. Same class as #383: an unread
+      # answer becoming a confident negative.
+      #
+      # So stderr goes to a FILE, the classifier above decides, and only a real
+      # non-fast-forward (git's own wording) takes the retry. A FILE rather than
+      # a variable because the selftest hands the classifier real git text
+      # directly, and because the full stderr then outlives the one line quoted.
       PUSH_OK=0
+      PUSH_ERR_FILE="$(mktemp "${TMPDIR:-/tmp}/oc-build-push.XXXXXX" 2>/dev/null || true)"
+      if [ -z "$PUSH_ERR_FILE" ] || [ ! -w "$PUSH_ERR_FILE" ]; then
+        shadow_log ship "$SHA" "$FEATURES" "push-stderr-unreadable"
+        die 5 "OC_DEPLOY_GATE=push-stderr-unreadable: cannot create a file to capture git push's stderr (TMPDIR=${TMPDIR:-/tmp}) — refusing to push BLIND. An unread failure reason is exactly what made every push failure report the one cause it never measured (#363): fix the temp dir, then re-run."
+      fi
+      PUSH_LAST_ERR=""
       for PUSH_ATTEMPT in 1 2; do
-        if git push -q "$REMOTE" "$SHA:refs/heads/main" 2>/dev/null; then
+        if git push -q "$REMOTE" "$SHA:refs/heads/main" 2>"$PUSH_ERR_FILE"; then
           PUSH_OK=1; break
         fi
+        PUSH_LAST_ERR="$(push_refusal_line "$PUSH_ERR_FILE")"
+        # ONLY a genuine non-fast-forward takes the fetch + auto-rebase retry.
+        # Every other refusal is a REFUSAL: name git's own line and die.
+        if ! push_refusal_is_nonff "$PUSH_ERR_FILE"; then
+          rm -f "$PUSH_ERR_FILE" 2>/dev/null || true
+          shadow_log ship "$SHA" "$FEATURES" "push-refused"
+          die 5 "OC_DEPLOY_GATE=push-refused: git push $SHA -> $REMOTE refs/heads/main was REFUSED, and git's stderr does NOT say non-fast-forward — so this is NOT a race on fork main, nothing landed, and NO rebase was attempted. The remedy is whatever git's own line below names (credential, hook, protected ref, transport): fix THAT and re-run. git said: $PUSH_LAST_ERR"
+        fi
         if [ "$PUSH_ATTEMPT" -eq 1 ]; then
-          echo "$OC_DEPLOY_PROG: push failed (concurrent update) — fetching latest main and retrying auto-rebase in 3s..." >&2
+          echo "$OC_DEPLOY_PROG: push rejected as NON-FAST-FORWARD (git says: $PUSH_LAST_ERR) — fetching latest main and retrying auto-rebase in 3s..." >&2
           sleep 3
           FETCH_BIN="${OC_DEPLOY_FETCH:-git}"
           "$FETCH_BIN" fetch -q "$REMOTE" +refs/heads/main:refs/oc-deploy/main 2>/dev/null \
@@ -864,8 +929,14 @@ case "$MODE" in
       done
       if [ "$PUSH_OK" -ne 1 ]; then
         shadow_log ship "$SHA" "$FEATURES" "push-fail"
-        die 2 "push to fork main failed"
+        # #363: the SECOND failure is named with git's own line too. "push to
+        # fork main failed" told the operator nothing they could act on, and the
+        # one class it used to imply (a race) has already been retried by now.
+        PUSH_LAST_ERR="$(push_refusal_line "$PUSH_ERR_FILE")"
+        rm -f "$PUSH_ERR_FILE" 2>/dev/null || true
+        die 5 "OC_DEPLOY_GATE=push-refused: git push $SHA -> $REMOTE refs/heads/main FAILED and the fetch + auto-rebase retry did not clear it — nothing landed, so there is no partial landing to reconcile. git said: $PUSH_LAST_ERR"
       fi
+      rm -f "$PUSH_ERR_FILE" 2>/dev/null || true
       shadow_log ship "$SHA" "$FEATURES" "pushed"   # F-M2: remote mutation journaled before the next step can fail
       echo "pushed $SHA -> fork main"
       OC_REPO="$FORK" OC_LEDGER="$LEDGER" "$VALIDATE" --repo "$FORK" --ledger "$LEDGER" "$SHA" \

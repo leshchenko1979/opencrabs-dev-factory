@@ -947,6 +947,151 @@ CYML
   check_has "704-foreign-tip-gate-token" "$out" "OC_DEPLOY_GATE=tip-not-fork-main"
   grep -q "auto-rebase\|rebase-needed" <<<"$out" && { fail=$((fail+1)); echo "SELFTEST FAIL: #704 reached the rebase path with a foreign tip"; } || pass=$((pass+1))
 
+  # ---- #363: A PUSH FAILURE IS READ, NOT ASSUMED -------------------------
+  # The push used to run with `2>/dev/null` and its retry branch printed "push
+  # failed (concurrent update)" for EVERY failure, then performed fetch +
+  # auto-rebase — the right remedy for exactly ONE class (non-fast-forward) and
+  # the wrong one for auth, hook, protected-ref and transport refusals. These
+  # legs pin BOTH arms, because a leg that is green under either classifier
+  # pins nothing:
+  #   5e  the classifier itself, against REAL git stderr text (both directions
+  #       plus the unreadable case);
+  #   5f  a refusal whose stderr does NOT say non-fast-forward must DIE naming
+  #       git's own line, must not retry, and must not say "concurrent update";
+  #   5g  a genuine non-fast-forward must still take the retry and land.
+  # 5e. CLASSIFIER UNIT LEGS — pure functions, real wording.
+  _pe="$T/p363-err-nonff"
+  printf '%s\n' "To ../r.git" \
+    " ! [rejected]        HEAD -> main (non-fast-forward)" \
+    "error: failed to push some refs to '../r.git'" \
+    "hint: Updates were rejected because the tip of your current branch is behind" > "$_pe"
+  push_refusal_is_nonff "$_pe" && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: #363 a REAL non-fast-forward stderr was not classified as non-FF — the retry arm is unreachable"; }
+  [ "$(push_refusal_line "$_pe")" = " ! [rejected]        HEAD -> main (non-fast-forward)" ] \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: #363 the quoted cause is '$(push_refusal_line "$_pe")', not git's rejection line"; }
+  # the second spelling git uses when a ref was updated by someone else
+  _pe2="$T/p363-err-fetchfirst"
+  printf '%s\n' "To ../r.git" " ! [rejected]        main -> main (fetch first)" \
+    "error: failed to push some refs to '../r.git'" > "$_pe2"
+  push_refusal_is_nonff "$_pe2" && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: #363 git's '(fetch first)' wording was not classified as non-FF"; }
+  # a hook/auth refusal: git's own text, NO non-fast-forward wording anywhere
+  _pe3="$T/p363-err-hook"
+  printf '%s\n' "remote: Permission to fixture/repo.git denied to lane        " \
+    "To ../r.git" " ! [remote rejected] HEAD -> main (pre-receive hook declined)" \
+    "error: failed to push some refs to '../r.git'" > "$_pe3"
+  push_refusal_is_nonff "$_pe3" && { fail=$((fail+1)); echo "SELFTEST FAIL: #363 a hook/auth refusal was classified as non-FF — it would fetch+rebase for a credential problem"; } || pass=$((pass+1))
+  [ "$(push_refusal_line "$_pe3")" = "remote: Permission to fixture/repo.git denied to lane        " ] \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: #363 the quoted cause is '$(push_refusal_line "$_pe3")', not the remote's own refusal line (a 'To <remote>' header is not a cause)"; }
+  # UNREADABLE is not a verdict: an EMPTY capture must not read as non-FF
+  # (otherwise a push that failed for a reason git never printed would be
+  # silently retried and re-rebased, the same defect one layer down).
+  _pe4="$T/p363-err-empty"; : > "$_pe4"
+  push_refusal_is_nonff "$_pe4" && { fail=$((fail+1)); echo "SELFTEST FAIL: #363 an EMPTY stderr read as non-fast-forward"; } || pass=$((pass+1))
+  [ "$(push_refusal_line "$_pe4")" = "(git push wrote no diagnostic line)" ] \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: #363 an empty capture was quoted as '$(push_refusal_line "$_pe4")' instead of saying it was empty"; }
+
+  # 5f. REFUSAL ARM: the remote's pre-receive hook declines the push (the
+  #     shape of a credential / protected-branch refusal). rc 5, the token,
+  #     git's OWN line in the message, no retry, no rebase, and the remote tip
+  #     untouched.
+  git init -q --bare -b main "$T/p363deny.git"
+  git init -q -b main "$T/p363deny"
+  git -C "$T/p363deny" config user.email t@t; git -C "$T/p363deny" config user.name t
+  echo base > "$T/p363deny/f1"; git -C "$T/p363deny" add f1; git -C "$T/p363deny" commit -q -m c1
+  git -C "$T/p363deny" push -q "$T/p363deny.git" HEAD:refs/heads/main   # main = c1 (no hook yet)
+  _DENY_C1="$(git -C "$T/p363deny" rev-parse HEAD)"
+  echo lane > "$T/p363deny/f2"; git -C "$T/p363deny" add f2; git -C "$T/p363deny" commit -q -m c2
+  _DENY_SHA="$(git -C "$T/p363deny" rev-parse HEAD)"
+  printf '#!/usr/bin/env bash\necho "Permission to fixture/p363deny.git denied to lane" >&2\nexit 1\n' \
+    > "$T/p363deny.git/hooks/pre-receive"; chmod +x "$T/p363deny.git/hooks/pre-receive"
+  out="$(cd "$T/p363deny" && OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_REMOTE="$T/p363deny.git" \
+    OC_DEPLOY_VALIDATE="$SD/tools/val-ok" OC_DEPLOY_GH="$SD/gh" OC_DEPLOY_CARRIER="$SD/tools/carrier" \
+    "$BUILD_BIN" ship --sha "$_DENY_SHA" --allow-ungated-push "selftest fixture: local temp repo, no live gate exists" --execute --wait 0 2>&1)"; rc=$?
+  check_rc "363-refusal-rc" $rc 5
+  check_has "363-refusal-gate-token" "$out" "OC_DEPLOY_GATE=push-refused"
+  check_has "363-refusal-names-git-line" "$out" "Permission to fixture/p363deny.git denied to lane"
+  check_has "363-refusal-says-not-a-race" "$out" "NOT a race on fork main"
+  check_lacks "363-refusal-no-false-cause" "$out" "concurrent update"
+  check_lacks "363-refusal-no-retry" "$out" "auto-rebase"
+  [ "$(git -C "$T/p363deny.git" rev-parse main)" = "$_DENY_C1" ] \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: #363 a REFUSED push still moved fork main"; }
+  grep -q "push-refused" "$SD/oc-deploy-shadow.log" \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: #363 the refusal was not journaled as push-refused"; }
+
+  # 5g. NON-FF ARM: the first push is genuinely rejected as non-fast-forward,
+  #     so the tool must fetch, auto-rebase and land. The window (main moves
+  #     AFTER the tool's own FF check, BEFORE its push lands) cannot be won
+  #     deterministically from a test — a pre-push hook that moves the ref
+  #     mid-flight makes git report `cannot lock ref ... is at X but expected Y`
+  #     (a CAS conflict), not a non-fast-forward — so this leg uses the SAME
+  #     instrument section 5d already established: a stub in place of the real
+  #     operation, replaying the exact stderr bytes real git emits (captured
+  #     from `git push` against a divergent tip, see the fixture file below).
+  #     What the leg proves is the CONTRACT: stderr says non-fast-forward => the
+  #     retry runs and the ship lands.
+  git init -q --bare -b main "$T/p363ff.git"
+  git init -q -b main "$T/p363ff"
+  git -C "$T/p363ff" config user.email t@t; git -C "$T/p363ff" config user.name t
+  echo base > "$T/p363ff/f1"; git -C "$T/p363ff" add f1; git -C "$T/p363ff" commit -q -m c1
+  git -C "$T/p363ff" push -q "$T/p363ff.git" HEAD:refs/heads/main
+  echo lane > "$T/p363ff/f2"; git -C "$T/p363ff" add f2; git -C "$T/p363ff" commit -q -m c2
+  _FF_SHA="$(git -C "$T/p363ff" rev-parse HEAD)"
+  git -C "$T/p363ff" checkout -q -b racer HEAD~1
+  echo racer > "$T/p363ff/f_racer"; git -C "$T/p363ff" add f_racer; git -C "$T/p363ff" commit -q -m racer
+  _RACER="$(git -C "$T/p363ff" rev-parse HEAD)"
+  git -C "$T/p363ff" push -q "$T/p363ff.git" "$_RACER:refs/heads/racer"   # the object must exist remotely
+  git -C "$T/p363ff" checkout -q main
+  # git's own wording for a divergent-tip push, byte-for-byte:
+  printf '%s\n' "To $T/p363ff.git" \
+    " ! [rejected]        $_FF_SHA -> main (non-fast-forward)" \
+    "error: failed to push some refs to '$T/p363ff.git'" \
+    "hint: Updates were rejected because the tip of your current branch is behind" \
+    "hint: its remote counterpart. If you want to integrate the remote changes," \
+    "hint: use 'git pull' before pushing again." \
+    "hint: See the 'Note about fast-forwards' in 'git push --help' for details." \
+    > "$T/p363ff-nonff.txt"
+  mkdir -p "$T/bin363"
+  # QUOTED heredoc: the stub must expand NOTHING at write time — every value it
+  # needs arrives in its own environment, so a `$` that belongs to the stub
+  # cannot be eaten by the suite and leave a silently empty script (the first
+  # cut of this leg did exactly that and the leg failed for a fixture reason).
+  cat > "$T/bin363/git" <<'P363GIT'
+#!/usr/bin/env bash
+# FIRST `push` only: move fork main to the divergent racer tip (the concurrent
+# update the tool could not have seen) and report it the way real git does.
+# Every other invocation — and every later push — is the real git.
+case " $* " in
+  *" push "*)
+    if [ ! -f "$P363_T/p363ff.fired" ]; then
+      : > "$P363_T/p363ff.fired"
+      "$P363_REAL_GIT" --git-dir="$P363_T/p363ff.git" update-ref refs/heads/main "$P363_RACER"
+      cat "$P363_T/p363ff-nonff.txt" >&2
+      exit 1
+    fi ;;
+esac
+exec "$P363_REAL_GIT" "$@"
+P363GIT
+  chmod +x "$T/bin363/git"
+  _REAL_GIT="$(command -v git)"
+  out="$(cd "$T/p363ff" && P363_T="$T" P363_RACER="$_RACER" P363_REAL_GIT="$_REAL_GIT" \
+    PATH="$T/bin363:$PATH" \
+    OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_REMOTE="$T/p363ff.git" \
+    OC_DEPLOY_VALIDATE="$SD/tools/val-ok" OC_DEPLOY_GH="$SD/gh" OC_DEPLOY_CARRIER="$SD/tools/carrier" \
+    "$BUILD_BIN" ship --sha "$_FF_SHA" --allow-ungated-push "selftest fixture: local temp repo, no live gate exists" --execute --wait 0 2>&1)"; rc=$?
+  check_rc "363-nonff-retries-rc" $rc 0
+  check_has "363-nonff-says-nonff" "$out" "NON-FAST-FORWARD"
+  check_has "363-nonff-rebased" "$out" "auto-rebased"
+  check_has "363-nonff-quotes-git" "$out" "[rejected]"
+  check_lacks "363-nonff-no-false-cause" "$out" "concurrent update"
+  # positive control: the fixture really DID reject the first push (else this
+  # leg measured a plain fast-forward and asserts nothing).
+  [ -f "$T/p363ff.fired" ] && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: #363 the non-FF fixture never rejected a push"; }
+  # and the landing is real: fork main moved off the racer tip and carries the
+  # shipped file — the rebase moved the commit, it did not replace the tree.
+  [ "$(git -C "$T/p363ff.git" rev-parse main)" != "$_RACER" ] \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: #363 fork main is still the racer tip — nothing landed"; }
+  git -C "$T/p363ff.git" cat-file -e "$(git -C "$T/p363ff.git" rev-parse main):f2" 2>/dev/null \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: #363 the landed tip lost the shipped file f2"; }
+
   # 6. ship execute end-to-end: restore FF remote, fake gh + stub validate
   git -C "$T/repo" checkout -q -B main "$SHA2"
   git -C "$T/repo" push -q -f "$T/remote.git" HEAD~1:refs/heads/main   # back to c1
