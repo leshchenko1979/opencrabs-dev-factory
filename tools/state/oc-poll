@@ -146,7 +146,18 @@
 #
 # --selftest runs the offline fixture suite in a mktemp -d: PASS=n FAIL=m,
 # exit non-zero on any FAIL. OC_POLL_FAULT=truncate|rename injects a write-stage
-# fault so the truncation arm can prove no partial file survives; =unreadable
+# fault so the truncation arm can prove no partial file survives.
+#
+# THE SELFTEST'S WATCH ARMS SPEND REAL SECONDS (#393). Every arm that waits for
+# a detached watcher uses `waitfor <seconds>`, which spends a wall-clock BUDGET
+# — not a count of `sleep 0.2` ticks, which is what it used to be and why
+# `waitfor 60` silently bought 12 s. One arm may spend WAIT_SECS (30 s) and all
+# waits together may spend WAIT_TOTAL_SECS (90 s), so the pathological case —
+# eleven arms each exhausting a full budget because no watcher ever wakes — is
+# 90 s of waiting, not 330 s, and the leg stays inside the 180 s pytest bound
+# where a red names an arm instead of reading "HUNG". The `waitfor-spends-the-
+# seconds-it-is-given` arm MEASURES the unit contract, so a revert to
+# tick-counting reddens instead of quietly restoring the 12 s ceiling.
 # makes the target list unreadable so the rc-6 arm is reachable even when the
 # suite runs as root (DAC override defeats a chmod 000 wall).
 # =============================================================================
@@ -156,6 +167,16 @@ set -o pipefail
 PROG="oc-poll"
 die() { echo "$PROG: $2" >&2; exit "$1"; }
 sha() { sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }
+# Milliseconds since the epoch. Top-level, not nested in cmd_selftest, so the
+# selftest's wait budget can be measured without depending on any arm's state
+# (#393).
+now_ms() {
+  local t; t="$(date +%s%N 2>/dev/null)" || t=""
+  case "$t" in
+    ''|*[!0-9]*) echo $(( $(date +%s) * 1000 )) ;;   # busybox date: seconds
+    *)           echo $(( t / 1000000 )) ;;
+  esac
+}
 json_esc() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'; }
 # The skill tree this script lives in (tools/state/oc-poll -> two levels up).
 # Derived from the script's own path, never hardcoded and never from cwd: the
@@ -1502,11 +1523,76 @@ STUBEOF
   wake_logged() { [ -f "$1/wake.log" ] && grep -qF "|$2|" "$1/wake.log"; }
   # No watcher process still holds this poll dir.
   wgone() { ! pgrep -f "oc-poll watch $1" >/dev/null 2>&1; }
-  # waitfor <tenths> <predicate> [args…] — 1 when the predicate came true inside
-  # the budget. Every wait here is a BOUNDED poll, never a fixed sleep: a sleep
-  # long enough to be safe makes the suite slow, and one short enough to be fast
-  # makes it flaky.
-  waitfor() { local n="$1" p="$2"; shift 2; local i=0; while [ "$i" -lt "$n" ]; do "$p" "$@" && return 0; sleep 0.2; i=$((i+1)); done; return 1; }
+  # waitfor <seconds> <predicate> [args…] — 1 when the predicate came true
+  # inside the budget.
+  #
+  # THE FIRST ARGUMENT IS A WALL-CLOCK BUDGET IN SECONDS and it is spent against
+  # a real deadline, not against a poll COUNT. It used to be a count of
+  # `sleep 0.2` ticks, so `waitfor 60` bought 60 x 0.2 s = **12 s** — a ceiling
+  # invisible at the call site, which is how a watcher that legitimately took
+  # longer on a loaded box reddened a healthy tool (#393: the failing leg took
+  # 94.4 s inside its 180 s bound and returned rc != 0 from an INNER arm, not a
+  # timeout). Reading the argument as seconds removes the unit trap.
+  #
+  # TWO BOUNDS, and they answer different questions:
+  #
+  #   WAIT_SECS (30)       — what ONE arm may spend. 2.5x the old invisible
+  #                          12 s ceiling and 5.8x the longest wait this suite
+  #                          actually measures (5.2 s, arm 24's drain wake), so
+  #                          a contended arm has real headroom before it is
+  #                          called starved.
+  #   WAIT_TOTAL_SECS (90) — what ALL waits together may spend. Waits measured
+  #                          8-17 s across load1 8-13, so 90 is ~5x and a
+  #                          healthy leg never approaches it. It exists so the
+  #                          pathological case -- eleven arms each exhausting 30 s
+  #                          because no watcher ever wakes -- spends 90 s of
+  #                          waiting, not 330 s, keeping the leg inside the 180 s
+  #                          pytest bound where a red names an arm instead of
+  #                          being killed there as "HUNG".
+  #
+  # The total is tracked as TIME SPENT IN WAITS, NOT as a leg deadline. A
+  # deadline measured from the selftest's start would be eaten by NON-wait work
+  # -- measured 31-56 s quiet and far more under contention (a 161 s pytest leg
+  # was dominated by it) -- and would squeeze healthy waits toward zero, reddening
+  # a healthy tool, which is the exact defect #393 is about. Summing only the
+  # waits bounds precisely what this fix introduced and nothing else.
+  WAIT_SECS=30
+  WAIT_TOTAL_SECS=90
+  WAIT_SPENT_MS=0
+  # What THIS arm may spend: WAIT_SECS, or whatever is left of the aggregate wait
+  # budget -- never negative, so an exhausted budget is a fast red, not a hang.
+  # Called in `$(...)` (a subshell), so it only READS state; WAIT_SPENT_MS is
+  # advanced by `waitfor` in the parent shell, which is not subshelled.
+  waitbudget() {
+    local left_s=$(( (WAIT_TOTAL_SECS * 1000 - WAIT_SPENT_MS) / 1000 ))
+    if [ "$left_s" -lt 0 ]; then left_s=0; fi
+    if [ "$left_s" -lt "$WAIT_SECS" ]; then echo "$left_s"; else echo "$WAIT_SECS"; fi
+  }
+  waitfor() {
+    local budget="$1" p="$2"; shift 2
+    local _w0; _w0="$(now_ms)"
+    local deadline=$(( _w0 + budget * 1000 ))
+    local _rc=1
+    while :; do
+      if "$p" "$@"; then _rc=0; break; fi
+      [ "$(now_ms)" -ge "$deadline" ] && { _rc=1; break; }
+      sleep 0.2
+    done
+    WAIT_SPENT_MS=$(( WAIT_SPENT_MS + $(now_ms) - _w0 ))
+    return "$_rc"
+  }
+
+  # --- the waitfor CONTRACT, asserted before any arm depends on it (#393) ----
+  # A false predicate must consume the SECONDS it is given: under the old
+  # tick-count reading `waitfor 1` returned after one 0.2 s tick, which is the
+  # whole defect in one measurement. The window is wide on the top end (8 s) so
+  # a loaded box cannot red it; the floor is what carries the unit.
+  wt0="$(now_ms)"
+  waitfor 1 false && { F=$((F+1)); echo "  FAIL oc-poll - waitfor-budget-is-seconds (a false predicate returned true)" >&2; } || P=$((P+1))
+  wel=$(( $(now_ms) - wt0 ))
+  if [ "$wel" -ge 900 ] && [ "$wel" -le 8000 ]; then P=$((P+1)); else
+    F=$((F+1)); echo "  FAIL oc-poll - waitfor-spends-the-seconds-it-is-given (1 s budget took ${wel} ms; tick-counting reads ~200 ms) (#393)" >&2
+  fi
   # Without pgrep the two exit arms cannot be observed at all — say so here
   # rather than let `wgone` pass vacuously on a box that lacks it.
   command -v pgrep >/dev/null 2>&1; chk "22-pgrep-available-for-exit-arms" 0 $?
@@ -1521,8 +1607,8 @@ STUBEOF
   bash "$ME" open "$D22" --targets "$T/t22.txt" --until 60s --notify "$S1" --drain 60s >/dev/null 2>&1; chk "22-open" 0 $?
   has "$(cat "$D22/watch.json")" '"until_epoch"' "22-watch-json-carries-the-instant"
   bash "$ME" answer "$D22" "$A" "$T/bodyA.md" >/dev/null 2>&1; chk "22-answer" 0 $?
-  waitfor 60 wake_logged "$D22" all-in; chk "22-wakes-on-all-in" 0 $?
-  waitfor 60 wgone "$D22";              chk "22-watcher-exits-when-all-answered" 0 $?
+  waitfor "$(waitbudget)" wake_logged "$D22" all-in; chk "22-wakes-on-all-in" 0 $?
+  waitfor "$(waitbudget)" wgone "$D22";              chk "22-watcher-exits-when-all-answered" 0 $?
   has "$(cat "$D22/wake.log")" "|$S1|all-in|0" "22-wake-names-the-session-and-rc"
   eqv "22-summary-is-not-partial" "false" "$(grep -o '"partial": [a-z]*' "$D22/summary.json" | cut -d' ' -f2)"
   eqv "22-summary-counts-all-in" '{"targeted": 1, "delivered": 0, "answered": 1}' \
@@ -1541,14 +1627,14 @@ STUBEOF
   D23="$T/p23"; tlist "$T/t23.txt" "$A" "$B"
   bash "$ME" open "$D23" --targets "$T/t23.txt" --until 1s --notify "$S1" --drain 1s >/dev/null 2>&1; chk "23-open" 0 $?
   bash "$ME" answer "$D23" "$A" "$T/bodyA.md" >/dev/null 2>&1
-  waitfor 60 wake_logged "$D23" partial; chk "23-wakes-on-the-timer" 0 $?
+  waitfor "$(waitbudget)" wake_logged "$D23" partial; chk "23-wakes-on-the-timer" 0 $?
   eqv "23-summary-marked-partial" "true" "$(grep -o '"partial": [a-z]*' "$D23/summary.json" | cut -d' ' -f2)"
   has "$(cat "$D23/summary.md")" "partial: true" "23-summary-md-says-partial"
   eqv "23-summary-counts-1-of-2" '{"targeted": 2, "delivered": 0, "answered": 1}' \
       "$(grep -o '"counts": {[^}]*}' "$D23/summary.json" | sed 's/"counts": //')"
   # the drain leg is BOUNDED by --drain: with 1s the watcher is gone a moment
   # after the timer, so a timer arm cannot leave a process behind either
-  waitfor 60 wgone "$D23"; chk "23-watcher-exits-on-the-timer" 0 $?
+  waitfor "$(waitbudget)" wgone "$D23"; chk "23-watcher-exits-on-the-timer" 0 $?
 
   # --- arm 24 (c): an answer AFTER the timer still lands --------------------
   # The timer ends the WATCH; it never closes the poll. `answer` has no time
@@ -1560,11 +1646,11 @@ STUBEOF
   D24="$T/p24"; tlist "$T/t24.txt" "$A" "$B"
   bash "$ME" open "$D24" --targets "$T/t24.txt" --until 1s --notify "$S1" --drain 30s >/dev/null 2>&1; chk "24-open" 0 $?
   bash "$ME" answer "$D24" "$A" "$T/bodyA.md" >/dev/null 2>&1
-  waitfor 60 wake_logged "$D24" partial; chk "24-timer-fired" 0 $?
+  waitfor "$(waitbudget)" wake_logged "$D24" partial; chk "24-timer-fired" 0 $?
   sleep 2   # land the second answer demonstrably AFTER until_epoch
   o="$(bash "$ME" answer "$D24" "$B" "$T/bodyA.md" 2>&1)"; chk "24-late-answer-accepted" 0 $?
   has "$o" "receipt: $B sha256=" "24-late-answer-prints-a-receipt"
-  waitfor 60 wake_logged "$D24" drain; chk "24-late-answer-wakes-the-poller" 0 $?
+  waitfor "$(waitbudget)" wake_logged "$D24" drain; chk "24-late-answer-wakes-the-poller" 0 $?
   eqv "24-summary-picks-up-the-late-answer" '{"targeted": 2, "delivered": 0, "answered": 2}' \
       "$(grep -o '"counts": {[^}]*}' "$D24/summary.json" | sed 's/"counts": //')"
   eqv "24-no-longer-partial" "false" "$(grep -o '"partial": [a-z]*' "$D24/summary.json" | cut -d' ' -f2)"
@@ -1585,10 +1671,10 @@ STUBEOF
   else P=$((P+1)); fi
   bash "$ME" answer "$D25a" "$A" "$T/bodyA.md" >/dev/null 2>&1
   bash "$ME" answer "$D25b" "$B" "$T/bodyA.md" >/dev/null 2>&1
-  waitfor 60 wake_logged "$D25a" all-in; chk "25a-wakes" 0 $?
-  waitfor 60 wake_logged "$D25b" all-in; chk "25b-wakes" 0 $?
-  waitfor 60 wgone "$D25a";             chk "25a-watcher-exits" 0 $?
-  waitfor 60 wgone "$D25b";             chk "25b-watcher-exits" 0 $?
+  waitfor "$(waitbudget)" wake_logged "$D25a" all-in; chk "25a-wakes" 0 $?
+  waitfor "$(waitbudget)" wake_logged "$D25b" all-in; chk "25b-wakes" 0 $?
+  waitfor "$(waitbudget)" wgone "$D25a";             chk "25a-watcher-exits" 0 $?
+  waitfor "$(waitbudget)" wgone "$D25b";             chk "25b-watcher-exits" 0 $?
   A25="$(cd "$D25a" && pwd)"; B25="$(cd "$D25b" && pwd)"
   eqv "25a-wake-names-its-own-poll" "1" "$(grep -cF -- "[--text] [$A25/summary.md] [$S1]" "$STUB_LOG")"
   eqv "25b-wake-names-its-own-poll" "1" "$(grep -cF -- "[--text] [$B25/summary.md] [$S2]" "$STUB_LOG")"
@@ -1644,7 +1730,7 @@ STUBEOF
   # the brief arm's own watcher must be gone before the sweep below: it was
   # spawned with --until 1s --drain 1s and needs a beat to leave, and arm 28 is
   # a SWEEP — it reports a process, not a timing race.
-  waitfor 60 wgone "$D27"; chk "27-watcher-exits" 0 $?
+  waitfor "$(waitbudget)" wgone "$D27"; chk "27-watcher-exits" 0 $?
 
   # --- arm 28: no watcher outlives the suite --------------------------------
   # Every arm above either let its watcher finish or bounded it with --drain. A

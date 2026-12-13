@@ -175,6 +175,18 @@ TOOLS = [
     # psi_cpu avg10 77-90), so 180 s is 3.46x on the worst of them. The old 60 s
     # bound was 1.15-1.43x on that regime and red a healthy tool by construction
     # -- the same defect class as #381, caught in the same battery.
+    #
+    # #393: 181 -> 183 assertions (the two waitfor-contract arms), and the inner
+    # 12 s ceiling that made a loaded arm red a HEALTHY tool is gone -- `waitfor`
+    # now takes SECONDS, bounded per arm by WAIT_SECS (30 s) and across all waits
+    # by WAIT_TOTAL_SECS (90 s); see oc-poll's header for why the aggregate is
+    # summed WAIT time and NOT a leg deadline. Re-measured on this box at load1
+    # 8-17: 57.6-96.4 s standalone, 51.3-161.0 s inside the pytest leg (the 161 s
+    # outlier was load1 16.7 on 4 cores, where NON-wait subprocess spawns -- not
+    # the waits, which totalled 8-17 s -- dominate). The 180 s bound is unchanged
+    # and still correct: it is the OUTER net, and the fix removed the INNER 12 s
+    # ceiling that reddened a healthy tool, so a red at 180 s now means a real
+    # hang rather than the starvation race #393 was filed for.
     ("oc-poll",                 180),   #   6.0 s quiet / loaded=52.00 s @load1 13.9
     ("oc-fmt",                   90),   #  18.2 s
     ("oc-issue-close",           90),   #  22.3 s
@@ -288,10 +300,35 @@ TIMEOUTS = dict(TOOLS)
 #                bug (#266 -- the swallowed status is why it looks like one)
 #   oc-features  failed once in a battery at b0e5d38f4, passed 3/3 alone, and
 #                the re-run battery was 678/0
+#   oc-poll      #393: its selftest waits on WALL-CLOCK WAKES -- eleven
+#                `waitfor` arms spawn real detached watchers and wait for them
+#                to log a wake or exit. Under box contention a watcher that
+#                legitimately takes longer than its arm's ceiling returns
+#                rc != 0 from the INNER arm, so the leg reds while the tool is
+#                healthy: at 0d042eaaf the leg took 94.4 s against its declared
+#                loaded=52.00 s (1.8x) and still inside the 180 s bound, i.e. it
+#                never timed out. The retry is the right remedy for the same
+#                reason as oc-ledger's race probe -- the contention is with
+#                SIBLING LANES on the shared box, which `serial_box`'s
+#                per-worktree flock cannot see. #393 ALSO fixed the inner
+#                ceiling (waitfor took a tick COUNT, so `waitfor 60` was 12 s,
+#                not 60 s); the retry remains the honest second line, because a
+#                loaded box can starve any wake-based arm and the receipt should
+#                say so via `retried=["oc-poll"]` rather than hide it.
 #
 # NOT a blanket retry, still: every other leg runs ONCE. Retrying a leg that
 # fails for a real reason would cost a second attempt to learn the same thing.
-LOAD_SENSITIVE = frozenset({"oc-ledger", "oc-attrib", "oc-features"})
+LOAD_SENSITIVE = frozenset({"oc-ledger", "oc-attrib", "oc-features", "oc-poll"})
+
+# The measured roster, as a PIN rather than prose. `test_the_load_sensitive_set_
+# names_legs_the_battery_actually_runs` requires this whole set to be declared,
+# so a future edit that DELETES a member reddens instead of quietly narrowing
+# the retry -- the failure mode #381 records for the loaded= tokens (a missing
+# pin lets the guard stay green when the token is deleted). Its mutation
+# control, `test_deleting_a_pinned_member_reddens_the_roster_guard`, proves the
+# pin bites rather than asserting it in a comment.
+MEASURED_LOAD_SENSITIVE = frozenset(
+    {"oc-ledger", "oc-attrib", "oc-features", "oc-poll"})
 
 # ---------------------------------------------------------------------------
 # THE ONE SAFETY BOUND: a counting semaphore over the live pids cap
@@ -737,21 +774,89 @@ def _recorded(run_dir):
         ids.extend(json.loads(x) for x in f.read_text().splitlines() if x.strip())
     return sorted(ids)
 
+def _roster_failures(declared):
+    """The reasons ``declared`` is NOT an acceptable load-sensitive roster.
+
+    Split out of the test so the roster rule can be DRIVEN with a mutated set:
+    a guard whose only caller passes the one good value cannot be shown to bite,
+    and the mutation control below is what turns "the pin is there" into "the
+    pin reddens when the token is deleted".
+    """
+    failures = []
+    for tool in sorted(declared):
+        if tool not in TIMEOUTS:
+            failures.append(
+                "%r is declared load-sensitive but is not a leg of this "
+                "module, so the retry can never fire for it (#267)" % (tool,))
+    missing = sorted(MEASURED_LOAD_SENSITIVE - declared)
+    if missing:
+        failures.append(
+            "the measured load-sensitive roster lost %s (#267/#393); "
+            "LOAD_SENSITIVE is %s and must still contain %s"
+            % (missing, sorted(declared), sorted(MEASURED_LOAD_SENSITIVE)))
+    return failures
+
 def test_the_load_sensitive_set_names_legs_the_battery_actually_runs():
     """A typo in the set is a retry that silently never happens.
 
     The set is consulted by exact tool name, and the names come from ``TOOLS``
     -- so a member that is not in ``TOOLS`` would look like protection while
     protecting nothing. Both directions are asserted, and the measured set is
-    pinned so a future edit has to say why it narrowed it (#267).
+    pinned so a future edit has to say why it narrowed it (#267, #393).
     """
-    for tool in LOAD_SENSITIVE:
-        assert tool in TIMEOUTS, (
-            "%r is declared load-sensitive but is not a leg of this module, so "
-            "the retry can never fire for it (#267)" % (tool,))
-    assert {"oc-ledger", "oc-attrib", "oc-features"} <= LOAD_SENSITIVE, (
-        "the measured load-sensitive set is at least oc-ledger, oc-attrib and "
-        "oc-features (#267); LOAD_SENSITIVE is %s" % sorted(LOAD_SENSITIVE))
+    failures = _roster_failures(LOAD_SENSITIVE)
+    assert not failures, "\n".join(failures)
+    # Non-vacuity in the other direction too: the pin must name every member the
+    # set actually carries, or a new member could be added unpinned and then
+    # deleted by a later edit without a red.
+    assert set(LOAD_SENSITIVE) == set(MEASURED_LOAD_SENSITIVE), (
+        "LOAD_SENSITIVE and the measured pin disagree: set=%s pin=%s -- a "
+        "member was added or removed without recording why (#393)"
+        % (sorted(LOAD_SENSITIVE), sorted(MEASURED_LOAD_SENSITIVE)))
+
+def test_deleting_a_pinned_member_reddens_the_roster_guard():
+    """MUTATION CONTROL: the pin must BITE, not merely exist (#393).
+
+    #381's lesson, applied to the roster: a guard that only ever sees the good
+    value stays green when the token is deleted, which is a comment wearing a
+    test's clothes. So this control performs the mutation the issue names --
+    ``oc-poll`` removed from the declared set -- and asserts the SAME rule the
+    live test applies now reddens. If ``oc-poll`` is ever dropped from
+    ``MEASURED_LOAD_SENSITIVE`` (the pin), this control reddens too, because the
+    mutation would then be indistinguishable from the declared truth.
+    """
+    mutated = frozenset(LOAD_SENSITIVE - {"oc-poll"})
+    assert mutated != LOAD_SENSITIVE, (
+        "the mutation is a no-op: oc-poll was already absent from "
+        "LOAD_SENSITIVE, so the retry could never fire for it (#393)")
+    failures = _roster_failures(mutated)
+    assert failures, (
+        "removing oc-poll from LOAD_SENSITIVE did NOT redden the roster guard "
+        "-- the pin is decorative (#393)")
+    assert any("oc-poll" in f for f in failures), (
+        "the roster guard reddened for some other reason and did not name the "
+        "deleted member: %r" % (failures,))
+
+def test_oc_poll_gets_the_retry_it_was_filed_for(retry_sink):
+    """#393's direct assertion: ``oc-poll`` is a retried leg, not just a name.
+
+    Membership in ``LOAD_SENSITIVE`` is what makes ``_run_with_load_retry``
+    attempt a second time; a leg that failed once on a loaded box and passed on
+    the second attempt must be returned GREEN and recorded in the receipt's
+    ``retried`` list, so the battery reports the regime it ran in instead of a
+    bare pass or a bare red.
+    """
+    fake = _fake_selftest(_res(rc=1), _res())
+    result = _run_with_load_retry(fake, "oc-poll", 180, None,
+                                  run=_sink_run(retry_sink))
+    assert fake.calls == ["oc-poll", "oc-poll"], (
+        "oc-poll was not retried exactly once: %r -- it is not in "
+        "LOAD_SENSITIVE, so #267's retry never fires for the one tool whose "
+        "selftest waits on wall-clock wakes (#393)" % (fake.calls,))
+    assert result.rc == 0, "the retry's pass was not returned to the caller"
+    assert _recorded(retry_sink) == ["oc-poll"], (
+        "a retried oc-poll pass was NOT recorded in the receipt (#267/#393): %r"
+        % (_recorded(retry_sink),))
 
 def test_a_clean_first_attempt_is_never_recorded_as_a_retry(retry_sink):
     """``retried`` must mean exactly one thing: the leg took TWO attempts."""
