@@ -32,6 +32,16 @@
 #                         memory/archive/2026-09.md -->
 #                  A name list ("CHANGELOG.md is always exempt") re-creates the
 #                  defect: the file is exempt forever and grows forever.
+#   SECTION-CITATION: a `file.md` §Section pair whose SECTION does not exist in
+#                  that file (or whose target file does not exist in the corpus
+#                  tree). The path half of a citation was resolved by F-M2b; the
+#                  § half was not checked AT ALL until J-F1. Measured cost: the
+#                  2026-12-11 `fleet-directives.md` split (c171a5faf) cut a
+#                  127 KB file to a 37-line index and nine live citations kept
+#                  pointing at sections that had left — while every one of them
+#                  read as fine, because the FILE still opened. A citation names
+#                  a FILE and a SECTION; resolving only the file half verifies
+#                  the half that cannot break.
 #
 # CITATIONS. A law that says "there is no `--resume` flag" is naming a phantom
 # on purpose, and failing it would make the lint unusable — the incident table
@@ -76,7 +86,7 @@ if [ "$(basename "$_oc_r")" = "tools" ]; then _oc_d="$_oc_r"; fi
 if [ -f "$_oc_r/lib/oc-root.sh" ] && [ ! -L "$_oc_r/lib" ]; then . "$_oc_r/lib/oc-root.sh"; else OC_TOOLS_DIR="$(cd "$_oc_d" && pwd)"; fi
 _OC_LIB="$OC_TOOLS_DIR/lib/oc-log.sh"
 if [ -f "$_OC_LIB" ]; then source "$_OC_LIB"; oc_log_init "oc-lint-laws" "$@"; else oc_log_init() { :; }; oc_log_extra() { :; }; oc_log_finish() { :; }; oc_log_scan() { return 4; }; oc_log_rotate() { :; }; oc_log_flood_guard() { :; }; fi
-trap 'oc_log_finish $?; [ -n "${ST_TMPDIR:-}" ] && rm -rf "$ST_TMPDIR"' EXIT
+trap 'oc_log_finish $?; [ -n "${ST_TMPDIR:-}" ] && rm -rf "$ST_TMPDIR"; [ -n "${_sc_root:-}" ] && rm -rf "$_sc_root"' EXIT
 
 SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 TOOLS_DIR="${OC_LINT_LAWS_TOOLS_DIR:-$OC_TOOLS_DIR}"
@@ -291,6 +301,228 @@ flag_known() { # $1=tool src  $2=flag
 }
 
 dispatches() { grep -qE '^[[:space:]]*[a-z][a-z0-9-]*\)' "$1" 2>/dev/null; }
+
+# ---------------------------------------------------------------------------
+# J-F1 — SECTION-FORM citations: `<file>.md` §<section> must resolve BOTH halves.
+#
+# F-M2b above resolves the PATH half of a citation. It cannot see the § half,
+# and until this leg existed nothing did: `grep -c '§' tools/audit/oc-lint-laws`
+# was 0. The class is measured, not hypothetical — the 2026-12-11
+# `fleet-directives.md` split (c171a5faf) cut 127 KB to a 37-line index, the
+# headings moved byte-exact into seven `reference-fleet-*.md` companions, and
+# NINE live citations kept naming sections that had left the file. Every one of
+# them still read as fine, because the FILE still opened. The split verified its
+# headings survived; nothing verified the file half of a single citation.
+#
+# EXTRACTION SHAPE. The citation is `<file>.md` §<section>, where the filename
+# may carry a backtick on either side — and the backtick may sit BETWEEN `.md`
+# and `§` (`` `SKILL.md` §Hard rules `` vs `` `SKILL.md`§Hard rules ``). A
+# backreference-anchored regex (`(`?)([..]+\.md)\1`) misses the second form,
+# which is how a first sweep of this very corpus missed three live pointers. So
+# the backtick is matched INDEPENDENTLY, as an optional character after `.md`.
+#
+# TOLERANCE — the load-bearing decision. Section names in this corpus are PROSE,
+# not slugs: `§Cross-lane message delivery discipline`, `§Every turn ends with a
+# "what now/next?" answer`, `§Duty T4 — Enforcement patrols`. Matching on an
+# anchor slug is not available and matching on exact string equality produces
+# false positives that would get the leg switched off — the one failure this
+# tool cannot afford, because the remedy for a false finding is editing correct
+# law. So the matcher is TOKEN-PREFIX with two documented relaxations:
+#
+#   1. Both sides are normalized: lowercased, backticks/quotes/asterisks
+#      stripped, punctuation trimmed off each token, whitespace collapsed.
+#   2. A candidate resolves when its token sequence is a PREFIX of an anchor's
+#      token sequence, or vice versa — the citation is usually an abbreviation
+#      of the heading (`§Duty T4` for `§Duty T4 — Enforcement patrols`), and
+#      sometimes longer than it (`§Phase 5 beat 2` for `§Phase 5 — Ship`).
+#   3. The common prefix must be SUBSTANTIAL: the shorter side must be fully
+#      consumed AND at least 4 characters, or (for a multi-token prefix that is
+#      not the whole shorter side) at least 7 characters and 2 tokens. A
+#      one-token numeric anchor (`§3b`, `§4.1`) is admitted by shape, because
+#      numbered sections carry no prose to match on.
+#
+# ANCHORS are not just `#` headings. This corpus states law as BOLD RUN-IN
+# clauses inside list items and table rows (`| **ISSUE CLOSURE IS A DELIBERATE
+# ACT …**`), and citations point at them by name (`SKILL.md §ISSUE CLOSURE row`).
+# A headings-only matcher would report those as dangling, so a leading bold span
+# on any line counts as an anchor too. That is a deliberate widening: the cost
+# is a miss (a citation resolving to a bold clause that is not a heading), the
+# benefit is not accusing correct law.
+#
+# SOFT SEPARATORS. A citation that names one section is checked on that section
+# alone; but `§Hard rules — ISSUE ROUTING` and `§Glossary or §Test ontology` are
+# compound, and the left half is the anchor (`§Hard rules`). Each side of an
+# em/en dash, ` or `, ` / `, ` / `, or ` & ` is tried as its own candidate.
+# A trailing parenthetical is dropped the same way (`§Duty T4 (Enforcement)`).
+#
+# JURISDICTION — what this leg does NOT report. The corpus legitimately cites
+# law that lives OUTSIDE this skill tree: brain-dir files (`war-stories.md`,
+# `AGENTS.md`, `CODE.md`, `TOOLS.md` — loaded via `load_brain_file`, not by
+# path), the profile home (`reports/…`, `skills/…`), and another factory's repo
+# (`docs/instruments/…`). Those citations are correct and their targets are
+# simply not here, so a leg that failed on them would be red on day one for
+# something it cannot fix — the exact defect that gets a leg muted. They are
+# COUNTED and reported (--show-citations prints them), never failed. A citation
+# whose target file DOES live in this tree must resolve its section, and that is
+# the whole assertion.
+#
+# The vacuous-zero guard and the negative control mirror F-M2b exactly: a leg
+# that extracts nothing, or that accepts a fabricated section, is not a leg.
+SC_EDGE='[.,;:!?()]'
+# _sc_tokens <text> — normalized token line (lowercase, punctuation trimmed).
+_sc_tokens() {
+  printf '%s' "$1" | awk '
+    { s=$0; gsub(/[`*"]/,"",s); gsub(/\x27/,"",s); s=tolower(s)
+      n=split(s,a,/[ \t]+/); out=""
+      for(i=1;i<=n;i++){ t=a[i]
+        gsub(/^[.,;:!?()\[\]{}<>]+/,"",t); gsub(/[.,;:!?()\[\]{}<>]+$/,"",t)
+        if(t!="") out=out (out==""?"":" ") t }
+      print out }'
+}
+
+# _sc_anchors <file> — normalized anchors, one per line: `#`-heading bodies and
+# leading bold run-ins. rc 1 when the file cannot be read.
+# The normalization is INLINE awk, not a per-line call to _sc_tokens: the corpus
+# files carry hundreds of anchors and forking per anchor dominated the whole leg
+# (measured 28 s for six citations before this). One awk, one process.
+_sc_anchors() {
+  [ -r "$1" ] || return 1
+  awk '
+    function norm(s,   a,n,i,t,out) {
+      gsub(/[`*"]/,"",s); gsub(/\x27/,"",s); s=tolower(s)
+      n=split(s,a,/[ \t]+/); out=""
+      for(i=1;i<=n;i++){ t=a[i]
+        gsub(/^[.,;:!?()\[\]{}<>]+/,"",t); gsub(/[.,;:!?()\[\]{}<>]+$/,"",t)
+        if(t!="") out=out (out==""?"":" ") t }
+      return out }
+    { line=$0
+      if (match(line, /^[ \t]{0,3}#{1,6}[ \t]+/)) {
+        sub(/^[ \t]{0,3}#{1,6}[ \t]+/,"",line); n=norm(line)
+        if(n!="") print n; next }
+      if (match(line, /^[ \t]*([-*|][ \t]*)?\*\*[^*][^*]+\*\*/)) {
+        sub(/^[ \t]*([-*|][ \t]*)?\*\*/,"",line)
+        sub(/\*\*.*$/,"",line); n=norm(line)
+        if(n!="") print n }
+    }' "$1" 2>/dev/null
+}
+
+# _sc_match <anchor tokens> <candidate tokens> — rc 0 when the candidate names
+# the anchor. See TOLERANCE above; the thresholds are the documented contract.
+_sc_match() {
+  awk -v h="$1" -v c="$2" '
+    BEGIN {
+      nh=split(h,ah," "); nc=split(c,ac," ")
+      if (nh==0 || nc==0) exit 1
+      n=0; while (n<nh && n<nc && ah[n+1]==ac[n+1]) n++
+      if (n==0) exit 1
+      L=0; for (i=1;i<=n;i++) L+=length(ah[i])+1; L--
+      if (n==nc || n==nh) {
+        if (L>=4) exit 0
+        if (n==1 && ah[1] ~ /^[0-9]+[a-z]?$/) exit 0
+        exit 1
+      }
+      if (n>=2 && L>=7) exit 0
+      exit 1
+    }'
+}
+
+# _sc_variants <raw> — the candidate readings of a citation's section text, one
+# per line: the whole text, the text before an unmatched `(`, and each side of a
+# soft separator. Duplicates are harmless (the resolver short-circuits).
+_sc_variants() {
+  printf '%s\n' "$1"
+  case "$1" in *"("*)
+    _sc_v="${1%%(*}"; [ -n "${_sc_v// /}" ] && printf '%s\n' "$_sc_v" ;;
+  esac
+  case "$1" in *" — "*) printf '%s\n' "${1%% — *}" ;; esac
+  case "$1" in *" – "*) printf '%s\n' "${1%% – *}" ;; esac
+  case "$1" in *" or "*) printf '%s\n' "${1%% or *}" ;; esac
+  case "$1" in *" / "*) printf '%s\n' "${1%% / *}" ;; esac
+  case "$1" in *"/"*)   printf '%s\n' "${1%%/*}" ;; esac
+  case "$1" in *" & "*) printf '%s\n' "${1%% & *}" ;; esac
+}
+
+# _sc_section <text after §> — the citation's section, cut at the first HARD
+# terminator (backtick, `;`, `|`, bold-open, sentence-final period). Without this
+# the extractor swallows the rest of the paragraph and every citation reads as
+# dangling — the first draft of this leg reported 118 of 141 that way.
+_sc_section() {
+  printf '%s' "$1" | awk '
+    { s=$0
+      i=match(s, /[`;|]/);       if (i>0) s=substr(s,1,i-1)
+      i=match(s, /\*\*/);        if (i>0) s=substr(s,1,i-1)
+      i=match(s, /\.([ \t]|$)/); if (i>0) s=substr(s,1,i-1)
+      sub(/[ \t]+$/,"",s); print s }'
+}
+
+# _sc_resolve_batch <file> <citations-file> — one awk for ALL citations against
+# <file>, printing `<lineno>\t<section>` for each UNRESOLVED one.
+#
+# WHY BATCHED. The natural shape is _sc_resolves per citation, and it is correct
+# — but it costs one awk fork per citation, measured at ~140 ms here, which took
+# the tool from 9 s to 48 s on 144 citations. This leg runs on EVERY invocation,
+# so that is not an acceptable tax on a linter lanes call in a loop. The matcher
+# is unchanged; only the process boundary moved. The citations-file is
+# `<lineno>\t<section text>` and the same 144 citations now resolve in one fork
+# per distinct target FILE (eleven of them).
+#
+# Returns rc 0 when every citation in the batch resolved.
+_sc_resolve_batch() {
+  local _sc_f="$1" _sc_cits="$2" _sc_hs
+  if [ -n "${SC_ANCHOR_CACHE:-}" ]; then
+    local _sc_key _sc_cf
+    _sc_key="${_sc_f//\//_}"
+    _sc_cf="$SC_ANCHOR_CACHE/${_sc_key// /_}"
+    if [ ! -f "$_sc_cf" ]; then
+      _sc_anchors "$_sc_f" > "$_sc_cf" 2>/dev/null || { : > "$_sc_cf"; }
+    fi
+    _sc_hs="$(<"$_sc_cf")"
+  else
+    _sc_hs="$(_sc_anchors "$_sc_f")" || return 1
+  fi
+  [ -n "$_sc_hs" ] || return 1
+  awk -v anchors="$_sc_hs" '
+    function norm(s,   a,n,i,t,out) {
+      gsub(/[`*"]/,"",s); gsub(/\x27/,"",s); s=tolower(s)
+      n=split(s,a,/[ \t]+/); out=""
+      for(i=1;i<=n;i++){ t=a[i]
+        gsub(/^[.,;:!?()\[\]{}<>]+/,"",t); gsub(/[.,;:!?()\[\]{}<>]+$/,"",t)
+        if(t!="") out=out (out==""?"":" ") t }
+      return out }
+    function try(cand,   c,nn,i,k,n,nh,L,h) {
+      if (cand=="") return 0
+      nn=split(norm(cand), c, " ")
+      if (nn==0) return 0
+      for (i=1; i<=nah; i++) {
+        nh=split(ah[i], h, " ")
+        if (nh==0) continue
+        n=0; while (n<nh && n<nn && h[n+1]==c[n+1]) n++
+        if (n==0) continue
+        L=0; for (k=1;k<=n;k++) L+=length(h[k])+1; L--
+        if (n==nn || n==nh) {
+          if (L>=4) return 1
+          if (n==1 && (h[1] ~ /^[0-9]+[a-z]?$/ || h[1] ~ /^[a-z][0-9]+[a-z]?$/)) return 1
+          continue
+        }
+        if (n>=2 && L>=7) return 1
+      }
+      return 0 }
+    BEGIN { nah=split(anchors, ah, "\n"); bad=0 }
+    {
+      # field 1 = the citing line, field 2.. = the section text (may contain tabs)
+      ln=$1; raw=$0; sub(/^[^\t]*\t/, "", raw)
+      ok=try(raw)
+      if (!ok) { i=index(raw,"("); if (i>1) ok=try(substr(raw,1,i-1)) }
+      if (!ok) { i=index(raw," \342\200\224 "); if (i>0) ok=try(substr(raw,1,i-1)) }
+      if (!ok) { i=index(raw," \342\200\223 "); if (i>0) ok=try(substr(raw,1,i-1)) }
+      if (!ok) { i=index(raw," or "); if (i>0) ok=try(substr(raw,1,i-1)) }
+      if (!ok) { i=index(raw," / "); if (i>0) ok=try(substr(raw,1,i-1)) }
+      if (!ok) { i=index(raw,"/");    if (i>0) ok=try(substr(raw,1,i-1)) }
+      if (!ok) { i=index(raw," & ");  if (i>0) ok=try(substr(raw,1,i-1)) }
+      if (!ok) { printf "%s\t%s\n", ln, raw; bad=1 }
+    }
+    END { exit bad }' "$_sc_cits"
+}
 
 # ---------------------------------------------------------------------------
 # SELFTEST — fixture-based. Never touches the live corpus, never writes the
@@ -566,6 +798,61 @@ PFEOF
   else
     bad "path-form negative control: resolver ACCEPTED a fabricated path"
   fi
+
+  # --- J-F1: SECTION-FORM (`file.md` §Section) citations ---------------------
+  # F-M2b above resolves the PATH half of a citation and is structurally blind
+  # to the § half: `triage.md §Duty T4` passes F-M2b whenever triage.md opens,
+  # whether or not Duty T4 is still in it. The 2026-12-11 fleet-directives split
+  # left nine such citations dangling and every one read as fine. These legs are
+  # HERMETIC and split in two directions, because either alone asserts nothing:
+  #
+  #   POSITIVE  — a section that EXISTS resolves (rc 0). Without it the leg
+  #               could reject everything and still look like a working check.
+  #   NEGATIVE  — a section that does NOT exist is reported (rc 1). Without it
+  #               the leg could accept everything, which is the failure mode
+  #               this whole class exists to end.
+  #
+  # SKILL_DIR is dirname(TOOLS_DIR) and TOOLS_DIR is $T/tools, so the fixture
+  # skill root IS $T: a citation to `target.md` resolves against $T/target.md.
+  # The target is NOT passed with --file — it is the file being CITED, not the
+  # file being linted, which is exactly the live shape.
+  printf '## Widget Rules\n\nThe widget law lives here.\n\n## Other Section\n\nSecond.\n' > "$T/target.md"
+  printf 'See `target.md` §Widget Rules for the law.\n'            > "$T/sc-good.md"
+  printf 'See `target.md` §Definitely Not A Section for the law.\n' > "$T/sc-bad.md"
+  # The other live extraction shape: NO space between the closing backtick and
+  # the §. The regex matches the backtick independently of any leading one, so
+  # both forms extract; a fix that only handled the spaced form would silently
+  # stop seeing the other half of the corpus.
+  printf 'See `target.md`§Widget Rules for the law.\n'             > "$T/sc-tight.md"
+  # A citation into ANOTHER tree (brain dir, profile home, a sibling factory).
+  # JURISDICTION: counted, never failed. A leg red on day one for a file it
+  # cannot reach is a leg that gets muted, taking the real check with it.
+  printf 'See `absent-dir/notes.md` §Some Section over there.\n'   > "$T/sc-out.md"
+
+  run "$T/sc-good.md"
+  chk "§ citation to an EXISTING section resolves, rc 0" 0 "" "SECTION-CITATION"
+  run "$T/sc-tight.md"
+  chk "§ citation with NO space after the backtick still resolves" 0 "" "SECTION-CITATION"
+  run "$T/sc-out.md"
+  chk "§ citation OUT of this tree is counted, never failed" 0 "1 out-of-tree" "SECTION-CITATION"
+
+  # NEGATIVE CONTROL — a fabricated section MUST be reported, and named.
+  run "$T/sc-bad.md"
+  chk "§ NEG: a fabricated section IS reported (rc 1)" 1 "SECTION-CITATION target.md §Definitely Not A Section"
+
+  # VACUOUS-ZERO GUARD. A corpus with no § at all must not read as "everything
+  # resolves". The guard is armed on the DEFAULT_CORPUS run — the one the gate
+  # actually executes — because THAT silence must never be read as verification.
+  # It is deliberately NOT armed on a --file probe: a diagnostic fixture carries
+  # no § by definition, and arming it there reddened 19 unrelated arms (measured
+  # 36 passed / 19 failed) without checking a single citation. Both halves are
+  # asserted, so the scoping is a pinned decision and not a silent weakening.
+  OUTP="$(OC_LINT_LAWS_TOOLS_DIR="$T/tools" OC_LINT_LAWS_SC_ZERO_GUARD=1 \
+    bash "$SELF" --file "$T/clean.md" 2>"$T/err")"; RC=$?
+  ERR="$(cat "$T/err")"
+  chk "§ vacuous-zero guard: zero § citations IS a finding (forced)" 1 "extraction found ZERO § citations"
+  run "$T/clean.md"
+  chk "§ guard is scoped OFF for a --file probe (no vacuous red)" 0 "" "SECTION-CITATION"
 
   mkdir -p "$T/tools/state"
   printf '%s\n' '#!/bin/bash' 'jq -r ".events[]" "$HOME/x/workers-ledger.json"' > "$T/tools/state/oc-bad-reader"
@@ -1146,6 +1433,131 @@ while IFS="$(printf '\t')" read -r _lr_rel _lr_ln _lr_tok _lr_detail; do
   [ -n "${_lr_rel:-}" ] || continue
   add "tools/${_lr_rel}" "$_lr_ln" "DIRECT-LEDGER-READ" "oc-ledger" "$_lr_tok" "direct read of the ledger; go through oc-ledger verbs: ${_lr_detail}"
 done < <(scan_direct_ledger_reads)
+
+# ---- J-F1: SECTION-FORM citations (`file.md` §Section) ---------------------
+# The extractor, the matcher and the tolerance rationale live with the resolver
+# above (see _sc_*). This block is the CORPUS pass: every `§` citation in the
+# resolved corpus is split into its file half and its section half, and the two
+# halves are judged separately, because they fail separately.
+#
+# JURISDICTION (stated once, here): a citation whose target file is NOT in this
+# skill tree is COUNTED and skipped, never failed. The corpus legitimately cites
+# brain-dir files loaded through `load_brain_file` (`war-stories.md`, `AGENTS.md`,
+# `CODE.md`, `TOOLS.md`), the profile home (`reports/…`, `skills/…`) and another
+# factory's repo (`docs/instruments/…`). Their targets are simply not here, and a
+# leg that reddened on them would be red on day one for something no editor can
+# fix — which is how a leg gets muted, taking the real check with it. A citation
+# whose target DOES live here must resolve its section: that is the assertion.
+# The anchor cache and the per-target batch dir live under one temp root, which
+# the EXIT trap below removes. Both are best-effort: if mktemp fails the leg still
+# runs (anchors re-extracted per batch, batches written under $TMPDIR).
+_sc_root="$(mktemp -d "${TMPDIR:-/tmp}/oc-lint-laws-sc.XXXXXX" 2>/dev/null)" || _sc_root=""
+if [ -n "$_sc_root" ]; then
+  SC_ANCHOR_CACHE="$_sc_root/anchors"; _sc_dir="$_sc_root/batches"
+  mkdir -p "$SC_ANCHOR_CACHE" "$_sc_dir" 2>/dev/null || { SC_ANCHOR_CACHE=""; _sc_dir=""; }
+else
+  SC_ANCHOR_CACHE=""; _sc_dir=""
+fi
+if [ -z "$_sc_dir" ]; then
+  _sc_dir="$(mktemp -d 2>/dev/null)" || _sc_dir=""
+fi
+_sc_n=0; _sc_in=0; _sc_out=0; _sc_nbad=0; _sc_bad=""; _sc_outlist=""
+# _sc_extract <file> — prints `<line>\t<target file>\t<section text>` per citation.
+# `[A-Za-z0-9_./-]+\.md` then an OPTIONAL backtick then `§`: the backtick is
+# matched on its own so the `` `SKILL.md` §X `` and `` `SKILL.md`§X `` forms both
+# extract (see the EXTRACTION SHAPE note above). Every match on a line is taken,
+# because three live lines carry two citations each.
+_sc_extract() {
+  awk '
+    { rest=$0
+      while (match(rest, /[A-Za-z0-9_./-]+\.md`?[ \t]*§[ \t]*/)) {
+        matched=substr(rest,RSTART,RLENGTH); rest=substr(rest,RSTART+RLENGTH)
+        tgt=matched; sub(/`?[ \t]*§[ \t]*$/,"",tgt); gsub(/`$/,"",tgt)
+        sec=rest
+        i=index(sec,"`");  if(i>0) sec=substr(sec,1,i-1)
+        i=index(sec,";");  if(i>0) sec=substr(sec,1,i-1)
+        i=index(sec,"|");  if(i>0) sec=substr(sec,1,i-1)
+        i=index(sec,"**"); if(i>0) sec=substr(sec,1,i-1)
+        if (match(sec, /\.([ \t]|$)/)) sec=substr(sec,1,RSTART-1)
+        sub(/[ \t]+$/,"",sec)
+        printf "%d\t%s\t%s\n", FNR, tgt, sec
+      }
+    }' "$1" 2>/dev/null
+}
+# Group every citation by its TARGET file, so the batched resolver forks once per
+# distinct target (eleven here) rather than once per citation (144). The
+# per-target citation list is `<citing file>|<line>\t<section text>`; the citing
+# file rides in the key so a finding names where the citation is, not only where
+# it points.
+for _sc_file in $ABS; do
+  _sc_rel="${_sc_file#"$SKILL_DIR"/}"
+  while IFS="$(printf '\t')" read -r _sc_ln _sc_tgt _sc_sec; do
+    [ -n "${_sc_tgt:-}" ] || continue
+    _sc_n=$((_sc_n+1))
+    _sc_tgt="${_sc_tgt#./}"
+    if [ -f "$SKILL_DIR/$_sc_tgt" ]; then
+      _sc_in=$((_sc_in+1))
+      printf '%s|%s\t%s\n' "$_sc_rel" "$_sc_ln" "$_sc_sec" >> "$_sc_dir/IN__${_sc_tgt//\//_}"
+    else
+      _sc_out=$((_sc_out+1)); _sc_outlist="$_sc_outlist $_sc_tgt"
+    fi
+  done <<SCEXTRACT
+$(_sc_extract "$_sc_file")
+SCEXTRACT
+done
+# Judge each target's batch. The file name encodes the target: IN__<escaped>.
+for _sc_batch in "$_sc_dir"/IN__*; do
+  [ -f "$_sc_batch" ] || continue
+  _sc_tgt="${_sc_batch##*/IN__}"
+  # unescape the / that the name encoded
+  _sc_tgt="${_sc_tgt//__//}"
+  _sc_unres=""
+  _sc_unres="$(_sc_resolve_batch "$SKILL_DIR/$_sc_tgt" "$_sc_batch" 2>/dev/null)" || true
+  [ -n "$_sc_unres" ] || continue
+  while IFS="$(printf '\t')" read -r _sc_where _sc_sec; do
+    [ -n "${_sc_where:-}" ] || continue
+    _sc_citing="${_sc_where%|*}"; _sc_ln="${_sc_where##*|}"
+    _sc_nbad=$((_sc_nbad+1))
+    _sc_bad="$_sc_bad $_sc_citing:$_sc_ln:$_sc_tgt:§$_sc_sec"
+    add "$_sc_citing" "$_sc_ln" "SECTION-CITATION" "$_sc_tgt" "§$_sc_sec" \
+      "the cited section does not exist in $_sc_tgt — the file resolves, the § does not"
+  done <<SCUNRES
+$_sc_unres
+SCUNRES
+done
+[ -n "$SC_ANCHOR_CACHE" ] && rm -rf "$SC_ANCHOR_CACHE" 2>/dev/null
+[ -n "${_sc_dir:-}" ] && rm -rf "$_sc_dir" 2>/dev/null
+
+# The census line goes to stderr on EVERY run, not only when red: the numbers
+# are the payload. "144 citations, 0 unresolved, 10 out-of-tree" is a fact a
+# reader can check; a silent leg on a clean corpus is indistinguishable from a
+# leg that never ran. The out-of-tree targets are NAMED so a reader can confirm
+# the jurisdiction decision rather than trust it.
+# VACUOUS-ZERO GUARD. A corpus with no § citations must not read as "all
+# resolve" — that is the same failure the F-M2b guard closes for path forms, and
+# the more dangerous one here, because a split or a reflow can silently change
+# every citation's shape. It is a FINDING, not a note: a leg that cannot see
+# anything has not verified anything.
+#
+# SCOPE — CORPUS RUNS ONLY. The guard is armed where it matters, on the
+# DEFAULT_CORPUS run the gate actually executes, because that is the run whose
+# silence must never be read as verification. A `--file` run is a diagnostic
+# probe of named files, and a fixture legitimately carries no § at all; arming
+# the guard there reddened NINETEEN unrelated selftest arms (measured: 36/19)
+# without checking a single citation, which is exactly the cry-wolf that gets a
+# leg muted. OC_LINT_LAWS_SC_ZERO_GUARD=1 forces it on for a `--file` run so the
+# selftest can prove the guard still fires — a guard that cannot be asserted is
+# a guard that rots, and this one is the leg's own definition of "not vacuous".
+if [ "$_sc_n" = 0 ] && { [ -z "$FILES" ] || [ "${OC_LINT_LAWS_SC_ZERO_GUARD:-0}" = 1 ]; }; then
+  add "-" 0 "SECTION-CITATION" "-" "-" \
+    "extraction found ZERO § citations — the leg cannot see anything"
+elif [ -n "$_sc_bad" ]; then
+  printf 'oc-lint-laws: section-form citations: %d total, %d unresolved, %d out-of-tree\n' \
+    "$_sc_n" "$_sc_nbad" "$_sc_out" >&2
+else
+  printf 'oc-lint-laws: section-form citations: %d total, 0 unresolved, %d out-of-tree%s\n' \
+    "$_sc_n" "$_sc_out" "$( [ -n "$_sc_outlist" ] && printf ' (%s)' "$(printf '%s' "$_sc_outlist" | tr ' ' '\n' | awk 'NF' | sort -u | tr '\n' ' ' | sed 's/ $//')" )" >&2
+fi
 
 if [ "$JSON" = 1 ]; then
   [ -n "$OUTJ" ] && printf '%s' "$OUTJ"
