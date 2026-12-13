@@ -314,19 +314,22 @@ What STAYS at this factory, because it is process law about US and not about the
   fanout row can be absent (measured: c30 and c31 carry no `notify-fanout` row at all) while the
   census always exists once the poll is opened. A broadcast whose stated window bound resolves to no
   artifact is itself a finding against the cycle, not a courtesy note.
-  **The predicate is TWO-SIDED: `created_at >= cutoff AND created_at <= <build instant>`**
-  (`--since` and `--wave-open`). Measured on c31's 40-lane roster, cutoff = c29 close
-  (`2026-11-20T21:04:27Z`), upper bound = c31's build instant (`2026-12-02T19:13:57Z`):
-  **25 targeted / 15 excluded**, and 11 of those 15 last spoke 2026-11-20 07:42–07:51 — their
-  c29 poll ANSWER and nothing since. With the upper bound at NOW instead, the same query gives
-  **39 targeted / 1 excluded**: the c31 wave has already written a wake message into every lane,
-  so the wave reads back as everyone's last activity. **Both numbers are the evidence that the
-  bound is load-bearing** — at `upper=NOW` the cutoff choice stops mattering entirely (c29 open
-  → 39/1, c29 close → 39/1), which is exactly the defect: the signal the cutoff reads has been
-  overwritten by the wave. The bound pins the read to the instant BEFORE the wave was sent, so
-  the question "who was active before we woke them" stays answerable after the fact.
-  For contrast, cutoff at c29's **open** with the bound in place gives **36 targeted / 4
-  excluded** — the hand-assembled set that was actually woken, i.e. what the wrong cutoff buys.
+  **The predicate is TWO-SIDED: `created_at >= cutoff AND created_at <= <build instant>`**, and
+  **`--wave-open` is MANDATORY, captured BEFORE `oc-poll open` delivers** — it defaults to NOW,
+  right only at build time. The bound is load-bearing: measured on c31's 40 lanes (cutoff c29
+  close, upper = build instant) **25 targeted / 15 excluded**, against **39/1** at `upper=NOW`,
+  where the wave reads back as everyone's last activity. Measured on c32 the flag was passed
+  `6s` late (`10:20:00Z` vs deliveries `10:07:56–10:19:54Z`) and the same failure returned
+  **36/0**.
+  **The cutoff is CAPPED at one working day: `max(previous close, poll_open − 1 day)`.** A
+  close-instant cutoff is right only at daily cadence, and a cadence gap is when it stops
+  discriminating: c31 closed `2026-12-03T19:13:57Z` against a `2026-12-13T10:14:08Z` open (10
+  days, no carrier — G-9), so anything active in ten days qualified: **36/0**. Capped, the same
+  roster gives **19 targeted / 17 excluded**. Both bounds apply, the later wins.
+  **A wake-and-ack is not work, and `last_activity` cannot tell:** it reads `messages`. On c32,
+  16 of 36 lanes' last activity was `2026-12-09` or older, **10 of those in the `18:37–18:40`
+  release fan-out band**. The cap excludes them. Do NOT demand a tool call instead — all 36
+  carried tool rows in-window, acks included.
   **A poll manufactures the activity that justifies the next poll** — `sessions.updated_at` is
   written by the wave itself, so it can never be the liveness signal. The verb reads message
   recency, and the two-sided window is what keeps the wave from feeding on its own output.
