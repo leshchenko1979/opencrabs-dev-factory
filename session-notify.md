@@ -2,7 +2,7 @@
 
 **Owns:** the `session_notify` TOOL's delivery mechanics — what the call does, what it
 cannot do, and how to read its verdict. The delivery LAW (which mode, what ack, the
-escalation tier) is canonical at `fleet-directives.md` §Cross-lane message delivery
+escalation tier) is canonical at `reference-fleet-delivery.md` §Cross-lane message delivery
 discipline — **not restated here.**
 
 ## Tool mechanics

@@ -4,7 +4,7 @@
 
 **Load when:** you are the SHIPPER reconciling a chain, or an EDITOR reading a red that came back to you. It is REFERENCE, not role procedure — `editor.md` and `shipper.md` are the procedures.
 
-> **Not in any role's mandatory reload set** — each role's reload set is declared once, in `fleet-directives.md`. Load this on demand.
+> **Not in any role's mandatory reload set** — each role's reload set is declared once, in `reference-fleet-reload.md`. Load this on demand.
 
 ## The chain, as reference — the SHIPPER invokes it, the editor never does
 

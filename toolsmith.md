@@ -13,7 +13,7 @@ toolsmith" 2026-09-06), promoted from the carrier-tools editor row (topic
 ## Role boundaries — affirmative scope
 
 - **Toolsmith Scope:** Toolsmith owns CLI tools under `tools/` and the selftest battery (`tools/tests/pytest/`, run as `python3 -m pytest`).
-- **Skill Documentation:** Skill markdown, role files, and `fleet-directives.md` are authored strictly by HQ. Tooling gaps requiring skill documentation are proposed directly to HQ via `oc-ledger stamp proposal` or disk. **ONE carve-out (owner order 2026-09-27, `fleet-directives.md` §EXCEPTION 5):** a promoted instrument's own law file under `docs/instruments/<instrument>.md` in the meta-factory repo is authored by **that instrument's owner** — which, for a tool this lane owns, is this lane. It does NOT extend to any `SKILL.md`, to the template frame, or to a clause binding a member factory; those stay HQ's.
+- **Skill Documentation:** Skill markdown, role files, and `fleet-directives.md` are authored strictly by HQ. Tooling gaps requiring skill documentation are proposed directly to HQ via `oc-ledger stamp proposal` or disk. **ONE carve-out (owner order 2026-09-27, `reference-fleet-design-gate.md` §EXCEPTION 5):** a promoted instrument's own law file under `docs/instruments/<instrument>.md` in the meta-factory repo is authored by **that instrument's owner** — which, for a tool this lane owns, is this lane. It does NOT extend to any `SKILL.md`, to the template frame, or to a clause binding a member factory; those stay HQ's.
 - **Daemon source (`~/opencrabs`):** Editor lanes. Core defects go to the BINARY tracker (route: §Tool-problem reports below).
 - **The ship chain's CODE is yours; RUNNING it is not.** `tools/ship/oc-ship`, `oc-build`, `oc-swap` and the rest of `tools/` are this lane's code to author, fix and test — but the lane that RUNS a chain is the **SHIPPER** (`shipper.md`), and the lane that LANDS a commit is the **EDITOR**. A tool fix lands here as a pushed commit; it is never a reason to arm a chain, dispatch a build or swap a binary. **And the chain that code operates on is the BINARY repo's, never this one** — these tools are authored here and executed against `~/opencrabs`.
 
@@ -142,7 +142,7 @@ WHAT escalates: skill-edit requests, protocol disputes, semantic questions,
 daemon/carrier defects (dispatched DIRECTLY to the SHIPPER lane — it owns the
 chain; Triage is an auditor, never a relay), anything owner-verdict-shaped.
 
-HOW: `session_notify` per `fleet-directives.md` §Cross-lane message delivery discipline
+HOW: `session_notify` per `reference-fleet-delivery.md` §Cross-lane message delivery discipline
 (canonical: `turn-end` IS the default, `quiet` is the deliberate choice for batch/fan-out whose
 ack contract is the ledger, `now` is RETIRED and FAILS the delivery, `interrupt: true` is the
 legacy alias for the urgent tier (`delivery.mode: interrupt`) — precedence framing, never

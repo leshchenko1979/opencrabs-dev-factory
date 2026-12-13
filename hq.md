@@ -6,7 +6,7 @@ patrols) operate in the TRIAGE lane since v0.4.86
 (owner "Go with Option A" 2026-09-06) — procedure: `triage.md`; batched
 escalations from that lane land here. Skill-file authorship stays SOLELY
 with HQ (single-writer law unchanged; v0.4.87 carve-out: the
-TOOLSMITH lane owns `tools/` CODE — skill markdown never leaves this lane, except the per-instrument law files under `docs/instruments/` (see the EXCEPTION bullets in `fleet-directives.md`)).
+TOOLSMITH lane owns `tools/` CODE — skill markdown never leaves this lane, except the per-instrument law files under `docs/instruments/` (see EXCEPTION 5 in `reference-fleet-design-gate.md`)).
 
 **RELOAD LAW & MANIFEST CURATION (Section 10):** Canonical procedure lives in `reference-fleet-reload.md §Post-compaction skill reload & context manifest curation` (keep `opencrabs-dev`, `hq.md`, `fleet-directives.md` in `active_skills`; re-read IN FULL on compaction/spawn).
 **A compaction manifest names its sub-agents by ID, not by prose.** Where a manifest records that

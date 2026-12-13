@@ -17,9 +17,8 @@ disposition — a report is an input to Triage, not an assignment.
 
 Origin: owner ruling 2026-09-13 — *"The fork issues stand. The law should be amended. You are allowed
 to fork to open fork issues, but not allowed to participate in the development process."* **This section IS
-the canonical home** — forwarded by lane `1122b15e` and codified HERE. The ops brain
-(`~/.opencrabs/profiles/ops/AGENTS.md`) carries a duplicate of this law; where the two drift, THIS
-section governs and the brain copy yields. Brain-file text is always-loaded but is never the
+the canonical home** — forwarded by lane `1122b15e` and codified HERE.
+The ops brain carries no copy of this law since the 2026-12-12 strip (`696acdafe`); this section is the sole authority. Brain-file text is always-loaded but is never the
 dev-process authority — the skill is.
 
 ## Fork as the binary issue home — and now the only home (owner orders 2026-10-09, 2026-12-09) [LANE]
