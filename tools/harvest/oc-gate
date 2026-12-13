@@ -238,11 +238,20 @@ _pr_write_gate_receipt() { # $1=verdict $2=reason $3=adopted pin sha [$4=state]
   # State is a THIRD positional so the existing verdict call site is unchanged:
   #   $4=verdict (default) -> state:"verdict" + verdict + reason
   #   $4=adopted           -> state:"adopted" and NO `verdict` key at all
-  # The absence is the safety property, not a shortcut: the sole consumer
-  # (`shipchain_gate_receipt_check`) requires verdict == "GREEN" exactly, so an
-  # adopted receipt reads as "" != "GREEN" -> refused rc 4. Adding an
-  # IN_PROGRESS enum value would extend a vocabulary every consumer must learn
-  # and would still need the same refusal; absence needs none.
+  # The absence was the safety property, and it is now UNENFORCED: the refusal
+  # lived in `shipchain_gate_receipt_check`, a function of `oc-ship` that
+  # required verdict == "GREEN" exactly so an adopted receipt read as
+  # "" != "GREEN" -> refused rc 4. That function was ORPHANED when its only
+  # caller went with the retired landing half (`d85700875`) and DELETED as
+  # unreferenced (#392, `09757040a`) — so NO consumer refuses an adopted
+  # receipt today. The `state` field survives for `find --sha` rendering
+  # (`state (adopted|verdict), verdict (or -)`), which is why the absence is
+  # still the right encoding: a reader can tell "ran, unfinished" from "ran,
+  # green" without a verdict key that would read as a value. An IN_PROGRESS
+  # enum value would extend a vocabulary every consumer must learn and would
+  # buy nothing this absence does not. If a receipt consumer is ever
+  # reintroduced, IT must carry the `verdict == "GREEN"` refusal — do not
+  # assume one is still in the chain.
   local verdict="${1:-}" reason="${2:-}" pin="${3:-}" state="${4:-verdict}" _dir _tmp _jobs
   [ -n "${RUN_ID:-}" ] || return 0
   # No pin -> no receipt, and SAY SO in the journal (silence would read as
@@ -1369,12 +1378,16 @@ do_selftest() {
   if jq -e 'has("verdict") | not' "$_adopt_rcp" >/dev/null 2>&1; then
     t_ok "#205 P1: the adopted receipt carries NO verdict key at all (not an empty string)"
   else t_bad "#205 P1: adopted receipt carries a verdict key ($(jq -c '{verdict}' "$_adopt_rcp" 2>/dev/null))"; fi
-  # THE CONSUMER'S NEGATIVE CONTROL lives in the SHIP battery, not here: the sole
-  # consumer `shipchain_gate_receipt_check` is a function of `oc-ship`, and a
-  # copy of its predicate written into this file would prove that the COPY
-  # refuses — the tautology this fleet's rule 7 forbids. `oc-ship --selftest`
-  # carries `receipt-adopted-refused` (rc 4) beside `receipt-not-green-refused`,
-  # both driving the REAL function through a real chain.
+  # THE CONSUMER'S NEGATIVE CONTROL has NO HOME RIGHT NOW, and that is stated
+  # rather than implied: the sole consumer `shipchain_gate_receipt_check` was a
+  # function of `oc-ship` that went with the retired landing half, and its legs
+  # (`receipt-adopted-refused`, `receipt-not-green-refused`) went with §5's
+  # retirement. Neither the function nor those legs exist any more (#392) —
+  # so the `verdict`-absent property asserted above is a WRITER guarantee with
+  # no consumer enforcing it. A copy of the predicate written into THIS file
+  # would still be the tautology rule 7 forbids (it would prove the COPY
+  # refuses), so the control is not relocated here; it is owed by whoever
+  # reintroduces a receipt consumer.
   # ---- #205 P2: find --sha ---------------------------------------------------
   # Positive: the adopted receipt written above names $SHA, so find must return
   # rc 0 AND the run id. Negative: a sha nothing tested must return rc 1 with an
