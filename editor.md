@@ -335,7 +335,7 @@ Your answer is always the SAME sequence:
 5. The shipper's `DEPLOYED` fan-out wakes you → `oc-wt remove <task>` when you are done, then
    re-run the §Phase 6 smoke on the swapped binary. A red whose cause is NOT code (infra, a
    dead bus, a refused swap) is the shipper's and does not come back to you; when one does,
-   the rc register is `reference-ship-traps.md`.
+   the rc register is `tools/docs/RC-CONTRACT.md` (one row per tool); `reference-ship-traps.md` carries the failure-mode TABLE — coarse rc buckets that cannot distinguish `CARRIER-RED` from `CARRIER-SUPERSEDED`, both rc 4.
 
 **Per-commit laws live in their phases:** branch-attached HEAD + signing → §Phase 4; worktree-writer exclusivity → §Phase 2. They bind EVERY commit in ANY phase — read them there.
 - **Checkable Completion Formula**: DONE = Bug reproduced + `index_search` caller check performed + fix committed with trailers + the fix sha is on `origin/main` and the shipper reports it DEPLOYED + **Phase 6 smoke re-test PASSED on the swapped binary** + worktree removed.
