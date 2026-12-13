@@ -449,6 +449,17 @@ mk_shim() { # $1=path $2=scenario — emits a gh stub serving canned fixtures.
   # wrong branch (444), createdAt before the buffered floor (555); 222 = the
   # lane's own newly-created run (newest — must be adopted); 111 = an older run
   # the OLD earliest-wins rule would decoy-adopt.
+  #
+  # THIS BODY IS AN UNQUOTED HEREDOC, so `$` needs `\$` and a BACKTICK needs
+  # `\`` -- a raw backtick pair is COMMAND SUBSTITUTION at shim-generation time,
+  # not text in the generated file (#395). Three comment lines here carried raw
+  # backticks around `run list`, `elapsed >= wall` and `failed to get run: Post
+  # ... timeout`, so every mk_shim call ran `run`, `elapsed` and `failed` as
+  # commands and each one echoed `oc-gate: line 443: <word>: command not found`
+  # to the caller's stderr — ~291 lines per selftest run, burying real
+  # diagnostics. The `receipt_red` fixture below records the same trap for its
+  # own body; this is the rule for the whole function, so it is stated here.
+  # Escape them (\`x\`) or quote the heredoc (<<'EOS'), never leave them raw.
   cat > "$1" <<EOS
 #!/usr/bin/env bash
 S="$2"
@@ -581,7 +592,7 @@ YEOF
       # names no cause. 195 of 698 measured lines were this string.
       cancelled_short)   printf '["The operation was canceled."]\n' ;;
       # LIVE SUPERSEDE shape: names the resolved concurrency GROUP, which
-      # `run list` cannot expose.
+      # \`run list\` cannot expose.
       cancelled_group)   printf '["Canceling since a higher priority waiting request for prchecks-4bad9585d8e29edf42409f4336cbf5d70429a406 exists"]\n' ;;
       cancelled)
         # POSITIVE CONTROL for the NOT-ESTABLISHED gate: this scenario PROVES a
@@ -728,7 +739,7 @@ YEOF
         #                              -> must classify TIMEOUT
         #   900005 (cancelled_short)   elapsed 2720s, annotation names nothing
         #                              -> must NOT classify TIMEOUT
-        # An `elapsed >= wall` rule gets both backwards, which is exactly what
+        # An \`elapsed >= wall\` rule gets both backwards, which is exactly what
         # the deleted flat-max code did on live data (55m elapsed, 45m wall).
         case "\$*" in
           *900004*) printf '{"jobs":[{"databaseId":135742027736,"name":"gate / PR-lane gates (aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)","conclusion":"cancelled","startedAt":"2026-10-03T22:45:48Z","completedAt":"2026-10-03T22:46:48Z"}]}\n' ;;
@@ -768,8 +779,8 @@ YEOF
         printf '{"status":"completed","conclusion":"success","headBranch":"ci/quick-build-linux","event":"workflow_dispatch","headSha":"ffffffffffffffffffffffffffffffffffffffff"}\n' ;;
       transport_blip)
         # factory #206: the LIVE failure shape, verbatim from oc-gate's own log
-        # (/tmp/oc-gate-detached-334000.log): `failed to get run: Post
-        # "https://api.github.com/…": net/http: TLS handshake timeout`. Transient
+        # (/tmp/oc-gate-detached-334000.log): \`failed to get run: Post
+        # "https://api.github.com/…": net/http: TLS handshake timeout\`. Transient
         # transport, NOT a refusal — the run itself went on to GREEN while the
         # watcher exited 4 and wrote no receipt.
         _cf="\$0.count"; _nn="\$(cat "\$_cf" 2>/dev/null || echo 0)"; _nn=\$((_nn+1)); printf '%s' "\$_nn" > "\$_cf";
@@ -824,10 +835,59 @@ do_selftest() {
     # capture it explicitly or set -e aborts the whole selftest on the first
     # expected failure (the exact silent-abort class this batch's set -e is
     # meant to surface, biting its own test harness first).
-    T_OUT="$(OC_GH="$D/gh" OC_DEPLOY_STATE_DIR="$D/state" OC_PRCHECKS_LOCK_WAIT=5 \
+    #
+    # #395: the AMBIENT SESSION ID IS CLEARED. `_pr_write_checkpoint` resolves
+    # its actor as ${OPENCRABS_SESSION_ID:-${OC_ACTOR:-unknown}} — ambient
+    # first, the A1b law (45dd28399) — so under the harness every leg that sets
+    # OC_ACTOR still had its artifacts named after the SESSION, and an arm
+    # asserting on a path built from its own OC_ACTOR polled for a name the
+    # writer could never produce. Clearing the ambient makes the actor the leg
+    # sets the actor the tool uses. Same fix, same reason, as
+    # infra/test_wire.py's hermeticity leg in that commit.
+    T_OUT="$(env -u OPENCRABS_SESSION_ID \
+      OC_GH="$D/gh" OC_DEPLOY_STATE_DIR="$D/state" OC_PRCHECKS_LOCK_WAIT=5 \
       OC_PRCHECKS_RESOLVE_WAIT=2 OC_PRCHECKS_RESOLVE_POLL=1 OC_PRCHECKS_POLL=1 \
       OC_TOOLS_NOLOG=1 "$SELF" "$@" 2>&1)" && T_RC=0 || T_RC=$?
   }
+  # ---- #395: BOUNDED-UNTIL-SATISFIED, the #196 shape ------------------------
+  # Two arms below need to observe a file that a BACKGROUND watcher writes a
+  # few seconds in (the in-flight checkpoint and the adoption receipt). Both
+  # used to answer with a FIXED, SHORT bound -- a 5 x 1 s poll and a bare
+  # `sleep 3` -- and both reddened a CORRECT tree on this box: measured
+  # 2026-12-13 (loaded, several lanes), dispatch -> adoption -> write lands at
+  # 8.3-12.4 s, so the 5 s poll expired while the writer was still working and
+  # the 3 s sleep fired BEFORE adoption had happened at all.
+  #
+  # This is the same class the #196 note in tools/tests/ship-selftest.sh names:
+  # a fixed short bound is "a claim about HOST SPEED, not about the code". The
+  # bound here is a FAILSAFE CEILING for a genuinely broken writer, never the
+  # expected duration of a correct one: the poll is 100 ms, so a healthy run
+  # returns the instant the file lands and pays nothing, while a writer that
+  # never writes still fails at the ceiling. The ceiling is sized on the LOADED
+  # measurement (~13 s) times ~7, not on the quiet one.
+  #
+  # The writer's PID is watched too. A watcher that has already EXITED cannot
+  # produce the file no matter how long we wait, so that case returns at once
+  # instead of burning the budget -- the #196 rule that an observable process
+  # state beats a guessed clock.
+  #
+  # wait_file <path> <budget-secs> [<writer-pid>] -> 0 landed, 1 it did not.
+  CP_BUDGET="${OC_SELFTEST_CP_BUDGET:-90}"
+  wait_file() {
+    local path="$1" budget="${2:-90}" pid="${3:-}" start now
+    start="$(date +%s)"
+    while :; do
+      [ -s "$path" ] && return 0
+      now="$(date +%s)"
+      [ $(( now - start )) -ge "$budget" ] && return 1
+      if [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; then
+        [ -s "$path" ] && return 0   # landed between the probe and the exit
+        return 1
+      fi
+      sleep 0.1
+    done
+  }
+
   # SELF is set once at the top level (#727) — it must exist before the detach
   # can re-exec, so it is no longer a selftest-local.
 
@@ -1354,6 +1414,17 @@ do_selftest() {
   # The killed-watch fixture already exists in this battery (arm "killed watch"):
   # it SIGTERMs the watcher while the run stays in_progress. This arm does the
   # same thing and then reads the receipt the adoption write left behind.
+  #
+  # #395: THE KILL IS NOW BOUNDED-UNTIL-SATISFIED, not `sleep 3`. The arm's
+  # whole point is to kill the watcher AFTER the adoption write and BEFORE any
+  # verdict, so a FIXED sleep is a claim about how fast this host gets from
+  # dispatch to adoption — measured 8.2-12.2 s on a loaded box (2026-12-13),
+  # against which a 3 s sleep killed the watcher before it had written anything
+  # at all. Both #205 P1 arms then read an absent receipt and went red on a
+  # CORRECT tree. wait_file returns the moment the receipt lands (100 ms poll),
+  # with CP_BUDGET as the failsafe ceiling for a writer that is genuinely
+  # broken; the run is still in_progress at that point, so the kill below is
+  # still mid-watch and the arm still asserts what it claims to.
   rm -rf "$D/state/oc-deploy"
   mk_shim "$D/gh" inflight
   OC_GH="$D/gh" OC_DEPLOY_STATE_DIR="$D/state" OC_PRCHECKS_LOCK_WAIT=5 \
@@ -1361,7 +1432,7 @@ do_selftest() {
     OC_TOOLS_NOLOG=1 OC_NO_FLOODGUARD=1 \
     "$SELF" "$SHA" --wait 120 >/dev/null 2>&1 &
   AW=$!
-  sleep 3
+  wait_file "$D/state/oc-deploy/journal/gate-222.json" "$CP_BUDGET" "$AW" || :
   kill -TERM "$AW" 2>/dev/null
   wait "$AW" && AW_RC=0 || AW_RC=$?
   _adopt_rcp="$D/state/oc-deploy/journal/gate-222.json"
@@ -1853,21 +1924,50 @@ NC274C
   else t_bad "--fast flag (rc=$T_RC out=$T_OUT)"; fi
 
   # (h) in-flight checkpoint created upon adoption, cleaned up on normal exit (<128)
+  #
+  # #395: THREE defects met in this one arm, and all three had to be fixed for
+  # it to assert anything.
+  #
+  # (1) THE WINDOW WAS A CLAIM ABOUT HOST SPEED. `for _ in 1 2 3 4 5; sleep 1`
+  #     gave a correct writer 5 s; measured on this box (loaded, 2026-12-13)
+  #     dispatch -> adoption -> checkpoint write lands at 8.3-12.4 s. So the
+  #     poll expired first and cp_found stayed 0 on a CORRECT tree. It is now
+  #     `wait_file`: 100 ms poll until the file lands, with CP_BUDGET as a
+  #     FAILSAFE CEILING for a genuinely broken writer (see the #196-shaped
+  #     note beside wait_file above). A healthy run pays nothing.
+  #
+  # (2) THE ARM WAS NOT HERMETIC ABOUT WHO THE ACTOR IS. It exported
+  #     OC_ACTOR=test-actor-123 and then looked for test-actor-123.json, but
+  #     `_pr_write_checkpoint` resolves the actor as
+  #     ${OPENCRABS_SESSION_ID:-${OC_ACTOR:-unknown}} — the A1b law, ambient
+  #     first (45dd28399). When the battery runs under the harness, an ambient
+  #     OPENCRABS_SESSION_ID is set, so the writer named the file after the
+  #     SESSION and the arm polled forever for a name that could never appear.
+  #     Measured: the file WAS written, as
+  #     `runs/in-flight/63d975d5-….json`, while the arm watched
+  #     `runs/in-flight/test-actor-123.json`. run_t now clears the ambient, so
+  #     the actor under test is the actor the arm asserts — the same fix, for
+  #     the same reason, as infra/test_wire.py in 45dd28399.
+  #
+  # (3) THE TWO ABSENCE ARMS PASSED FOR FREE. `cleaned=1` and `neg_absent=1`
+  #     both assert a file is ABSENT, so a writer that never ran satisfies them
+  #     with nothing to show for it — the issue's own signature is
+  #     `valid=0 preserved=0 cleaned=1 neg_absent=1`, i.e. only the two
+  #     POSITIVE arms can detect the regression and both were 0. Each absence
+  #     arm is now gated on cp_found: "the checkpoint was cleaned up" is only
+  #     meaningful once the checkpoint was observed, and "a failed dispatch
+  #     wrote nothing" is only meaningful once the positive control shows the
+  #     writer can write at all.
   mk_shim "$D/gh" inflight
   CP_DIR="$D/state/runs/in-flight"
   rm -rf "$CP_DIR"
   OC_ACTOR="test-actor-123" OC_GH="$D/gh" OC_DEPLOY_STATE_DIR="$D/state" OC_PRCHECKS_LOCK_WAIT=5 \
     OC_PRCHECKS_RESOLVE_WAIT=2 OC_PRCHECKS_RESOLVE_POLL=1 OC_PRCHECKS_POLL=1 \
-    OC_TOOLS_NOLOG=1 "$SELF" "$SHA" --wait 120 >/dev/null 2>&1 &
+    OC_TOOLS_NOLOG=1 env -u OPENCRABS_SESSION_ID \
+    "$SELF" "$SHA" --wait 120 >/dev/null 2>&1 &
   CP_PID=$!
   cp_found=0
-  for _ in 1 2 3 4 5; do
-    if [ -f "$CP_DIR/test-actor-123.json" ]; then
-      cp_found=1
-      break
-    fi
-    sleep 1
-  done
+  wait_file "$CP_DIR/test-actor-123.json" "$CP_BUDGET" "$CP_PID" && cp_found=1
   cp_valid=0
   if [ "$cp_found" -eq 1 ]; then
     cp_run_id="$(jq -r '.run_id // empty' "$CP_DIR/test-actor-123.json" 2>/dev/null)"
@@ -1879,21 +1979,26 @@ NC274C
   cp_preserved=0
   [ -f "$CP_DIR/test-actor-123.json" ] && cp_preserved=1
 
-  # Clean exit test: run green, checkpoint must be cleaned up on exit 0
+  # Clean exit test: run green, checkpoint must be cleaned up on exit 0.
+  # GATED ON cp_found (#395): with no checkpoint ever written there is nothing
+  # to clean, so "it is gone" would be the empty set passing.
   OC_ACTOR="test-actor-123" run_t green "$SHA"
   cp_cleaned=0
-  [ ! -f "$CP_DIR/test-actor-123.json" ] && cp_cleaned=1
+  [ "$cp_found" -eq 1 ] && [ ! -f "$CP_DIR/test-actor-123.json" ] && cp_cleaned=1
 
-  # Negative control: dispatch failure must NOT create any checkpoint
+  # Negative control: dispatch failure must NOT create any checkpoint.
+  # GATED ON cp_found (#395) for the same reason: this arm exists to show the
+  # writer does not fire on the FAILURE path, which says nothing unless the
+  # positive arm has shown it fires on the success path.
   rm -rf "$CP_DIR"
   OC_ACTOR="test-actor-failed" run_t dispatch_fail "$SHA"
   cp_neg_absent=0
-  [ ! -f "$CP_DIR/test-actor-failed.json" ] && cp_neg_absent=1
+  [ "$cp_found" -eq 1 ] && [ ! -f "$CP_DIR/test-actor-failed.json" ] && cp_neg_absent=1
 
   if [ "$cp_valid" -eq 1 ] && [ "$cp_preserved" -eq 1 ] && [ "$cp_cleaned" -eq 1 ] && [ "$cp_neg_absent" -eq 1 ]; then
     t_ok "in-flight checkpoint: created upon adoption, preserved on SIGTERM, cleaned up on exit 0, negative control absent on fail"
   else
-    t_bad "in-flight checkpoint (valid=$cp_valid preserved=$cp_preserved cleaned=$cp_cleaned neg_absent=$cp_neg_absent)"
+    t_bad "in-flight checkpoint (valid=$cp_valid preserved=$cp_preserved cleaned=$cp_cleaned neg_absent=$cp_neg_absent found=$cp_found budget=${CP_BUDGET}s)"
   fi
 
   # Immutable-ref no-cancel (owner GO 2026-09-17 22:59Z; incident run 35279942039):
