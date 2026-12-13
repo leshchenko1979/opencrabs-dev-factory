@@ -71,4 +71,4 @@ An autonomous `/goal` issued for a shift MUST carry a turn budget that covers th
 
 **The pusher's verdict is not a claim about the REMOTE:** both describe THIS checkout, never `origin`, and a PEER lane's pusher can land your commits first. Read the remote's own copy — `git fetch && git rev-parse origin/main`, then `git show origin/main:events.jsonl`.
 
-**Canonical home:** `skills/meta-factory/SKILL.md` §Landing work (symlinked into `/root/agent-factories`, another factory's tree — report, do not patch). The clause lived in ops `AGENTS.md` on the rationale that "a compaction discards the skill that owns it"; that rationale is **falsified** — the skill body is re-injected every turn (`tool_loop.rs:1493`), so this companion is a safe home.
+**Canonical home:** `skills/meta-factory/SKILL.md` §Landing work (symlinked into `/root/agent-factories`, another factory's tree — report, do not patch). The clause lived in ops `AGENTS.md` on the rationale that "a compaction discards the skill that owns it"; that rationale is **falsified** — the skill body is re-injected every turn (`tool_loop.rs:1498`), so this companion is a safe home.

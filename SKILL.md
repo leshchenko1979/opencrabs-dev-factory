@@ -40,7 +40,7 @@ Load it before ANY opencrabs-dev work.
 
 ## STEP ZERO — establish the role (mandatory on every session start AND after every compaction)
 
-**The skill body survives a compaction mechanically; the ANSWER does not.** `tool_loop.rs:1493`
+**The skill body survives a compaction mechanically; the ANSWER does not.** `tool_loop.rs:1498`
 re-injects active skill bodies into `system_brain` on every turn (#219), so a lane keeps this whole
 file — including this section — and has still lost its role, because the role lived in conversation
 history that the compaction cleared. Measured 2026-12-11: 192 of 206 factory-lane compactions (93.2%)
@@ -211,7 +211,9 @@ HQ in RED triage. No second copy here.
 the carrier/feature-set/dispatch rules, **which workflow files exist on which branch (fork CI lives
 on `ci/quick-build-linux`; `main` carries the post-merge verdict, which is the CARRIER's own
 `quick-build-linux.yml` run for the landed sha)**, the daemon facts, the cargo ban and actor
-attribution. One fact is inlined, because no §Hard rules bullet carries it:
+attribution. It carries 17 `## ` sections, so cite the one you need
+(`grep -n '^## ' environment.md`) instead of reading the whole file. One fact is inlined, because
+no §Hard rules bullet carries it:
 
 - **`gh` in `~/opencrabs` has exactly one remote (`origin` → `leshchenko1979/opencrabs`).** `-R`/`--repo`
   is still MANDATORY on every call: an unscoped call relies on the default and 404s on a typo.
@@ -248,7 +250,7 @@ HARVEST role is RETIRED. Fork branch lifecycle is still Triage's
   (Editor/HQ/Triage/Toolsmith/Shipper/Reviewer lenses), gate colors (GREEN/RED with run
   receipt), phases, tool names. No ad-hoc synonyms; a NEW concept is proposed via the poll
   format and named on owner word. Reviewer A (REDUNDANCY + ONTOLOGY) enforces this lens-side.
-- **Context Manifest Curation:** on compaction the manifest MUST retain this skill, `fleet-directives.md` (an INDEX since 2026-12-11 — the `[LANE]` law is in the `reference-fleet-*` companions) and the active role file (plus `opencrabs-dev/editor-smoke.md` for an editor lane — the ONLY surviving phase appendix, since `editor-ship.md` was deleted 2026-12-02) — the set, its reasoning and the measured caveat are `reference-fleet-reload.md §Post-compaction skill reload & context manifest curation`. **Retention is mechanical: `tool_loop.rs:1493` re-injects the active skill body every turn** (93.2% measured — 192 of 206 factory compactions had it back on the very next turn), so the SKILL returns by itself; the ROLE ANSWER does not, which is why STEP ZERO resolves it mechanically. Reload with `load_brain_file` only for a file that is still missing.
+- **Context Manifest Curation:** on compaction the manifest MUST retain this skill, `fleet-directives.md` (an INDEX since 2026-12-11 — the `[LANE]` law is in the `reference-fleet-*` companions) and the active role file (plus `opencrabs-dev/editor-smoke.md` for an editor lane — the ONLY surviving phase appendix, since `editor-ship.md` was deleted 2026-12-02) — the set, its reasoning and the measured caveat are `reference-fleet-reload.md §Post-compaction skill reload & context manifest curation`. **Retention is mechanical: `tool_loop.rs:1498` re-injects the active skill body every turn** (93.2% measured — 192 of 206 factory compactions had it back on the very next turn), so the SKILL returns by itself; the ROLE ANSWER does not, which is why STEP ZERO resolves it mechanically. Reload with `load_brain_file` only for a file that is still missing.
 - ONLY HQ edits skill files. **The set is DERIVED, never enumerated:** every `*.md` in the skill
   directory, plus `war-stories.md` at the profile root. A hand-maintained list goes stale silently —
   **the enumeration below is a convenience INDEX, never the authority**: a file on disk is HQ-only
