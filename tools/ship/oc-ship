@@ -341,7 +341,7 @@ fi
 chain_remedy() { # $1 = exit code
   case "${1:-}" in
     3) printf '%s' "a PRECONDITION refused before any gate ran, so no gate name can satisfy it -- fix the condition the journal line names (checkout not main, dirty tree, branch not pushed, missing Session-Id signature), then re-arm. Do NOT pass --gated-run: there is no gate to carry." ;;
-    4) printf '%s' "a GATE or ORDER verdict, not infra -- read the run/validator output. If the branch was rebased since the gate, re-gate; --gated-run <id> is correct ONLY when that run still names the sha being landed." ;;
+    4) printf '%s' "a GATE or ORDER verdict, not infra -- read the run/validator output. If the branch was rebased since the gate, re-gate. A run id binds a LANDING, so it belongs on the verb that lands: oc-land --sha <sha> --run <id> (it refuses unless that run names the sha, oc-land:240). On oc-ship --from-main there is no landing left, so --gated-run is REFUSED there by name (#394) -- never a fix for a gate verdict on this path." ;;
     5) printf '%s' "an rc 5 the chain did not classify, so its own message is unavailable -- and rc 5 covers EIGHT causes with OPPOSITE remedies (ALREADY-LANDED says do NOT re-gate; STALE-LOCAL-MAIN, LOCAL-MAIN-AHEAD and LOCAL-MAIN-DIVERGED say do NOT rebase; NON-FF says rebase). Read the journal line that names the LEG3 cause before acting; a blind rebase here rewrites a possibly correct gated tip and burns the gate." ;;
     6) printf '%s' "INFRASTRUCTURE, not a gate -- the wrapped tool's own message is in the journal, so read THAT line; naming a gate cannot fix a dead user bus, a failed handoff or a refused swap. Fix the cause, then resume the leg the journal names. The chain re-arms this class ONLY by MESSAGE: a pre-dispatch prchecks code (4/7/8) with no gate run witnessed, or #92 resuming a named superseder -- never a generic rc 6, so a LEG4 verify-job UNREADABLE (#383) stops here rather than re-dispatching a build for a run that already exists. Either way do NOT re-dispatch a gate that already ran; for an UNREADABLE identity the remedy is to RETRY THE READ." ;;
     8) printf '%s' "the carrier build did not reach a terminal state inside the LEG4 --wait budget -- do NOT re-dispatch it; wait, then resume with: oc-status poll --sha <sha> --execute --wait <sec>." ;;
@@ -2047,6 +2047,46 @@ if [ "$FROM_MAIN" != "1" ]; then
   [ -n "$BRANCH" ] || die "--branch required"
 fi
 
+# ---- factory #394: A GATE ID CANNOT ACCOMPANY --from-main -------------------
+# `--gated-run` / `--gated-sha` / $GATE_RUN_ID name the run whose verdict
+# AUTHORIZES A LANDING. `--from-main` starts from the far side of that
+# boundary: the sha is already on origin/main, so there is no landing for a run
+# id to authorize. `oc-build ship` skips its own landing half under this flag
+# (`from-main-landing-skipped`, oc-build:732), and the #355 gate-before-land
+# check -- the ONLY reader of a carried run id -- is never evaluated
+# (oc-build:735, inside that skipped half).
+#
+# REFUSED, NOT ANNOUNCED (rc 2, usage). Before #394 the two shared ONE if/elif
+# chain at LEG4, so the --from-main arm SHADOWED the knob arms: the flag was
+# parsed (:1905), stored (:1204) and then discarded with no warning, no journal
+# row and no stderr note -- while a live remedy (GATE-NOT-GREEN, :3246)
+# prescribed exactly that command. 28afb0a1d introduced the chain while
+# replacing a justification string, and took the forwarding with it.
+#
+# WHY REFUSE RATHER THAN ANNOUNCE. The #181 `--test-threads` shape (:3124:
+# accepted, NOT forwarded, and the chain SAYS SO) is the wrong model here: that
+# flag is RETIRED and has nothing left to apply, so stating its inertness is
+# the whole truth. These flags are LIVE and mean something -- a caller who
+# passes one believes a gate was consulted for THIS landing -- so the
+# combination is a category error, not a retired semantic. The file already
+# answers that class at the arg boundary: `--n` without `--in-flight` (:1977)
+# and `--repo` carrying a path (:1897) are both refused BY NAME. Announcing
+# instead would leave the caller believing a run authorized something while the
+# chain went on without it -- the same indistinguishable shape, one layer up.
+#
+# PLACED IN PRE-FLIGHT, not at :3175 where the drop lived: a --dry-run exits at
+# :2999, so a guard down there would leave every REHEARSAL silent about a flag
+# the real run discards -- and the rehearsal is the one invocation a lane uses
+# to check its command line. Nothing is dispatched here and no state is read,
+# so the refusal costs no gate.
+_fm_gated=""
+[ -n "$GATED_RUN" ]   && _fm_gated="--gated-run $GATED_RUN"
+[ -n "$GATED_SHA" ]   && _fm_gated="${_fm_gated:+$_fm_gated, }--gated-sha $GATED_SHA"
+[ -n "$GATE_RUN_ID" ] && _fm_gated="${_fm_gated:+$_fm_gated, }--gated-run $GATE_RUN_ID (GATE_RUN_ID)"
+if [ "$FROM_MAIN" = "1" ] && [ -n "$_fm_gated" ]; then
+  die "--from-main LANDS NOTHING, so $_fm_gated has no push to authorize and is REFUSED rather than dropped (#394). $SHA is already on origin/main -- --from-main re-verifies that, it does not waive it -- and oc-build skips its own landing half under this flag, so the gate-before-land check that reads a run id is never evaluated: the flag has no consumer on this path, and accepting it in silence is the defect. If you are LANDING a branch tip on a gate, that is the other verb: oc-land --sha <full-sha> --run <gate-run> (it reads that run LIVE and refuses unless the run names the sha, oc-land:240); once landed, ship it with: oc-ship --from-main <landed-sha>." 2
+fi
+
 # ---- THE LANDING VERB IS RETIRED (owner order 2026-12-06) -------------------
 # `--sha S --branch B` without `--dry-run` runs the WHOLE landing chain: LEG1
 # gate, LEG2 issue-log, LEG3 ff-merge into fork main, then build/swap/fan-out.
@@ -3146,7 +3186,20 @@ GATE_ARGS=()
 # --allow-ungated-push is not even evaluated (its only read is :809, inside
 # that skipped half). The justification is therefore a declaration of fact, not
 # an override of a gate check.
+#
+# #394: TWO ARMS, NOT ONE CHAIN. The shape here is load-bearing and was WRONG
+# for three days. `--from-main` and the gate knobs are MUTUALLY EXCLUSIVE by
+# construction (pre-flight refuses the combination at :2074), so they belong in
+# separate arms of one `if`; they were previously members of a single if/elif
+# chain whose FIRST arm was --from-main, which made the gate arms unreachable
+# on the only production path and turned a carried run id into a silent no-op.
+# A flat `if [ "$FROM_MAIN" = 1 ] ... elif [ -n "$GATED_RUN" ]` READS as
+# precedence ("from-main wins") when what it MEANS is "these cannot co-occur".
+# The `else` branch below is not the shadowed tail of a precedence ladder: it is
+# the non-from-main arrangement, where a gate knob IS the subject.
 if [ "$FROM_MAIN" = "1" ]; then
+  # The sha is already on main: no push, no gate check, and therefore nothing a
+  # run id could authorize. The justification is a declaration of fact.
   GATE_ARGS+=(--allow-ungated-push "FROM-MAIN: no gate leg runs in this chain -- $SHA is already on fork main and was gated by its own push-run branch gate; oc-build skips its own landing half under --from-main, so no push occurs and no gate check is evaluated here")
 elif [ -n "$GATED_RUN" ]; then
   GATE_ARGS+=(--gated-run "$GATED_RUN")
@@ -3155,8 +3208,11 @@ elif [ -n "$GATED_SHA" ]; then
 elif [ -n "$GATE_RUN_ID" ]; then
   GATE_ARGS+=(--gated-run "$GATE_RUN_ID")
 else
-  # LEG1 returned GREEN but the run id did not survive its stdout. Disclose the
-  # bookkeeping failure in the journal entry rather than block the landing.
+  # No gate named on a non-from-main chain: LEG1 was supposed to supply the run
+  # id and its stdout did not carry one. Disclose the bookkeeping failure in the
+  # journal entry rather than block the landing. (Unreachable on --from-main,
+  # which never dispatches LEG1 -- that arm is the `if` above, and D2 exists
+  # because this text was once journalled there as if a LEG1 had run.)
   GATE_ARGS+=(--allow-ungated-push "LEG1 returned GREEN but this chain could not resolve the gate run id from prchecks stdout")
 fi
 journal "LEG4 gate carried into ship: ${GATE_ARGS[*]}"
@@ -3215,7 +3271,14 @@ case "$SHIP_RC" in
     case "$SHIP_OUT" in
       *OC_DEPLOY_GATE=gate-missing*|*OC_DEPLOY_GATE=gate-inflight*|*OC_DEPLOY_GATE=gate-red*|*OC_DEPLOY_GATE=gate-mismatch*)
         journal "LEG4 ship GATE-NOT-GREEN (oc-build refused the ungated landing)"
-        die "GATE-NOT-GREEN: oc-build refused to land $SHA — the gate carried into ship was missing, in flight, or not green. This is a chain bookkeeping fault, NOT infra: re-arm naming the run that gated this sha, oc-ship --from-main $SHA --gated-run <id>." 4 ;;
+        # #394: this remedy used to prescribe `oc-ship --from-main $SHA
+        # --gated-run <id>` -- the exact command where the flag was parsed,
+        # stored and then DROPPED by the LEG4 if/elif shadow, so a lane that
+        # obeyed it re-ran the same failing chain and learned nothing. A run id
+        # binds a LANDING (oc-land's P2 reads it live and refuses unless it
+        # names the sha), and --from-main has no landing left to bind: it now
+        # REFUSES the flag outright (:2074). Name the verb that consumes one.
+        die "GATE-NOT-GREEN: oc-build refused to land $SHA — the gate carried into ship was missing, in flight, or not green. This is a chain bookkeeping fault, NOT infra. Note that --from-main carries NO gate id: it lands nothing, so a run id cannot be passed to it (#394). Bind the run on the verb that lands -- oc-land --sha <sha> --run <id>, which reads that run live and refuses unless it names the sha -- then ship the landed sha with oc-ship --from-main <landed-sha>." 4 ;;
       *OC_DEPLOY_GATE=order-gate-failed*)
         # #756: oc-build's post-push ORDER validator (oc-verify-order:
         # SHAPE/EXISTENCE/CONTAINMENT/SIGNATURE) rejected $SHA AFTER the push.
