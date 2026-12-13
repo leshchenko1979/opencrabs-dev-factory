@@ -866,7 +866,7 @@ EOF
   [ "$(_crc 6 "gate infra rc=6")" = "INFRA" ] && ok "refusal-class-infra" || bad "refusal-class-infra"
   [ "$(_crc 7 "gate still in flight")" = "GATE-IN-FLIGHT" ] && ok "refusal-class-gate-in-flight" || bad "refusal-class-gate-in-flight"
   [ "$(_crc 8 "SHIP-WAIT-TIMEOUT")" = "SHIP-WAIT-TIMEOUT" ] && ok "refusal-class-ship-wait-timeout" || bad "refusal-class-ship-wait-timeout"
-  [ "$(_crc 9 "SHIP-LOCK-TIMEOUT")" = "SHIP-LOCK-TIMEOUT" ] && ok "refusal-class-ship-lock-timeout" || bad "refusal-class-ship-lock-timeout"
+  [ "$(_crc 9 "SHIP-LOCK-TIMEOUT")" = "TRANSIENT-RETRY" ] && ok "refusal-class-transient-retry" || bad "refusal-class-transient-retry"
   # DEAD-CODE GUARD for D5 and the lock orphan: rc 7 and rc 9 must have NO
   # producer left, and the guard is INSTRUMENTED so a zero is never mistaken for
   # a broken grep. The positive control is the identical pattern against rc 8,
@@ -3740,12 +3740,14 @@ PROBE359
     local got; got="$(_ra "$3" "${5:-}" "$4")"
     [ "$got" = "$2" ] && ok "$1" || bad "$1: want '$2', got '$got' (msg='$3' rc=$4 run='${5:-}')"
   }
-  # rc 9 = SHIP-LOCK-TIMEOUT: the producer (`acquire_ship_lock`) is DELETED, so
-  # this rc can no longer be reached by the tool -- but `chain_rearm_action` is a
-  # live pure function and this arm pins its mapping, exactly as the
-  # `refusal-class-ship-lock-timeout` arm pins `chain_refusal_class`'s. The
-  # producer absence is asserted separately by `dead-rc-9-has-no-producer`.
-  _ra_ck "rearm-rc9-lock-retry" "lock-retry" "ship lock timeout" 9
+  # rc 9 = the GENERAL transient-retry class. Its explicit producer
+  # (`acquire_ship_lock`) is DELETED, but the arm is NOT dead code: under
+  # `set -e` an unguarded child that exits 9 reaches the exit trap as rc 9, and
+  # the supervisor legs below drive this arm directly as their re-arm vehicle.
+  # This pin holds the mapping, exactly as `refusal-class-transient-retry` pins
+  # `chain_refusal_class`'s. The producer absence is asserted separately by
+  # `dead-rc-9-has-no-producer`.
+  _ra_ck "rearm-rc9-transient-retry" "transient-retry" "child returned 9" 9
   # The three prchecks codes that provably dispatch NOTHING. These are the only
   # rc-6 exits that may restart.
   _ra_ck "rearm-gate-infra-4" "gate-redispatch" "gate infra rc=4" 6

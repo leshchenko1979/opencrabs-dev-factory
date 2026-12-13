@@ -82,8 +82,8 @@
 #                    what cancelled it. An unnamed superseder (`none found`,
 #                    the TIMEOUT-cancel class) still refuses.
 #                    Default is ON: a chain that dies of a MECHANICAL cause with
-#                    nothing external in flight (ship-lock timeout rc 9; gate
-#                    INFRA rc 6 from a pre-dispatch prchecks 4/7/8) restarts
+#                    nothing external in flight (a transient rc 9; gate INFRA
+#                    rc 6 from a pre-dispatch prchecks 4/7/8) restarts
 #                    itself in-tool instead of waking the arming lane. A run
 #                    stopped by a SIGNAL never re-arms, and neither does any
 #                    class that already touched the world (a fresh dispatch onto
@@ -192,7 +192,12 @@
 #                     witnessed, and re-execing would dispatch a new build for a run
 #                     that already exists.
 #     rc 7/8    NO   the gate/build is still running — a re-dispatch destroys it
-#     rc 9      YES  the lock holder is another real ship; wait-and-retry in-tool
+#     rc 9      YES  the GENERAL transient-retry class. Its explicit producer
+#                    (`acquire_ship_lock`) is DELETED, so nothing here emits it on
+#                    purpose -- but an unguarded command returning 9 still reaches
+#                    the exit trap under `set -e`, and the #78 supervisor legs
+#                    exercise the arm directly. See the note above
+#                    `chain_rearm_action` for the full account.
 #   Budget: OC_SHIPCHAIN_REARM_MAX (default 2), carried ACROSS the exec in the
 #   environment. Opt out: --no-rearm / OC_SHIPCHAIN_NO_REARM=1. Class rationale and
 #   measured counts: tools/docs/RC-CONTRACT.md (`oc-ship` row).
@@ -383,9 +388,14 @@ chain_remedy() { # $1 = exit code
 #                                                         RESUMES the named
 #                                                         superseder instead
 #
-# rc 9 (SHIP-LOCK-TIMEOUT) is the other re-armable class: the chain never got
-# past the landing lock, so nothing outside it exists at all. It is matched on
-# the CODE alone, because that exit has exactly one production site.
+# rc 9 is the other re-armable class, as the GENERAL transient-retry class. Its
+# only explicit producer was `acquire_ship_lock`, DELETED 2026-12-12 with the
+# landing half -- so no `die 9`/`exit 9` survives and this arm has no in-tool
+# producer to point at. It is kept, and it is NOT dead: the script runs under
+# `set -e`, so an unguarded child that exits 9 propagates into the exit trap as
+# rc 9 and re-arms, and the #78 supervisor legs drive the arm directly. It is
+# matched on the CODE alone because, with no producer left, there is no message
+# to match on.
 #
 # Everything unlisted returns empty and keeps the current wake exactly as it
 # is. Class B (rc 7 / rc 8) is deliberately absent -- owner decision
@@ -393,7 +403,7 @@ chain_remedy() { # $1 = exit code
 # wait extension, a different mechanism, never a restart.
 chain_rearm_action() { # $1 = exit code; CHAIN_DIE_MSG + GATE_RUN_ID carry the state
   case "${1:-}" in
-    9) printf '%s' "lock-retry" ;;
+    9) printf '%s' "transient-retry" ;;
     6) case "${CHAIN_DIE_MSG:-}" in
          "gate infra rc=4"*|"gate infra rc=7"*|"gate infra rc=8"*)
            # A WITNESSED run is the disqualifier, not the code. prchecks'
@@ -1150,7 +1160,7 @@ chain_refusal_class() { # $1 = exit code, $2 = die message -> prints the class, 
     6) printf '%s' "INFRA" ;;
     7) printf '%s' "GATE-IN-FLIGHT" ;;
     8) printf '%s' "SHIP-WAIT-TIMEOUT" ;;
-    9) printf '%s' "SHIP-LOCK-TIMEOUT" ;;
+    9) printf '%s' "TRANSIENT-RETRY" ;;
     *) : ;;
   esac
 }
