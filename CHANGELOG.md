@@ -1,5 +1,34 @@
 <!-- rotation: entries older than v0.4.379 are in tools/docs/archive/CHANGELOG-v0.4.354-v0.4.378.md and tools/docs/archive/CHANGELOG-pre-v0.4.354.md -->
 
+## v0.4.395 — five commits moved the fleet law after the v0.4.394 stamp and left the digest behind
+
+Found by the `oc-version-heartbeat` cron on 2026-12-13T02:14:14Z: `check-version` rc 1, `UNBUMPED-LAW`. The four published fields all read `0.4.394` — SKILL.md frontmatter, the newest CHANGELOG heading, the `v0.4.394` tag on `eb8c4dc61`, and the ledger row — so nothing disagreed with itself. What disagreed was the **law digest**: `c689d29fb6fc…` on the tree against `9b57477576b5…` on the newest skill-bump stamp (n=27266). Law changed, no bump was attempted, and the fields stayed in agreement because a self-report that is never updated never contradicts itself.
+
+**What moved.** Three of the five commits are law-only, and they are a net **−92 lines** of prose across three files:
+
+| sha | file | delta |
+|---|---|---|
+| `94d9a561f` | `reference-fleet-attribution.md`, `reference-fleet-reload.md` | −45 / +20 |
+| `10c4b6c6a` | `fleet-directives.md` | −81 / +5 |
+| `c1d8dca96` | `fleet-directives.md` | −1 / +1 |
+
+The other two carry law *and* code in the same commit — `45dd28399` (the ambient session id wins at every actor site: `reference-fleet-attribution.md` plus `oc-commit`, `oc-gate`, `oc-log.sh`, `oc-notify.sh`, `oc-notify-fanout`) and `1e262b73e` (the same rule at the last four actor sites: `reference-fleet-attribution.md` plus `oc-ledger` and `conftest.py`). A law edit bundled with its code is the shape this digest exists to catch: the law moved, and no version act followed it.
+
+**Bundled code since the `v0.4.394` tag** — named here because the version record is the only place a bundled commit's ship date exists:
+
+| sha | what it did |
+|---|---|
+| `973f1c0a8` / `3465fd42f` | `oc-poll` gains a detached per-poll watcher, then sizes itself on the loaded wall rather than the pre-rewrite quiet one (#382) |
+| `f51eaabdf` / `f16abe292` | `oc-db-verify` / `oc-db-vacuum` bounds sized on the LOADED figure, plus the law guard |
+| `3bfb8f6c8` / `1f3a6afe5` | `oc-verify-job` stops reporting a transient `gh` failure as "run not found", and the rc 6 UNREADABLE arm is carried through both consumers (#383) |
+| `8858400b7` | a declared dispatch scope DECIDES; prose is the fallback only for the prefix-less case |
+| `095656823` | `core(...)` scope qualifier, real role in the dispatch stamp, routing basis in the envelope (#386) |
+| `8601ff6fa` | an UNREADABLE dispatch row is not an ABSENT one (#388) |
+| `02fca5d97` / `444860e0d` | LEG4's verify-job rc 6 arm pinned, and `oc-build`'s gate arm with it (#387) |
+| `d6441af59` | reverted in `739524158` — `oc-skill-lint` never shipped |
+
+**No tag gap to repair.** `v0.4.391`–`v0.4.393` have no tags by design: ledger row n=27266 is a `--catch-up` from 0.4.390 that names them as skipped, so the absence is recorded, not lost. `v0.4.394` is present and points at a tree whose SKILL.md says `0.4.394`.
+
 ## v0.4.394 — `oc-gate` was listed as pure plumbing while three other lines told the editor to call it
 
 Raised by the Compaction visibility editor lane after a live owner probe ("what skill tells you to use `oc-gate` and not `oc-land`?"). The report was **partially valid**: one real defect accepted, two claims rejected on measurement.
