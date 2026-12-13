@@ -254,9 +254,11 @@ What STAYS at this factory, because it is process law about US and not about the
 - **The Duty-4 intake read is a JOIN ACROSS `poll/` AND `proposals/`, and no single `oc-poll`
   invocation performs it.** `targets.txt` and `census.json` live in `<cycle>/poll/` (written by
   `open`); lane files live in `<cycle>/proposals/` (written by the lane, per the broadcast).
-  `oc-poll status <cycle>` returns `targeted=0`; `oc-poll status <cycle>/poll` returns
-  `answered=0` — both measured 2026-12-02T19:48:58Z on c31, which then held 40 targets and 11
-  filings. The authoritative intake read is therefore stated as an explicit join recording BOTH
+  `oc-poll status <cycle>` exits **2** with `not a poll directory` on stderr and **nothing on
+  stdout** (measured 2026-12-13T10:32Z on c32: `rc=2 stdout_bytes=0`) — the wrong-directory form
+  is a refusal, not a zero, so never quote it as a count; `oc-poll status <cycle>/poll` prints the
+  fence counts (`targeted=36 delivered=33 answered=0` on c32 the same minute). The authoritative
+  intake read is therefore stated as an explicit join recording BOTH
   figures: `targeted = |poll/targets.txt|`, `filed = |proposals/*.md ∖ *.bak sidecars|`,
   `proposals = resolved heading census`, plus the delta. A `status` line is cited for its
   `targeted=` leg only, never for `answered=`. The tool fix is **ROUTED to Toolsmith** and this
