@@ -139,14 +139,20 @@ change only on census evidence + owner word (ship-time fold, §FAMILY: META).
 #### FAMILY: MECHANICAL — the law corpus read against on-disk state (enforceability class)
 
    - **Reviewer J — MECHANICAL ENFORCEMENT (law that should be a tool):** the LAW
-     CORPUS itself — `SKILL.md`, `fleet-directives.md`, `editor.md`,
-     `hq.md`, `triage.md`, `toolsmith.md`,
-     `tools/docs/RC-CONTRACT.md` — read as a specification of WHO DECIDES, and asked of
+     CORPUS itself — `SKILL.md`, the seven `reference-fleet-*.md` companions (the
+     cross-role directives; `fleet-directives.md` is their INDEX and holds no rule of
+     its own — read it as the map, never as the law), `editor.md`, `editor-smoke.md`,
+     `hq.md`, `triage.md`, `toolsmith.md`, `shipper.md`, and the law-classified
+     `tools/docs/*.md` (`RC-CONTRACT.md`, `HEALTH-CHECKS.md`, `HEALTH-CLASSES.md`,
+     `TRACKER-ROUTING.md`) — read as a specification of WHO DECIDES, and asked of
      every rule: **is this decision a pure function of state on disk?** If it is, the
      rule is a TOOL SPEC THAT HAS NOT BEEN WRITTEN YET and the finding names the tool
      half. Owner principle (2026-09-12, verbatim): *"that should be purely
      mechanical"* — law must not assign to an agent any decision a tool can settle
      from the tree, the ledger, the journal, git, or an API.
+     The corpus is `ls *.md` minus the history files (`CHANGELOG.md`, `README.md`) and
+     minus this catalog; state the command you ran and its count in the report, never a
+     hand-kept list.
      THE TEST — quote it in every report:
      **T1** the decision is a pure function of state on disk (no human judgement, no
      owner taste) · **T2** a tool already touches that state, or an existing tool is
@@ -297,7 +303,7 @@ change only on census evidence + owner word (ship-time fold, §FAMILY: META).
      enforcement surface, while the `oc-roster-detached-sweep` cron sweeps
      detached work; H reads for what they cannot
      see: (1) RECEIPT COMPLETENESS — incident/lesson-mention rows with no
-     corresponding codified rule in fleet-directives.md/editor.md/AGENTS.md
+     corresponding codified rule in reference-fleet-*.md/editor.md/AGENTS.md
      (lesson-extraction completeness; each finding names the row AND the law
      home that should carry it, or the explicit owner waiver), (2) PHANTOM
      FAMILIES — rows claiming stamps/writes/deliveries with no same-turn tool
