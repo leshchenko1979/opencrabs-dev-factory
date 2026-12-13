@@ -211,8 +211,9 @@ What STAYS at this factory, because it is process law about US and not about the
   used had **no definition anywhere in the corpus** (measured: `grep -rnE '(^|[^A-Za-z_])REVIEW_DIR='` → 0;
   its path template also lacked the `<cycle-id>` segment, so the literal path did not exist while
   20 cycle directories did).
-  **The skill repo carries a second, historical `reviews/` tree** (`skills/opencrabs-dev/reviews/`,
-  where `oc-review-persist` writes its reports): proposals exist in BOTH for cycles up to c25 and
+  **The skill repo carries a second, historical, FROZEN `reviews/` tree** (`<skill root>/reviews/`,
+  untracked and gitignored, holding pre-STATE-repo cycles only — see the two-root rule in this
+  section, which forbids writing a new cycle there): proposals exist in BOTH for cycles up to c25 and
   only in the state tree since, so **an intake read must cover BOTH trees and say which it read** —
   `DONE = every worker proposal for the cycle is read` cannot be satisfied by one directory while
   the corpus is split (measured: 83 state vs 9 skill-repo proposals).
@@ -414,8 +415,8 @@ What STAYS at this factory:
   root (`~/.opencrabs/profiles/ops/opencrabs-dev/<class>/`) is canonical and is what `$OC_DEV_STATE`
   resolves to; the skill-repo root of each is **FROZEN EVIDENCE — keep it, never sweep it, never
   write a new file into it, and always pass `--dir` explicitly.** The classes: `reviews/` (never
-  write a new cycle there), `evidence/` (8 tracked one-off records, zero readers), and
-  `tools/reports/` (4 tracked one-off patrol reports). The trap is that a path written as
+  write a new cycle there), `evidence/` (the tracked one-off records in `git ls-files evidence/`,
+  zero readers), and `tools/reports/` (the tracked patrol reports in `git ls-files tools/reports/`). The trap is that a path written as
   `evidence/…` or `reviews/…` in a tool doc resolves to whichever root the reader is standing in,
   silently — so a tool-doc citation must be spelled from `$OC_DEV_STATE`.
 - **The corpus pack is a TRIAL, not this instrument** — it runs by absolute path from its own
