@@ -1054,6 +1054,16 @@ def _run(cmd, *, timeout, cwd=None, env=None, allow_live_state=False,
 
     full_env = dict(os.environ)
     if env:
+        # ONE-IDENTITY DISCIPLINE (2026-12-12). A fixture that names an actor
+        # means THAT actor; under A1b the ambient outranks OC_ACTOR, so an
+        # inherited $OPENCRABS_SESSION_ID from the launching lane would silently
+        # win and the fixture would stamp rows as the REAL lane. Supplying one
+        # of the pair therefore CLEARS the other, unless the caller supplied
+        # both (the explicit both-identities case, cf. test_ledger_edge.py).
+        for k, other in (("OC_ACTOR", "OPENCRABS_SESSION_ID"),
+                         ("OPENCRABS_SESSION_ID", "OC_ACTOR")):
+            if k in env and other not in env:
+                full_env.pop(other, None)
         full_env.update({k: str(v) for k, v in env.items()})
     _assert_no_live_state(cmd, full_env, allow_live_state)
 

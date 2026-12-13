@@ -189,6 +189,14 @@ ONLY when it meets one of:
     change gets its own commit, its own subject and its own `Issue-Ref`. Where the subject
     leg cannot be met retroactively, the issue closes BY HAND on the evidence written out
     in the comment (battery receipt + fix sha + the arms it carries).
+    **The three legs ARE a tool, and it is the closer:** `tools/issue/oc-issue-close
+    --issue N --repo <slug>` performs exactly this conjunction and its rc map is a
+    one-to-one image of it — 0 closed / 3 receipt absent or unparseable / 4 verdict not
+    PASS / 5 not an ancestor of the receipt / 7 subject does not name the issue
+    (`RC-CONTRACT.md:56`, factory #262). A hand conjunction can be satisfied by a
+    PRE-FIX ancestor (rc 5's whole reason) or by a green battery over a dirty tree (rc 6),
+    and nothing records which — so run the tool, and cite its rc rather than your own
+    reading.
 Everything else stays open: closure is gated on a behavioural receipt
 (done-work issues close on the smoke verdict). Every autonomous close:
 one ledger stamp per issue (`oc-ledger stamp note "T5 auto-close #N <test>"
@@ -249,7 +257,7 @@ editor designs and PARKS at the owner gate; it does NOT open `/goal`). Exit
 line: `triaged=N · dispatched=M · expanded=K · parked=P · waiting=0`.
 
 - **Checkable Completion Formula**: `DONE = open fork issues queried via gh issue list + diffed against open ledger claim rows (oc_claims.open_claims / oc-ledger claims <N>) + all unclaimed issues routed via wire envelope or escalated to HQ + every OPEN issue carrying BOTH a LANDED_KINDS row and a PASS row in smoke-verdicts.log CLOSED on that receipt (class (d)).`
-- **The closer is the TOOL, not the sweep:** `oc-smoke --close` is the ONLY closer for class (d) — it gates on a PASS *and* a `LEDGER_RC=0` done row written in the same run, and it reads tracker state before writing. A sweep that finds an OPEN issue already carrying both receipts re-runs `oc-smoke` on it rather than calling `gh issue close` by hand, so the tool stays the single close surface and the sweep stays a verifier. `--no-close` is the escape and must be named in the smoke row when used.
+- **The closer is the TOOL, not the sweep** — one closer per class, and a class with no tool is a hand conjunction that LOOKS satisfied: `oc-smoke --close` for class (d) and `oc-issue-close --issue N --repo <slug>` for class (e) (the three-leg conjunction above, rc-mapped one-to-one). A sweep that finds an OPEN issue already carrying both receipts re-runs the closer on it rather than calling `gh issue close` by hand, so the tool stays the single close surface and the sweep stays a verifier. `--no-close` is the escape and must be named in the smoke row when used.
 - **Cohort accounting is a PREDICATE, not a hand-list** (HQ ruling 2026-09-24, v0.4.245 — THREE consecutive cycles, Triage n=10686). Build the claimed cohort from the canonical predicate (`oc_claims.open_claims`, `tools/lib/oc_claims.py`) and the dispatched cohort from the dispatcher's own dedup memory — never from recollection, and never by hand. **Every in-scope issue lands in EXACTLY ONE bucket, and the bucket total MUST equal the coverage list**; when the two disagree the LIST is wrong, not the buckets. Print the reconciliation line beside the cohorts, so a reader can tell an accounted omission from a forgotten one. Origin: the 2026-09-24 cycle reported 24 in-scope against a 20-row coverage list, with three live-claim issues absent from the claimed cohort entirely.
 
 ## Duty T6 — Registry writes: schema + seed rules (moved from hq.md Duty 2, lens B-F10 v0.4.96)

@@ -9,6 +9,8 @@ build/carrier surface, and the daemon facts.
 
 ## Environment facts (all roles)
 
+## Never run find / on this box
+
 - **Never run `find /` on this box** (2026-11-19, Duty-4 4b4463d5 P1). A recursive scan of the root
   filesystem — from more than one lane at a time especially — drives the shared disk into an I/O
   stampede and wedges every ledger write (`oc-ledger` then returns rc 4 for everyone). Locate a file
@@ -25,6 +27,8 @@ build/carrier surface, and the daemon facts.
   saturation, not merely a symptom: all such scans land under one daemon, each in D state on
   directory reads. Measured 2026-11-19: a stuck `flock` on the ledger froze state writes fleet-wide
   for ~25 minutes, and the holder's own scans were the load.
+## Stuck flock — read it in this order
+
 - **A stuck `flock` is not proof of an un-releasable deadlock — read it in this order (measured
   2026-11-19: fleet state writes timed out ~25 min; two lanes called it "circular wait, will never
   drain" and it drained by itself when host I/O freed).** Before declaring deadlock:
@@ -42,6 +46,8 @@ build/carrier surface, and the daemon facts.
   was the correct lever and did work. **The discriminator that decides the whole diagnosis: a chain
   ending in a blocked `readdir` RELEASES when the disk frees; a cycle does not.** So a holder making
   progress on directory reads is not deadlocked and killing it is the wrong move.
+## Actor attribution via ambient session id
+
 - **Actor attribution is automatic via ambient `OPENCRABS_SESSION_ID` (v0.4.176):**
   `lib/oc-log.sh`, `oc-commit`, `oc-ledger`, and tool scripts derive `actor:` directly
   from `$OPENCRABS_SESSION_ID` (commit `978fe5fe`). Manual `export OC_ACTOR` is retired.
@@ -49,10 +55,14 @@ build/carrier surface, and the daemon facts.
   passes `oc-commit`'s presence-only guard and lands the role word in the
   `Session-Id` trailer, which `oc-verify-order` gate 4 reads as UNSIGNED
   (measured 2026-09-26: ship rc 2, main stranded undeployed).
+## A commit author proves nothing
+
 - **A commit's AUTHOR is this box's git config and proves nothing about who wrote it.** Every lane on
   this box commits as the same identity, so the author field cannot attribute work — the `Session-Id`
   trailer is the attribution, and it is the only field the ledger can join on. An attribution claim
   that cites the author rather than the trailer attributes every commit to the box.
+## A tool deriving its path from __file__ cannot run from a copy
+
 - **A tool whose import path is derived from `__file__` cannot be run from a copy outside its tree.**
   Copy one to `/tmp` and the import resolves under `/tmp/...` and fails with no hint that the
   location is the problem. Run it from a checkout — with the skill dir as cwd.
@@ -61,6 +71,8 @@ build/carrier surface, and the daemon facts.
   2026-12-09): it does not sync with, rebase onto, or file PRs against any other repo, and
   the former `adolfousier` remote (which pointed at the old upstream) is REMOVED — nothing
   binds a second remote any more.
+## gh — always pass -R
+
 - **`gh` — ALWAYS pass `-R <owner/repo>` (2026-09-22).** gh resolves the repo from the
   checkout's git config, and a `gh-resolved` key left behind by a removed or repointed
   remote can still send a command to the WRONG repo — a silent false negative on a read
@@ -71,6 +83,8 @@ build/carrier surface, and the daemon facts.
   in this corpus already carries `-R` — this bullet states the RULE they follow. The
   environment fix (`gh repo set-default`) rewrites shared repo config and is the OWNER's
   call, never a lane's.
+## Branch filter and headSha scan are blind to a PR-lane sha
+
 - **A `--branch` filter and a `headSha` scan are BLIND to a PR-lane sha BY
   CONSTRUCTION (editor lane 95bec69b + triage, 2026-09-27 — three lanes, one day,
   two of them reaching the same false "never gated").** `pr-checks.yml` is
@@ -83,10 +97,14 @@ build/carrier surface, and the daemon facts.
   an instrument that cannot register the class. Read the job name. `oc-gate`
   self-documents the caveat (`headSha is the carrier head, not the dispatch input`),
   so the tool is not the defect — **believing the blind zero is.**
+## Counter receipts must state the mechanism
+
 - **Before quoting ANY counter as a clearing receipt, state the mechanism by which
   the alleged event would REACH it.** A `workflow_dispatch` run's `headSha` cannot
   carry a PR-lane sha at all, so its zero is structural, not exculpatory — the same
   trap as the `gh` repo-resolution bullet above.
+## The skill glob gate matches paths
+
 - **The skill glob GATE matches PATHS, not intent (v0.4.243, cycle
   `20260922-c22`).** A skill whose `SKILL.md` declares a `globs:` frontmatter key
   guards its own topic: any tool call whose harvested path tokens match one of
@@ -140,11 +158,15 @@ build/carrier surface, and the daemon facts.
 - Daemon PID identity (v0.4.15): NEVER `pgrep | head -1` — three daemons share
   this box (family, default, ops) and pgrep can grab the wrong one. The ops unit's
   PID comes only from `systemctl --user show opencrabs-ops -p MainPID --value`.
+## App emitters write to the profile app log
+
 - **App-level emitters write to the profile app log, never to journald.** A lane that greps
   `journalctl` for an application message finds nothing and concludes the code never ran, while the
   message sits in the profile's own log file. journald carries the DAEMON's output; the application's
   emitters are in `~/.opencrabs/profiles/<profile>/logs/`. State which log you read before declaring an
   emitter silent.
+## A PID is an identity only while alive
+
 - **A PID is an identity only while the process holding it is alive.** A recorded PID can be recycled
   by any later process, so a liveness read that compares the number alone confirms a process exists,
   never that it is the daemon. Read the process's own identity (start time, or the unit's
@@ -176,6 +198,8 @@ codegen-units=16 — carrier yml since fork 8994be14)*. Feature subsets compile 
   NEVER an 8-char short form: actions/checkout treats it as a glob and fetches a
   branch literally named `<sha>*`). PASS THE FULL SHA ALWAYS —
   see next rule for why it is now the only auditable record of what was built.
+## Carrier ORDER gate 3 — containment
+
 - **Carrier ORDER gate 3 (CONTAINMENT) builds only shas already on `main`** —
   `ci-lane-impl.yml` @ `ci/quick-build-linux` runs `git merge-base --is-ancestor
   <source_ref> refs/remotes/origin/main` and FAILS the run otherwise (`:160-164`). So the
@@ -190,6 +214,8 @@ codegen-units=16 — carrier yml since fork 8994be14)*. Feature subsets compile 
   Dispatch adds `--ref ci/quick-build-linux`; the run object's `headSha` reports the
   CARRIER tip, and the built commit is verified via the JOB NAME, which embeds
   `(source_ref, features)`. Carrier branches NEVER merge to `main`.
+## All fork CI lives on the carrier branch
+
 - **ALL fork CI lives on the carrier branch — `main` carries the inherited workflow files, not ours**
   (owner correction 2026-10-01T01:11Z: *"the forks ci files live on a special branch"*).
   Measured 2026-11-29: `origin/main` carries **five** workflow files — `auto-assign.yml` `ci.yml`
@@ -245,6 +271,8 @@ codegen-units=16 — carrier yml since fork 8994be14)*. Feature subsets compile 
   strings in it name the `oc-audit-ship` TOOL). So a red Cargo Audit in `ci.yml` never blocked a
   lane's merge; asserting otherwise is a measured error.
 
+## EAGAIN in a gate is box saturation
+
 - **`EAGAIN` / `Errno 11` / `can't start new thread` in a gate is BOX SATURATION, never a gate
   defect (c29 brain-scrub-2, from the 2026-10-30 incident).** A failure where the INSTRUMENT
   cannot start is not a finding about the SUBJECT (rule 7, one surface over). The diagnosis is
@@ -259,6 +287,8 @@ codegen-units=16 — carrier yml since fork 8994be14)*. Feature subsets compile 
   defect and hold a ship — the stall class this bullet exists to prevent. **Open obligation:**
   whoever owns the daemon's launch path should make `TasksMax` real, so the raise stops being
   per-session folklore.
+
+## tool_executions is 1.1 GB — assume no index
 
 - **`tool_executions` is a 1.1 GB table, and an index is not something you may assume.**
   `session_id` and `created_at` are indexed; **`tool_name` has NONE**. The index is
@@ -286,6 +316,8 @@ codegen-units=16 — carrier yml since fork 8994be14)*. Feature subsets compile 
   different database with a different row population. A
   query that parses, resolves and returns plausible counts from the wrong file is the failure
   this bullet exists to prevent.
+## SQL routing rules
+
 - **SQL routing rules — which table gets which access (HQ amendment, factory #309, 2026-12-02).**
   Measured cost of getting this wrong, factory #309: a `LIKE '%…%'` over `messages.content`
   across all sessions ran **>170 s** in one lane and was killed unfinished; a census
@@ -310,6 +342,8 @@ codegen-units=16 — carrier yml since fork 8994be14)*. Feature subsets compile 
   5. **Every performance number carries its regime** — cold/warm AND the box load at the
      instant. The same query measured 3.6 s and 9.3 ms on this box within minutes
      (factory #309); a timing taken at load ≥ cores×2 is a box reading, not a query reading.
+## A second grep --include voids the filter
+
 - **A second `--include` on `grep -r` VOIDS the filter — the patterns are OR-additive.** Measured
   2026-11-20 (tool poll, lane `a38499fc`): `grep -rn "X" . --include=*.md --include=*` scans
   **every** file in the tree, because `--include=*` matches everything and ORs with the first, at

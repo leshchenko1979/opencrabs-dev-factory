@@ -169,7 +169,7 @@ Fetch the remote: `git -C ~/opencrabs fetch origin`.
 ## Phase 1 — Claim & Worktree Setup (`oc-start`)
 
 0. **Claim-time fresh re-read & Goal Mandate (v0.4.14 / v0.4.149, owner order 2026-09-12)**:
-   - **Fresh Re-read**: FIRST action after claiming/waking — re-read the **reload set** from disk (never from recalled memory): `SKILL.md` and `editor.md` in FULL, `editor-smoke.md` in FULL (it holds the Phase-6 body, so reading the router alone satisfies the list and loses the procedure), and `fleet-directives.md` at thematic-index minimum with every `[LANE]`-tagged section in FULL. **Phase 5 needs no appendix:** it is four beats, stated in full in `editor.md §Phase 5`. The chain's trap stack is `reference-ship-traps.md`, loaded ON DEMAND when a red comes back — never part of the reload set.
+   - **Fresh Re-read**: FIRST action after claiming/waking — re-read the **reload set** from disk (never from recalled memory): `SKILL.md` and `editor.md` in FULL, `editor-smoke.md` in FULL (it holds the Phase-6 body, so reading the router alone satisfies the list and loses the procedure), and `fleet-directives.md` in FULL (it is an INDEX — 37 lines) plus every `[LANE]`-tagged section of the six `reference-fleet-*` companions that carry any, in FULL. **Phase 5 needs no appendix:** it is four beats, stated in full in `editor.md §Phase 5`. The chain's trap stack is `reference-ship-traps.md`, loaded ON DEMAND when a red comes back — never part of the reload set.
    - **Obligation re-verification** (2026-11-19, Duty-4 aff7ff41 P1): a compaction or continuation
      summary's `OBLIGATION STATUS` is a **claim about the past, never the work order** — the same
      standing `fleet-directives.md` gives a continuation doc's session id. Before the first project
@@ -178,7 +178,7 @@ Fetch the remote: `git -C ~/opencrabs fetch origin`.
      `git -C ~/opencrabs merge-base --is-ancestor <sha> origin/main`. A summary that says OPEN
      beside a tracker that says CLOSED means the SUMMARY is stale and the tracker wins — report the
      closure and stop, do not re-derive the work.
-   - **Checkable Completion Formula**: DONE = **every file in the reload set above** re-read THIS turn — `SKILL.md`, `editor.md`, `editor-smoke.md` in full and `fleet-directives.md` at thematic-index minimum with every `[LANE]` section in full. The set is NAMED, never counted: a numeral is what left this formula certifying three files under a five-file step.
+   - **Checkable Completion Formula**: DONE = **every file in the reload set above** re-read THIS turn — `SKILL.md`, `editor.md`, `editor-smoke.md` in full, `fleet-directives.md` in full, and every `[LANE]` section of the six `reference-fleet-*` companions in full. The set is NAMED, never counted: a numeral is what left this formula certifying three files under a five-file step.
    - **Goal mandate**: design → owner confirms → `/goal follow the skill until the smoke test phase` → continuous execution through Phase 6 — MUST NOT halt after Phase 4 or after an intermediate ship leg. Full law (design-gate precondition, design-gated write scope): `§Autonomous Editor Goal & Continuous Phase Execution Law` (this file).
 
 1. **Uniqueness Gate**: Search existing issues first via `tools/issue/oc-issue-sweep '<query>'` (sweeps open/closed on the owning tracker).
@@ -325,8 +325,8 @@ Your answer is always the SAME sequence:
 1. **DRY GATE (§Phase 3 binds unchanged)**: before editing any file you MUST run
    `index_search scope="files"` over `/root/opencrabs/src/**/*.rs` to map callers and symbol definitions.
 
-2. `oc-wt add <task> <branch>` — fresh worktree at the relevant sha (§Phase 2 lifecycle).
-3. reproduce → fix → `oc-commit -m "<msg>"` — the gated wrapper takes `Session-Id` from the
+2. `tools/git/oc-wt add <task> <branch>` — fresh worktree at the relevant sha (§Phase 2 lifecycle).
+3. reproduce → fix → `tools/git/oc-commit -m "<msg>"` — the gated wrapper takes `Session-Id` from the
    ambient session, derives `Issue-Ref` from your latest ledger claim, and folds the
    implementation comment in (§Phase 4 signing laws).
 4. push the branch and watch the gate to green (§Phase 5 beats 1–2); on green land with

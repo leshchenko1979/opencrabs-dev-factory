@@ -22,7 +22,9 @@ This README is the repo map; **SKILL.md is the law.** Where they disagree, SKILL
 | `war-stories.md` | Incident histories behind the hard rules — **lives in the BRAIN dir (`~/.opencrabs/profiles/ops/`), NOT in this tree**; load with `load_brain_file` (disclosed from SKILL.md, v0.4.80) |
 | `reference-tools.md` | Tool inventory — one row per `oc-*` tool: invocation shape and the slot it fills (rc semantics live in `tools/docs/RC-CONTRACT.md`) |
 | `reference-glossary.md` | Official term definitions and locator definitions — load it when a term is unfamiliar, or before naming a new concept |
-| `fleet-directives.md` | Binding owner directives that apply to EVERY lane — the `[LANE]` cross-role law + a residual of cross-cutting rulings, with a pointer table to the role/topic file that owns scoped law. Re-homed from ops AGENTS.md/MEMORY.md, 2026-09-02; split 2026-09-18 |
+| `fleet-directives.md` | Binding owner directives that apply to EVERY lane — an INDEX to the seven `reference-fleet-*.md` companions, where the `[LANE]` cross-role law now lives. Re-homed from ops AGENTS.md/MEMORY.md, 2026-09-02; split into the index + companions 2026-12-11 |
+| `reference-fleet-*.md` | The cross-role law, seven files by subject (attribution, build-ship, delivery, design-gate, ops, reload, routing). The 17 `[LANE]` silent-failure sections live here — measured with `grep -n '^## .*\[LANE\]' reference-fleet-*.md` |
+| `reference-backstops.md` | Backstop rules the law leans on — the legs behind the creation-time parent gate and the mechanical backstops the role files cite |
 | `s2-swap-journal-spec.md` | Journal vocabulary spec for the `oc-swap` swap leg |
 | `session-notify.md` | `session_notify` TOOL mechanics — split from SKILL.md v0.4.262 (the delivery LAW stays in fleet-directives) |
 | `environment.md` | Shared environment facts for `~/opencrabs` — split from SKILL.md v0.4.262 |
@@ -35,7 +37,7 @@ This README is the repo map; **SKILL.md is the law.** Where they disagree, SKILL
 | `tools/docs/HEALTH-CLASSES.md` | Health classification taxonomy and remediations |
 | `tools/tests/pytest/` | Battery: full selftest suite. Receipt → `tools/tests/battery-last.json` |
 | `tools/archive/compiler.md` | ARCHIVED runbook for the retired COMPILER role (re-enable = load this file) |
-| `evidence/` | **FROZEN EVIDENCE, never swept, never a home for new files.** One-off lane evidence records, tracked. The **LIVE** `evidence/` root is the STATE repo's (`$OC_DEV_STATE/evidence/`) — same two-root split as `reviews/`, see `hq.md` §two-roots. A path written as `evidence/…` in a tool doc resolves against the STATE root |
+| `evidence/` | **FROZEN EVIDENCE, never swept, never a home for new files.** One-off lane evidence records, tracked. The **LIVE** `evidence/` root is the STATE repo's (`$OC_DEV_STATE/evidence/`) — same two-root split as `reviews/`, see `hq.md` §Duty 6 — the three artifact classes with two roots. A path written as `evidence/…` in a tool doc resolves against the STATE root |
 | `reviews/` | **FROZEN EVIDENCE, never swept, never written into.** Historical review trees from before the STATE-repo move; the live root is `$OC_DEV_STATE/reviews/` |
 | `tools/reports/` | One-off patrol reports, frozen — **not a home for new reports**; write those to the cycle dir under `$OC_DEV_STATE/reviews/` |
 

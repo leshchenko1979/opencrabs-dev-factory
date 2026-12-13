@@ -14,7 +14,7 @@ globs:
   - ~/opencrabs-wt/**
   - ~/oc-wt/**
   - ~/.opencrabs/profiles/*/projects/opencrabs-dev/**
-version: 0.4.394
+version: 0.4.396
 author: leshchenko1979
 metadata:
   tags: [opencrabs, rust, ci, quick-build, binary-swap, worktree, session-notify]
@@ -40,7 +40,7 @@ Load it before ANY opencrabs-dev work.
 
 ## STEP ZERO — establish the role (mandatory on every session start AND after every compaction)
 
-**The skill body survives a compaction mechanically; the ANSWER does not.** `tool_loop.rs:1493`
+**The skill body survives a compaction mechanically; the ANSWER does not.** `tool_loop.rs:1498`
 re-injects active skill bodies into `system_brain` on every turn (#219), so a lane keeps this whole
 file — including this section — and has still lost its role, because the role lived in conversation
 history that the compaction cleared. Measured 2026-12-11: 192 of 206 factory-lane compactions (93.2%)
@@ -87,7 +87,7 @@ No lane settles protocol disputes — rulings are HQ Duty 5.
 | TOOLSMITH (`tools/` CODE only) | skill markdown + `fleet-directives` (HQ-only) · daemon/carrier source (Editor territory) · **running the ship chain** (SHIPPER's) · swapping binaries |
 | SHIPPER (the trunk: landing → `DEPLOYED`) | edits code · fixes a red it hands back · acks an editor (acknowledgement is a ledger state transition, never a message) |
 - **The EDITOR's obligation ends at a behavioural PASS on the running binary** — code gated, landed and smoke-verified. Nothing ports and nothing is filed elsewhere (HARVEST retired 2026-12-09).
-- **PRIORITY AUTHORITY (owner order 2026-09-15):** every lane (Editor, HQ, Triage, Toolsmith, Shipper) owns priorities, sequencing and task ordering within its codified scope — never ask the operator about priorities (`fleet-directives.md` §Autonomous Priority Authority Law).
+- **PRIORITY AUTHORITY (owner order 2026-09-15):** every lane (Editor, HQ, Triage, Toolsmith, Shipper) owns priorities, sequencing and task ordering within its codified scope — never ask the operator about priorities (`reference-fleet-ops.md` §Autonomous Priority Authority Law).
 
 If the request mixes roles (e.g. "fix X and deploy it"), split into separate
 role loads — do not fuse the roles in one pass without Alexey saying so explicitly.
@@ -158,7 +158,7 @@ Editors live in a Telegram forum group: one topic = one editor = one live sessio
 The `session_notify` TOOL mechanics (same-process scope, delivery-vs-queue-acceptance,
 sender identity, per-surface rate limits, refusal handling, the CLI form, and the
 `from`-is-a-return-address rule) live in **`session-notify.md`**. The delivery LAW is
-canonical at `fleet-directives.md` §Cross-lane message delivery discipline.
+canonical at `reference-fleet-delivery.md` §Cross-lane message delivery discipline.
 
 
 ### Telegram surface law (v0.4.31)
@@ -211,7 +211,9 @@ HQ in RED triage. No second copy here.
 the carrier/feature-set/dispatch rules, **which workflow files exist on which branch (fork CI lives
 on `ci/quick-build-linux`; `main` carries the post-merge verdict, which is the CARRIER's own
 `quick-build-linux.yml` run for the landed sha)**, the daemon facts, the cargo ban and actor
-attribution. One fact is inlined, because no §Hard rules bullet carries it:
+attribution. It carries 17 `## ` sections, so cite the one you need
+(`grep -n '^## ' environment.md`) instead of reading the whole file. One fact is inlined, because
+no §Hard rules bullet carries it:
 
 - **`gh` in `~/opencrabs` has exactly one remote (`origin` → `leshchenko1979/opencrabs`).** `-R`/`--repo`
   is still MANDATORY on every call: an unscoped call relies on the default and 404s on a typo.
@@ -248,7 +250,7 @@ HARVEST role is RETIRED. Fork branch lifecycle is still Triage's
   (Editor/HQ/Triage/Toolsmith/Shipper/Reviewer lenses), gate colors (GREEN/RED with run
   receipt), phases, tool names. No ad-hoc synonyms; a NEW concept is proposed via the poll
   format and named on owner word. Reviewer A (REDUNDANCY + ONTOLOGY) enforces this lens-side.
-- **Context Manifest Curation:** on compaction the manifest MUST retain this skill, `fleet-directives.md` (an INDEX since 2026-12-11 — the `[LANE]` law is in the `reference-fleet-*` companions) and the active role file (plus `opencrabs-dev/editor-smoke.md` for an editor lane — the ONLY surviving phase appendix, since `editor-ship.md` was deleted 2026-12-02) — the set, its reasoning and the measured caveat are `reference-fleet-reload.md §Post-compaction skill reload & context manifest curation`. **Retention is mechanical: `tool_loop.rs:1493` re-injects the active skill body every turn** (93.2% measured — 192 of 206 factory compactions had it back on the very next turn), so the SKILL returns by itself; the ROLE ANSWER does not, which is why STEP ZERO resolves it mechanically. Reload with `load_brain_file` only for a file that is still missing.
+- **Context Manifest Curation:** on compaction the manifest MUST retain this skill, `fleet-directives.md` (an INDEX since 2026-12-11 — the `[LANE]` law is in the `reference-fleet-*` companions) and the active role file (plus `opencrabs-dev/editor-smoke.md` for an editor lane — the ONLY surviving phase appendix, since `editor-ship.md` was deleted 2026-12-02) — the set, its reasoning and the measured caveat are `reference-fleet-reload.md §Post-compaction skill reload & context manifest curation`. **Retention is mechanical: `tool_loop.rs:1498` re-injects the active skill body every turn** (93.2% measured — 192 of 206 factory compactions had it back on the very next turn), so the SKILL returns by itself; the ROLE ANSWER does not, which is why STEP ZERO resolves it mechanically. Reload with `load_brain_file` only for a file that is still missing.
 - ONLY HQ edits skill files. **The set is DERIVED, never enumerated:** every `*.md` in the skill
   directory, plus `war-stories.md` at the profile root. A hand-maintained list goes stale silently —
   **the enumeration below is a convenience INDEX, never the authority**: a file on disk is HQ-only
@@ -297,7 +299,7 @@ HARVEST role is RETIRED. Fork branch lifecycle is still Triage's
 - Continuous Issue Relationship Linking (owner 2026-09-16; creation gate 2026-09-25; `--root` 2026-09-26): whenever a parent subsystem relationship, blocker dependency, or child sub-issue is established or discovered at ANY point in the lifecycle, the lane identifying it MUST establish native links in the same turn via `gh issue edit <issue> --parent <parent-issue>` and/or `--add-blocked-by <blocker-issue>`.
   **CREATION-TIME PARENT GATE (three legs) — `triage.md` §Duty T5 owns the duty and its predicates; `reference-backstops.md` carries the legs. This is the LAW, the table is the sweep:** a `fix(`/`bug(`-titled issue MUST declare its origin, its assignee and (where one exists) its native parent ON or IMMEDIATELY AFTER the creating command. **A DECLARED root or orphan is legal; a SILENT one is the violation.** A `--root` object must RESOLVE, or the flag is `--no-parent` in better clothes; and a lane that delegates the ARGUMENT to the tool still owns the VERIFICATION — read the created issue back and confirm the assignee and the native parent actually landed (`gh issue view <N> --json assignees,parent`), because a no-op that returns rc 0 is exactly the failure the assignment leg exists to catch.
   **READ a relation with `gh issue view <N> --json parent,subIssues,blockedBy,blocking` — NEVER the issue object's `.parent` projection.** `gh api ... --jq '.parent.number'` returns a confident **null for every issue**, since the REST issue object omits the field; the same call returns a real title, so the null reads as "no parent". A recorded false negative defeated a GUARD that skipped on "already parented" — a guard and a verifier need the same authority (`war-stories.md`, brain dir).
-- Restart scope: **all three daemons ride a green ops swap** to the deployed sha — `opencrabs-ops`, `opencrabs-family` and the default-profile `opencrabs.service` (ruling 2026-12-09, supersedes 1273; see `fleet-directives.md` §Daemon sync). No opt-in, no carve-out. **The code half landed (factory#345, `fbfa93b83`): `sidecar_sync` runs on every non-`DRILL` swap with no opt-in, and its lister glob `opencrabs*.service` matches the default-profile unit** — the fan-out is live, not a manual step. A restart OUTSIDE a swap still needs his word every time.
+- **Restart scope:** a green ops swap brings all three daemons to the deployed sha — no opt-in, no carve-out; a restart OUTSIDE a swap needs the owner's word every time. Full text: `reference-fleet-ops.md` §Daemon sync.
 - Never trust watcher exit codes alone — read the run's own `conclusion` via API.
 - BUILD TRIGGERS = exactly TWO, NO exceptions (v0.4.3, S3-rewired 2026-08-28; A3 owner ruling 2026-08-29; **re-pointed at the SHIPPER 2026-11-30**): **the SHIPPER's chain** — the landing's own push-triggered carrier run, adopted by `oc-ship --from-main <sha>` at LEG4 (a fresh `oc-build ship --sha <full-sha>` dispatch happens ONLY when no run exists for that sha) — or Alexey's word. **No editor dispatches a build.** No other dispatch — the direct PR-head dispatch is retired (superseded by `oc-gate`; ORDER gate 3 containment rejects any sha outside fork `main` anyway). All builds serialize under single-flight.
 

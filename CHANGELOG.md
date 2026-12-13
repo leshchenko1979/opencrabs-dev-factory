@@ -1,5 +1,187 @@
 <!-- rotation: entries older than v0.4.379 are in tools/docs/archive/CHANGELOG-v0.4.354-v0.4.378.md and tools/docs/archive/CHANGELOG-pre-v0.4.354.md -->
 
+## v0.4.396 — the c32 review cycle lands 69 findings, and the artifact the reviewers worked from was itself defective
+
+Eleven lenses reviewed the law corpus on 2026-12-13 and returned **79 raw findings**. Dedup folded eighteen of them into eight merged rows, leaving **69 unique**: **53 wholly landable**, **14 wholly routed**, **2 split** (one component lands, one routes). The landable half is **63 batch rows across 14 batches**, landed here in 12 commits. The routed half is factory#391's 13-item TOOLSMITH queue.
+
+**The cycle's own instrument was broken, and eleven lanes paid for it.** `BRIEF.md` told each reviewer to persist with `--dir <cycle>`. `oc-review-persist` writes exactly where `--dir` points; `check-cycle` reads only `<cycle>/reports/`. So a lane following the brief got **rc 0, a receipt line and the word "persisted"** while the gate called its report missing. Ten of eleven lenses hit it and each spent a round trip recovering. **18 receipt rows for 11 reports.** Filed as factory#390; the brief now spells the path down to `reports`, and the tool's refusal half is routed to TOOLSMITH (M6).
+
+**A read-only lens wrote to the ledger and pushed.** Lens H, briefed read-only, ran `oc-ledger sweep-closed-claims` without `--dry-run`: rows `n=27642` (#376) and `n=27645` (#379) landed on `origin/main` as `unrostered-actor`. Both issues were genuinely closed, so the content was right and the provenance was not. Corrective row `n=27665` names them. Filed as factory#389 — read-only is prose, and every write verb is reachable from a lens shell.
+
+### What landed, by theme
+
+| sha | subject | rows |
+|---|---|---|
+| `c67b85aa6` | retarget citations the 2026-12-11 split left pointing at the index | M3, M7, A-5, A-6, A-7, A-9, A-10, A-11, A-12, A-13, D-5 |
+| `21fc0d81f` | drop `fleet-directives.md`'s own kept figures and stale line pin | M1, A-15, M2, A-3 |
+| `5094761b5` | describe the tree as the split left it, not as it was | A-8, M8 |
+| `bd960ee9e` | correct the frozen-root facts in `hq.md` | M4, D-3, D-4 |
+| `570144fc7` | a cycle brief must name the dir the gate reads | M6 (a) |
+| `2202c9833` | `oc-poll`'s row catches up with the six-verb tool | C-3, C-11, C-4 |
+| `d56c94c64` | ship chain's tick, armer and journals match the tools | M5, E1, F-2, F-3, F-4 |
+| `f064d3d6d` | lens H runs with the ledger read-only, write verbs named | H-5 (catalog half) |
+| `bcf72edf2` | five `hq.md` procedural claims the tools do not support | G-1, G-2, G-3, G-6, G-7 |
+| `bb8075c8d` | the reload anchor points at the call; `environment.md` navigable | B-F4, B-F5 |
+| `3a9179465` | class (e) closure names the tool that already performs it | J-F1 |
+| `0c1d2133a` | the review catalog's own measurements are re-derived | I-1, I-3, I-4, I-5, I-8, I-9 |
+
+The state repo carries one further commit, `fa48944af` (I-6, `BRIEF.md`).
+
+### The defect class this cycle named
+
+The 2026-12-11 split (`c171a5faf`) moved `fleet-directives.md`'s law byte-exact into seven `reference-fleet-*.md` companions and left a 113-line index. **The headings survived; the citations did not follow them** — and because the old file still opens, none of the pointers read as broken. That is the whole class: a `file §section` pair that resolves to a file with three headings and none of them. Eleven rows in `c67b85aa6` are that class.
+
+Three findings falsified law outright:
+
+- **I-1** — `review-lenses.md` declared `case_insensitive` INERT on the ledger surface, "measured 2026-11-28, two controlled pairs (35/35, 71/71)". Re-measured against the live `events.jsonl`: `withdrawn` **23 exact vs 39 insensitive**, `CORRECTION` **256 vs 317**, four-token set **284 vs 373**. The flag works; the law's stated reason was false, with a verification date on it.
+- **D-1** — `hq.md:415` calls the `evidence/` root FROZEN. `git log --name-status` shows **six `A`-status commits** creating new files inside it. The rule had no carrier.
+- **G-9** — the cadence carrier does not exist. 98 cron jobs in the ops DB, 32 enabled, **zero** whose trigger runs `oc-ledger cadence`; the single `%cadence%` match is `roadmap.py --cadence`, a different tool, disabled. The counter reads `50/5 FIRE` and nothing on this box fires it. Recorded as a close-out fact, not repaired here.
+
+**Nine of eleven lenses could not state a severity**, because `BRIEF.md §4` asks for Site/Evidence/Why/Remedy and never asks for one — 54 of 69 rows read `—`. A format that cannot produce a field is the defect, not nine careless lanes.
+
+### LOC delta, per file
+
+Baseline `28bed5715` → `0c1d2133a`. 18 files, **+181 / −90, net +91**; zero non-markdown files touched.
+
+| file | before | after |
+|---|---|---|
+| `review-lenses.md` | 396 L / 29,946 B | 421 L / 32,142 B |
+| `hq.md` | 537 L / 47,572 B | 551 L / 48,829 B |
+| `environment.md` | 318 L / 26,142 B | 352 L / 26,864 B |
+| `triage.md` | 430 L / 53,835 B | 438 L / 54,516 B |
+| `reference-tools.md` | 67 L / 18,093 B | 67 L / 18,754 B |
+| `shipper.md` | 198 L / 14,856 B | 205 L / 15,389 B |
+| `README.md` | 87 L / 7,573 B | 89 L / 8,035 B |
+| `SKILL.md` | 307 L / 32,556 B | 309 L / 32,354 B |
+| `editor.md` | 437 L / 53,045 B | 437 L / 53,156 B |
+| `s2-swap-journal-spec.md` | 126 L / 10,423 B | 126 L / 10,509 B |
+| `reference-fleet-reload.md` | 62 L / 17,241 B | 62 L / 17,315 B |
+| `reference-fleet-delivery.md` | 73 L / 15,112 B | 73 L / 15,069 B |
+| `reference-fleet-routing.md` | 173 L / 20,516 B | 172 L / 20,480 B |
+| `toolsmith.md` | 173 L / 19,426 B | 173 L / 19,445 B |
+| `fleet-directives.md` | 37 L / 5,552 B | 37 L / 5,569 B |
+| `reference-ship-traps.md` | 160 L / 32,748 B | 160 L / 32,761 B |
+| `reference-fleet-attribution.md` | 74 L / 11,822 B | 74 L / 11,813 B |
+| `session-notify.md` | 43 L / 3,361 B | 43 L / 3,369 B |
+
+`SKILL.md` is the one file that **shrank** in bytes while gaining lines: 560 B of restated act-scoped law left it (B-F1) and 337 B of navigable replacement came back. `reference-ship-traps.md` sat at 32,761 B against the 32 KiB cap throughout — `bb8075c8d` pulled it back down after a mid-batch overshoot to 33,098 B.
+
+Lint after the batch: **rc 1, four `FILE-OVERSIZE`** — `editor.md`, `hq.md`, `triage.md`, `RC-CONTRACT.md`. All four were already over cap at baseline (53,045 / 47,572 / 53,835 / 327,696 B), so this is not a regression; `hq.md` grew 1,257 B and `triage.md` 681 B within a band they already occupied.
+
+**Battery at `0c1d2133a`:** 922 passed, 2 skipped, 0 failed (379.22 s). The two skips are #285's absent live ontology document.
+
+### Not repaired here
+
+- **H-2** — the `v0.4.395` tag at `f0e789f8e` predates its own CHANGELOG correction `5d846d695` by 21 s, so the tag lacks three rows. Force-pushing a published tag diverges every clone that already fetched it, and `5d846d695` is an ancestor of `origin/main`, so the branch record is complete. Divergence note stamped `n=27692`. `check-version` reads rc 0 either way, which is the finding: it compares four fields that all agree and cannot see tag-versus-tree content drift.
+- **G-9** — the cadence carrier. Building it is a scheduled job that fans out to 36 lanes when it reads FIRE; that blast radius is not created unasked.
+
+## v0.4.396 — the c32 review cycle lands 69 findings, and the artifact the reviewers worked from was itself defective
+
+Eleven lenses reviewed the law corpus on 2026-12-13 and returned **79 raw findings**. Dedup folded eighteen of them into eight merged rows, leaving **69 unique**: **53 wholly landable**, **14 wholly routed**, **2 split** (one component lands, one routes). The landable half is **63 batch rows across 14 batches**, landed here in 12 commits. The routed half is the 13-item TOOLSMITH queue (factory#391).
+
+**The cycle's own instrument was broken, and eleven lanes paid for it.** `BRIEF.md` told each reviewer to persist with `--dir <cycle>`. `oc-review-persist` writes exactly where `--dir` points; `check-cycle` reads only `<cycle>/reports/`. So a lane following the brief got **rc 0, a receipt line, and the word "persisted"** while the gate called its report missing. Ten of eleven lenses hit it and each spent a round trip recovering — **18 receipt rows for 11 reports**. Filed as factory#390; the brief now spells the path down to `reports`, and the tool's refusal half is routed.
+
+**A read-only lens wrote to the ledger and pushed.** Lens H, briefed read-only, ran `oc-ledger sweep-closed-claims` without `--dry-run`: rows `n=27642` (#376) and `n=27645` (#379) landed on `origin/main` as `unrostered-actor`. Both issues were genuinely closed, so the content was right and the provenance was not. Corrective row `n=27665` names them. Filed as factory#389 — read-only is prose, and every write verb is reachable from a lens shell.
+
+### What landed, by commit
+
+| sha | subject | rows |
+|---|---|---|
+| `c67b85aa6` | retarget citations the 2026-12-11 split left pointing at the index | M3, M7, A-5, A-6, A-7, A-9, A-10, A-11, A-12, A-13, D-5 |
+| `21fc0d81f` | drop `fleet-directives.md`'s own kept figures and stale line pin | M1, A-15, M2, A-3 |
+| `5094761b5` | describe the tree as the split left it, not as it was | A-8, M8 |
+| `bd960ee9e` | correct the frozen-root facts in `hq.md` | M4, D-3, D-4 |
+| `570144fc7` | a cycle brief must name the dir the gate reads | M6 (a) |
+| `2202c9833` | `oc-poll`'s row catches up with the six-verb tool | C-3, C-11, C-4 |
+| `d56c94c64` | ship chain's tick, armer and journals match the tools | M5, E1, F-2, F-3, F-4 |
+| `f064d3d6d` | lens H runs with the ledger read-only, write verbs named | H-5 (catalog half) |
+| `bcf72edf2` | five `hq.md` procedural claims the tools do not support | G-1, G-2, G-3, G-6, G-7 |
+| `bb8075c8d` | the reload anchor points at the call; `environment.md` navigable | B-F4, B-F5 |
+| `3a9179465` | class (e) closure names the tool that already performs it | J-F1 |
+| `0c1d2133a` | the review catalog's own measurements are re-derived | I-1, I-3, I-4, I-5, I-8, I-9 |
+
+The state repo carries one further commit, `fa48944af` (I-6, `BRIEF.md`).
+
+### The defect class this cycle named
+
+The 2026-12-11 split (`c171a5faf`) moved `fleet-directives.md`'s law byte-exact into seven `reference-fleet-*.md` companions and left a 113-line index. **The headings survived; the citations did not follow them** — and because the old file still opens, none of the pointers read as broken. That is the whole class: a `file §section` pair that resolves to a file with three headings and none of them. Eleven rows in `c67b85aa6` are that class.
+
+Three findings falsified law outright:
+
+- **I-1** — `review-lenses.md` declared `case_insensitive` INERT on the ledger surface, "measured 2026-11-28, two controlled pairs (35/35, 71/71)". Re-measured against the live `events.jsonl`: `withdrawn` **23 exact vs 39 insensitive**, `CORRECTION` **256 vs 317**, four-token set **284 vs 373**. The flag works; the law's stated reason was false, with a verification date on it.
+- **D-1** — `hq.md:415` calls the `evidence/` root FROZEN. `git log --name-status` shows **six `A`-status commits** creating new files inside it. The rule had no carrier.
+- **G-9** — the cadence carrier does not exist. 98 cron jobs in the ops DB, 32 enabled, **zero** whose trigger runs `oc-ledger cadence`; the single `%cadence%` match is `roadmap.py --cadence`, a different tool, disabled. The counter reads `50/5 FIRE` and nothing on this box fires it. Recorded as a close-out fact, not repaired here.
+
+**Nine of eleven lenses could not state a severity**, because `BRIEF.md §4` asks for Site/Evidence/Why/Remedy and never asks for one — 54 of 69 rows read `—`. A format that cannot produce a field is the defect, not nine careless lanes.
+
+### LOC delta, per file
+
+Baseline `28bed5715` → `0c1d2133a`. 18 files, **+181 / −90, net +91**; zero non-markdown files touched.
+
+| file | before | after |
+|---|---|---|
+| `review-lenses.md` | 396 L / 29,946 B | 421 L / 32,142 B |
+| `hq.md` | 537 L / 47,572 B | 551 L / 48,829 B |
+| `environment.md` | 318 L / 26,142 B | 352 L / 26,864 B |
+| `triage.md` | 430 L / 53,835 B | 438 L / 54,516 B |
+| `reference-tools.md` | 67 L / 18,093 B | 67 L / 18,754 B |
+| `shipper.md` | 198 L / 14,856 B | 205 L / 15,389 B |
+| `README.md` | 87 L / 7,573 B | 89 L / 8,035 B |
+| `SKILL.md` | 307 L / 32,556 B | 309 L / 32,354 B |
+| `editor.md` | 437 L / 53,045 B | 437 L / 53,156 B |
+| `s2-swap-journal-spec.md` | 126 L / 10,423 B | 126 L / 10,509 B |
+| `reference-fleet-reload.md` | 62 L / 17,241 B | 62 L / 17,315 B |
+| `reference-fleet-delivery.md` | 73 L / 15,112 B | 73 L / 15,069 B |
+| `reference-fleet-routing.md` | 173 L / 20,516 B | 172 L / 20,480 B |
+| `toolsmith.md` | 173 L / 19,426 B | 173 L / 19,445 B |
+| `fleet-directives.md` | 37 L / 5,552 B | 37 L / 5,569 B |
+| `reference-ship-traps.md` | 160 L / 32,748 B | 160 L / 32,761 B |
+| `reference-fleet-attribution.md` | 74 L / 11,822 B | 74 L / 11,813 B |
+| `session-notify.md` | 43 L / 3,361 B | 43 L / 3,369 B |
+
+`SKILL.md` is the one file that **shrank** in bytes while gaining lines: 560 B of restated act-scoped law left it (B-F1) and 337 B of navigable replacement came back. `reference-ship-traps.md` sat at 32,761 B against the 32 KiB cap throughout — `bb8075c8d` pulled it back down after a mid-batch overshoot to 33,098 B.
+
+Lint after the batch: **rc 1, four `FILE-OVERSIZE`** — `editor.md`, `hq.md`, `triage.md`, `RC-CONTRACT.md`. All four were already over cap at baseline (53,045 / 47,572 / 53,835 / 327,696 B), so this is not a regression; `hq.md` grew 1,257 B and `triage.md` 681 B within a band they already occupied.
+
+**Battery at `0c1d2133a`:** 922 passed, 2 skipped, 0 failed (379.22 s). The two skips are #285's absent live ontology document.
+
+### Not repaired here
+
+- **H-2** — the `v0.4.395` tag at `f0e789f8e` predates its own CHANGELOG correction `5d846d695` by 21 s, so the tag lacks three rows. Force-pushing a published tag diverges every clone that already fetched it, and `5d846d695` is an ancestor of `origin/main`, so the branch record is complete. Divergence note stamped `n=27692`. `check-version` reads rc 0 either way, which is the finding: it compares four fields that all agree and cannot see tag-versus-tree content drift.
+- **G-9** — the cadence carrier. Building it is a scheduled job that fans out to 36 lanes when it reads FIRE; that blast radius is not created unasked.
+
+## v0.4.395 — five commits moved the fleet law after the v0.4.394 stamp and left the digest behind
+
+Found by the `oc-version-heartbeat` cron on 2026-12-13T02:14:14Z: `check-version` rc 1, `UNBUMPED-LAW`. The four published fields all read `0.4.394` — SKILL.md frontmatter, the newest CHANGELOG heading, the `v0.4.394` tag on `eb8c4dc61`, and the ledger row — so nothing disagreed with itself. What disagreed was the **law digest**: `c689d29fb6fc…` on the tree against `9b57477576b5…` on the newest skill-bump stamp (n=27266). Law changed, no bump was attempted, and the fields stayed in agreement because a self-report that is never updated never contradicts itself.
+
+**What moved.** Three of the five commits are law-only, and they are a net **−92 lines** of prose across three files:
+
+| sha | file | delta |
+|---|---|---|
+| `94d9a561f` | `reference-fleet-attribution.md`, `reference-fleet-reload.md` | −45 / +20 |
+| `10c4b6c6a` | `fleet-directives.md` | −81 / +5 |
+| `c1d8dca96` | `fleet-directives.md` | −1 / +1 |
+
+The other two carry law *and* code in the same commit — `45dd28399` (the ambient session id wins at every actor site: `reference-fleet-attribution.md` plus `oc-commit`, `oc-gate`, `oc-log.sh`, `oc-notify.sh`, `oc-notify-fanout`) and `1e262b73e` (the same rule at the last four actor sites: `reference-fleet-attribution.md` plus `oc-ledger` and `conftest.py`). A law edit bundled with its code is the shape this digest exists to catch: the law moved, and no version act followed it.
+
+**Bundled code since the `v0.4.394` tag** — named here because the version record is the only place a bundled commit's ship date exists:
+
+| sha | what it did |
+|---|---|
+| `973f1c0a8` / `3465fd42f` | `oc-poll` gains a detached per-poll watcher, then sizes itself on the loaded wall rather than the pre-rewrite quiet one (#382) |
+| `f51eaabdf` / `f16abe292` | `oc-db-verify` / `oc-db-vacuum` bounds sized on the LOADED figure, plus the law guard |
+| `3bfb8f6c8` / `1f3a6afe5` | `oc-verify-job` stops reporting a transient `gh` failure as "run not found", and the rc 6 UNREADABLE arm is carried through both consumers (#383) |
+| `8858400b7` | a declared dispatch scope DECIDES; prose is the fallback only for the prefix-less case |
+| `095656823` | `core(...)` scope qualifier, real role in the dispatch stamp, routing basis in the envelope (#386) |
+| `8601ff6fa` | an UNREADABLE dispatch row is not an ABSENT one (#388) |
+| `02fca5d97` / `444860e0d` | LEG4's verify-job rc 6 arm pinned, and `oc-build`'s gate arm with it (#387) |
+| `d6441af59` | reverted in `739524158` — `oc-skill-lint` never shipped |
+| `fa388c879` | LEG4's remedies prescribe the live verb; two phantom commands retired |
+| `4d6cbe9a3` | `oc-ship-watch` renders the remedy hint; the ceiling guard caught its own prose |
+| `46aa02b06` / `a31853d8c` | battery receipts for `3465fd42f` and `1f3a6afe5` — 921 passed, 2 skipped, 0 failed each |
+
+**No tag gap to repair.** `v0.4.391`–`v0.4.393` have no tags by design: ledger row n=27266 is a `--catch-up` from 0.4.390 that names them as skipped, so the absence is recorded, not lost. `v0.4.394` is present and points at a tree whose SKILL.md says `0.4.394`.
+
 ## v0.4.394 — `oc-gate` was listed as pure plumbing while three other lines told the editor to call it
 
 Raised by the Compaction visibility editor lane after a live owner probe ("what skill tells you to use `oc-gate` and not `oc-land`?"). The report was **partially valid**: one real defect accepted, two claims rejected on measurement.

@@ -25,7 +25,10 @@ change only on census evidence + owner word (ship-time fold, §FAMILY: META).
      (I-2 c28: the order named no home and `docs/instruments/` does not exist
      here, making the instruction unsatisfiable as written);
      (lens I-2.2 v0.4.116: A owns ref CONSISTENCY; B weighs refs only
-     as load-weight — first finder gets attribution); SEDIMENT — stale layers
+     as load-weight — first finder gets attribution; and A owns WHETHER a ref RESOLVES,
+     while G owns whether the ref's TARGET still sits in the right SECTION after a move —
+     A files the dangling pointer, G files the correctly-pointing rule in the wrong place);
+     SEDIMENT — stale layers
      that survive because adding feels safe and removing feels risky
      (docs-lens vocabulary reference:
      `skills/writing-for-agents/SKILL.md`). PLUS the churn-drift checklist, EVERY
@@ -139,14 +142,20 @@ change only on census evidence + owner word (ship-time fold, §FAMILY: META).
 #### FAMILY: MECHANICAL — the law corpus read against on-disk state (enforceability class)
 
    - **Reviewer J — MECHANICAL ENFORCEMENT (law that should be a tool):** the LAW
-     CORPUS itself — `SKILL.md`, `fleet-directives.md`, `editor.md`,
-     `hq.md`, `triage.md`, `toolsmith.md`,
-     `tools/docs/RC-CONTRACT.md` — read as a specification of WHO DECIDES, and asked of
+     CORPUS itself — `SKILL.md`, the seven `reference-fleet-*.md` companions (the
+     cross-role directives; `fleet-directives.md` is their INDEX and holds no rule of
+     its own — read it as the map, never as the law), `editor.md`, `editor-smoke.md`,
+     `hq.md`, `triage.md`, `toolsmith.md`, `shipper.md`, and the law-classified
+     `tools/docs/*.md` (`RC-CONTRACT.md`, `HEALTH-CHECKS.md`, `HEALTH-CLASSES.md`,
+     `TRACKER-ROUTING.md`) — read as a specification of WHO DECIDES, and asked of
      every rule: **is this decision a pure function of state on disk?** If it is, the
      rule is a TOOL SPEC THAT HAS NOT BEEN WRITTEN YET and the finding names the tool
      half. Owner principle (2026-09-12, verbatim): *"that should be purely
      mechanical"* — law must not assign to an agent any decision a tool can settle
      from the tree, the ledger, the journal, git, or an API.
+     The corpus is `ls *.md` minus the history files (`CHANGELOG.md`, `README.md`) and
+     minus this catalog; state the command you ran and its count in the report, never a
+     hand-kept list.
      THE TEST — quote it in every report:
      **T1** the decision is a pure function of state on disk (no human judgement, no
      owner taste) · **T2** a tool already touches that state, or an existing tool is
@@ -288,7 +297,7 @@ change only on census evidence + owner word (ship-time fold, §FAMILY: META).
      (grep tools/, crons, skill files, journal vocabulary), then classify
      DELETE-SAFE (evidence law, folded from D's own method note v0.4.116:
      a zero-hit claim from a |-pattern grep in literal mode is UNVERIFIED —
-     quote the query + scope for every negative-existence claim) / ARCHIVE / KEEP with that reference list as the evidence. **The reference enumeration is a TOOL-HALF wherever a tool already computes it** (J's T2 boundary — `oc-health` classes 4/18, `oc-claims-single-source`, `oc-watcher-audit`): NAME the tool and its command rather than hand-grepping, and where NO tool covers a class, say so and propose it. A hand grep held in a reviewer's head is agent memory as a gate input, which is the defect J exists to find.
+     quote the query + scope for every negative-existence claim) / ARCHIVE / KEEP with that reference list as the evidence. **The reference enumeration is a TOOL-HALF wherever a tool already computes it** (J's T2 boundary — `oc-health --class git_vcs` (checks 6 and 18), `oc-claims-single-source`, `oc-watcher-audit`): NAME the tool and its command rather than hand-grepping, and where NO tool covers a class, say so and propose it. A hand grep held in a reviewer's head is agent memory as a gate input, which is the defect J exists to find.
      "Looks stale" is a hypothesis, never a verdict. Nothing deletes without
      HQ's poll triple-check + owner word.
    - **Reviewer H — LEDGER HEALTH (shipped v0.4.114, owner GO 2026-09-08 20:16Z):**
@@ -297,7 +306,7 @@ change only on census evidence + owner word (ship-time fold, §FAMILY: META).
      enforcement surface, while the `oc-roster-detached-sweep` cron sweeps
      detached work; H reads for what they cannot
      see: (1) RECEIPT COMPLETENESS — incident/lesson-mention rows with no
-     corresponding codified rule in fleet-directives.md/editor.md/AGENTS.md
+     corresponding codified rule in reference-fleet-*.md/editor.md/AGENTS.md
      (lesson-extraction completeness; each finding names the row AND the law
      home that should carry it, or the explicit owner waiver), (2) PHANTOM
      FAMILIES — rows claiming stamps/writes/deliveries with no same-turn tool
@@ -307,14 +316,24 @@ change only on census evidence + owner word (ship-time fold, §FAMILY: META).
      asserting the opposite of earlier rows for the same object without a
      retraction, (5) CADENCE/VERSION SYNC — skill-bump rows vs tags vs
      CHANGELOG monotonicity, (6) CHANGELOG CONTENT ACCURACY — an entry's PROSE is
-     checked against the artifact it cites, not only its version ordering (v0.4.341:
-     `CHANGELOG.md:1227`/`:1299` still print a 300 s / 3.9x pair while `:1182` records
-     the carrier at 480 s / 6.25x; the stale entries carry an inline supersession, so a
-     whole-entry reader is safe and a grep-a-number reader is not — that reader is the
-     one this subject protects). Evidence format unchanged: every finding cites
+     checked against the artifact it cites, not only its version ordering (v0.4.341, now in
+     `tools/docs/archive/CHANGELOG-pre-v0.4.354.md`: the v0.4.317 entry's "300 s = **3.9×**"
+     sentence still stands beside the v0.4.311 entry recording the carrier at
+     `STALLWATCH_SECS: "480"` / 6.25×; the stale sentence carries an inline SUPERSEDED marker,
+     so a whole-entry reader is safe and a grep-a-number reader is not — that reader is the one
+     this subject protects). Cite the heading and quote the sentence; NEVER a
+     `CHANGELOG.md:<line>` — rotation moves the line every time. Evidence format unchanged: every finding cites
      the ledger row n + the verifiable artifact (git/gh/log) that confirms or
      breaks it — quote-or-no-finding. H reviews the JOURNAL, never edits it;
-     corrections land as new rows or law edits via HQ.
+     corrections land as new rows or law edits via HQ. **Every H lens shell runs
+     with `OC_LEDGER_READONLY=1` exported.** `sweep-closed-claims` is a WRITE verb
+     (it stamps an addressed `unclaim` per closed issue) and must be invoked with
+     `--dry-run`, or not at all; the same holds for `stamp`, `ack` and `unclaim`.
+     A reviewer that stamps a row has contaminated the object of review; the
+     correction is an HQ note row, never a second write by the reviewer (c32:
+     n=27642/n=27645 by lens H, corrected in n=27665). Until the tool honours the
+     guard, this is a rule the lens keeps by hand — the `_ro_guard` code half is
+     ROUTED to Toolsmith.
 
 #### FAMILY: META — review machinery and catalog (added v0.4.114)
 
@@ -325,21 +344,26 @@ change only on census evidence + owner word (ship-time fold, §FAMILY: META).
      the latest persisted report (scope drift, stale check classes), (2)
      OVERLAP — findings double-covered by two lenses, or coverage GAPS where
      no lens owns an artifact class; **and any FIX that names a MEASURED NUMBER
-     must name the lens/report that verified it first-hand** (I-1 v0.4.320) —
-     two briefs can each be internally correct and prescribe incompatible
+     must name the lens/report that verified it first-hand** (I-1 v0.4.320) — write it as a `verified-by:` field
+     (`verified-by: I-4, reports/skill-review-I-<date>.md`, or `verified-by: self,
+     <command> → <output>` for a lane's own measurement); a proposal with a figure and
+     no `verified-by:` is refused by `oc-ledger stamp proposal` (TOOL HALF, owed to
+     Toolsmith — until it lands, HQ refuses at intake). Two briefs can each be internally
+     correct and prescribe incompatible
      figures for one rule (A-5 wrote a withdrawn 300 s envelope while F-7 had
      read 480 s off the carrier); the number that wins is the one measured
      against the deployed artifact, never the one typed from memory, (3) FALSE-POSITIVE/NEGATIVE HISTORY —
      the CORRECTION rows in `events.jsonl` (vocabulary
      `CORRECTION|RETRACT|WITHDRAWN|REVOKED|FALSIFIED` over the `what`/`by`/`kind`
      fields; re-derive the count at read time — the ledger grows every turn).
-     **Write the vocabulary as explicit character classes** (`[Cc][Oo][Rr][Rr][Ee][Cc][Tt][Ii][Oo][Nn]|…`):
-     `case_insensitive` is INERT on this surface — measured 2026-11-28, two controlled pairs
-     (`withdrawn` 35/35, the four-token set 71/71) return IDENTICAL counts with the flag on
-     and off, while the ledger writes both cases (`n=1248` "CORRECTION to 1247" vs `n=1272`
-     "Correction to event 1270"). A pattern relying on the flag silently excludes the
-     other case and still returns a plausible integer. Alternatively run one single-token
-     grep per token and sum.
+     **Write the vocabulary as explicit character classes** (`[Cc][Oo][Rr][Rr][Ee][Cc][Tt][Ii][Oo][Nn]|…`)
+     — do NOT rely on `case_insensitive`. Measured 2026-12-13 on `events.jsonl` (15,970 rows):
+     `withdrawn` returns 39 with the flag on and 23 with it off, the four-token set 106 vs 67,
+     i.e. the flag CHANGES the count and is therefore not a substitute for the classes; and the
+     ledger writes all three cases (`WITHDRAWN` 22 / `Withdrawn` 1 / `withdrawn` 24;
+     `CORRECTION` 287 / `Correction` 14 / `correction` 107), so a case-sensitive pattern cannot
+     be complete either. A pattern relying on the flag silently excludes the other case and
+     still returns a plausible integer. Alternatively run one single-token grep per token and sum.
      **`CORRECTION` is the corpus's own primary token and must be in the set** —
      it is the word the rows themselves use (`n=1248` "CORRECTION to 1247: …",
      `n=1272`, `n=11339`, `n=11643`, `n=12758`), and a vocabulary missing it
@@ -348,10 +372,11 @@ change only on census evidence + owner word (ship-time fold, §FAMILY: META).
      "200 matches shown, 201 total" for a pattern whose true count is higher), so
      report "≥N (grep saturated)" or count with `grep -c` on a fixed corpus, never
      a bare "N rows" read off a truncated display.
-     **The old `grep -i 'retract\|reject'` query is RETIRED** — it MISSED **97 of
-     the 103** correction rows (**94.2 %**), while **63** of its own 248 hits were
-     mechanical `LEG1 gate resume rejected` rows. Noisy and lossy in one query;
-     the vocabulary above is the predicate that isolates the subject. Owed to
+     **The old `grep -i 'retract\|reject'` query is RETIRED** — re-measured 2026-12-13 it
+     catches 33 of the 317 `CORRECTION` rows (89.6 % missed) while 38 of its own 172 hits are
+     mechanical `LEG1 gate resume rejected` rows. Noisy and lossy in one query; re-derive both
+     numbers at read time, the ledger grows every turn. The vocabulary above is the predicate
+     that isolates the subject. Owed to
      Toolsmith: `oc-ledger corrections` phantom — the verb does not exist
      today (the tool has no such subcommand); it would print
      `n · ts · supersedes:<n|—> · verbatim`, rc 1 `NO-CORRECTIONS`, and the

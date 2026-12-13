@@ -1377,11 +1377,20 @@ with_lock() { # runs "$@" with exclusive flock on $LEDGER.lock
 }
 
 derive_by() { # default stamp attribution (v0.4.58, Duty-4 IDEA from lane 7e1ebbb6, n=1386 trap):
-  # OC_ACTOR wins here BY DESIGN: this is the --by ATTRIBUTION-LABEL path, not a self-identifying verb, so an explicit label must outrank the ambient. -> roster role label; unrostered actor says so; NO actor = LOUD
+  # AMBIENT FIRST (A1b, repaired 2026-12-12). This is a SELF-identifying path, not
+  # the --by attribution-label path: it runs only when `--by` was ABSENT
+  # (cmd_stamp: `[ -n "$by" ] || by="$(derive_by)"`), so there is no explicit
+  # label here to outrank anything. The comment this replaces claimed OC_ACTOR
+  # won "by design" as the label path — self-refuting, since the label path is
+  # the --by FLAG and never reaches this function. OC_ACTOR survives only as the
+  # fallback for a shell with no ambient (fixtures; oc-ship's trailer-derived
+  # export, which passes --by anyway). A selftest that inherits a lane's ambient
+  # CANNOT test this: see the `precedence-ambient-wins` leg.
+  # -> roster role label; unrostered actor says so; NO actor = LOUD
   # "(unattributed ...)" — the old silent "supervisor (topic 30220)" default
   # (quoted verbatim: that role string is now `hq`)
   # mis-attributed worker stamps (n=1337-correct-via---by vs n=1386-silent-lie).
-  local uuid="${OC_ACTOR:-${OPENCRABS_SESSION_ID:-}}" hit
+  local uuid="${OPENCRABS_SESSION_ID:-${OC_ACTOR:-}}" hit
   if [ -n "$uuid" ] && { [ -f "$LEDGER" ] || _jsonl_mode; }; then
     uuid="$(printf '%s' "$uuid" | tr 'A-F' 'a-f')"   # M2-3: uuids are lowercase; an UPPERCASE actor could never match
     hit="$(jq_roster -r --arg u "$uuid" '[.workers[] | select(.uuid==$u)][0] | if . == null then "" else (.role + " " + .uuid) end' 2>/dev/null || true)"
@@ -3672,6 +3681,13 @@ cmd_migrate() {
 
 # ---- selftest (418 cases) -----------------------------------------------------
 cmd_selftest() {
+  # HERMETICITY (2026-12-12): a selftest must not inherit the RUNNING lane's
+  # ambient. The fixture legs below express attribution with an explicit
+  # `OC_ACTOR=<uuid>` override; with the runner's $OPENCRABS_SESSION_ID leaking
+  # in, the ambient legitimately outranks that override (A1b) and 40 legs read
+  # red on a box where the tool is correct — the same non-hermeticity that
+  # reddened infra/test_wire.py. Unset it here, at the ONE entry point.
+  unset OPENCRABS_SESSION_ID OC_ACTOR
   export OC_SHIP_AUDIT_CHAIN=0
   export OC_TOOLS_NOLOG=1
   local T P=0 F=0
@@ -6021,7 +6037,14 @@ FIXTURE
   awk '/^_is_git_repo\(\)/,/^}$/' "$ME" > "$T/pm_fn.sh"   # push_mirror calls it
   awk '/^push_mirror\(\)/,/^}$/' "$ME" >> "$T/pm_fn.sh"
   _p655dir="$T/push655"
-  rm -rf "$P"; mkdir -p "$P"
+  # $P is the PASS COUNTER in this function (`P=$((P+1))` in ok()), not a path.
+  # This line used to read `rm -rf "$P"; mkdir -p "$P"`, so every selftest run
+  # DELETED and recreated a directory named after the current pass count in the
+  # CALLER'S cwd — measured 2026-12-12: a battery run left `tools/475/` behind
+  # and reddened test_tool_placement.py::test_leg2 as an undeclared directory.
+  # On a box where such a name is a real directory that is a destructive bug,
+  # not a cosmetic one.
+  rm -rf "$_p655dir"; mkdir -p "$_p655dir"
   git init -q --bare "$_p655dir/origin.git"
   git -C "$_p655dir/origin.git" symbolic-ref HEAD refs/heads/main
   git clone -q "$_p655dir/origin.git" "$_p655dir/w" 2>/dev/null
@@ -6185,6 +6208,22 @@ FIXTURE
   OC_ACTOR= OPENCRABS_SESSION_ID="$W2" bash "$ME" stamp note "session-id-stamp" >/dev/null 2>&1; chk "derive-by-session-id-rc" 0 $?
 
   chk "derive-by-session-id-label" "tester $W2" "$(jq -r '[.events[] | select(.what=="session-id-stamp")][0].by' "$OC_LEDGER")"
+  # A1b PRECEDENCE (2026-12-12): the ONE leg that can tell the two orders apart.
+  # Both identities are set to DIFFERENT values, so a site reading `OC_ACTOR`
+  # first stamps the stale export and a site reading the ambient first stamps
+  # the live id. Every other leg in this block sets exactly ONE of them, which
+  # is why the retired-but-winning order survived here for months: with a single
+  # value supplied, both orders agree and the flip is invisible. Without this
+  # leg the selftest cannot distinguish the fix from its absence.
+  OC_ACTOR="99999999-8888-7777-6666-555555555555" OPENCRABS_SESSION_ID="$W2" \
+    bash "$ME" stamp note "precedence-stamp" >/dev/null 2>&1
+  chk "precedence-ambient-wins" "tester $W2" \
+    "$(jq -r '[.events[] | select(.what=="precedence-stamp")][0].by' "$OC_LEDGER")"
+  # …and the control: with the ambient ABSENT the stale export must still speak,
+  # or the "fix" would have broken the documented fallback instead of inverting it.
+  env -u OPENCRABS_SESSION_ID OC_ACTOR="$W2" bash "$ME" stamp note "fallback-stamp" >/dev/null 2>&1
+  chk "precedence-actor-is-the-fallback" "tester $W2" \
+    "$(jq -r '[.events[] | select(.what=="fallback-stamp")][0].by' "$OC_LEDGER")"
   OC_ACTOR="$W2" bash "$ME" stamp note "worker-stamp" >/dev/null 2>&1; chk "derive-by-roster-rc" 0 $?
   chk "derive-by-roster-label" "tester $W2" "$(jq -r '[.events[] | select(.what=="worker-stamp")][0].by' "$OC_LEDGER")"
   OC_ACTOR="99999999-8888-7777-6666-555555555555" bash "$ME" stamp note "ghost-stamp" >/dev/null 2>&1
@@ -8279,7 +8318,7 @@ cmd_claim() { # oc-ledger claim [<uuid>] <issue-number|#N> [text...] | oc-ledger
   # "not rostered" has to guess the remedy, and the remedy is the point of the
   # issue. Predicate and rationale live in `_claim_actor_on_roster` above.
   if [ -z "$allow_unrostered" ]; then
-    local _actor="${by:-${OC_ACTOR:-${OPENCRABS_SESSION_ID:-}}}" _cand
+    local _actor="${by:-${OPENCRABS_SESSION_ID:-${OC_ACTOR:-}}}" _cand
     _claim_actor_on_roster "$_actor"; local _gate=$?
     if [ "$_gate" -ne 0 ]; then
       case "$_actor" in *\ *) _cand="${_actor##* }" ;; *) _cand="$_actor" ;; esac
@@ -8336,7 +8375,7 @@ for c in oc.open_claims(events, sys.argv[2]):
         continue                      # a lane may hold several open rows on one
     seen.add(c["by"])                 # issue (a refresh); it is still ONE owner
     sys.stdout.write("%s\t%s\n" % (c["by"], c["t"]))
-' "$_UNIFIED" "$issue" "$_OC_DIR" "${by:-${OC_ACTOR:-${OPENCRABS_SESSION_ID:-}}}"
+' "$_UNIFIED" "$issue" "$_OC_DIR" "${by:-${OPENCRABS_SESSION_ID:-${OC_ACTOR:-}}}"
     local _rc=$?
     _cleanup_unified
     return $_rc
@@ -8370,7 +8409,7 @@ SUPEOF
     # The release row: a real closing row, authored by the DISPLACED lane and
     # addressed to #N, so the canonical predicate (oc_claims signal 1 and 2)
     # reads it without any new kind and every existing consumer sees the release.
-    local _me="${by:-${OC_ACTOR:-${OPENCRABS_SESSION_ID:-}}}" _me_tail
+    local _me="${by:-${OPENCRABS_SESSION_ID:-${OC_ACTOR:-}}}" _me_tail
     case "$_me" in *\ *) _me_tail="${_me##* }" ;; *) _me_tail="$_me" ;; esac
     cmd_stamp unclaim "#$issue — superseded by ${_me_tail:-the new claimant}" --by "$_sup_hit" >/dev/null 2>&1 \
       || die 4 "claim: wrote nothing — could not release #$issue from '$_sup_hit' (the supersede row failed); re-run, the issue is unchanged"

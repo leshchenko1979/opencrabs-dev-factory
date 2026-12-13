@@ -6,7 +6,7 @@ patrols) operate in the TRIAGE lane since v0.4.86
 (owner "Go with Option A" 2026-09-06) — procedure: `triage.md`; batched
 escalations from that lane land here. Skill-file authorship stays SOLELY
 with HQ (single-writer law unchanged; v0.4.87 carve-out: the
-TOOLSMITH lane owns `tools/` CODE — skill markdown never leaves this lane, except the per-instrument law files under `docs/instruments/` (see the EXCEPTION bullets in `fleet-directives.md`)).
+TOOLSMITH lane owns `tools/` CODE — skill markdown never leaves this lane, except the per-instrument law files under `docs/instruments/` (see EXCEPTION 5 in `reference-fleet-design-gate.md`)).
 
 **RELOAD LAW & MANIFEST CURATION (Section 10):** Canonical procedure lives in `reference-fleet-reload.md §Post-compaction skill reload & context manifest curation` (keep `opencrabs-dev`, `hq.md`, `fleet-directives.md` in `active_skills`; re-read IN FULL on compaction/spawn).
 **A compaction manifest names its sub-agents by ID, not by prose.** Where a manifest records that
@@ -205,14 +205,15 @@ What STAYS at this factory, because it is process law about US and not about the
   to nothing. **Always print the literal beside the variable:**
   `~/.opencrabs/profiles/ops/opencrabs-dev/reviews/<cycle-id>/proposals/<session-uuid>.md`.
   Workers NEVER edit skill files themselves.
-  **`$OC_DEV_STATE` defaults to `$HOME/.opencrabs/profiles/ops/opencrabs-dev`** (`tools/state/oc-ledger`, `STATE_DIR_DEFAULT=` — cite the SYMBOL, never a line number into a 3,000-line script: a line locator here has a shelf life measured in days, and this one had already drifted ten lines off a SIGKILL comment).
+  **`$OC_DEV_STATE` defaults to `$HOME/.opencrabs/profiles/ops/opencrabs-dev`** (`tools/state/oc-ledger`, `STATE_DIR_DEFAULT=` — cite the SYMBOL, never a line number into a ~9,800-line script: a line locator here has a shelf life measured in days, and this one had already drifted ten lines off a SIGKILL comment).
   `$OC_REVIEW_DIR` is a DIFFERENT variable owned by `oc-review-persist`, resolving to the FROZEN
   skill-repo root — never cite it for a proposal, and note the old `$REVIEW_DIR` spelling this bullet
   used had **no definition anywhere in the corpus** (measured: `grep -rnE '(^|[^A-Za-z_])REVIEW_DIR='` → 0;
   its path template also lacked the `<cycle-id>` segment, so the literal path did not exist while
   20 cycle directories did).
-  **The skill repo carries a second, historical `reviews/` tree** (`skills/opencrabs-dev/reviews/`,
-  where `oc-review-persist` writes its reports): proposals exist in BOTH for cycles up to c25 and
+  **The skill repo carries a second, historical, FROZEN `reviews/` tree** (`<skill root>/reviews/`,
+  untracked and gitignored, holding pre-STATE-repo cycles only — see the two-root rule in this
+  section, which forbids writing a new cycle there): proposals exist in BOTH for cycles up to c25 and
   only in the state tree since, so **an intake read must cover BOTH trees and say which it read** —
   `DONE = every worker proposal for the cycle is read` cannot be satisfied by one directory while
   the corpus is split (measured: 83 state vs 9 skill-repo proposals).
@@ -220,12 +221,13 @@ What STAYS at this factory, because it is process law about US and not about the
   ledger kind it reads; the instrument REFUSES on an undeclared or absent channel rather than
   reading nothing and reporting clean.
   **(Tool half, 2026-11-19.)** `oc-review-persist` carries NO channel/proposal concept —
-  `grep -cniE 'proposal|channel|declared' tools/state/oc-review-persist` returns **0** over 311
-  lines, and `check-cycle` emits a lens census only. The "instrument REFUSES" wording describes
-  `review.py`, which the ⚠ banner above already declares non-operative here. Until a carrier closes
-  it, **the declared-channel refusal is a MANUAL duty of the HQ lane**, discharged by the
-  cycle-manifest's hand-run intake read. Stated because a carve must not delete a live rule that has
-  no mechanical carrier — the same precedent as §Duty 5 KEY-SET CLOSURE.
+  `grep -cniE 'proposal|channel|declared' tools/state/oc-review-persist` returns **0** over the
+  whole file (650 lines at v0.4.395), and `check-cycle` emits a lens census only. The "instrument
+  REFUSES" wording describes `review.py`, which the ⚠ banner above already declares non-operative
+  here. Until a carrier closes it, **the declared-channel refusal is a MANUAL duty of the HQ
+  lane**, discharged by the cycle-manifest's hand-run intake read. Stated because a carve must not
+  delete a live rule that has no mechanical carrier — the same precedent as §Duty 5 KEY-SET
+  CLOSURE.
 - **The authoritative intake read is armed with a RE-ARM, never a single fire** (2026-11-19). A
   cycle's close read is scheduled at or after the window close AND carries a backstop:
   either a recurring expression whose `trigger_cmd` tests for the AUTHORITATIVE read row
@@ -253,9 +255,11 @@ What STAYS at this factory, because it is process law about US and not about the
 - **The Duty-4 intake read is a JOIN ACROSS `poll/` AND `proposals/`, and no single `oc-poll`
   invocation performs it.** `targets.txt` and `census.json` live in `<cycle>/poll/` (written by
   `open`); lane files live in `<cycle>/proposals/` (written by the lane, per the broadcast).
-  `oc-poll status <cycle>` returns `targeted=0`; `oc-poll status <cycle>/poll` returns
-  `answered=0` — both measured 2026-12-02T19:48:58Z on c31, which then held 40 targets and 11
-  filings. The authoritative intake read is therefore stated as an explicit join recording BOTH
+  `oc-poll status <cycle>` exits **2** with `not a poll directory` on stderr and **nothing on
+  stdout** (measured 2026-12-13T10:32Z on c32: `rc=2 stdout_bytes=0`) — the wrong-directory form
+  is a refusal, not a zero, so never quote it as a count; `oc-poll status <cycle>/poll` prints the
+  fence counts (`targeted=36 delivered=33 answered=0` on c32 the same minute). The authoritative
+  intake read is therefore stated as an explicit join recording BOTH
   figures: `targeted = |poll/targets.txt|`, `filed = |proposals/*.md ∖ *.bak sidecars|`,
   `proposals = resolved heading census`, plus the delta. A `status` line is cited for its
   `targeted=` leg only, never for `answered=`. The tool fix is **ROUTED to Toolsmith** and this
@@ -396,9 +400,11 @@ persist-first write-through, the validation triple-check, the reviewer-performan
 lens census — now lives at `docs/instruments/review-rotation.md` **in the meta-factory repo
 (`/root/agent-factories/`), NOT resolvable from this skill tree**. The instrument names
 `tools/review.py` (`step0` · `brief` · `record` · `waive` · `verify` · `compile` · `cadence` ·
-`close` · `migrate`) with `docs/review-cycle.schema.json` as its state schema — **but that
-executable is NOT operative for this factory; see the ⚠ banner in §Duty 4 above.** Operative
-carrier: `tools/state/oc-review-persist` and its `check-cycle` gate.
+`close` · `migrate`) with a state schema (`--schema`, `$OC_REVIEW_SCHEMA`, or the meta-factory
+`docs/review-cycle.schema.json` at `/root/agent-factories/docs/` — NOT resolvable from this tree;
+there is no shipped in-tree copy) — **but that executable is NOT operative for this factory; see
+the ⚠ banner in §Duty 4 above.** Operative carrier: `tools/state/oc-review-persist` and its
+`check-cycle` gate.
 
 What STAYS at this factory:
 
@@ -414,8 +420,8 @@ What STAYS at this factory:
   root (`~/.opencrabs/profiles/ops/opencrabs-dev/<class>/`) is canonical and is what `$OC_DEV_STATE`
   resolves to; the skill-repo root of each is **FROZEN EVIDENCE — keep it, never sweep it, never
   write a new file into it, and always pass `--dir` explicitly.** The classes: `reviews/` (never
-  write a new cycle there), `evidence/` (8 tracked one-off records, zero readers), and
-  `tools/reports/` (4 tracked one-off patrol reports). The trap is that a path written as
+  write a new cycle there), `evidence/` (the tracked one-off records in `git ls-files evidence/`,
+  zero readers), and `tools/reports/` (the tracked patrol reports in `git ls-files tools/reports/`). The trap is that a path written as
   `evidence/…` or `reviews/…` in a tool doc resolves to whichever root the reader is standing in,
   silently — so a tool-doc citation must be spelled from `$OC_DEV_STATE`.
 - **The corpus pack is a TRIAL, not this instrument** — it runs by absolute path from its own
@@ -429,7 +435,14 @@ What STAYS at this factory:
   `reviews/` absent entirely, 0 of 85 sidecars included). A corpus brief MUST name its exclusions
   and require `NOT ASSESSABLE (corpus exclusion)` rather than `CLEAN` for them, because a
   reviewer cannot distinguish "I found nothing" from "I was never given that class" — and the
-  brief is the only surface that can tell them.
+  brief is the only surface that can tell them. **A brief that hands out a persistence command
+  must name the directory the GATE reads, not the one that looks right.** `oc-review-persist`
+  takes `--dir` verbatim and appends nothing (`tools/state/oc-review-persist:609`), while
+  `check-cycle` reads `<cycle>/reports` and falls back to the cycle root only when that
+  directory is absent (`:123`) — so a command naming the cycle dir writes the report one level
+  high, returns rc 0, mints a receipt, and the gate then calls that report MISSING. Spell the
+  `--dir` down to `/reports` and say in the brief that the verb does not append it. This is
+  how c32 minted 18 receipts for 11 reports.
 - **KEY-SET CLOSURE STAYS HERE — and now HAS A CARRIER (factory #230, 2026-11-29).**
   `tools/state/oc-review-persist validate <cycle-dir|state.json>` closes the "every key ⊆ the
   ruled set" check mechanically: it reads the cycle's `state.json`, derives the ruled key set from
@@ -440,8 +453,8 @@ What STAYS at this factory:
   shipped `docs/review-cycle.schema.json`). The ruled set is DERIVED, never enumerated here or in
   the tool: a literal key list would be a third copy of a ruling that lives in the schema, and a stale
   copy that reports CLEAN is a gate that cannot fail — the rot class the 21-path list and the
-  hardcoded A-J lens list already taught this factory. Measured at the fix instant, the three
-  live cycle state files under `$OC_DEV_STATE/reviews/` carry **26 distinct keys** against the
+  hardcoded A-J lens list already taught this factory. Measured at the fix instant, the cycle
+  state files under `$OC_DEV_STATE/reviews/` carried **35 distinct keys** (17 files) against the
   schema's 17, so the closure was live, not hypothetical. This paragraph is kept because a carve
   must not delete a live rule that has no mechanical carrier; it now records the carrier instead
   of the gap.
@@ -498,7 +511,8 @@ its text which prior cycles were unreceipted and that the gap is real.
 **The predicate's mechanics are the instrument's** — `tools/state/oc-ledger cadence` (the OPERATIVE
 carrier; `review.py cadence` is NOT resolvable from this tree — see the ⚠ banner in §Duty 4), and
 `docs/instruments/review-rotation.md` for the two anchored matching rules. Its output shape is
-`<count>/<threshold> FIRE|quiet (boundary n=<n>)`. What stays here is the STAMP, the ledger it lands
+`<count>/5 FIRE|WAIT (boundary n=<n>)` — `FIRE` also carries `— Duties 4+6 due`; `unavailable
+(<why>)` is the third state, on stderr. What stays here is the STAMP, the ledger it lands
 on and the close ordering above.
 ## Rule-text provenance — CHANGELOG at ship time
 

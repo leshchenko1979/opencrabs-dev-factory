@@ -716,9 +716,11 @@ G="git -C $REPO"
 # gate 1: HEAD attached (incident class: commits landing nowhere)
 $G symbolic-ref -q HEAD >/dev/null 2>&1 \
   || { echo "gate-fail: DETACHED HEAD in $REPO — attach a branch first" >&2; exit 3; }
-# gate 2: actor present (defaults to OPENCRABS_SESSION_ID when OC_ACTOR is unset)
-OC_ACTOR="${OC_ACTOR:-${OPENCRABS_SESSION_ID:-}}"
-[ -n "$OC_ACTOR" ] || { echo "gate-fail: OC_ACTOR unset — Session-Id trailer cannot be derived" >&2; exit 3; }
+# gate 2: actor present. AMBIENT FIRST (owner order 2026-09-26 23:20Z: "OC_ACTOR
+# is outdated"): a stale export must never beat the session id the harness set.
+# OC_ACTOR survives only as the fallback for a shell with no ambient (fixtures).
+OC_ACTOR="${OPENCRABS_SESSION_ID:-${OC_ACTOR:-}}"
+[ -n "$OC_ACTOR" ] || { echo "gate-fail: no ambient session id (OPENCRABS_SESSION_ID unset) and OC_ACTOR unset — Session-Id trailer cannot be derived" >&2; exit 3; }
 # gate 2b (#754): the actor MUST be the BARE 36-char session uuid. The trailer
 # carries it VERBATIM, so any other shape passes this tool and is then WIPED by
 # gate 4 (oc-verify-order SIGNATURE), which refuses the ship UNSIGNED and
