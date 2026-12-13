@@ -155,9 +155,10 @@ second pass a no-op.
 `chain_remedy()` is the vocabulary; read it off the rc, never invent a cause. The two that
 matter most:
 
-- **rc 5 covers EIGHT causes with OPPOSITE remedies.** `ALREADY-LANDED` says *do not
-  re-gate*; `STALE-LOCAL-MAIN` / `LOCAL-MAIN-AHEAD` / `LOCAL-MAIN-DIVERGED` say *do not
-  rebase*; `NON-FF` says *rebase*. Read the journal line naming the LEG3 cause before
+- **rc 5 is a NINE-name vocabulary with OPPOSITE remedies — never a census.** `ALREADY-LANDED`
+  says *do not re-gate*; `STALE-LOCAL-MAIN` / `LOCAL-MAIN-AHEAD` / `LOCAL-MAIN-DIVERGED` say *do
+  not rebase*; `NON-FF` says *rebase*; on `--from-main` only `NOT-ANCESTOR` (land it, never
+  re-gate) and `REBASE-GATE` are reachable. Read the journal line naming the cause before
   acting — a blind rebase rewrites a possibly correct gated tip and burns the gate.
 - **An rc number means nothing without the tool that emitted it.** `oc-ship` rc 6 is
   INFRASTRUCTURE (dispatch/poll), while `oc-build` rc 6 is CARRIER-RED (a terminal-RED
