@@ -118,7 +118,14 @@ def poll(tmp_path, run_tool):
         for uuid in answered:
             res = run_tool([str(POLL), "answer", str(pdir), uuid,
                             str(bodies / ("%s.md" % _nick(uuid)))], timeout=60)
-            assert res.rc == 0, res.combined
+            # #391: `answer` RECORDS a uuid absent from the frozen target set but
+            # mints NO receipt for it, exiting 5 — accept-and-announce, not
+            # refuse, so the state `answered-but-not-targeted` can still exist.
+            # A target (delivered or not) is still rc 0. Asserting the exact code
+            # per class pins the write-side fence HERE as well as in the selftest:
+            # a fixture that accepted any rc would go green on the #391 defect.
+            want_rc = 0 if uuid in targets else 5
+            assert res.rc == want_rc, (uuid, want_rc, res.combined)
         return pdir
 
     def _status(pdir):
@@ -201,6 +208,57 @@ def test_positive_control_every_out_of_fence_section_is_empty(poll):
     for header in SECTIONS:
         assert _section_count(out, header) == 0, (header, out)
         assert _section(out, header) == [], (header, out)
+
+
+def test_answer_withholds_the_receipt_for_a_nontarget(poll, tmp_path, run_tool):
+    """#391 C-1/C-8 — the WRITE side judges provenance too, and announces it.
+
+    ``answer`` used to mint a full ``receipt:`` for ANY uuid, so a lane believed
+    it had answered a poll whose frozen list never named it. The fix RECORDS the
+    answer (keeping ``answered-but-not-targeted`` observable — a refusal would
+    make the state uncreatable and blind the join) but WITHHOLDS the receipt line
+    and exits 5. A target is still receipted rc 0, delivered or not.
+    """
+    make, status = poll
+    pdir = make([A, B], [A], [])          # A targeted, B targeted, nothing sent
+    body = tmp_path / "bodies" / "z.md"
+
+    # non-target Z: recorded, NOT receipted, rc 5
+    res = run_tool([str(POLL), "answer", str(pdir), Z, str(body)], timeout=60)
+    assert res.rc == 5, res.combined
+    assert "receipt: %s" % Z not in res.combined, res.combined
+    assert "PROVENANCE" in res.combined, res.combined
+    assert (pdir / ("%s.md" % Z)).exists(), "the write must be KEPT (#391)"
+    # ... and the join still NAMES it, which is why the write was not refused
+    out = status(pdir)
+    assert _section(out, "answered-but-not-targeted") == [Z], out
+
+    # POSITIVE CONTROL: a TARGETED-but-undelivered uuid is receipted rc 0.
+    # Without this, a blanket refusal would pass the leg above while destroying
+    # the tool's ability to report `answered-but-not-delivered`.
+    res = run_tool([str(POLL), "answer", str(pdir), B, str(body)], timeout=60)
+    assert res.rc == 0, res.combined
+    assert "receipt: %s sha256=" % B in res.combined, res.combined
+
+
+def test_answer_refuses_to_guess_when_the_target_list_is_unreadable(poll, tmp_path, run_tool):
+    """#383 — absence and unreadability are different answers.
+
+    A blind read must never be reported as "never minted": that sends a lane to
+    re-open a poll that was fine. The tool exits 6 and writes NOTHING. The
+    ``OC_POLL_FAULT=unreadable`` hook is how the branch is reached from a suite
+    that may run as root, where a ``chmod 000`` file is still readable.
+    """
+    make, _status = poll
+    pdir = make([A], [A], [])
+    body = tmp_path / "bodies" / "a.md"
+    res = run_tool([str(POLL), "answer", str(pdir), A, str(body)], timeout=60,
+                           env={"OC_POLL_FAULT": "unreadable"})
+    assert res.rc == 6, res.combined
+    assert "UNREADABLE" in res.combined, res.combined
+    assert "receipt:" not in res.combined, res.combined
+    assert not (pdir / ("%s.md" % A)).exists(), "a blind read must write nothing"
+    assert not (pdir / "index.log").exists(), "a blind read must append no row"
 
 
 def test_contract_names_the_three_new_sections():
