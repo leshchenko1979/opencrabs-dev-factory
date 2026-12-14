@@ -8,8 +8,9 @@
 #
 # Usage: oc-health [--class <name>|--all] [--rotate] [--status] [--json] [--reap] [--census] [--quiet] [--selftest]
 #   --class <name>  audit specific class: filesystem, runtime_procs, persistence,
-#                   git_vcs, schedulers, fleet_lanes, logs, issue_portfolio, or all
-#   --all           execute all 8 classes in a single full sweep
+#                   git_vcs, schedulers, fleet_lanes, logs, issue_portfolio,
+#                   probe_homes, or all
+#   --all           execute all 9 classes in a single full sweep
 #   --rotate        advance round-robin pointer in health-rotation.json (default)
 #   --status        show rotation history and next class up without executing sweep
 #   --json          machine-readable findings (the cron's contract)
@@ -84,7 +85,7 @@ DAEMON_LOG_DIR="${OC_HEALTH_DAEMON_LOG_DIR:-$HOME/.opencrabs/profiles/$PROFILE/l
 DETACHED_DIR="${OC_HEALTH_DETACHED_DIR:-$HOME/.opencrabs/profiles/$PROFILE/tmp/detached}"
 ROTATION_FILE="${OC_HEALTH_ROTATION_FILE:-$STATE/health-rotation.json}"
 
-ALL_CLASSES=("filesystem" "runtime_procs" "persistence" "git_vcs" "schedulers" "fleet_lanes" "logs" "issue_portfolio")
+ALL_CLASSES=("filesystem" "runtime_procs" "persistence" "git_vcs" "schedulers" "fleet_lanes" "logs" "issue_portfolio" "probe_homes")
 
 JSON=0; REAP=0; QUIET=0; SHOW_STATUS=0; TARGET_CLASS=""; DO_ALL=0; DO_ROTATE=0; CENSUS=0; CENSUS=0
 while [ $# -gt 0 ]; do
@@ -333,6 +334,14 @@ selftest_impl() {
   "$TOOLS_DIR/lib/oc_sqlite" "$T/db.sqlite" "INSERT INTO cron_jobs VALUES ('oc-health-hourly',1,'','ok');"
   "$TOOLS_DIR/lib/oc_sqlite" "$T/db.sqlite" "INSERT INTO cron_jobs VALUES ('oc-upstream-delta-watch',1,'','ok');"
 
+  # probe_homes fixture: one registered profile that IS a live rig (an enabled
+  # cron), so a full --all sweep is clean by construction. The per-class legs
+  # below override both paths to drive each of the five states.
+  mkdir -p "$T/homes/liveprof"
+  printf '[profiles.liveprof]\nname = "liveprof"\n' > "$T/profiles.toml"
+  "$TOOLS_DIR/lib/oc_sqlite" "$T/homes/liveprof/opencrabs.db" "CREATE TABLE cron_jobs (name TEXT, enabled INTEGER, deliver_to TEXT, prompt TEXT);"
+  "$TOOLS_DIR/lib/oc_sqlite" "$T/homes/liveprof/opencrabs.db" "INSERT INTO cron_jobs VALUES ('oc-health-hourly',1,'','ok');"
+
   printf '{"ts":"2026-09-11T00:00:00Z","tool":"oc-demo","args":"","exit":0,"secs":0.1,"extra":{}}\n' > "$T/tools.log"
   echo '{"workers":[{"uuid":"f1c7c0de-0000-4000-8000-000000000149","role":"editor"}],"events":[]}' > "$T/state/workers-ledger.json"
 
@@ -342,6 +351,7 @@ selftest_impl() {
     OC_HEALTH_LOG="$T/tools.log" OC_HEALTH_DAEMON_LOG_DIR="$T/logs" OC_HEALTH_DETACHED_DIR="$T/detached" \
     OC_HEALTH_DISK_PCT="${DISK_PCT_OVERRIDE:-10}" \
     OC_HEALTH_ROTATION_FILE="$T/state/health-rotation.json" OC_HEALTH_SKIP_VERSION=1 \
+    OC_HEALTH_PROFILES_TOML="${TOML_OVERRIDE:-$T/profiles.toml}" OC_HEALTH_HOMES_DIR="${HOMES_OVERRIDE:-$T/homes}" \
       bash "$SELF" "$@"
   }
 
@@ -863,6 +873,91 @@ print(m.group(1) if m else "none")
     *"targets: 2 wave target list"*) bad "wave-targets-wrong-root: the check counted the STATE-dir copy too — it is reading the wrong root (#254)" ;;
     *) bad "wave-targets-wrong-root: unexpected output: $OUT" ;;
   esac
+
+  # 18. CLASS 9 probe_homes (c32/c31 J-F4) — the five states, one leg each.
+  #     The predicate is the join of profiles.toml against enabled cron rows, so
+  #     each leg plants exactly ONE profile and asserts the ONE verdict that
+  #     state earns. All five run through the same TOML_OVERRIDE/HOMES_OVERRIDE
+  #     hooks, so none of them reads this box's own adoption state.
+  PH="$T/ph"
+  mkdir -p "$PH/homes"
+  ph_reg() { printf '[profiles.%s]\nname = "%s"\n' "$1" "$1" > "$PH/profiles.toml"; }
+  ph_home() { mkdir -p "$PH/homes/$1"; "$TOOLS_DIR/lib/oc_sqlite" "$PH/homes/$1/opencrabs.db" "CREATE TABLE cron_jobs (name TEXT, enabled INTEGER, deliver_to TEXT, prompt TEXT);"; }
+  ph_cron() { "$TOOLS_DIR/lib/oc_sqlite" "$PH/homes/$1/opencrabs.db" "INSERT INTO cron_jobs VALUES ('$2',$3,'','ok');"; }
+  ph_run() { RC=0; OUT="$(TOML_OVERRIDE="$PH/profiles.toml" HOMES_OVERRIDE="$PH/homes" run --class probe_homes 2>&1)" || RC=$?; }
+
+  # (a) registered + home GONE -> FINDING. The daemon adopts an entry whose dir
+  #     does not exist; this is the shape the law calls un-unregisterable.
+  ph_reg ghost
+  ph_run
+  chk "probe_homes-registered-absent-rc1" 1 "$RC"
+  case "$OUT" in *"probe-home-registered-absent"*) ok ;; *) bad "probe_homes-registered-absent: $OUT" ;; esac
+
+  # (b) registered + home + ZERO enabled crons + undeclared -> FINDING (orphan).
+  ph_reg orphan; ph_home orphan
+  ph_run
+  chk "probe_homes-orphan-rc1" 1 "$RC"
+  case "$OUT" in *"probe-home-orphan"*) ok ;; *) bad "probe_homes-orphan: $OUT" ;; esac
+
+  # (c) THE DISCRIMINATOR: the SAME orphan home, DECLARED -> rc 0 + a note. This
+  #     is the pair that proves the check reads the DECLARATION rather than the
+  #     cron count: identical disk state, opposite verdict. A check keyed on
+  #     "zero crons = bad" alone would fail here, and the law says a declared rig
+  #     is intentional.
+  printf 'orphan — kept as a reusable probe rig for #361\n' > "$T/state/rigs-declared"
+  ph_run
+  chk "probe_homes-declared-rc0" 0 "$RC"
+  case "$OUT" in *"probe-home-declared"*) ok ;; *) bad "probe_homes-declared-note: $OUT" ;; esac
+  rm -f "$T/state/rigs-declared"
+
+  # (d) registered + home + an ENABLED cron, undeclared -> rc 0 + a named note.
+  #     A live rig is adopted ON PURPOSE; failing it would re-report a working
+  #     profile as residue, which is the same defect one direction over.
+  ph_reg busy; ph_home busy; ph_cron busy oc-health-hourly 1
+  ph_run
+  chk "probe_homes-live-rig-rc0" 0 "$RC"
+  case "$OUT" in *"probe-home-live-undeclared"*) ok ;; *) bad "probe_homes-live-rig-note: $OUT" ;; esac
+
+  # (e) on disk + NOT registered -> NOTE, rc 0. The registry is the switch, so an
+  #     unregistered home is inert: disk space, never a finding.
+  ph_reg busy   # busy is the only registered name now
+  mkdir -p "$PH/homes/stray"
+  ph_run
+  chk "probe_homes-unregistered-rc0" 0 "$RC"
+  case "$OUT" in *"probe-home-unregistered"*) ok ;; *) bad "probe_homes-unregistered-note: $OUT" ;; esac
+
+  # (f) A MISSING REGISTRY IS A MEASUREMENT FAILURE (rc 3), never a clean sweep.
+  #     "could not read the switch" and "the switch says nothing" are different
+  #     facts and only one of them is clean.
+  RC=0; OUT="$(TOML_OVERRIDE="$PH/no-such.toml" HOMES_OVERRIDE="$PH/homes" run --class probe_homes 2>&1)" || RC=$?
+  chk "probe_homes-registry-unreadable-rc3" 3 "$RC"
+  case "$OUT" in *"probe-home-registry-unreadable"*) ok ;; *) bad "probe_homes-registry-unreadable: $OUT" ;; esac
+
+  # (g) MUTATION CONTROL: with the orphan arm neutered the leg above must go
+  #     green, which is what proves it was pinning that predicate and not the
+  #     fixture. Neutering is done in a COPY of the tool, never in place.
+  # The mutant lives BESIDE the real tool, not in $T: this script resolves
+  # TOOLS_DIR from its own path, so a copy under $T loses lib/oc_sqlite and the
+  # cron read fails, which reddens the control for a reason that has nothing to
+  # do with the mutation. (Same trap as oc-lint-laws' SKILL_DIR.)
+  MUT="$TOOLS_DIR/state/.mutant-health-$$"
+  if sed 's/add_finding 18 QUIRK probe-home-orphan/add_note probe-home-orphan/' "$SELF" > "$MUT" 2>/dev/null \
+     && ! grep -qF 'add_finding 18 QUIRK probe-home-orphan' "$MUT"; then
+    # The ORPHAN scenario must be on disk when the mutant runs: the leg above
+    # leaves `busy` registered (a live rig, rc 0 under BOTH arms), so mutating
+    # against that state would prove nothing. Re-plant the orphan first.
+    rm -f "$T/state/rigs-declared"
+    ph_reg orphan; ph_home orphan
+    MRC=0; MOUT="$(OC_HEALTH_STATE="$T/state" OC_HEALTH_DB="$T/db.sqlite" OC_HEALTH_LOG="$T/tools.log" \
+      OC_HEALTH_PROFILES_TOML="$PH/profiles.toml" OC_HEALTH_HOMES_DIR="$PH/homes" \
+      OC_HEALTH_DISK_PCT=10 OC_HEALTH_ROTATION_FILE="$T/state/health-rotation.json" OC_HEALTH_SKIP_VERSION=1 \
+      bash "$MUT" --class probe_homes 2>&1)" || MRC=$?
+    rm -f "$MUT"
+    chk "CONTROL: neutered orphan arm reports rc 0" 0 "$MRC"
+  else
+    rm -f "$MUT"
+    bad "CONTROL: could not neuter the probe-home orphan arm"
+  fi
 
   echo "oc-health selftest: PASS=$P FAIL=$F"
   [ "$F" -eq 0 ]
@@ -1866,6 +1961,118 @@ if unassigned:
     else
       clean_line "issue portfolio: ledger claim structure valid"
     fi
+  fi
+fi
+
+# =============================================================================
+# CLASS 9: probe_homes  (c32 J-F4 / c31 J-F4)
+#
+# THE LAW DEFERRED A PURE PREDICATE TO A DESIGN CALL. `reference-fleet-ops.md`
+# rules that a behavioural probe reaps its throwaway profile home when the rig is
+# done, or DECLARES it as a reusable rig — and then says "a mechanical backstop
+# for orphan probe homes belongs in `oc-health` and is the Toolsmith's design
+# call." Every input the predicate needs is already on disk, so the sentence
+# handed a lane a human judgement where a command belongs.
+#
+# The law's own load-bearing fact is that **the REGISTRY is the switch, not the
+# disk**: a profile still listed in `profiles.toml` stays ADOPTED by the default
+# daemon (`daemon.adopt_profiles` defaults true), which runs a cron-only
+# scheduler for it and holds its lock and DB fds open however far away the data
+# sits. So the two states are NOT interchangeable and this class reports them
+# apart:
+#
+#   registered + home GONE      -> FINDING. The daemon still adopts an entry with
+#                                  no directory: it holds the scheduler lock and
+#                                  fds for a home that does not exist, and the
+#                                  CLI REFUSES to delete it (#452 bails when the
+#                                  profile dir is already absent), so the orphan
+#                                  is un-unregisterable without the placeholder
+#                                  workaround. This is the shape the law warns
+#                                  about and the one a disk sweep cannot see.
+#   registered + DECLARED       -> NOTE. An operator declared it in
+#                                  $STATE/rigs-declared, so it reads as
+#                                  intentional, exactly as the law asks.
+#   registered + live crons     -> NOTE. Enabled cron rows mean a working rig:
+#                                  adopted on purpose and doing something. Named,
+#                                  not failed — the reap-or-declare call belongs
+#                                  to the rig's owner, not to this check.
+#   registered + ZERO live crons-> FINDING. Registered, adopted, and firing
+#                                  nothing: the orphan probe home. Nothing is
+#                                  gained by keeping it and the daemon pays for
+#                                  it every start.
+#   on disk + NOT registered    -> NOTE. Inert residue: the registry is the
+#                                  switch, so an unregistered home is never
+#                                  adopted. Disk space only; reclaim at leisure.
+#
+# The DECLARATION is a file, never a name list — the same trade the size rule
+# makes for a rotation header. A name list would exempt a profile forever and
+# re-create the defect: `$STATE/rigs-declared`, one `<name> — <why>` per line.
+#
+# Hermetic: OC_HEALTH_PROFILES_TOML and OC_HEALTH_HOMES_DIR are TEST HOOKs, and
+# the selftest run() sets BOTH, because the live registry is this box's own
+# adoption state and a leg that read it would pass or fail on someone else's
+# profile.
+# =============================================================================
+if is_class_active "probe_homes"; then
+  _ph_toml="${OC_HEALTH_PROFILES_TOML:-$HOME/.opencrabs/profiles.toml}"
+  _ph_homes="${OC_HEALTH_HOMES_DIR:-$HOME/.opencrabs/profiles}"
+  _ph_decl="$STATE/rigs-declared"
+  if [ ! -r "$_ph_toml" ]; then
+    # A MISSING REGISTRY IS A MEASUREMENT FAILURE, never "zero homes". The
+    # registry IS the adoption switch, so "could not read the switch" and "the
+    # switch says nothing" are different facts and only one of them is clean.
+    FAILED=$((FAILED + 1))
+    add_note probe-home-registry-unreadable "the profile registry $_ph_toml is missing or unreadable, so the adoption question could not be answered — this is a measurement failure, not a clean sweep"
+  else
+    # Registered names, in registry order, de-duplicated.
+    # SPACE-joined, not newline-joined: the membership test below is a `case`
+    # substring match, and `*" name "*` cannot see a name whose only right-hand
+    # neighbour is a newline — measured, it reported every registered profile as
+    # unregistered on the first run.
+    _ph_reg="$(sed -n 's/^\[profiles\.\([^]]*\)\].*/\1/p' "$_ph_toml" | awk 'NF && !seen[$0]++' | tr '\n' ' ')"
+    _ph_nreg=0; _ph_nhome=0
+    for _ph_name in $_ph_reg; do
+      _ph_nreg=$((_ph_nreg + 1))
+      _ph_dir="$_ph_homes/$_ph_name"
+      _ph_why=""
+      if [ -r "$_ph_decl" ]; then
+        _ph_why="$(sed -n "s/^[[:space:]]*${_ph_name}[[:space:]]*[—:-][[:space:]]*\(.*\)$/\1/p" "$_ph_decl" 2>/dev/null | head -n1)"
+      fi
+      if [ ! -d "$_ph_dir" ]; then
+        add_finding 18 QUIRK probe-home-registered-absent "profile '$_ph_name' is REGISTERED in profiles.toml but its home $_ph_dir does not exist — the daemon still ADOPTS the entry, so it holds a scheduler lock and DB fds for a home that is gone, and 'profile delete' bails when the dir is absent (#452), making the orphan un-unregisterable without the empty-placeholder workaround. Unregister it or restore the home."
+        continue
+      fi
+      _ph_en="0"
+      if [ -f "$_ph_dir/opencrabs.db" ]; then
+        _ph_en="$("$TOOLS_DIR/lib/oc_sqlite" "$_ph_dir/opencrabs.db" "SELECT count(*) FROM cron_jobs WHERE enabled=1;" 2>/dev/null)"
+        case "$_ph_en" in
+          ''|*[!0-9]*)
+            add_finding 18 REPORT probe-home-cron-unreadable "profile '$_ph_name' is registered and its home exists, but its cron_jobs table could not be read — the adoption question (does this home fire anything?) cannot be answered, which is not the same as 'it fires nothing'"
+            continue ;;
+        esac
+      fi
+      if [ -n "$_ph_why" ]; then
+        add_note probe-home-declared "profile '$_ph_name' is registered and DECLARED in rigs-declared as intentional — $_ph_why"
+      elif [ "$_ph_en" -gt 0 ]; then
+        add_note probe-home-live-undeclared "profile '$_ph_name' is registered with $_ph_en enabled cron(s) — a live rig, adopted on purpose. Declare it in $_ph_decl (name + why) so the next sweep reads it as intentional rather than as residue."
+      else
+        add_finding 18 QUIRK probe-home-orphan "profile '$_ph_name' is REGISTERED and its home exists but it carries ZERO enabled cron rows and is not declared — an adopted home firing nothing. The default daemon still runs a cron-only scheduler for it and holds its lock and fds; unregister it ('opencrabs profile delete $_ph_name --force') or declare it in $_ph_decl."
+      fi
+    done
+    # Homes on disk that the registry does not know: inert, because the registry
+    # is the switch. Named so they can be reclaimed, never failed.
+    if [ -d "$_ph_homes" ]; then
+      for _ph_dir in "$_ph_homes"/*/; do
+        [ -d "$_ph_dir" ] || continue
+        _ph_name="$(basename "$_ph_dir")"
+        _ph_nhome=$((_ph_nhome + 1))
+        case " $_ph_reg " in
+          *" $_ph_name "*) : ;;
+          *) add_note probe-home-unregistered "home '$_ph_name' exists on disk but is NOT in profiles.toml — inert residue (the registry is the switch, so nothing adopts it). Reclaim the directory when convenient." ;;
+        esac
+      done
+    fi
+    clean_line "probe homes: $_ph_nreg registered, $_ph_nhome on disk"
   fi
 fi
 
