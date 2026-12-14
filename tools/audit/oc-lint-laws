@@ -58,6 +58,27 @@
 # --strict — declares it as a case arm (`^\s+--flag)`). Default under-reports;
 # --strict catches a flag documented in prose but never wired.
 #
+# --consumers <tool> (c30 J-F3) — THE OTHER DIRECTION: who CITES this tool?
+# The lint above asks "does the law name a tool that exists"; this asks "which
+# files name THIS tool". toolsmith.md used to answer the second with
+# `grep -rn 'oc-<tool>' tools/ tools/*.md`, and that command cannot see the law:
+# the normative files live at the SKILL-REPO ROOT (SKILL.md, triage.md, hq.md,
+# editor.md, toolsmith.md, fleet-directives.md, review-lenses.md), outside both
+# `tools/` and `tools/*.md`. So the sweep answered with the register row and
+# stopped, and "consumed once, in the register" read identically to "consumed
+# nowhere the law can see" — the empty answer being the one that matters. The
+# corpus walked here is the SAME DEFAULT_CORPUS this lint already walks, so the
+# two answers cannot drift apart.
+#
+# Classification is by PATH, never by content (TEST / REGISTER / LAW / CODE /
+# HISTORY — see the block at consumers_sweep). HISTORY covers markdown OUTSIDE
+# the corpus (CHANGELOG.md, tools/docs/archive, tools/reports): those quote
+# historical invocations, so they are EMITTED — a citation site is never
+# silently dropped, which is the defect being fixed — but they cannot satisfy
+# the LAW requirement, because a changelog entry is not an instruction a lane
+# follows. A citation is the tool TOKEN, boundary-anchored, so `oc-smoke` never
+# inherits `oc-smoke-evidence`'s consumers.
+#
 # NOT checked: shell syntax, argument ORDER, value shapes, or whether a flag
 # means what the law says. This verifies EXISTENCE, nothing more. Nor is a file's
 # CONTENT judged by the size rule: it answers "how big", never "too big is bad
@@ -73,6 +94,12 @@
 #      OC_LAW_AGENTS_HOME      (default $HOME/.opencrabs) the root the AGENTS.md
 #     population is DERIVED from (#377). A fixture points it at a temp dir so a
 #     test never reads the box's real brain files.
+#      OC_LINT_LAWS_CONSUMER_CORPUS (TEST HOOK) replaces the law roster the
+#     --consumers sweep treats as LAW, so its selftest legs run on fixtures
+#     instead of depending on which live law happens to cite a given tool.
+#      OC_LINT_LAWS_ROOT        (TEST HOOK) points the --consumers walk at a
+#     fixture tree root. The suite plants dozens of root `*.md` fixtures, so a
+#     walk of the shared temp root would count every one of them.
 #
 #   --corpus   print the resolved corpus and exit 0. The AGENTS.md half is
 #              DERIVED (#377), so "what does this gate actually read" is a
@@ -81,6 +108,10 @@
 #              reading the source array by hand.
 #
 # Exit: 0 clean / 1 findings / 2 usage / 3 tools dir or named corpus file missing
+#       --consumers: 0 = at least one LAW consumer / 1 = none / 2 usage /
+#       3 = tools dir missing. Every citation site is still printed in both
+#       cases, because the rc answers "is it in the law" and the listing answers
+#       "where is it", and a caller needs the second when the first is 1.
 # =============================================================================
 set -u
 set -o pipefail
@@ -177,7 +208,7 @@ DEFAULT_CORPUS="SKILL.md README.md fleet-directives.md editor.md editor-smoke.md
 
 usage() { awk 'NR>2 && /^#/ { sub(/^# ?/, ""); print; next } NR>2 { exit }' "$SELF"; exit 0; }
 
-FILES=""; JSON=0; STRICT=0; SHOWCIT=0; MODE=scan; SHOW_CORPUS=0
+FILES=""; JSON=0; STRICT=0; SHOWCIT=0; MODE=scan; SHOW_CORPUS=0; CONSUMERS=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --file)   FILES="${FILES} ${2:?--file needs a path}"; shift 2 ;;
@@ -185,6 +216,12 @@ while [ $# -gt 0 ]; do
     --json)   JSON=1; shift ;;
     --show-citations) SHOWCIT=1; shift ;;
     --corpus) SHOW_CORPUS=1; shift ;;
+    --consumers)
+      # rc 2 on a missing operand, not the shell's own `${2:?}` exit: a usage
+      # error must land on the documented rc, and `shift 2` past the end would
+      # abort the parse loop instead of reporting it.
+      [ $# -ge 2 ] || { printf 'oc-lint-laws: --consumers needs a tool name (e.g. oc-smoke)\n' >&2; exit 2; }
+      CONSUMERS="$2"; shift 2 ;;
     --help|-h) usage ;;
     --selftest) MODE=selftest; shift ;;
     *) printf 'oc-lint-laws: unknown arg: %s (see --help)\n' "$1" >&2; exit 2 ;;
@@ -1151,6 +1188,115 @@ PFEOF
   rm -rf "$_big"
   _cln="$(OC_LINT_LAWS_TOOLS_DIR="$_FX/tools" OC_LAW_AGENTS_HOME="$_AG" bash "$SELF" 2>&1)"; RC=$?
   chk "the same fixture corpus without the oversized file is clean" 0 ""
+  # --- J-F3 (#361): --consumers, the consumer sweep INVERTED ---------------
+  # The defect: toolsmith.md told a lane to enumerate a tool's consumers with
+  # `grep -rn 'oc-<tool>' tools/ tools/*.md`, which cannot see the law corpus
+  # (the role files live at the skill-repo ROOT). The empty answer it returns
+  # is indistinguishable from "consumed nowhere", and that is how a tool ships
+  # with no instruction telling any lane to run it.
+  #
+  # FIXTURE: a law file that cites the tool, a SECOND law file that cites only
+  # a LONGER name (the boundary discriminator), a register, a caller, a test,
+  # a report, a changelog, and a tool nothing cites.
+  # A DEDICATED ROOT, not $T: this suite already plants a dozen root `*.md`
+  # fixtures that name oc-good, so sweeping the shared temp root would count
+  # them all and every count assertion below would be measuring the suite
+  # rather than the classifier.
+  CR="$T/cons"
+  mkdir -p "$CR/tools/docs" "$CR/tools/lib" "$CR/tools/tests/pytest" "$CR/tools/reports" "$CR/tools/state"
+  printf 'Recover with `oc-good --resume <id>` after the chain stops.\n'   > "$CR/law-one.md"
+  printf 'The `oc-good-evidence` sidecar runs after the main pass.\n'      > "$CR/law-two.md"
+  printf '| oc-good | 0 | 2 | 0 clean |\n'                                 > "$CR/tools/docs/RC-CONTRACT.md"
+  printf 'if oc-good --check; then :; fi\n'                               > "$CR/tools/lib/oc-helper.sh"
+  printf 'def test_it():\n    assert run(["oc-good", "--check"]) == 0\n'  > "$CR/tools/tests/pytest/test_x.py"
+  printf 'Report: oc-good cut the run from 40m to 12m.\n'                  > "$CR/tools/reports/note.md"
+  printf 'v0.4.1: introduced oc-lonely and oc-good.\n'                    > "$CR/CHANGELOG.md"
+  printf '#!/bin/sh\n# oc-good -- the tool names itself in its own header\n' > "$CR/tools/state/oc-good"
+  printf '#!/bin/sh\necho lonely\n'                                       > "$CR/tools/state/oc-lonely"
+
+  CONS_ROSTER="law-one.md law-two.md"
+  # cons <tool> -> RC/OUTP/ERR for a --consumers sweep over the fixture root.
+  cons() {
+    OUTP="$(OC_LINT_LAWS_ROOT="$CR" OC_LINT_LAWS_CONSUMER_CORPUS="$CONS_ROSTER" \
+      bash "$SELF" --consumers "$1" 2>"$T/err")"; RC=$?
+    ERR="$(cat "$T/err")"
+  }
+
+  cons oc-good
+  chk "--consumers: a law citation is classed LAW and rc 0"     0 "LAW law-one.md:"
+  chk "--consumers: the rc register is REGISTER, not LAW"       0 "REGISTER tools/docs/RC-CONTRACT.md:"
+  chk "--consumers: a caller under tools/lib is CODE"           0 "CODE tools/lib/oc-helper.sh:"
+  chk "--consumers: a pytest under tools/tests is TEST"         0 "TEST tools/tests/pytest/test_x.py:"
+  chk "--consumers: a report is HISTORY, listed not counted"    0 "HISTORY tools/reports/note.md:"
+  # THE BOUNDARY LEG. law-two.md cites `oc-good-evidence`; a substring sweep
+  # reports it as an oc-good consumer and hands back a law hit that names a
+  # DIFFERENT tool. Measured on the live tree before the anchor: 36 hits in
+  # tools/smoke/oc-smoke-evidence alone, every one credited to `oc-smoke`.
+  chk "--consumers: oc-good does NOT inherit oc-good-evidence's law" 0 "" "law-two.md"
+  # The summary line is the payload: a sweep that prints only hits gives a
+  # reader no way to tell "1 LAW" from "the law arm never ran". Every count is
+  # asserted EXACTLY, because the root is hermetic — a classifier that filed
+  # the register as LAW, or a report as TEST, changes one of these numbers.
+  chk "--consumers: the summary counts every class exactly"     0 "1 LAW, 1 REGISTER, 2 CODE, 1 TEST, 2 HISTORY"
+
+  # HISTORY NEVER SATISFIES LAW. oc-lonely is cited in CHANGELOG.md and in
+  # NOWHERE normative: rc 1, and the changelog hit is still PRINTED — a sweep
+  # that hides a citation site re-creates the defect it exists to fix.
+  cons oc-lonely
+  chk "--consumers: a changelog-only citation is rc 1"          1 "0 LAW"
+  chk "--consumers: ...and the HISTORY hit is still listed"      1 "HISTORY CHANGELOG.md:"
+  chk "--consumers: ...and the refusal says what it means"       1 "ZERO law consumers"
+
+  # THE DERIVED HALF (#377 x J-F3). A tool cited ONLY in a profile's AGENTS.md
+  # has a law consumer: the brain files are law, they are DERIVED (one per
+  # profile, outside the skill tree), and a sweep that walked only the declared
+  # roster would report the exact false zero this verb exists to remove. The
+  # fixture is hermetic through OC_LAW_AGENTS_HOME, so this never reads the
+  # box's real brain files.
+  local _CH="$T/aghome"
+  mkdir -p "$_CH/profiles/ops"
+  printf 'Run `oc-good --resume <id>` when the chain stops.\n' > "$_CH/profiles/ops/AGENTS.md"
+  OUTP="$(OC_LINT_LAWS_ROOT="$CR" OC_LINT_LAWS_CONSUMER_CORPUS="$CONS_ROSTER" \
+    OC_LAW_AGENTS_HOME="$_CH" bash "$SELF" --consumers oc-good 2>"$T/err")"; RC=$?
+  ERR="$(cat "$T/err")"
+  chk "--consumers: a profile AGENTS.md is a LAW consumer (#377)" 0 "LAW $_CH/profiles/ops/AGENTS.md:"
+  # NEGATIVE CONTROL: the SAME tree with the AGENTS.md removed loses that
+  # consumer, so the leg above is the derived file and not the fixture root.
+  rm -f "$_CH/profiles/ops/AGENTS.md"
+  OUTP="$(OC_LINT_LAWS_ROOT="$CR" OC_LINT_LAWS_CONSUMER_CORPUS="$CONS_ROSTER" \
+    OC_LAW_AGENTS_HOME="$_CH" bash "$SELF" --consumers oc-good 2>"$T/err")"; RC=$?
+  ERR="$(cat "$T/err")"
+  chk "--consumers NEG: without it, no derived LAW consumer" 0 "" "$_CH/profiles/ops/AGENTS.md"
+
+  # A MISSING LAW FILE IS rc 3, NEVER "0 LAW". A sweep over a partial tree
+  # answers the one question this verb exists to answer, with a false no.
+  OUTP="$(OC_LINT_LAWS_ROOT="$CR" OC_LINT_LAWS_CONSUMER_CORPUS="law-one.md law-absent.md" \
+    bash "$SELF" --consumers oc-good 2>"$T/err")"; RC=$?
+  ERR="$(cat "$T/err")"
+  chk "--consumers: a missing law file is rc 3, not 0 LAW"      3 "law file missing"
+
+  # Usage surface: a missing operand and a non-token name are rc 2, and the
+  # name is VALIDATED because it is interpolated into a regex.
+  OUTP="$(bash "$SELF" --consumers 2>"$T/err")"; RC=$?
+  ERR="$(cat "$T/err")"
+  chk "--consumers with no operand is rc 2"                     2 "needs a tool name"
+  OUTP="$(bash "$SELF" --consumers 'oc-good;echo injected' 2>"$T/err")"; RC=$?
+  ERR="$(cat "$T/err")"
+  chk "--consumers rejects a non-token tool name"               2 "non-token character"
+
+  # MUTATION CONTROL (#269): neuter the LAW classification in a COPY of the
+  # tool and prove the positive leg reddens. Without this the LAW arm could be
+  # green because EVERY file is LAW -- the blanket-accept failure one level up
+  # from the blanket-ignore this verb exists to remove.
+  if sed "s/printf 'LAW'; return ;;/printf 'CODE'; return ;;/" "$SELF" > "$T/mutant" 2>/dev/null \
+     && ! grep -qF "printf 'LAW'; return ;;" "$T/mutant"; then
+    OUTP="$(OC_LINT_LAWS_ROOT="$CR" OC_LINT_LAWS_CONSUMER_CORPUS="$CONS_ROSTER" \
+      bash "$T/mutant" --consumers oc-good 2>"$T/err")"; RC=$?
+    ERR="$(cat "$T/err")"
+    chk "CONTROL: with the LAW class neutered the sweep reports 0 LAW" 1 "0 LAW"
+  else
+    bad "CONTROL: could not neuter the LAW classifier (the mutation did not apply)"
+  fi
 
   printf 'selftest: %d passed, %d failed\n' "$pass" "$fail"
   [ "$fail" = 0 ] || return 1
@@ -1159,6 +1305,149 @@ PFEOF
 
 if [ "$MODE" = selftest ]; then
   _selftest_impl; exit $?
+fi
+
+# ---------------------------------------------------------------------------
+# --consumers <tool> (c30 J-F3) — WHO CITES THIS TOOL, LAW SIDE INCLUDED.
+#
+# toolsmith.md item 2 told a lane to enumerate a tool's consumers with
+#     grep -rn 'oc-<tool>' tools/ tools/*.md
+# and that command CANNOT SEE THE LAW. The normative files live at the
+# SKILL-REPO ROOT (SKILL.md, triage.md, hq.md, editor.md, toolsmith.md,
+# fleet-directives.md, review-lenses.md) — outside both `tools/` and
+# `tools/*.md`. Measured on `oc-issue-close` when this was filed: the cited
+# form reported ONE consumer, the register row, and the law-side set was EMPTY,
+# so "consumed once, in the register" and "consumed nowhere the law can see"
+# printed the SAME output. The empty answer is the one that matters: it is how
+# a tool ships unwired with every gate green.
+#
+# This is the linter's own corpus walk INVERTED — same roots, same roster, same
+# boundary-anchored token — asked "who names this tool" instead of "does this
+# name resolve". Sharing the roster is the point: a consumer sweep with its own
+# idea of what counts as law drifts from the lint within one split.
+#
+# FOUR CLASSES, because the rc must answer ONE question: is this tool
+# PRESCRIBED? A citation in the register or in a pytest pins the rc surface; it
+# does not tell a lane to run the thing.
+#   LAW      a file in the law roster — the normative prose a lane follows
+#   REGISTER tools/docs/RC-CONTRACT.md, the rc table (a row is not a caller)
+#   CODE     any other file under tools/ that is not a test
+#   TEST     tools/tests/**
+# rc 0 = at least one LAW consumer / 1 = none / 2 usage / 3 tree missing.
+# The listing is printed in BOTH cases: the rc answers "is it in the law", the
+# listing answers "where is it", and at rc 1 the second is what the lane needs.
+# ---------------------------------------------------------------------------
+
+# classify_consumer <rel-path> <roster> -> the class token.
+# Order matters and is the whole rule: the roster is consulted BEFORE the
+# `tools/*.md` arm, because six law files live under tools/docs and a path arm
+# that ran first would file them as prose HISTORY and report 0 LAW for a tool
+# the health law prescribes.
+classify_consumer() {
+  case "$1" in
+    tools/tests/*)             printf 'TEST';   return ;;
+    tools/docs/RC-CONTRACT.md) printf 'REGISTER'; return ;;
+    # #377: the AGENTS.md population is DERIVED and lives OUTSIDE the skill tree
+    # (one per profile). It is the single most expensive law file in the system,
+    # so a tool cited only there HAS a law consumer — a sweep that ignored it
+    # would report the exact false zero this verb exists to remove.
+    */AGENTS.md)               printf 'LAW';    return ;;
+  esac
+  case " $2 " in
+    *" $1 "*) printf 'LAW'; return ;;
+  esac
+  case "$1" in
+    *.md) printf 'HISTORY' ;;
+    tools/*) printf 'CODE' ;;
+    *) printf 'HISTORY' ;;
+  esac
+}
+
+consumers_sweep() {
+  local want="$1" root="${OC_LINT_LAWS_ROOT:-$SKILL_DIR}" roster rel pat list cls cnt first
+  local total=0 law=0 reg=0 code=0 test=0 hist=0
+
+  # The tool name is interpolated into a regex, so it is validated, never
+  # trusted: a metacharacter here would silently widen the sweep.
+  case "$want" in
+    oc-*) : ;;
+    *) printf 'oc-lint-laws: --consumers needs a tool name starting with oc- (got: %s)\n' "$want" >&2; return 2 ;;
+  esac
+  case "$want" in
+    *[!A-Za-z0-9_-]*) printf 'oc-lint-laws: --consumers: tool name carries a non-token character: %s\n' "$want" >&2; return 2 ;;
+  esac
+
+  [ -d "$root/tools" ] || { printf 'oc-lint-laws: --consumers needs a tools tree at %s\n' "$root/tools" >&2; return 3; }
+
+  # The roster is walked EXPLICITLY, never by a root `*.md` glob: CHANGELOG.md
+  # quotes historical invocations that were correct when written, and counting
+  # one as a law consumer would answer "prescribed" for a tool the law forgot.
+  # A MISSING roster file is exit 3, not silence — a sweep over a partial tree
+  # reports "0 LAW" for the one reason this verb exists to rule out.
+  # OC_LINT_LAWS_CONSUMER_CORPUS is a TEST HOOK: the selftest runs against a
+  # fixture tree whose law files are not the live roster, and a leg that had to
+  # name SKILL.md to prove the LAW class works would pass for the wrong reason
+  # on any box that has the real corpus.
+  roster="${OC_LINT_LAWS_CONSUMER_CORPUS:-$DEFAULT_CORPUS}"
+  for rel in $roster; do
+    [ -r "$root/$rel" ] || { printf 'oc-lint-laws: --consumers: law file missing or unreadable: %s\n' "$root/$rel" >&2; return 3; }
+  done
+
+  # Boundary-anchored: `oc-smoke` must never inherit `oc-smoke-evidence`'s
+  # consumers, and a path citation (`tools/smoke/oc-smoke`) still matches.
+  pat="(^|[^A-Za-z0-9_-])${want}([^A-Za-z0-9_-]|\$)"
+
+  # Root `*.md` OUTSIDE the roster is listed too (CHANGELOG.md today), and
+  # classed HISTORY rather than dropped: a consumer sweep that hides a citation
+  # site re-creates the defect it exists to fix. HISTORY never counts as LAW.
+  list="$( { for rel in $roster; do printf '%s\n' "$rel"; done
+             # The derived AGENTS.md half (#377), appended as ABSOLUTE paths:
+             # this is the population the lint's own corpus walk reads, and a
+             # consumer sweep with a narrower idea of law drifts within a split.
+             for _af in $(oc_law_agents_files 2>/dev/null); do printf '%s\n' "$_af"; done
+             ( cd "$root" && find . -maxdepth 1 -type f -name '*.md' | sed 's|^\./||'
+               find tools -type f \
+                 ! -path '*/__pycache__/*' ! -name '*.pyc' ! -name '*.pyo' 2>/dev/null ) ; } | LC_ALL=C sort -u )"
+
+  # Here-string, not a pipe: a `| while` runs in a subshell and every counter
+  # would be lost with it.
+  while IFS= read -r rel; do
+    [ -n "$rel" ] || continue
+    # A derived AGENTS.md arrives ABSOLUTE (it is outside the skill tree); every
+    # roster name is skill-relative. Resolve once, so the loop has one form.
+    case "$rel" in
+      /*) _p="$rel" ;;
+      *)  _p="$root/$rel" ;;
+    esac
+    [ -r "$_p" ] || continue
+    cnt="$(grep -cE -- "$pat" "$_p" 2>/dev/null || true)"
+    [ -n "$cnt" ] || cnt=0
+    [ "$cnt" -gt 0 ] || continue
+    first="$(grep -nE -m1 -- "$pat" "$_p" 2>/dev/null | cut -d: -f1)"
+    cls="$(classify_consumer "$rel" "$roster")"
+    printf '%s %s:%s (%s)\n' "$cls" "$rel" "${first:-?}" "$cnt"
+    total=$((total + 1))
+    case "$cls" in
+      LAW)      law=$((law + 1)) ;;
+      REGISTER) reg=$((reg + 1)) ;;
+      CODE)     code=$((code + 1)) ;;
+      TEST)     test=$((test + 1)) ;;
+      HISTORY)  hist=$((hist + 1)) ;;
+    esac
+  done <<< "$list"
+
+  printf 'oc-lint-laws: consumers of %s: %d file(s) — %d LAW, %d REGISTER, %d CODE, %d TEST, %d HISTORY\n' \
+    "$want" "$total" "$law" "$reg" "$code" "$test" "$hist" >&2
+
+  if [ "$law" -gt 0 ]; then
+    return 0
+  fi
+  printf 'oc-lint-laws: %s has ZERO law consumers — no instruction file prescribes it. A tool in this state ships unwired and every gate stays green: wire it into the law that should call it, or delete it.\n' "$want" >&2
+  return 1
+}
+
+if [ -n "$CONSUMERS" ]; then
+  consumers_sweep "$CONSUMERS"; exit $?
 fi
 
 # ---------------------------------------------------------------------------

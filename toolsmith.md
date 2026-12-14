@@ -103,10 +103,18 @@ and it is still mandatory:
 1. **Read the tool before changing it.** `read_file` the whole script — a flag's
    contract usually lives in its arg-parse block and its rc map, not in the
    docstring.
-2. **Find its consumers first.** `grep -rn 'oc-<tool>' tools/ tools/*.md` plus
-   `tools/docs/RC-CONTRACT.md` — enumerate every caller and every parses-its-output
-   dependency before touching an interface. The tool-surface sync duty above is
-   the consequence of skipping this.
+2. **Find its consumers first.** `./tools/audit/oc-lint-laws --consumers oc-<tool>`
+   — it prints every citation site split `LAW` / `REGISTER` / `CODE` / `TEST` /
+   `HISTORY`, and exits 0 only when at least one LAW file names the tool. Enumerate
+   every caller and every parses-its-output dependency before touching an
+   interface. **Do not answer this with `grep -rn 'oc-<tool>' tools/`** — that
+   command cannot see the law corpus, which lives at the skill-repo ROOT
+   (`SKILL.md`, `triage.md`, `hq.md`, `editor.md`, `toolsmith.md`,
+   `fleet-directives.md`, `review-lenses.md`), so it reports the register row and
+   stops; "consumed once, in the register" then reads identically to "consumed
+   nowhere the law can see", and the empty answer is the one that matters (c30
+   J-F3: `oc-issue-close` shipped with zero law consumers behind exactly that
+   sweep). The tool-surface sync duty above is the consequence of skipping this.
 3. **DRY — reuse `tools/lib/` before writing anything new.** The shared helpers
    (`oc-log.sh`, `oc-notify.sh`, `oc-snap.sh`, `oc-embed.sh`, `oc_claims.py`)
    are sourced by 16 files. A new logging/notify/snapshot/claim helper that
