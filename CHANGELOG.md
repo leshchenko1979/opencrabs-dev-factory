@@ -43,7 +43,7 @@ Found by the `oc-version-heartbeat` cron on 2026-12-14T02:15:04Z: `check-version
 | `316d76913` | The § vacuous-zero guard is scoped to the SHIPPING corpus. J-F1's guard and #377's derived-AGENTS fixture collided, reddening the battery on `test_tool_selftest[oc-lint-laws]`. |
 | `47da759f6` / `f4b32591b` | Bound the § citation span and classify out-of-profile `AGENTS.md` (#398), with two-arm legs pinning the span rule and profile scope. |
 
-**Not repaired, disclosed:** the `v0.4.398` battery receipt named an orphan tree (above). This bump's receipt is a fresh run at its own commit; the orphaned receipt is recorded here rather than silently overwritten, because the count it carries was real and only its tree binding was wrong.
+**Not repaired, disclosed:** the `v0.4.398` battery receipt named an orphan tree (above) — `00e1d1fd2` is that receipt's own commit (`chore(battery): receipt for 6f9763e1f — 932 passed, 2 skipped, 0 failed`), landed on the strength of a tree no ref carries. This bump's receipt is a fresh run at its own commit; the orphaned receipt is recorded here rather than silently overwritten, because the count it carries was real and only its tree binding was wrong.
 
 ## v0.4.398 — traps carries the failure-mode table, RC-CONTRACT the rc register
 
