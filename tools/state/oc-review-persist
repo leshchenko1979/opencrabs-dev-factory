@@ -5,8 +5,8 @@
 # correction: a report that lives only in session memory is NOT persisted.
 #
 # usage: oc-review-persist <lens> <text | @file | -> --dir DIR
-#   lens ∈ A-J + self + named lenses (see LENSES whitelist below)
-#          deletion-safety
+#   lens ∈ A-J + named standing lenses (see LENSES whitelist below, which
+#          `--selftest` proves resolves against review-lenses.md)
 #   @file reads the report body from a file; - reads stdin; anything else is
 #         literal report text (quote it).
 #   DIR is REQUIRED, and it must be the directory the CENSUS GATE reads:
@@ -89,7 +89,14 @@ _OC_LIB="$_OC_DIR/lib/oc-log.sh"
 if [ -f "$_OC_LIB" ]; then source "$_OC_LIB"; oc_log_init "oc-review-persist" "$@"; else oc_log_init() { :; }; oc_log_extra() { :; }; oc_log_finish() { :; }; oc_log_scan() { return 4; }; oc_log_rotate() { :; }; oc_log_flood_guard() { :; }; fi
 trap 'oc_log_finish $?' EXIT
 
-LENSES=" A B C D E F G H I J self redundancy-ontology efficiency-creep cli-automation deletion-safety brain-scrub "   # E F G added v0.4.72; H (ledger health) v0.4.114; I (meta-review) v0.4.115; J (mechanical enforcement) v0.4.161 — whitelist var itself missed in v0.4.114 (message-only edit), fixed v0.4.115. F-6 v0.4.119: single letters A–J are now ENFORCED whitelist entries — adding a letter here is the only path to accepting it (previously the case-glob short-circuit made these 9 entries dead). v0.4.161: the case-globs in the dispatch below MUST widen in the same edit — a whitelist-only change leaves J accepted (via the *) arm) while J1 still dies on the stale [A-I][0-9] glob.
+LENSES=" A B C D E F G H I J brain-scrub "   # I-F3 (#361): the five PRE-LETTER names
+# (self, redundancy-ontology, efficiency-creep, cli-automation, deletion-safety) were
+# REMOVED here. They were the pre-letter spellings of lenses A-E and no catalog entry
+# defines any of them, so `oc-review-persist self "..."` returned rc 0 and wrote a
+# report `check-cycle` could never expect or count -- an accepted input invisible to
+# the gate whose whole job is counting inputs. test `lenses-tokens-resolve` below now
+# derives this list from the catalog, so it cannot drift again.
+# E F G added v0.4.72; H (ledger health) v0.4.114; I (meta-review) v0.4.115; J (mechanical enforcement) v0.4.161 — whitelist var itself missed in v0.4.114 (message-only edit), fixed v0.4.115. F-6 v0.4.119: single letters A–J are now ENFORCED whitelist entries — adding a letter here is the only path to accepting it (previously the case-glob short-circuit made these 9 entries dead). v0.4.161: the case-globs in the dispatch below MUST widen in the same edit — a whitelist-only change leaves J accepted (via the *) arm) while J1 still dies on the stale [A-I][0-9] glob.
 die() { echo "oc-review-persist: $2" >&2; exit "$1"; }
 [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ] && { echo "usage: oc-review-persist <lens> <text | @file | -> --dir <cycle>/reports"; echo "       oc-review-persist check-cycle <cycle-dir> [--catalog DIR] [--strict-receipt]"; echo "Exit: 0 persisted + re-read verified / 2 usage (incl. a --dir the census gate cannot read) / 3 re-read sha-mismatch / 4 write-fail"; echo "       oc-review-persist validate <cycle-dir|state.json> [--schema FILE] [--json]"; echo "      check-cycle: 0 census complete / 2 usage / 3 catalog underivable / 5 lenses missing (with --strict-receipt: unreceipted/unpersisted)"; echo "      validate (KEY-SET CLOSURE): 0 every key ⊆ the ruled set / 2 usage / 3 schema underivable / 5 unknown key(s)"; exit 0; }  # C-#3: help=0
 
@@ -452,6 +459,50 @@ if [ "${1:-}" = "--selftest" ] || [ "${1:-}" = "selftest" ]; then
   # hazard) — and a letter removed from LENSES must now actually reject.
   bash "$ME" a "x" --dir "$T" >/dev/null 2>&1; chk "lowercase-reject" 2 $?
   bash "$ME" I "meta-review persist smoke" --dir "$T" >/dev/null 2>&1; chk "letter-via-whitelist" 0 $?
+  # ---- I-F3 (#361): every LENSES token must RESOLVE in the catalog -----------
+  # The whitelist is the tool's whole definition of "a lens that exists", and it
+  # was maintained BY HAND against a catalog that moved to letters. Measured
+  # 2026-12-13: `LENSES` still carried the five PRE-LETTER names (self,
+  # redundancy-ontology, efficiency-creep, cli-automation, deletion-safety), none
+  # of which any catalog entry defines. `oc-review-persist self "..."` therefore
+  # returned rc 0 and wrote a report that `check-cycle` can never expect and
+  # never count — an accepted input invisible to the gate whose entire job is
+  # counting inputs. Lens I scope (4) CATALOG HYGIENE states both directions:
+  # names must be in the briefs, and retired ones must be marked RETIRED + date.
+  # Neither held: absent from the briefs, and no record of retirement.
+  #
+  # The leg DERIVES the catalog's tokens with the SAME two patterns check-cycle
+  # uses (:135 reviewer letters, :139 standing-lens headings), so a token cannot
+  # be added to one without the other. It reads LENSES out of $ME rather than
+  # restating it — a copy here would be a second source of truth, and editing
+  # the real one would leave the copy (and the leg) green.
+  CATALOG="$(_cd="$(cd "$(dirname "$ME")/../.." 2>/dev/null && pwd)" && printf '%s' "$_cd")/review-lenses.md"
+  if [ -f "$CATALOG" ]; then
+    WHITELIST="$(sed -n 's/^LENSES="\(.*\)".*/\1/p' "$ME" | tr -s ' ' '\n' | sed '/^$/d' | sort -u)"
+    CAT_TOKENS="$( { sed -n 's/^ *- \*\*Reviewer \([A-Z]\) .*/\1/p' "$CATALOG"
+                     sed -n 's/^#\{2,6\} *STANDING LENS: *`\([a-z0-9-]*\)`.*/\1/p' "$CATALOG"; } | sort -u)"
+    okf "[ -n '$WHITELIST' ]" "lenses-whitelist-is-readable"
+    okf "[ -n '$CAT_TOKENS' ]" "lenses-catalog-tokens-are-readable"
+    UNRESOLVED="$(printf '%s\n' "$WHITELIST" | while read -r tok; do
+                    printf '%s\n' "$CAT_TOKENS" | grep -qxF "$tok" || printf '%s ' "$tok"
+                  done)"
+    if [ -z "$UNRESOLVED" ]; then P=$((P+1)); else F=$((F+1)); echo "  FAIL rp - lenses-tokens-resolve (no catalog entry defines: $UNRESOLVED)" >&2; fi
+    # And the converse direction: a catalog lens the tool cannot accept is the
+    # same defect mirrored — the reviewer runs, and the persist is refused.
+    UNACCEPTED="$(printf '%s\n' "$CAT_TOKENS" | while read -r tok; do
+                    printf '%s\n' "$WHITELIST" | grep -qxF "$tok" || printf '%s ' "$tok"
+                  done)"
+    if [ -z "$UNACCEPTED" ]; then P=$((P+1)); else F=$((F+1)); echo "  FAIL rp - catalog-tokens-accepted (LENSES omits: $UNACCEPTED)" >&2; fi
+  else
+    F=$((F+1)); echo "  FAIL rp - lenses-tokens-resolve (catalog not found at $CATALOG)" >&2
+  fi
+  # The removed names must now be REFUSED, and by the WHITELIST — not by some
+  # later guard that would make the assertion true for the wrong reason.
+  for legacy in self redundancy-ontology efficiency-creep cli-automation deletion-safety; do
+    bash "$ME" "$legacy" "x" --dir "$T" >"$T/vleg.out" 2>&1
+    if [ $? -eq 2 ] && grep -qF "unknown lens '$legacy'" "$T/vleg.out"; then P=$((P+1))
+    else F=$((F+1)); echo "  FAIL rp - legacy-lens-$legacy-refused-by-whitelist" >&2; fi
+  done
   echo "from file" > "$T/in.md"
   bash "$ME" B "@$T/in.md" --dir "$T" >/dev/null 2>&1; chk "at-file" 0 $?
   okf "grep -q 'from file' '$T/skill-review-B-$day.md'" "at-file-content"
