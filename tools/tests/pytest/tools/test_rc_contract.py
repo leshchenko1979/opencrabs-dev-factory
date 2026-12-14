@@ -609,3 +609,115 @@ def test_phantom_span_scan_can_fire(run_tool, tmp_path):
     assert _unknown_tool_hits(res.combined), (
         "the lint did not flag a fabricated `oc-ghost-tool` span — the control "
         "cannot fire, so the green above proves nothing:\n%s" % res.combined[-800:])
+
+# --- §48: every executable must be ABLE to write a tools.log row ------------
+#
+# #361 rows C1/F1. Every structural leg above reads the register in ONE
+# direction: row -> executable (§45), code/verb -> row (§46/§47). Nothing
+# asserted executable -> row, i.e. that a registered tool can emit a log line at
+# all. The gap was not theoretical: SEVEN live executables (oc-db-verify,
+# oc-db-vacuum, oc-poll, oc-ship-reconcile, oc-ship-watch,
+# oc-ontology-coverage, oc-issue-close) carried register rows and zero
+# oc_log/oc-log.sh/OC_TOOLS_LOG references, so they could never appear in the
+# unified log however often they ran — and that log is the fleet's only ground
+# truth about what ran. oc-issue-close made it acute: a close attempt that
+# failed left no fleet-visible trace anywhere, so its eleven refusal codes were
+# unreachable as evidence.
+#
+# WHY A LEG AND NOT A CENSUS PARAGRAPH. RC-CONTRACT's zero-log-row section
+# stated the population as four when the measured set was nine. Prose is
+# re-derived by hand and drifts; this leg re-derives it from the tree.
+
+# What counts as "can write a row": the bash lib's entry point, its path, the
+# Python lib's import forms, or the env var both read. Deliberately permissive
+# on SPELLING and strict on PRESENCE — a tool that mentions the lib but never
+# calls it is a weaker, different defect; a tool that has never heard of it is
+# this leg's class.
+LOG_REF_RE = re.compile(r"oc_log_init|oc-log\.sh|from oc_log import|import oc_log|OC_TOOLS_LOG")
+
+# The ONE earned exemption. ``tools/lib/oc-log.sh`` expands `${VAR:0:500}` to
+# clip log fields, which POSIX sh (dash) rejects with "Bad substitution", so a
+# ``#!/bin/sh`` tool cannot source it without breaking its own output. Named
+# explicitly — and the claim is re-DERIVED by
+# test_log_exemptions_are_earned, because a hand-kept set is exactly where a
+# second tool goes to hide.
+LOG_EXEMPT = {"oc-fmt"}
+
+def _exe_paths():
+    """{name: Path} for every enumerated oc-* executable (same walk as §45)."""
+    out = {}
+    for root, dirs, files in os.walk(cf.TOOLS_DIR):
+        dirs[:] = [d for d in dirs if d not in SKIP_DIR and not d.startswith(".")]
+        for f in files:
+            if not f.startswith("oc-") or ".bak" in f or ".pre-" in f:
+                continue
+            p = os.path.join(root, f)
+            if os.path.isfile(p) and os.access(p, os.X_OK):
+                out[f] = cf.Path(p)
+    return out
+
+def _shebang(path):
+    try:
+        return path.read_text(encoding="utf-8", errors="ignore").split("\n", 1)[0]
+    except OSError:
+        return ""
+
+def _has_log_ref(path):
+    try:
+        return bool(LOG_REF_RE.search(path.read_text(encoding="utf-8", errors="ignore")))
+    except OSError:
+        return False
+
+def _unlogged(paths):
+    """Enumerated, non-library, non-exempt executables with no log reference."""
+    return sorted(n for n, p in paths.items()
+                  if n not in LIB_RESIDENT and n not in LOG_EXEMPT and not _has_log_ref(p))
+
+def test_every_executable_sources_the_log_lib():
+    """#361 C1/F1: a registered tool that cannot log is invisible to the fleet."""
+    paths = _exe_paths()
+    assert len(paths) >= 45, "only %d executable(s) enumerated (floor 45)" % len(paths)
+    unlogged = _unlogged(paths)
+    assert not unlogged, (
+        "%d executable(s) carry a register row but no log instrumentation, so "
+        "they can never appear in tools.log (#361): %s\n"
+        "Source lib/oc-log.sh (bash) or import lib/oc_log.py (python) and call "
+        "its entry point." % (len(unlogged), unlogged))
+
+def test_log_exemptions_are_earned():
+    """POSITIVE control on the EXEMPTION: it must be a measurement, not a hole.
+
+    Two halves, both re-derived here rather than trusted. (a) each exempt tool
+    must still be a POSIX-sh script that still has no log reference — a stale
+    entry that was quietly wired would otherwise excuse nothing forever; (b) no
+    OTHER enumerated tool may be a POSIX-sh script, because a new one is a new
+    decision someone has to make out loud. Without (b) a second /bin/sh tool
+    joins the fleet and the exemption set silently under-covers.
+    """
+    paths = _exe_paths()
+    sh = {n for n, p in paths.items() if _shebang(p).lstrip().startswith("#!/bin/sh")}
+    assert sh == LOG_EXEMPT, (
+        "the POSIX-sh set moved to %s (pinned %s). Either the tool gained a bash "
+        "shebang — then drop it here and wire it to lib/oc-log.sh — or a NEW "
+        "/bin/sh tool joined the fleet and needs its own stated reason."
+        % (sorted(sh), sorted(LOG_EXEMPT)))
+    wired = sorted(n for n in LOG_EXEMPT if _has_log_ref(paths[n]))
+    assert not wired, (
+        "%s is exempt AND instrumented — the exemption is stale, drop it so the "
+        "leg above covers the tool" % wired)
+
+def test_log_lib_scan_can_fire(tmp_path):
+    """POSITIVE control: the SAME predicate must redden on a stripped copy.
+
+    Without this the leg above passes on a scanner that returns True for
+    everything — which is precisely how seven tools shipped into the gap.
+    """
+    paths = _exe_paths()
+    canary = next((n for n in ("oc-wt", "oc-poll") if n in paths and _has_log_ref(paths[n])), None)
+    assert canary, "no instrumented canary tool found — the control cannot be built"
+    text = paths[canary].read_text(encoding="utf-8", errors="ignore")
+    stripped = tmp_path / "oc-stripped"
+    stripped.write_text(LOG_REF_RE.sub("_gone_", text), encoding="utf-8")
+    assert not _has_log_ref(stripped), (
+        "the scanner cannot fire: stripping every log reference from %s still "
+        "read as instrumented, so the green above proves nothing" % canary)
