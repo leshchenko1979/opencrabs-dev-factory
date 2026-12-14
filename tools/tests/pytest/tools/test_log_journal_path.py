@@ -174,6 +174,182 @@ def test_log_scan_missing_file_is_rc4(tmp_path):
     assert r.returncode == 4, f"want rc 4, got {r.returncode}"
 
 
+# ---------------------------------------------------------------------------
+# #363 row 17 — a JSONL census must survive the NON-JSON rows the file carries
+# ---------------------------------------------------------------------------
+#
+# THE DEFECT: tools.log is documented as JSONL, but it carries two hand-appended
+# PROSE lines (an evidentiary actor-correction; deliberately not deleted). A
+# plain `jq -r '.tool'` over the whole file ABORTS at the first one, and the
+# truncation is SILENT to a reader who only looks at the printed rows — the
+# command has failed, but the output it already emitted looks like an answer.
+#
+# MEASURED on the live journal 2026-12-14 (125,144 lines, 2 prose rows at
+# 85,534 and 85,539): plain `jq -r '.tool'` emitted 85,533 rows and exited 5,
+# reporting **54** distinct tools; `fromjson?` emitted 125,142 rows and
+# reported **73**. Two prose lines hid NINETEEN tools — every census, ranking
+# and "is this tool used" answer drawn from the plain form is wrong from the
+# first prose line onward, and wrong in the direction that reads as disuse.
+#
+# So the recipe is part of the contract: `-Rr 'fromjson?'` is the ONLY correct
+# read of this file, and the legs below pin both the failure and the fix.
+
+_PROSE = [
+    "This is a prose line appended by hand (evidentiary actor-correction).",
+    "Another prose line, the 443 style — NOT deleted, deliberately.",
+]
+
+def _mixed_journal(tmp_path, n_before=3, n_after=3):
+    """A journal with prose lines BETWEEN valid rows — the live file's shape."""
+    p = tmp_path / "tools.log"
+    rows = [f'{{"ts":"2026-01-01T00:00:0{i}Z","tool":"oc-before","exit":0}}'
+            for i in range(n_before)]
+    rows += _PROSE
+    rows += [f'{{"ts":"2026-01-01T00:01:0{i}Z","tool":"oc-after","exit":0}}'
+             for i in range(n_after)]
+    p.write_text("\n".join(rows) + "\n")
+    return p, n_before + n_after
+
+def test_plain_jq_truncates_at_a_prose_row(tmp_path):
+    """The DEFECT, pinned: a plain read must fail, and must lose rows doing it.
+
+    Both halves matter. An rc-only assertion would pass a jq that failed but
+    still printed everything (there is none, but the leg should say WHY it is
+    red); a count-only assertion would pass a read that silently skipped the
+    prose without erroring, which is a different and worse contract.
+    """
+    p, total = _mixed_journal(tmp_path)
+    r = subprocess.run(["jq", "-r", ".tool", str(p)],
+                       capture_output=True, text=True)
+    assert r.returncode != 0, (
+        "plain jq read the prose rows without complaint — if the file ever stops "
+        "carrying prose, this leg and the recipe it guards are both moot")
+    got = [ln for ln in r.stdout.split("\n") if ln.strip()]
+    assert len(got) < total, (
+        "plain jq emitted %d rows of %d — it should STOP at the first prose line; "
+        "if it now reads the whole file, the documented hazard is gone" % (len(got), total))
+    assert "oc-after" not in got, (
+        "plain jq reached a row AFTER the prose line — then the truncation this "
+        "leg documents no longer happens and the recipe can be simplified")
+
+def test_fromjson_survives_the_prose_rows(tmp_path):
+    """The FIX: `-Rr 'fromjson?'` skips the unparseable lines and reads the rest.
+
+    This is the shape every recipe in RC-CONTRACT uses, and it is what makes the
+    census total rather than truncated.
+    """
+    p, total = _mixed_journal(tmp_path)
+    r = subprocess.run(["jq", "-Rr", "fromjson? | .tool", str(p)],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    got = [ln for ln in r.stdout.split("\n") if ln.strip()]
+    assert len(got) == total, (
+        "fromjson? emitted %d of %d rows — it must skip ONLY the prose, never a "
+        "valid row" % (len(got), total))
+    assert "oc-after" in got, (
+        "fromjson? did not reach the rows past the prose — the whole point of the "
+        "`?` is that the census continues")
+
+def test_census_join_reads_through_the_prose_rows(tmp_path):
+    """The SANCTIONED census helper must see the post-prose rows too.
+
+    A leg on the recipe alone would leave the shipped tool unguarded: the helper
+    is what the contract tells a reader to RUN, so it is the artifact under test.
+    """
+    p, total = _mixed_journal(tmp_path)
+    census = cf.TOOLS_DIR / "lib" / "oc-census-join.sh"
+    r = subprocess.run(["bash", str(census), str(p)],
+                       capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, r.stderr
+    # oc-after rows are folded through the retired-name table; either name counts
+    assert "oc-after" in r.stdout or "<retired>" in r.stdout, (
+        "the census lost every row past the prose lines:\n%s" % r.stdout)
+    counted = sum(int(ln.split()[0]) for ln in r.stdout.split("\n") if ln.strip())
+    assert counted == total, (
+        "the census counted %d rows of %d — prose lines must be skipped, not "
+        "truncate the walk:\n%s" % (counted, total, r.stdout))
+
+def _recipe_block():
+    """The fenced ```bash block under RC-CONTRACT's 'Recipes (verified live)'."""
+    text = (cf.TOOLS_DIR / "docs" / "RC-CONTRACT.md").read_text(encoding="utf-8")
+    lines = text.split("\n")
+    head = next((i for i, ln in enumerate(lines)
+                 if ln.strip() == "Recipes (verified live):"), None)
+    assert head is not None, (
+        "the 'Recipes (verified live)' heading is gone — if it was renamed, point "
+        "this leg at the new heading; if it was deleted, delete this leg")
+    start = next((i for i in range(head, len(lines)) if lines[i] == "```bash"), None)
+    assert start is not None, "the recipes section carries no ```bash block"
+    end = next((i for i in range(start + 1, len(lines)) if lines[i] == "```"), None)
+    assert end is not None, "the recipes ```bash block is unterminated"
+    return "\n".join(lines[start + 1:end])
+
+def _untolerant_jq_lines(block):
+    """Executable jq recipe lines that would ABORT on a prose row.
+
+    A line is admissible only if it reads raw (`-R`/`-Rr`) AND filters through
+    `fromjson?`, OR it is the sanctioned newest-line read (`tail -1 ... | jq -c`)
+    whose subject is a single line already assumed to be JSON. Comment lines are
+    skipped: the block documents the BROKEN form on purpose, to explain the fix.
+    """
+    bad = []
+    for ln in block.split("\n"):
+        t = ln.strip()
+        if not t or t.startswith("#") or "jq" not in t:
+            continue
+        if "fromjson?" in t:
+            continue
+        if t.startswith("tail -1") and "| jq -c ." in t:
+            continue
+        if "oc-census-join" in t:
+            continue
+        bad.append(t)
+    return bad
+
+def test_doc_recipes_tolerate_the_prose_rows():
+    """#363 row 17: the shipped recipes must not regress to a plain `jq -r`.
+
+    The block already explains why plain `jq` is wrong, but nothing stopped a
+    later edit from ADDING one — and a recipe labelled "verified live" that
+    aborts on line 85,535 is worse than no recipe, because the rows it printed
+    before dying look like the answer.
+    """
+    bad = _untolerant_jq_lines(_recipe_block())
+    assert not bad, (
+        "RC-CONTRACT ships jq recipe(s) that ABORT on the journal's prose rows:\n  "
+        + "\n  ".join(bad)
+        + "\nUse `-Rr 'fromjson? | ...'` (or the newest-line `tail -1 | jq -c .`).")
+
+def test_doc_recipe_scanner_can_fire():
+    """POSITIVE control: the scanner above must flag a plain `jq -r` recipe."""
+    block = _recipe_block()
+    assert not _untolerant_jq_lines(block), "precondition: the shipped block is clean"
+    planted = block + "\njq -r '.tool' tools.log | sort | uniq -c\n"
+    assert _untolerant_jq_lines(planted), (
+        "the scanner failed to flag a planted plain-`jq` recipe — a green above "
+        "would prove nothing")
+
+def test_plain_jq_and_fromjson_agree_on_a_clean_log(tmp_path):
+    """POSITIVE CONTROL: on a log with NO prose, both reads agree.
+
+    Without this, the legs above could pass a jq that is simply broken for any
+    input — the difference must be the prose, not the instrument.
+    """
+    p = tmp_path / "clean.log"
+    p.write_text("".join(
+        f'{{"tool":"oc-x","n":{i}}}\n' for i in range(6)), encoding="utf-8")
+    plain = subprocess.run(["jq", "-r", ".tool", str(p)],
+                           capture_output=True, text=True)
+    tolerant = subprocess.run(["jq", "-Rr", "fromjson? | .tool", str(p)],
+                              capture_output=True, text=True)
+    assert plain.returncode == 0 and tolerant.returncode == 0, (
+        "a CLEAN log must satisfy both reads; a failure here means the legs "
+        "above are measuring a broken jq, not the prose rows")
+    assert plain.stdout == tolerant.stdout, (
+        "the two reads disagree on a log with no prose:\nplain=%r\ntolerant=%r"
+        % (plain.stdout, tolerant.stdout))
+
+
 def test_log_scan_no_match_is_rc0_and_empty(tmp_path):
     """CONTROL for the two legs above: a readable file with no match is rc 0.
 

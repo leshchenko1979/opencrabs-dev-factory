@@ -238,13 +238,25 @@ record).
 Recipes (verified live):
 
 ```bash
-# NOTE (2026-09-11, toolsmith): tools.log is JSONL, but it carries 2 NON-JSON
-# lines (383, 443) — prose appended by hand on 2026-08-31; 443 is an
-# evidentiary actor-correction, so it is NOT deleted. A plain `jq -r` over the
-# whole file ABORTS there ("Invalid numeric literal at line 383"), which means
-# two of the recipes below were labelled "verified live" while they could not
-# run at all. They now read raw and skip unparseable lines (`-Rr 'fromjson?'`);
-# malformed lines are dropped SILENTLY, so if a count looks short, that is why.
+# NOTE (2026-09-11, toolsmith; numbers re-derived 2026-12-14 for #363 row 17):
+# tools.log is JSONL, but it carries NON-JSON lines — prose appended by hand, one
+# of them an evidentiary actor-correction, so they are NOT deleted. A plain
+# `jq -r` over the whole file ABORTS at the FIRST one and silently loses every
+# row after it, which is why these recipes read raw and skip unparseable lines
+# (`-Rr 'fromjson?'`); malformed lines are dropped SILENTLY, so if a count looks
+# short, that is why.
+#
+# DO NOT TRUST A LINE NUMBER IN THIS COMMENT — it goes stale on the next append.
+# Derive the current count, and re-derive the damage it does, with:
+#   jq -Rr 'fromjson? | .tool' tools.log | wc -l      # total readable rows
+#   jq -r '.tool' tools.log 2>/dev/null | wc -l       # rows before the ABORT
+#   jq -Rr 'fromjson? | .tool' tools.log | sort -u | wc -l   # distinct tools
+#   jq -r '.tool' tools.log 2>/dev/null | sort -u | wc -l    # distinct, truncated
+# Measured 2026-12-14 on a 125,144-line journal with 2 prose rows: the plain
+# form emitted 85,533 rows and exited 5, reporting 54 distinct tools where the
+# tolerant form reported 73. Two prose lines hid NINETEEN tools, and the loss
+# reads as DISUSE. The legs in tests/pytest/tools/test_log_journal_path.py
+# (test_plain_jq_truncates_at_a_prose_row and its three siblings) hold this.
 # failing invocations (note: rc≠0 is often a VERDICT, not a crash —
 # oc-drift-check 1 = DRIFT, oc-ledger law-digest 1 = digest drift; filter .tool first)
 jq -Rr 'fromjson? | select(.exit!=0) | [.ts,.tool,.exit,.args] | @tsv' tools.log
