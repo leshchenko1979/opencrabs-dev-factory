@@ -193,8 +193,36 @@ done
 
 FINDINGS=0; CITATIONS=0
 OUT=""; OUTJ=""; OUTC=""
+# #398: findings raised against an OUT-OF-PROFILE derived AGENTS.md — counted,
+# printed, and NOT counted toward FINDINGS (so they cannot drive exit 1). Set
+# up beside the profile-scope block in MAIN; empty until then, which is why the
+# membership test below is a no-op on a --file probe and on any tree with one
+# profile. See the PROFILE SCOPE note in MAIN for the decision and the rejected
+# alternative.
+OOP_FINDINGS=0; OUTO=""; OOP_HIT=""
+
+# is_out_of_profile <path> — rc 0 when <path> is a derived AGENTS.md belonging to
+# a profile that does not own this skill tree. Exact membership, never a pattern
+# match: the list is built by the derivation and a substring test would classify
+# `profiles/ops-x/AGENTS.md` as `profiles/ops/AGENTS.md`.
+is_out_of_profile() {
+  case " ${_OOP_ABS:-} " in *" $1 "*) return 0 ;; esac
+  return 1
+}
 
 add() { # $1=file $2=line $3=class $4=tool $5=token $6=detail
+  # #398: the profile-scope diversion sits HERE, in the finding path, and not in
+  # the shared derivation — the derivation is the ONE population both rosters
+  # use (#377) and narrowing it would leave the other profile's AGENTS.md
+  # linted by nothing. A finding against a file this lane may not edit is
+  # printed and counted so it stays visible, but it does not set the exit code.
+  if is_out_of_profile "$1"; then
+    OOP_FINDINGS=$((OOP_FINDINGS + 1))
+    OOP_HIT="$OOP_HIT $1"
+    OUTO="${OUTO}${1}:${2}: ${3} ${4} ${5} — ${6} [out-of-profile: not this lane's to edit]
+"
+    return 0
+  fi
   FINDINGS=$((FINDINGS + 1))
   OUT="${OUT}${1}:${2}: ${3} ${4} ${5} — ${6}
 "
@@ -1199,6 +1227,76 @@ for f in ${FILES:- $DEFAULT_CORPUS}; do
 done
 ABS="$ABS$_AGENTS_ABS"
 
+# ---------------------------------------------------------------------------
+# #398 — PROFILE SCOPE: a derived AGENTS.md this lane does not OWN is
+# CLASSIFIED, not graded.
+#
+# THE DEFECT. `oc_law_agents_files` derives its population by globbing
+# `"$root"/profiles/*/AGENTS.md` (#377), which is correct for a population and
+# wrong for a JURISDICTION: the moment the glob was added, this gate began
+# grading `/root/.opencrabs/profiles/family/AGENTS.md` (411L/34097B, genuinely
+# over the cap) from an OPS lane that may not edit it — the ops AGENTS.md
+# session rule is "Do not edit the default-profile or non-ops brain files". A
+# gate that is red on day one for a file the grading lane is forbidden to touch
+# gets muted, and muting takes the real check with it. That is the same failure
+# this tool already refuses for out-of-tree § citations, so it is refused the
+# same way: PRINTED, COUNTED, NEVER FAILED. The file stays visible in every run
+# so it cannot be forgotten, and it never turns the exit code red.
+#
+# THE REJECTED ALTERNATIVE, stated so it is not re-proposed: narrowing the glob
+# to the owning profile would leave family's AGENTS.md linted by NOTHING AT ALL,
+# because only `ops` carries this skill tree (`ls -d
+# /root/.opencrabs/profiles/*/skills/opencrabs-dev` -> ops only). Silence is
+# worse than a counted pass: a file nobody measures reads exactly like a file
+# that is fine. The classification therefore lives HERE, in the finding/exit
+# path, and the shared derivation is left untouched — it is the ONE derivation
+# shared with `oc-ledger`'s LAW_FILES and `test_agents_law_corpus.py` pins that
+# (#377 invariant).
+#
+# WHO OWNS THIS TREE. The profile whose `skills/opencrabs-dev` IS this skill dir
+# (the live tree), or — when the skill dir is a worktree outside `profiles/` —
+# every profile that carries the skill at all. The derivation ROOT's own
+# `AGENTS.md` stays IN-PROFILE: it is not selected by the `profiles/*` glob that
+# created this defect, and excluding it would silently restore the #377 hole
+# (the most expensive file in the system, ungated) that the glob was added to
+# close.
+_ag_home="${OC_LAW_AGENTS_HOME:-$HOME/.opencrabs}"
+_ag_owners=""; _ag_exact=0
+if [ -n "$_AGENTS_ABS" ]; then
+  _sd_real="$(cd "$SKILL_DIR" 2>/dev/null && pwd -P)" || _sd_real="$SKILL_DIR"
+  for _ap in "$_ag_home"/profiles/*/; do
+    [ -d "${_ap}skills/opencrabs-dev" ] || continue
+    _apn="${_ap%/}"; _apn="${_apn##*/}"
+    _ap_real="$(cd "${_ap}skills/opencrabs-dev" 2>/dev/null && pwd -P)" || _ap_real=""
+    if [ -n "$_ap_real" ] && [ "$_ap_real" = "$_sd_real" ]; then
+      _ag_owners="$_ag_owners $_apn"; _ag_exact=1
+    fi
+  done
+  if [ "$_ag_exact" = 0 ]; then
+    for _ap in "$_ag_home"/profiles/*/; do
+      [ -d "${_ap}skills/opencrabs-dev" ] || continue
+      _apn="${_ap%/}"; _apn="${_apn##*/}"
+      _ag_owners="$_ag_owners $_apn"
+    done
+  fi
+fi
+# The out-of-profile member set, as an ABSOLUTE-path list for string membership.
+# A member is out-of-profile when it is `$root/profiles/<P>/AGENTS.md` for a <P>
+# that does not own this tree. Nothing else is classified.
+_OOP_ABS=""; _OOP_NAMES=""
+if [ -n "$_AGENTS_ABS" ] && [ -n "$_ag_owners" ]; then
+  for _af in $_AGENTS_ABS; do
+    case "$_af" in
+      "$_ag_home"/profiles/*/AGENTS.md)
+        _apn="${_af#"$_ag_home"/profiles/}"; _apn="${_apn%%/*}"
+        case " $_ag_owners " in
+          *" $_apn "*) : ;;                      # in-profile: graded as usual
+          *) _OOP_ABS="$_OOP_ABS $_af"; _OOP_NAMES="$_OOP_NAMES $_apn" ;;
+        esac ;;
+    esac
+  done
+fi
+
 # factory #377: `--corpus` answers "what does this gate actually read" about the
 # gate itself. The measured defect (#377) was `DEFAULT_CORPUS n=21 members
 # matching AGENTS: []` — a fact only findable by reading the source array by
@@ -1209,6 +1307,12 @@ if [ "$SHOW_CORPUS" = 1 ]; then
     "$(printf '%s\n' $DEFAULT_CORPUS | grep -c .)" \
     "$(printf '%s\n' $DEFAULT_CORPUS | grep -c 'AGENTS' || true)"
   oc_law_agents_list "AGENTS-derived"
+  # #398: the SCOPE decision is reported for the same reason the population is —
+  # an exemption that is not printed is indistinguishable from a check that
+  # silently stopped running.
+  printf 'AGENTS-scope: owner profile %s\n' \
+    "$( [ -n "$_ag_owners" ] && printf '%s' "${_ag_owners# }" || printf '(none — this tree is outside every profile)')"
+  for _ap in ${_OOP_ABS:-}; do printf 'AGENTS-scope: out-of-profile %s (counted, never failed)\n' "$_ap"; done
   printf 'oc-lint-laws: resolved corpus n=%s file(s):\n' "$(printf '%s\n' $ABS | grep -c .)"
   for _p in $ABS; do printf '  %s\n' "$_p"; done
   exit 0
@@ -1611,6 +1715,37 @@ _sc_n=0; _sc_in=0; _sc_out=0; _sc_nbad=0; _sc_bad=""; _sc_outlist=""
 # matched on its own so the `` `SKILL.md` §X `` and `` `SKILL.md`§X `` forms both
 # extract (see the EXTRACTION SHAPE note above). Every match on a line is taken,
 # because three live lines carry two citations each.
+#
+# #398 — THE SPAN ENDS AT THE SENTENCE'S NEXT CITATION BOUNDARY. The hard
+# terminators above (backtick, `;`, `|`, `**`, sentence-final `.`) bound most
+# spans, but a COMMA did not, and the live corpus carries the shape
+# `... §Item 2, and 17 (build triggers) in `SKILL.md` §Hard rules`, where the
+# clause after the comma belongs to the NEXT citation and not to this section's
+# name. The span ran on to the backtick, so
+# `§Item 2, and 17 (build triggers) in` was judged against a section that
+# genuinely exists at reference-fleet-design-gate.md:5 — a FALSE ACCUSATION
+# AGAINST CORRECT LAW, the one failure this tool must not make (PREDICATE note,
+# top of file). It fired on the live corpus the first day the corpus grew.
+#
+# WHY NOT `,` UNCONDITIONALLY. Real section names DO carry commas — `§Duty 4/6,`
+# and `§Box law, one` both resolve on the live corpus today — and cutting at
+# every comma would accuse those: the same defect from the other side. The
+# discriminator is the FURTHER CITATION, not the comma. Only a clause that
+# itself cites `*.md §` proves the comma separates two citations rather than
+# one name, so only that shape licenses a cut.
+#
+# The clause is bounded by the SAME hard terminators the span uses, minus the
+# backtick: the second citation's own target is normally backticked, so cutting
+# the clause at a backtick would hide the very citation that licenses the cut.
+#
+# THE FIRST QUALIFYING COMMA WINS, not the last. A rightmost cut is not safe:
+# given `§Item 2, and 17 (build triggers), in `SKILL.md` §X` it keeps
+# `Item 2, and 17 (build triggers)`, which resolves to nothing and re-creates
+# the false accusation one comma over.
+#
+# NOTHING IS LOST: the `while (match(...))` loop re-matches from the boundary, so
+# the one live line yields TWO citations before and after this rule alike — the
+# second one (`SKILL.md` §Hard rules) is still extracted and still judged.
 _sc_extract() {
   awk '
     { rest=$0
@@ -1623,6 +1758,20 @@ _sc_extract() {
         i=index(sec,"|");  if(i>0) sec=substr(sec,1,i-1)
         i=index(sec,"**"); if(i>0) sec=substr(sec,1,i-1)
         if (match(sec, /\.([ \t]|$)/)) sec=substr(sec,1,RSTART-1)
+        # #398: a COMMA ends the span only when the clause it opens introduces
+        # a further `*.md §` citation. See the note above the function.
+        _c=0; _p=1
+        while ((_q=index(substr(sec,_p),","))>0) {
+          _pos=_p+_q-1
+          _tail=substr(rest,_pos+1)
+          _j=index(_tail,";");  if(_j>0) _tail=substr(_tail,1,_j-1)
+          _j=index(_tail,"|");  if(_j>0) _tail=substr(_tail,1,_j-1)
+          _j=index(_tail,"**"); if(_j>0) _tail=substr(_tail,1,_j-1)
+          if (match(_tail, /\.([ \t]|$)/)) _tail=substr(_tail,1,RSTART-1)
+          if (match(_tail, /[A-Za-z0-9_.\/-]+\.md`?[ \t]*§[ \t]*/)) { _c=_pos; break }
+          _p=_pos+1
+        }
+        if (_c>0) sec=substr(sec,1,_c-1)
         sub(/[ \t]+$/,"",sec)
         printf "%d\t%s\t%s\n", FNR, tgt, sec
       }
@@ -1716,6 +1865,21 @@ if [ "$JSON" = 1 ]; then
 else
   [ -n "$OUT" ] && printf '%s' "$OUT"
   [ "$SHOWCIT" = 1 ] && [ -n "$OUTC" ] && printf '%s' "$OUTC"
+fi
+
+# #398 — OUT-OF-PROFILE FINDINGS ARE PRINTED ON EVERY RUN AND NEVER FAIL IT.
+# The line goes to stderr beside the § census for the same reason that one does:
+# the number is the payload, and a silent exemption reads exactly like a check
+# that never ran. The findings themselves are printed too, so the file stays
+# VISIBLE rather than merely counted — the exemption is "this lane may not edit
+# it", never "this file is fine".
+if [ "$OOP_FINDINGS" -gt 0 ]; then
+  [ "$JSON" = 1 ] || printf '%s' "$OUTO"
+  printf 'oc-lint-laws: out-of-profile findings: %d in %s — counted, NOT failed: this lane does not own that profile\n' \
+    "$OOP_FINDINGS" "$(printf '%s' "$OOP_HIT" | tr ' ' '\n' | awk 'NF' | sort -u | tr '\n' ' ' | sed 's/ $//')" >&2
+else
+  printf 'oc-lint-laws: out-of-profile findings: 0 (%d member(s) derived outside this lane, none over cap)\n' \
+    "$(printf '%s' "${_OOP_ABS:-}" | tr ' ' '\n' | awk 'NF' | wc -l | tr -d ' ')" >&2
 fi
 
 if [ "$FINDINGS" -gt 0 ]; then
