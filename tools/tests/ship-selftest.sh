@@ -745,6 +745,175 @@ EOF
   grep -q "LEG4 ship ORDER-GATE-FAILED" "$T/journal.log" && ok "journal-ship-order-gate-failed" || bad "journal-ship-order-gate-failed"
   grep -q "LEG4 ship INFRA" "$T/journal.log" && bad "order-gate-not-infra" || ok "order-gate-not-infra"
 
+  # 3d-ter. #397: THE ANCESTRY REFUSAL A **REAL** --from-main CHAIN PRODUCES.
+  #
+  # THE DEFECT THIS PINS. `oc-ship:3279-3281` matched only the two rebase-*
+  # tokens. But `oc-build` branches on --from-main FIRST (oc-build:702) and all
+  # four rebase-* rc-5 emitters (oc-build:737/750/911/922) sit in the
+  # `elif`/`else` half that arm SKIPS (closed oc-build:945). The rc 5 a
+  # --from-main chain ACTUALLY produces is oc-build:709's
+  # `OC_DEPLOY_GATE=from-main-not-ancestor`, which matched neither pattern, so
+  # REBASE_CAUSE stayed empty and control fell to the rc 8 arm -- reporting
+  # "SHIP-WAIT-TIMEOUT ... do NOT re-dispatch it" for a chain that dispatched
+  # NOTHING, whose real remedy is to land the sha.
+  #
+  # WHY §3c ABOVE CANNOT CATCH IT, and why this leg is not a duplicate of it:
+  # §3c and §3d inject the token through `FAKE_SHIP_STDERR` on a stub deploy
+  # binary. That proves the MAPPING works; it proves nothing about whether a
+  # real chain can DELIVER the token. Fixture-injected is not produced -- the
+  # exact selftest hole #397 records. So this leg drives the REAL
+  # `tools/ship/oc-build` (OC_DEPLOY_BIN points at it) and asserts the token
+  # appears in the output as something oc-build WROTE, not something the
+  # fixture handed the chain.
+  #
+  # THE INTERLEAVING IS REAL, not a stub: the chain's own ancestry check
+  # (:3024) reads origin/main and PASSES; then the fork-rebase window rewrites
+  # main's history (same tree, new sha) BEFORE oc-build's own fetch, so the
+  # sha it was told had landed is genuinely no longer an ancestor. That is the
+  # race the issue names. The hook is OC_DEPLOY_FETCH (oc-build:686), the seam
+  # built for exactly this post-fetch/pre-read window.
+  #
+  # HERMETIC: its own bare origin + clone (never $T/clone, which earlier legs
+  # force-push), OC_DEPLOY_REMOTE at the local bare repo, OC_DEPLOY_GH at a
+  # RECORDING stub, OC_DEPLOY_CARRIER at a stub. The gh stub is what makes
+  # "nothing was dispatched" a MEASUREMENT: on this path oc-build dies before
+  # the dispatch, so an empty gh log is the positive evidence that no carrier
+  # run was cut -- the claim the rc 8 message got exactly backwards.
+  mkdir -p "$T/state-397"
+  git init -q --bare "$T/origin-397.git"
+  git init -q "$T/clone-397"
+  git -C "$T/clone-397" config user.email t@t
+  git -C "$T/clone-397" config user.name t
+  echo base > "$T/clone-397/base.txt"
+  git -C "$T/clone-397" add -A && git -C "$T/clone-397" commit -qm base
+  git -C "$T/clone-397" branch -M main
+  git -C "$T/clone-397" remote add origin "$T/origin-397.git"
+  git -C "$T/clone-397" push -q origin main
+  printf '#!/usr/bin/env bash\necho telegram\n' > "$T/fake-carrier-397"
+  # THE NETWORK STUB IS A TRIPWIRE, NOT A RECORDER (#397 review). This leg runs
+  # the REAL oc-build, which is the only leg in the suite that does -- so a
+  # future edit that reaches the dispatch path would spend REAL CI minutes and
+  # open a REAL run against a sha that does not exist (measured once during
+  # development of this very leg: run 49186262616, conclusion=failure, on a
+  # headSha absent from the repo). A stub that records and exits 0 makes that
+  # leak invisible: oc-build would treat it as a successful dispatch and carry
+  # on. So the stub APPENDS a line and then FAILS LOUDLY, and the leg asserts
+  # the log is EMPTY -- both the count and the exit status are evidence.
+  #
+  # The count is the guard that survives a rewrite: GH_CALLS_397 is compared
+  # against an expected 0 below, so any new call path reddens even if it
+  # swallows the stub's non-zero status.
+  cat > "$T/fake-gh-397" <<'EOF397'
+#!/usr/bin/env bash
+printf 'GH-CALLED: %s\n' "$*" >> "$GHLOG397"
+echo "gh-397 STUB REFUSED: this leg must never reach the network (argv: $*)" >&2
+exit 97
+EOF397
+  chmod +x "$T/fake-carrier-397" "$T/fake-gh-397"
+  # PATH-SCOPED belt-and-braces: a bare `gh` anywhere in the tree resolves to
+  # the same tripwire, so a path that forgets OC_DEPLOY_GH still cannot dial out.
+  mkdir -p "$T/bin397"
+  cat > "$T/bin397/gh" <<'EOF397'
+#!/usr/bin/env bash
+printf 'GH-CALLED(bare): %s\n' "$*" >> "$GHLOG397"
+echo "bare gh STUB REFUSED: this leg must never reach the network (argv: $*)" >&2
+exit 97
+EOF397
+  chmod +x "$T/bin397/gh"
+  # Land a commit (the editor-lane landing the flag asserts), then remember it.
+  git -C "$T/clone-397" checkout -q main
+  printf 'landed\n' >> "$T/clone-397/fm.txt"
+  git -C "$T/clone-397" add -A
+  git -C "$T/clone-397" commit -qm "feat: landed by the editor lane (#397 fixture)" \
+    --trailer "Session-Id: $FIXTURE_SESSION"
+  SHA397="$(git -C "$T/clone-397" rev-parse HEAD)"
+  git -C "$T/clone-397" push -q origin "$SHA397:main"
+  git -C "$T/clone-397" reset -q --hard origin/main
+  # THE FORK-REBASE WINDOW: rewrite main's history to the same TREE under a new
+  # sha, force-push it, and only THEN do the real fetch the tool asked for. The
+  # landed sha stops being an ancestor; nothing about the tree changed, which is
+  # why the remedy is "land it", not "fix the tree".
+  cat > "$T/rebased-fetch-397" <<EOF
+#!/usr/bin/env bash
+git -C "$T/clone-397" checkout -qB rebased-397 $SHA397
+git -C "$T/clone-397" commit -q --amend -m "feat: landed (rewritten by the fork-rebase window)" --trailer "Session-Id: $FIXTURE_SESSION" || exit 9
+git -C "$T/clone-397" push -q -f origin rebased-397:main
+git -C "$T/clone-397" checkout -q main
+exec git "\$@"
+EOF
+  chmod +x "$T/rebased-fetch-397"
+  # THE STUB MUST BE SHOWN ABLE TO REFUSE before it is trusted as a witness: a
+  # stub that silently exits 0 would make "zero calls" indistinguishable from
+  # "calls that were swallowed". Arm 3d-ter-z below drives it on purpose and
+  # requires BOTH a non-zero exit and a recorded line.
+  GHLOG397="$T/gh-397.log"
+  export GHLOG397
+  _stub_rc=0; _stub_out="$(GHLOG397="$GHLOG397" "$T/fake-gh-397" workflow run x 2>&1)" || _stub_rc=$?
+  [ "$_stub_rc" -ne 0 ] && grep -q 'STUB REFUSED' <<< "$_stub_out" \
+    && ok "from-main-not-ancestor-gh-stub-refuses" \
+    || bad "from-main-not-ancestor-gh-stub-refuses: the tripwire answered rc=$_stub_rc and said '$_stub_out' — a stub that does not refuse cannot witness a leak"
+  grep -q 'GH-CALLED: workflow run x' "$GHLOG397" 2>/dev/null \
+    && ok "from-main-not-ancestor-gh-stub-records" \
+    || bad "from-main-not-ancestor-gh-stub-records: the tripwire did not log its own call, so the count guard below would read a false zero"
+  # Reset the log AFTER the positive control, so the count below measures only
+  # the chain under test.
+  rm -f "$GHLOG397" "$T/journal.log"
+  RC=0; OUT="$(cd "$T/clone-397" && PATH="$T/bin397:$PATH" OC_SHIPCHAIN_IMPL=0 \
+    OC_PRCHECKS_BIN="$T/fake-prchecks" OC_ISSUELOG_BIN="$T/fake-issuelog" \
+    OC_DEPLOY_BIN="$(cd "$(dirname "$SELF")" && pwd)/oc-build" \
+    OC_FORK_REPO="$T/clone-397" OC_TOOLS_NOLOG=1 OC_SHIPCHAIN_NO_ISSUE_PROBE=1 \
+    OC_SHIPCHAIN_LEDGER="$T/journal.log" OC_SHIPCHAIN_FREEZE_OVERRIDE=1 \
+    OC_DEPLOY_STATE_DIR="$T/state-397" OC_SHIPCHAIN_IN_UNIT_CGROUP=0 \
+    OC_DEPLOY_REMOTE="$T/origin-397.git" OC_DEPLOY_FETCH="$T/rebased-fetch-397" \
+    OC_DEPLOY_CARRIER="$T/fake-carrier-397" OC_DEPLOY_GH="$T/fake-gh-397" \
+    GHLOG397="$GHLOG397" \
+    bash "$SELF" --from-main "$SHA397" --wait 5 2>&1)" || RC=$?
+  # THE ORACLE IS rc 5, NOT rc 8: this is a lane fix, not a budget expiry.
+  check_rc "from-main-not-ancestor-real-chain-rc5" "$RC" 5
+  # THE TOKEN MUST BE IN THE OUTPUT AS oc-build's OWN LINE. This is the arm a
+  # fixture-injected leg cannot write: if a future edit re-shadows the
+  # --from-main arm or renames the emitter, the real tool stops saying this and
+  # the leg reddens even though every FAKE_SHIP_STDERR arm above stays green.
+  case "$OUT" in *"OC_DEPLOY_GATE=from-main-not-ancestor"*) ok "from-main-not-ancestor-real-chain-produces-token" ;;
+                 *) bad "from-main-not-ancestor-real-chain-produces-token: the REAL oc-build did not emit the token: $OUT" ;; esac
+  # THE DEFECT ITSELF, asserted in the negative: the misdiagnosis must be GONE.
+  # Without this arm the leg would pass on a fix that printed the ancestry line
+  # AND still fell through to the timeout verdict.
+  case "$OUT" in *"SHIP-WAIT-TIMEOUT"*) bad "from-main-not-ancestor-real-chain-not-wait-timeout: rc 5 was reported as SHIP-WAIT-TIMEOUT 'do NOT re-dispatch it' for a chain that dispatched nothing (#397)" ;;
+                 *) ok "from-main-not-ancestor-real-chain-not-wait-timeout" ;; esac
+  case "$OUT" in *"NOT an ancestor of fork main"*) ok "from-main-not-ancestor-real-chain-names-the-cause" ;;
+                 *) bad "from-main-not-ancestor-real-chain-names-the-cause: $OUT" ;; esac
+  # THE REMEDY: land the sha. A message that says "rebase" here would send the
+  # lane to fix a branch that is not the problem.
+  case "$OUT" in *"Land it first"*) ok "from-main-not-ancestor-real-chain-prescribes-landing" ;;
+                 *) bad "from-main-not-ancestor-real-chain-prescribes-landing: $OUT" ;; esac
+  grep -q "LEG4 ship NOT-ANCESTOR" "$T/journal.log" \
+    && ok "from-main-not-ancestor-real-chain-journal" \
+    || bad "from-main-not-ancestor-real-chain-journal"
+  grep -q "LEG4 ship WAIT-TIMEOUT" "$T/journal.log" \
+    && bad "from-main-not-ancestor-real-chain-journal-not-wait-timeout" \
+    || ok "from-main-not-ancestor-real-chain-journal-not-wait-timeout"
+  # NOTHING WAS DISPATCHED -- asserted as a COUNT, not as an absence of
+  # symptoms. The rc 8 message said "do NOT re-dispatch it", which presumes a
+  # run exists; this leg's whole point is that none does. The expected count is
+  # 0: on this path oc-build dies at :709, before any carrier call. A future
+  # edit that re-opens a network path cannot pass this even if it swallows the
+  # stub's exit status, because the stub APPENDS before it fails.
+  GH_CALLS_397=0
+  [ -f "$GHLOG397" ] && GH_CALLS_397="$(wc -l < "$GHLOG397" | tr -d ' ')"
+  [ "${GH_CALLS_397:-0}" = "0" ] \
+    && ok "from-main-not-ancestor-real-chain-dispatched-nothing (gh calls: 0)" \
+    || bad "from-main-not-ancestor-real-chain-dispatched-nothing: expected 0 gh calls, got ${GH_CALLS_397:-?}: $(cat "$GHLOG397" 2>/dev/null)"
+  # The refusal must also be the ANCESTRY one, so a chain that refused EARLIER
+  # for an unrelated reason cannot satisfy the count above.
+  case "$OUT" in *"STUB REFUSED"*) bad "from-main-not-ancestor-real-chain-no-stub-refusal-in-output: the chain reached the network tripwire: $OUT" ;;
+                 *) ok "from-main-not-ancestor-real-chain-no-stub-refusal-in-output" ;; esac
+  # POSITIVE CONTROL for the refusal's CAUSE: the fixture must really have
+  # broken the ancestry, or "the tool refused" could be a fixture accident.
+  git -C "$T/clone-397" merge-base --is-ancestor "$SHA397" origin/main \
+    && bad "from-main-not-ancestor-real-chain-fixture-broke-ancestry: the sha is still an ancestor, so the refusal above came from something else" \
+    || ok "from-main-not-ancestor-real-chain-fixture-broke-ancestry"
+
   # 3e. the LEG4 --wait DEFAULT is the other half of the fix: with no --wait
   #     flag the chain must hand ship a budget that outlasts a real carrier
   #     build. The old 900 s default expired on every one of the 10 most
