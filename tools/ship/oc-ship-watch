@@ -92,7 +92,13 @@
 #   STALE chain=<id> sha=<sha> pid=<pid|-> why=<no-pid|pid-dead|no-terminal-row>
 #   WAKE chain=<id> sha=<sha> why=<...> age=<...>       (--wake only)
 #   ESCALATE chain=<id> sha=<sha> stale-for=<...>        (--wake only)
-#   wake: due=<n> suppressed=<n> escalated=<n> deployed=<n>   (--wake only)
+#   wake: due=<n> suppressed=<n> escalated=<n> deployed=<n> src=<WT|PUB|OTHER> sha=<...>
+#                                                             (--wake only)
+#     `src`/`sha` name the COPY OF THIS TOOL that produced the report and the
+#     commit its bytes correspond to, so a cron running a stale worktree copy is
+#     visible in the very line a lane reads (#363 row 7). `sha=dirty` means the
+#     file has bytes no commit owns; `sha=unknown` means provenance is
+#     unprovable (not a git repo, or no git).
 #     `deployed` counts stale chains whose sha is ALREADY an ancestor of
 #     deployed.sha: suppressed before the age window, so they neither wake nor
 #     escalate. A MEASURED count, not an inference from a short line.
@@ -501,6 +507,44 @@ ship_watch_lane_name() { # $1=session uuid
     fi
   fi
   printf 'session %s' "${u:0:8}"
+}
+
+# ship_watch_source_identity -> "src=<WT|PUB|OTHER> sha=<short|dirty|unknown>"
+#
+# THE ARTIFACT THAT SPEAKS MUST NAME ITSELF. A cron selects this tool by PATH,
+# and the path it prefers can be a worktree copy that lags its own HEAD -- which
+# is exactly what happened for ~16 hours on 2026-12-02: the trigger ran
+# /root/oc-wt/ship-discover/tools/ship/oc-ship-watch, a working file byte-
+# identical to a pre-fix commit, so every tick since ran code with no
+# ship_watch_is_deployed at all. The report looked healthy because the STALE
+# tool was the one describing the fleet.
+#
+# A lane reading the wake line had no way to see that. `src=` names WHICH copy
+# executed (WT = a worktree path, PUB = the published skill checkout, OTHER =
+# anything else) and `sha=` names the COMMIT its bytes correspond to. An mtime
+# and a branch name are both useless here -- the defect IS a worktree whose
+# working file lags its HEAD, so the file's own content is what must be read.
+# Three states, and the third is the honest one: a DIRTY file has bytes no
+# commit owns, so reporting HEAD's sha would be the very lie this field exists
+# to prevent; outside a git repo, provenance is unprovable and `unknown` says so.
+ship_watch_source_identity() {
+  local dir sha="" src="OTHER"
+  dir="$(cd "$(dirname "$SELF")" 2>/dev/null && pwd)" || { printf 'src=OTHER sha=unknown'; return 0; }
+  case "$dir" in
+    */oc-wt/*|*/opencrabs-wt/*) src="WT" ;;
+    */profiles/*/skills/opencrabs-dev/tools/ship) src="PUB" ;;
+  esac
+  if command -v git >/dev/null 2>&1 && git -C "$dir" rev-parse --git-dir >/dev/null 2>&1; then
+    if git -C "$dir" diff --quiet -- "$(basename "$SELF")" 2>/dev/null; then
+      sha="$(git -C "$dir" log -1 --format=%h -- "$(basename "$SELF")" 2>/dev/null)" || sha=""
+      [ -n "$sha" ] || sha="unknown"
+    else
+      sha="dirty"
+    fi
+  else
+    sha="unknown"
+  fi
+  printf 'src=%s sha=%s' "$src" "$sha"
 }
 
 # ship_watch_wake_map -> "<chain> <newest_iso> <oldest_iso>" per chain, ONE read.
@@ -1779,7 +1823,8 @@ EOF3
     if [ "$n_due" -gt 0 ] || [ "$n_escalated" -gt 0 ]; then
       printf '%s' "$wake_lines" >&"$_wake_fd"
       printf '%s' "$escalate_lines" >&"$_wake_fd"
-      printf 'wake: due=%s suppressed=%s escalated=%s deployed=%s\n' "$n_due" "$n_suppressed" "$n_escalated" "$n_deployed" >&"$_wake_fd"
+      printf 'wake: due=%s suppressed=%s escalated=%s deployed=%s %s\n' \
+        "$n_due" "$n_suppressed" "$n_escalated" "$n_deployed" "$(ship_watch_source_identity)" >&"$_wake_fd"
     fi
 
     # --apply is what ACTS. Report-only decides and prints, and writes nothing --
@@ -3639,6 +3684,70 @@ EOF
   chk "watch-wake-first-rc" "$rcw" 0
   chk "watch-wake-first-count" "$(nnotify)" "1"
   case "$wout" in *"wake: due=1 suppressed=0"*) ok "watch-wake-reports-due" ;; *) bad "watch-wake-reports-due: $wout" ;; esac
+
+  # 14a-bis. THE WAKE LINE NAMES THE COPY THAT PRODUCED IT (#363 row 7). The
+  # incident: a cron preferred a WORKTREE copy of this very tool whose working
+  # file lagged its HEAD by ~16 hours, so every tick ran pre-fix code and the
+  # report looked healthy because the stale tool was describing the fleet. The
+  # wake line is the artifact a lane reads, so provenance has to be IN it.
+  #
+  # Three assertions, and the third is the one that makes the other two mean
+  # anything: a leg that merely greps for `src=` passes on a hardcoded string.
+  # So the helper is driven directly against a fixture repo whose state we
+  # control, and each state must produce its OWN answer.
+  local _si
+  _si="$(ship_watch_source_identity)"
+  case "$_si" in
+    "src="*" sha="*) ok "watch-wake-src-field-shape" ;;
+    *) bad "watch-wake-src-field-shape (helper printed '$_si')" ;;
+  esac
+  # The summary line CARRIES the helper's answer -- not a lookalike, the value.
+  case "$wout" in
+    *"wake: due=1"*" $_si"*) ok "watch-wake-line-carries-src" ;;
+    *) bad "watch-wake-line-carries-src (line lacks '$_si')" ;;
+  esac
+  # CONTROL: the three states are DISTINGUISHABLE. A clean tracked file names a
+  # sha; the same file edited names `dirty`; outside a repo it names `unknown`.
+  # Without this, `sha=` could be one constant and every assertion above passes.
+  # $SELF is RELATIVE here, so it must be resolved BEFORE any cd: a subshell
+  # that cd's first turns `cp "$SELF"` into a missing-file copy, and under
+  # `set -e` that aborts the whole selftest with no FAIL line -- which is exactly
+  # how this leg first failed (exit 1, silent). Absolute path, and every step
+  # guarded, so a broken fixture reports as a leg rather than as a crash.
+  local _fr="$T/srcid-repo" _seen="" _selfabs
+  _selfabs="$(cd "$(dirname "$SELF")" && pwd)/$(basename "$SELF")"
+  # The EXTRACTOR always reads the REAL tool file ($2); only $SELF varies, so
+  # the probe path need not exist. Reading the probe path itself was the first
+  # bug here: sed on a missing file yields an empty function and the leg fails
+  # for a reason that has nothing to do with the predicate under test.
+  srcid_probe() { # $1=path to report as SELF
+    bash -c 'SELF="$1"; . /dev/stdin <<<"$(sed -n "/^ship_watch_source_identity()/,/^}/p" "$2")"; ship_watch_source_identity' _ "$1" "$_selfabs" 2>/dev/null || printf 'src=OTHER sha=unknown'
+  }
+  mkdir -p "$_fr/tools/ship"
+  ( cd "$_fr" && git init -q . && git config user.email t@t && git config user.name t \
+      && cp "$_selfabs" tools/ship/oc-ship-watch && git add -A \
+      && git commit -q -m "fixture" ) >/dev/null 2>&1 \
+    || bad "watch-srcid-fixture-built (could not build the fixture repo)"
+  # (i) a CLEAN tracked file names a sha, never `dirty` and never empty
+  _seen="$(srcid_probe "$_fr/tools/ship/oc-ship-watch")"
+  case "$_seen" in
+    *"sha=dirty"*) bad "watch-srcid-fixture-clean (a just-committed file read dirty)" ;;
+    *"sha="*|*"sha=") ok "watch-srcid-clean-names-a-sha" ;;
+    *) bad "watch-srcid-clean-names-a-sha (got '$_seen')" ;;
+  esac
+  # (ii) the SAME file edited names `dirty` -- HEAD's sha would be a lie
+  printf '\n# edited\n' >> "$_fr/tools/ship/oc-ship-watch"
+  _seen="$(srcid_probe "$_fr/tools/ship/oc-ship-watch")"
+  case "$_seen" in
+    *"sha=dirty"*) ok "watch-srcid-dirty-is-named" ;;
+    *) bad "watch-srcid-dirty-is-named (an edited file reported '$_seen')" ;;
+  esac
+  # (iii) outside any repo, provenance is UNPROVABLE and says so
+  _seen="$(srcid_probe "$T/not-a-repo/oc-ship-watch")"
+  case "$_seen" in
+    *"sha=unknown"*) ok "watch-srcid-outside-a-repo-is-unknown" ;;
+    *) bad "watch-srcid-outside-a-repo-is-unknown (got '$_seen')" ;;
+  esac
   # The note must name the chain: that is the key the next tick reads back.
   if grep -q 'WATCHDOG wake-dispatched tier=shipper chain=CHAIN-dead' "$T/notes"; then
     ok "watch-wake-stamps-chain-note"
