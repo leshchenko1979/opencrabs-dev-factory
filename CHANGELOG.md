@@ -1,5 +1,50 @@
 <!-- rotation: entries older than v0.4.379 are in tools/docs/archive/CHANGELOG-v0.4.354-v0.4.378.md and tools/docs/archive/CHANGELOG-pre-v0.4.354.md -->
 
+## v0.4.399 — 26 commits moved the law and the tools after the v0.4.398 stamp, and the battery receipt named an orphan
+
+Found by the `oc-version-heartbeat` cron on 2026-12-14T02:15:04Z: `check-version` MISMATCH, `UNBUMPED-LAW`. All four published fields read `0.4.398` — SKILL.md frontmatter, the newest CHANGELOG heading, the `v0.4.398` tag on `21895b1ba`, and the ledger row — so nothing contradicted itself. What moved was the law digest: `d099338e…` on the tree against `f520294a…` on the newest skill-bump stamp. 26 non-merge commits landed after the stamp and no version act followed them.
+
+**The receipt named a tree that is on no ref.** `tools/tests/battery-last.json` carried `head_sha=6f9763e1f`, `pass=932`, `verdict=PASS` — but `git rev-list 6f9763e1f..HEAD` returns 20 commits and `git for-each-ref --contains 6f9763e1f` returns nothing, so the graded commit is reachable from no branch and the count describes a tree this bump does not publish. `sync`'s #302 containment gate would have refused it (`receipt head_sha … does NOT contain this bump`), which is the gate working: a pass count bound to an orphan is the #214 defect one level up. The battery was re-run at the bump commit; this entry quotes the re-run's own numbers.
+
+| | |
+|---|---|
+| range | `v0.4.398..HEAD` |
+| non-merge commits | 26 |
+| files | 28, +4,333 / −258, net +4,075 |
+| law (`*.md`) | 5 files, +34 / −32 |
+
+### Law
+
+- **`hq.md`** (`de719cd14`) — the Duty-4 predicate polled lanes whose last act was a wake-and-ack. Owner, 2026-12-13: *"I don't like that you poll lanes that have had no real work done since the last poll"*. Measured on c32: 36 targeted / 0 excluded. The cutoff now has a one-working-day ceiling (`max(previous close, poll_open − 1 day)`), `--wave-open` is mandatory and must precede delivery, and a wake-and-ack is explicitly not work — 16 of 36 lanes' last activity was 2026-12-09 or older, 10 of those inside the release fan-out band.
+- **`reference-ship-traps.md` / `shipper.md`** (`590de00ae`, then corrected by `7b82f6c55`) — the rc-5 census was retired: the law still claimed "EIGHT causes … enumerated from `grep -c 'die ".*" 5$'`" while that command returns 2. `590de00ae` fixed the count but introduced a wrong reachability claim; `7b82f6c55` corrected it against `oc-build:702`→`:755` and `:761`→`else`, where all four rc-5 rebase-token emitters sit inside the arms `--from-main` skips. `REBASE-GATE` is **not** reachable on `--from-main`; only `NOT-ANCESTOR` is.
+- **`reference-tools.md`** (`132446ee1`, `c02ddf8cc`, `1c9cb9f99`) — four register rows carried unescaped `|` inside inline code, so GFM split them and discarded everything past the delimiter count (one row lost its whole remedy cell). Escaped, register now 55 rows all `bare=3`. The oc-smoke row was corrected to close a BINARY issue on the FORK, not the factory — 121 issue numbers are held by both trackers, so the wrong board either closes a twin or no-ops against a closed one.
+- **`tools/docs/RC-CONTRACT.md`** — the rc register follows the tools: the `oc-review-persist` rc-2 cell names the census refusal, and `oc-roster`'s row records the capped, disclosed predicate.
+
+### Tools
+
+| sha | what it did |
+|---|---|
+| `615a90cea` | `oc-review-persist` refuses a `--dir` the census gate cannot read (#390). The old verbatim `--dir` returned rc 0 + a receipt for a report `check-cycle` could not see — measured on c32 as 11 of 11 lenses and 18 receipt rows for 11 reports. Three shapes now die rc 2, each naming the path the gate reads; the guard precedes the first `mkdir`, so a refusal writes nothing. Selftest 71 → 80. |
+| `f4c99426d` | `oc-poll answer` judges provenance on the WRITE side (#391). An answer could be recorded for a target the fence never delivered and still be handed a `receipt:` line — the one thing a lane greps to decide it has answered. Accept-and-announce, not refuse: `answered-but-not-targeted` must stay creatable or the join goes blind to a class it names. Absence and unreadability are different answers (rc 2 vs rc 6). Selftest 181 → 220. |
+| `52bf5746d` | `oc-lint-laws` resolves the § half of `file.md §Section` citations (J-F1, #361). Path-only resolution was blind to the 2026-12-11 `fleet-directives.md` split, which left nine live citations pointing at sections that had left. Measured on the live corpus: 144 citations, 0 unresolved, 10 out-of-tree and counted-not-failed. Batched resolution (~40 s, not ~48 s). |
+| `2594947ea` | Read-only is now a gate, not prose (#389): `OC_LEDGER_READONLY=1` makes every write verb refuse rc 7 in dispatch, before argument validation. A Duty-6 lens briefed read-only had run `sweep-closed-claims` and mirror-pushed two rows to `origin/main`. Same commit covers `AGENTS.md` in both law rosters and names the sweep's actor. |
+| `1c9cb9f99` | `oc-roster poll-targets` caps the Duty-4 cutoff at one working day and requires `--wave-open` (#396). Same 36-lane roster: 36/0 uncapped, 19/17 capped. The clamp is disclosed — `since=`, `cutoff=`, `clamped=` in the header, frozen into `census.json`, with a `NOTE(#396)` on stderr. |
+| `96db2dd5c` | `oc-review-persist` gains `--dir` as an alias for the positional plus bare cycle-id resolution (M6c), one receipt per report, and the channel census (J-F2, C-9). Seven of c32's eight `check-cycle` invocations had died on rc 2 over the spelling. |
+| `d9bc14cb2` | `oc-poll`'s `waitfor` spent poll COUNT, not seconds, so `waitfor 60` had a 12 s ceiling invisible at the call site (#393). Now seconds against a real deadline, with a 90 s total cap; enrolled in LOAD_SENSITIVE. |
+| `10ec42630` | `oc-ship` refuses `--gated-run` / `--gated-sha` / `GATE_RUN_ID` under `--from-main` (#394). The `--from-main` arm shadowed the knob arms in one if/elif chain, so the flags were parsed, stored and discarded with no stderr and no journal row. |
+| `e77ba2b69` | `oc-ship` classifies the one rc 5 a shipper can actually hit (#391 F-5). `NOT-ANCESTOR` is the only rc 5 reachable on `--from-main` and `chain_refusal_class` had no arm for it, so it fell to RC5-UNCLASSIFIED. |
+| `5518d9201` | `oc-ship` maps `oc-build`'s from-main-not-ancestor rc 5 instead of falling through to rc 8 WAIT-TIMEOUT (#397). |
+| `2edb1e6b5` | `oc-build` / `oc-ship-watch` / `oc-status` count only real work as the watch delta, not the fork-cycle tick (#391 E3/E4). |
+| `69dfc68f0` | `oc-build` reads a push failure instead of assuming it (#363 row 14). |
+| `2d233c7da` | `oc-gate` leg (h) waits until satisfied instead of a fixed 5 × 1 s window (#395): the checkpoint lands at 3.4–5.4 s idle and past 5 s under load, so a correct writer reddened the leg. Also silences the `line 443: run: command not found` shim noise. |
+| `3ca8c8715` | The pytest controller re-nices itself to 19 / I/O class idle (#378, factory#76) — the setter died with `run.sh` while `lib/receipt.py` kept reading the fields, so a month of receipts reported `"nice": "0"` truthfully and the gate ran at user priority. |
+| `f960a2aa7` | `oc-lint-laws` accepts a rotation header naming two archives (D-6). `CHANGELOG.md:1` has carried the two-path shape since v0.4.379, and the one-path predicate scored a lawful declared rotation as FILE-OVERSIZE. |
+| `db86c618c` | The GFM row guard covers EVERY table in the law surface (§48), not one file's `oc-*` rows. A 1,566 B append had landed inside an escape pair in `reference-ship-traps.md`, which the old scanner could not see at all — `grep -c '^\| oc-'` on that file returns 0. |
+| `316d76913` | The § vacuous-zero guard is scoped to the SHIPPING corpus. J-F1's guard and #377's derived-AGENTS fixture collided, reddening the battery on `test_tool_selftest[oc-lint-laws]`. |
+| `47da759f6` / `f4b32591b` | Bound the § citation span and classify out-of-profile `AGENTS.md` (#398), with two-arm legs pinning the span rule and profile scope. |
+
+**Not repaired, disclosed:** the `v0.4.398` battery receipt named an orphan tree (above) — `00e1d1fd2` is that receipt's own commit (`chore(battery): receipt for 6f9763e1f — 932 passed, 2 skipped, 0 failed`), landed on the strength of a tree no ref carries. This bump's receipt is a fresh run at its own commit; the orphaned receipt is recorded here rather than silently overwritten, because the count it carries was real and only its tree binding was wrong.
+
 ## v0.4.398 — traps carries the failure-mode table, RC-CONTRACT the rc register
 
 TOOLSMITH's #380, landed as filed: row 5 inserted, the gate-cancel tail moved out to pay for it, every pointer that called `reference-ship-traps.md` "the rc register" re-pointed.
