@@ -4795,6 +4795,240 @@ EOF
   _rec="events --kind shipchain --n 400 --full --json"
   case " $_rec " in *" --full "*) ok "in-flight-argv-scan-control: the scan DOES see a --full when one is present" ;; *) bad "in-flight-argv-scan-control: the scan cannot see --full, so (b) proves nothing" ;; esac
   case " $_rec " in *" --n 7 "*) bad "in-flight-argv-window-control: the window scan matched 7 in a 400-row line" ;; *) ok "in-flight-argv-window-control: the window scan does NOT match 7 in a 400-row line" ;; esac
+  # ==== #361 E1: `oc-ship --status`, the ONE-COMMAND facade ==================
+  # The defect: answering "what is the ship journal state" took four commands
+  # from three tools in three dialects, two of which describe the SAME chains in
+  # DIFFERENT words. These legs pin the facade as a COMPOSER over the two readers
+  # that already own the reading, and pin the three properties that make it safe
+  # to hand an operator: it reads the FIXTURE not the fleet, it WRITES NOTHING,
+  # and a reader failure is never dressed as a clean answer.
+  #
+  # HELP IS A TESTED SURFACE (#246's lesson, applied here): a verb nobody can
+  # discover does not exist for its users. Two legs, synopsis AND flag block --
+  # a tool can grow a bare synopsis mention while the flag stays undocumented.
+  _st_help="$(OC_SHIPCHAIN_IMPL=0 bash "$SELF" --help 2>/dev/null)"
+  case "$_st_help" in *"oc-ship --status"*) ok "help-lists-status-synopsis" ;;
+                       *) bad "help-lists-status-synopsis" ;; esac
+  case "$_st_help" in *"--status [--n <rows>]  ONE answer"*)
+                        ok "help-documents-status-flag" ;;
+                       *) bad "help-documents-status-flag" ;; esac
+
+  # THE STUB READERS. Both record their own ARGV, because a stub that ignores
+  # its arguments cannot tell "the facade passed --apply" from "the facade passed
+  # nothing" -- and the READ-ONLY property is precisely an argv claim. That is
+  # the same reasoning the ledger stub above records FAKE_LEDGER_ARGV for.
+  mkdir -p "$T/statustools"
+  cat > "$T/statustools/watch" <<'EOF'
+#!/usr/bin/env bash
+[ -n "${STUB_ARGV:-}" ] && printf '%s\n' "$*" >> "$STUB_ARGV"
+case "${STUB_WATCH_MODE:-ok}" in
+  fail) echo 'watch exploded' >&2; exit 2 ;;
+  noshape) printf '{"chains":[]}\n'; exit 0 ;;   # no "summary" -> stale reader
+  *)
+    cat <<JSON
+{"summary":"watch: chains=3 running=1 stale=1 terminal=1 unknown=0 gaps=2 inflight=1",
+ "gaps":2,"in_flight":1,
+ "counts":{"chains":3,"running":1,"stale":1,"terminal":1,"unknown":0},
+ "chains":[
+  {"chain":"CHAIN-run-1","issue":"42","sha":"aaaa1111","pid":"424242","last":"LEG4","at":"2026-12-14T01:00:00Z","state":"RUNNING","why":"-"},
+  {"chain":"CHAIN-stale-1","issue":"7","sha":"bbbb2222","pid":"999999","last":"LEG2","at":"2026-12-14T00:10:00Z","state":"STALE","why":"pid-dead"},
+  {"chain":"CHAIN-term-1","issue":"-","sha":"cccc3333","pid":"-","last":"DONE","at":"2026-12-13T20:00:00Z","state":"TERMINAL","why":"-"}]}
+JSON
+    ;;
+esac
+EOF
+  cat > "$T/statustools/reconcile" <<'EOF'
+#!/usr/bin/env bash
+[ -n "${STUB_ARGV:-}" ] && printf '%s\n' "$*" >> "$STUB_ARGV"
+case "${STUB_REC_MODE:-ok}" in
+  fail) echo 'reconciler exploded' >&2; exit 1 ;;
+  noshape) printf '{"journal":"x"}\n'; exit 0 ;;   # no chains_total -> stale
+  *)
+    cat <<JSON
+{"journal":"/fixture/events.jsonl","deployed_marker":"deadbeef","chains_total":11,
+ "chains_landed":9,"counts":{"GAP":1,"OK_OWN_SWAP":8},
+ "gaps":[{"chain":"CHAIN-gap-1","landed":"eeee4444","detail":"NOT on fork main -- landed, then dropped by a later rewrite","verdict":"GAP"}],
+ "terminal_row_rate":0.9091,"coverage_write":null}
+JSON
+    ;;
+esac
+EOF
+  chmod +x "$T/statustools/watch" "$T/statustools/reconcile"
+  _st_argv="$T/status-argv.log"
+
+  _st_run() { # <watch-mode> <rec-mode> [extra args...] -> ST_RC, ST_OUT
+    : > "$_st_argv"
+    ST_RC=0
+    ST_OUT="$(OC_SHIPCHAIN_IMPL=0 \
+      OC_SHIP_STATUS_WATCH="$T/statustools/watch" \
+      OC_SHIP_STATUS_RECONCILE="$T/statustools/reconcile" \
+      STUB_ARGV="$_st_argv" STUB_WATCH_MODE="$1" STUB_REC_MODE="$2" \
+      timeout 60 bash "$SELF" --status "${@:3}" 2>&1)" || ST_RC=$?
+  }
+
+  _st_run ok ok
+  check_rc "status-exit" "$ST_RC" 0
+  # THE CENSUS IS VERBATIM. Not re-counted, not re-worded: the facade prints the
+  # reader's own summary string, which is what keeps the liveness rule (`kill -0`,
+  # no pid -> UNKNOWN never RUNNING) in the ONE place it is implemented. A facade
+  # that recomputed it would be the fourth dialect this issue names.
+  case "$ST_OUT" in
+    *"watch: chains=3 running=1 stale=1 terminal=1 unknown=0 gaps=2 inflight=1"*)
+      ok "status-prints-the-census-summary-verbatim" ;;
+    *) bad "status-census-verbatim: got '$(printf '%s' "$ST_OUT" | head -2 | tr '\n' ' ')'" ;;
+  esac
+  # THE JOURNAL IDENTITY, from the OTHER reader, on its own line.
+  case "$ST_OUT" in
+    *"events=11"*"landed=9"*) ok "status-prints-journal-events-and-landed" ;;
+    *) bad "status-journal-line: got '$(printf '%s' "$ST_OUT" | tr '\n' ' ')'" ;;
+  esac
+  case "$ST_OUT" in
+    *"terminal-row-rate=0.9091"*) ok "status-prints-the-terminal-row-rate" ;;
+    *) bad "status-terminal-row-rate: got '$(printf '%s' "$ST_OUT" | tr '\n' ' ')'" ;;
+  esac
+  # A GAP IS PRINTED AS A ROW, not folded into a count. It is the one verdict in
+  # this whole surface meaning a chain reported success and production does not
+  # have it; burying it in `gaps=1` is the false-clean this file exists to kill.
+  case "$ST_OUT" in
+    *"CHAIN-gap-1"*"dropped by a later rewrite"*) ok "status-names-each-gap-and-why" ;;
+    *) bad "status-gap-row: got '$(printf '%s' "$ST_OUT" | tr '\n' ' ')'" ;;
+  esac
+  # ...and the ACTIONABLE chains are listed while the terminal one is NOT: 47
+  # historical rows under a one-line verdict is how the verdict stops being read.
+  case "$ST_OUT" in
+    *"CHAIN-run-1"*) ok "status-lists-a-RUNNING-chain" ;;
+    *) bad "status-running-row: got '$(printf '%s' "$ST_OUT" | tr '\n' ' ')'" ;;
+  esac
+  case "$ST_OUT" in
+    *"CHAIN-stale-1"*) ok "status-lists-a-STALE-chain (a class --in-flight has no word for)" ;;
+    *) bad "status-stale-row: got '$(printf '%s' "$ST_OUT" | tr '\n' ' ')'" ;;
+  esac
+  case "$ST_OUT" in
+    *"CHAIN-term-1"*) bad "status-omits-terminal-rows: a TERMINAL chain was listed as needing attention" ;;
+    *) ok "status-omits-terminal-rows: terminal chains are not listed as actionable" ;;
+  esac
+  # POSITIVE CONTROL FOR HERMETICITY: the live census holds 47 chains and the
+  # stub holds 3. If the fixture leaked to the fleet, `chains=3` cannot appear.
+  case "$ST_OUT" in
+    *"chains=47"*) bad "status-hermetic: the facade read the LIVE fleet census, not the stub" ;;
+    *) ok "status-hermetic: reads the fixture readers, not the fleet" ;;
+  esac
+
+  # READ-ONLY IS AN ARGV CLAIM, and it is the property an operator's trust rests
+  # on: a status verb that stamps, wakes or writes is a status verb that changes
+  # the thing it reports. `--apply` is what makes oc-ship-watch write, and
+  # `--write-coverage` is what makes the reconciler write; the facade must pass
+  # NEITHER, and must pass no other write-ish flag either.
+  _st_wa="$(grep -c -- '--apply' "$_st_argv" 2>/dev/null || true)"
+  _st_wc="$(grep -c -- '--write-coverage' "$_st_argv" 2>/dev/null || true)"
+  if [ "${_st_wa:-0}" = "0" ] && [ "${_st_wc:-0}" = "0" ]; then
+    ok "status-writes-nothing: neither --apply nor --write-coverage reaches a reader"
+  else
+    bad "status-writes-nothing: argv was '$(tr '\n' ';' < "$_st_argv")' — the facade armed a write"
+  fi
+  # ...and the CENSUS was asked for its JSON, which is the only mode the facade
+  # can parse. Scoped to the census reader's OWN line: an unscoped grep over the
+  # whole argv log is VACUOUS here, because the reconciler's line always carries
+  # --json -- measured, mutant A (census --json dropped) left an unscoped leg
+  # green and only the --n leg caught it. A leg that cannot fail is not a leg.
+  _st_cjson="$(head -1 "$_st_argv" 2>/dev/null)"
+  case "$_st_cjson" in
+    *"--json"*) ok "status-asks-the-census-for-json" ;;
+    *) bad "status-census-json: the census reader was invoked as '${_st_cjson:-<never>}' — a human table would reach a machine path" ;;
+  esac
+
+  # `--n` RIDES THROUGH. The facade answers the same windowed question as
+  # `--in-flight`; a status verb that dropped the caller's window would be the
+  # #305 inert-knob defect rebuilt in a new verb.
+  _st_run ok ok --n 7
+  check_rc "status-n-exit" "$ST_RC" 0
+  # GREP THE FILE, not a " $rec " scan: this log holds TWO lines (the census
+  # reader's and the reconciler's), so a scan wrapped in spaces spans the newline
+  # and can never match — measured, it reddened on a facade that DID pass --n.
+  if grep -q -- '--n 7' "$_st_argv" 2>/dev/null; then
+    ok "status: --n 7 reaches the census reader"
+  else
+    bad "status-n-passthrough: readers were invoked as '$(tr '\n' ';' < "$_st_argv" 2>/dev/null)' — the caller's window was dropped"
+  fi
+  # ...and it must reach the CENSUS reader specifically: the reconciler takes no
+  # --n, so a facade that forwarded it there would be handing a flag to a tool
+  # that will refuse it.
+  _st_wline="$(grep -- '--json' "$_st_argv" 2>/dev/null | head -1)"
+  case "$_st_wline" in
+    *"--n 7"*) ok "status: the window goes to the CENSUS reader, which is the one that windows" ;;
+    *) bad "status-n-wrong-reader: the census reader was invoked as '${_st_wline:-<never>}'" ;;
+  esac
+
+  # A READER THAT FAILS IS NEVER DRESSED AS AN ANSWER. rc 2 in both directions,
+  # and each message NAMES which reader died: "the census is unavailable" and
+  # "the journal is unavailable" send an operator to different places, so a
+  # shared message would be a diagnosis that fits neither.
+  _st_run fail ok
+  check_rc "status-census-fail-rc2" "$ST_RC" 2
+  case "$ST_OUT" in
+    *"census"*"UNAVAILABLE"*) ok "status-census-failure-names-the-census" ;;
+    *) bad "status-census-failure-message: got '$(printf '%s' "$ST_OUT" | tr '\n' ' ')'" ;;
+  esac
+  # THE DISCLAIMER IS THE ASSERTION. A bare "does not contain 'nothing is
+  # shipping'" leg is wrong in both directions: the phrase legitimately appears
+  # inside the tool's own `this is NOT "nothing is shipping"` refusal, and a
+  # message that said nothing at all would pass it vacuously. What must hold is
+  # that the conflation is REFUSED BY NAME, so the negation is what is pinned.
+  case "$ST_OUT" in
+    *'this is NOT "nothing is shipping"'*) ok "status-census-fail-refuses-the-conflation-by-name" ;;
+    *) bad "status-census-fail-not-an-answer: got '$(printf '%s' "$ST_OUT" | tr '\n' ' ')' — a read failure was not explicitly distinguished from an empty census" ;;
+  esac
+  _st_run ok fail
+  check_rc "status-journal-fail-rc2" "$ST_RC" 2
+  case "$ST_OUT" in
+    *"journal"*"UNAVAILABLE"*) ok "status-journal-failure-names-the-journal" ;;
+    *) bad "status-journal-failure-message: got '$(printf '%s' "$ST_OUT" | tr '\n' ' ')'" ;;
+  esac
+  case "$ST_OUT" in
+    *'this is NOT "nothing landed"'*) ok "status-journal-fail-refuses-the-conflation-by-name" ;;
+    *) bad "status-journal-fail-not-an-answer: got '$(printf '%s' "$ST_OUT" | tr '\n' ' ')' — a read failure was not explicitly distinguished from an empty journal" ;;
+  esac
+  # AN ABSENT READER IS ALSO rc 2, and is distinguishable from a failing one:
+  # "not found" means the install is broken, "failed rc=N" means it ran and
+  # refused. Both are refusals, neither is an answer.
+  ST_RC=0
+  ST_OUT="$(OC_SHIPCHAIN_IMPL=0 OC_SHIP_STATUS_WATCH="$T/no-such-watch" \
+    OC_SHIP_STATUS_RECONCILE="$T/statustools/reconcile" \
+    timeout 60 bash "$SELF" --status 2>&1)" || ST_RC=$?
+  check_rc "status-absent-census-rc2" "$ST_RC" 2
+  case "$ST_OUT" in *"NOT FOUND"*) ok "status-absent-census-says-not-found" ;; *) bad "status-absent-census-message: got '$(printf '%s' "$ST_OUT" | tr '\n' ' ')'" ;; esac
+  ST_RC=0
+  ST_OUT="$(OC_SHIPCHAIN_IMPL=0 OC_SHIP_STATUS_WATCH="$T/statustools/watch" \
+    OC_SHIP_STATUS_RECONCILE="$T/no-such-rec" \
+    timeout 60 bash "$SELF" --status 2>&1)" || ST_RC=$?
+  check_rc "status-absent-journal-rc2" "$ST_RC" 2
+  case "$ST_OUT" in *"NOT FOUND"*) ok "status-absent-journal-says-not-found" ;; *) bad "status-absent-journal-message: got '$(printf '%s' "$ST_OUT" | tr '\n' ' ')'" ;; esac
+  # A SHAPE CHANGE IS A REFUSAL, not "no chains". Every tool in this surface was
+  # built because a shape change read as absence costs a lane hours; the facade
+  # inherits that rule rather than re-learning it.
+  _st_run noshape ok
+  check_rc "status-census-shape-change-rc2" "$ST_RC" 2
+  case "$ST_OUT" in
+    *"no \"summary\""*|*"no summary"*) ok "status-census-shape-change-names-the-missing-key" ;;
+    *) bad "status-census-shape-message: got '$(printf '%s' "$ST_OUT" | tr '\n' ' ')'" ;;
+  esac
+  _st_run ok noshape
+  check_rc "status-journal-shape-change-rc2" "$ST_RC" 2
+  case "$ST_OUT" in
+    *"chains_total"*) ok "status-journal-shape-change-names-the-missing-key" ;;
+    *) bad "status-journal-shape-message: got '$(printf '%s' "$ST_OUT" | tr '\n' ' ')'" ;;
+  esac
+
+  # THE ORPHAN `--n` NOW NAMES BOTH VERBS. Pre-E1 it named only --in-flight, and
+  # the refusal is asserted by MESSAGE because a bare `--n 7` also exits 2 from
+  # `--sha required` — an rc-only leg stays green when the guard is deleted.
+  ST_RC=0
+  ST_OUT="$(OC_SHIPCHAIN_IMPL=0 timeout 60 bash "$SELF" --n 7 2>&1)" || ST_RC=$?
+  check_rc "status-orphan-n-rejected" "$ST_RC" 2
+  case "$ST_OUT" in
+    *"--status"*) ok "status: an orphan --n names --status as a verb that accepts it" ;;
+    *) bad "status-orphan-n-message: got '$ST_OUT' — the guard still names only --in-flight" ;;
+  esac
   # THE START ROW must carry issue= and pid= — the fixture above can only prove
   # the READER works; this proves the WRITER stamps them, and it reads the real
   # chain's own journal rather than the tool's text.

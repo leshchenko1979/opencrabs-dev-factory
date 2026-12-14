@@ -18,6 +18,7 @@
 #   oc-ship --from-main <sha> [--wait <sec>] [--dry-run]
 #   oc-ship --eval-docs-skip [<sha>]
 #   oc-ship --in-flight [--n <rows>]
+#   oc-ship --status [--n <rows>]
 #
 #   --sha/--branch   REHEARSAL ONLY (owner order 2026-12-06). The landing chain
 #                    this form used to run — LEG1 gate -> LEG2 issue-log -> LEG3
@@ -65,6 +66,27 @@
 #                    shipping" — that is an answer, not a failure) · 2 the fleet
 #                    ledger tool could not be found/read, which is NOT "nothing
 #                    is shipping" and says so.
+#   --status [--n <rows>]  ONE answer to "what is the ship journal state", instead
+#                    of four commands across three tools in three dialects
+#                    (#361 E1). A COMPOSER, not a fifth reader: it runs
+#                    `oc-ship-watch --json` (the census — which is itself built on
+#                    `--in-flight`, so the `kill -0` liveness rule stays in the
+#                    one place it is implemented) and `oc-ship-reconcile --json`
+#                    (the journal: chains total/landed, the terminal-row rate, and
+#                    every GAP where a chain reported success and production does
+#                    not have it), and prints their answers verbatim under one
+#                    verdict line. Re-derives nothing, so it cannot drift from the
+#                    readers it composes.
+#                    Read-only: never stamps, wakes, dispatches or writes (the
+#                    census runs with APPLY=0 and the reconciler without
+#                    --write-coverage — both asserted as legs).
+#                    `--n <rows>` bounds the ledger tail exactly as `--in-flight`'s
+#                    does (flag > OC_SHIPCHAIN_INFLIGHT_N > 400).
+#                    Exit: 0 an answer was printed (INCLUDING "nothing shipping"
+#                    and a journal full of gaps — those ARE answers) · 2 a reader
+#                    could not be read, named separately (census vs journal),
+#                    because "the census is unavailable" and "the journal is
+#                    unavailable" send an operator to different places.
 #   --eval-docs-skip [<sha>] Evaluate whether a commit qualifies for the docs-only
 #                    LEG1 gate skip (rc 0 = docs-only / gate skippable; rc 1 = gate
 #                    required; rc 2 = missing sha; rc 3 = bad commit or git error).
@@ -1238,6 +1260,11 @@ SHA=""; BRANCH=""; ISSUE=""; ISSUE_REPO_FLAG=""; REPO=""; DRY=0; NOLEDGER=0; GAT
 # of `--in-flight` is parsed before anything reads it. `ship_in_flight` resolves
 # flag > OC_SHIPCHAIN_INFLIGHT_N > 400.
 INFLIGHT_N=""; INFLIGHT=0
+# #361 E1: the `--status` on/off flag. Same shape as --in-flight (a FLAG, not
+# an immediate exit) so a `--n` on EITHER side of it is parsed before anything
+# reads it — the #305 defect, which was exactly a verb that exited from inside
+# the loop and silently dropped the caller's window.
+STATUS=0
 # #14: set ONLY once the invocation has proven it is a chain attempt (both
 # --sha and --branch named). The EXIT-trap wake keys on this, so a NON-chain
 # invocation -- `--help`, or `--eval-docs-skip` (which exits 1/3) -- can never
@@ -1881,6 +1908,126 @@ EOF
   return 0
 }
 
+# ---- #361 E1: `--status`, ONE answer instead of four tools in three dialects --
+# The defect this closes is not a missing fact, it is a missing SURFACE. On
+# 2026-12-13 answering "what is the ship journal state" took four commands from
+# three tools: `oc-ship --in-flight` (a 7-column TAB table with its own ENDED/
+# RUNNING/DEAD/UNKNOWN verdict), `oc-ship-watch --json` (a census with RUNNING/
+# STALE/TERMINAL/UNKNOWN — note STALE, which --in-flight does not have, and no
+# DEAD, which it does), `oc-ship-reconcile --json` (GAP/OK_SUPERSEDED/OK_OWN_SWAP
+# /OK_PATCH_ID_EQUIVALENT/OK_DEPLOYED_BY_OTHER plus a terminal_row_rate), and a
+# `git count-objects` for the state repo. Four vocabularies, two of them
+# describing the SAME chains with DIFFERENT words for the same state, and no
+# command that said which one to believe.
+#
+# SO THIS IS A COMPOSER, NOT A FIFTH READER. It runs the two tools that already
+# own the reading and prints their answers under one verdict line. It re-derives
+# nothing: the census is `oc-ship-watch --json`'s own `summary` string verbatim
+# (which is itself built on `oc-ship --in-flight`, so the liveness rule —
+# `kill -0`, and a row with no pid reads UNKNOWN, never RUNNING — stays in the
+# ONE place it is implemented), and the journal identity is
+# `oc-ship-reconcile --json`'s own fields. A facade that recomputed either would
+# be a fourth dialect wearing this tool's name, which is the exact class the
+# issue names.
+#
+# READ-ONLY, and that is a hard property, not a default: `--status` must never
+# stamp, wake, dispatch or write. `oc-ship-watch --json` is report-only with
+# APPLY=0 unless `--apply` is passed, and this verb never passes it; the
+# reconciler writes only under `--write-coverage`, which is likewise never
+# passed. Both are asserted as legs (status-writes-nothing), because "read-only"
+# claimed in a comment and never tested is how a status verb grows a write.
+#
+# rc SURFACE: 0 an answer was printed (INCLUDING "nothing is shipping" and
+# INCLUDING a journal full of gaps — those are answers, not failures) · 2 a
+# reader could not be read. That split is the same one --in-flight makes, for
+# the same reason: a read failure dressed as a clean answer is the conflation
+# that costs a lane hours. The two readers are reported SEPARATELY when one of
+# them fails, because "the census is unavailable" and "the journal is
+# unavailable" send an operator to different places.
+ship_status() {
+  local here; here="$(cd "$(dirname "$SELF")" && pwd)"
+  # Seams, and they exist for the same measured reason OC_SHIP_LEDGER does
+  # (:1667): OC_TOOLS_DIR is RESOLVED from $0 by the oc-root bootstrap, so a
+  # fixture copy must keep its own tree and cannot be redirected by env. A
+  # hermetic leg therefore needs a path it can point at a stub.
+  local watch="${OC_SHIP_STATUS_WATCH:-$here/oc-ship-watch}"
+  local rec="${OC_SHIP_STATUS_RECONCILE:-$here/../audit/oc-ship-reconcile}"
+
+  local wjson="" rjson="" wrc=0 rrc=0
+  if [ ! -x "$watch" ]; then
+    printf 'oc-ship: --status needs the census reader at %s — NOT FOUND (this is NOT "nothing is shipping")\n' "$watch" >&2
+    return 2
+  fi
+  # --n rides through: `--status` answers the same windowed question as
+  # `--in-flight`, and a status verb that ignored the caller's window would be
+  # the #305 inert-knob defect rebuilt in a new verb.
+  wjson="$("$watch" --json ${INFLIGHT_N:+--n "$INFLIGHT_N"} 2>/dev/null)" || wrc=$?
+  if [ "$wrc" -ne 0 ]; then
+    printf 'oc-ship: --status: the census reader (%s) failed rc=%s — the chain census is UNAVAILABLE, this is NOT "nothing is shipping"\n' "$watch" "$wrc" >&2
+    return 2
+  fi
+  # The census reader always emits an object with `summary`. Its ABSENCE means
+  # the shape changed, and a shape change read as "no chains" is the false
+  # absence every one of these tools was built to end — so refuse, never guess.
+  case "$wjson" in
+    *'"summary"'*) : ;;
+    *) printf 'oc-ship: --status: census reader output carries no "summary" — the reader is stale, refusing to read a shape change as "nothing is shipping"\n' >&2
+       return 2 ;;
+  esac
+
+  # THE CENSUS, VERBATIM. Not re-counted: re-counting is how a second dialect
+  # starts, and `oc-ship-watch` already reconciles its counts against the same
+  # rows it prints. `watch: chains=… running=… stale=… terminal=… unknown=…
+  # gaps=… inflight=…` is its own summary line.
+  printf 'ship --status: %s\n' "$(printf '%s' "$wjson" | jq -r '.summary // "?"' 2>/dev/null || printf '?')"
+
+  # THE ACTIONABLE ROWS, and only those: a chain that is RUNNING or STALE is the
+  # set an operator can act on. Terminal and UNKNOWN rows are history — printing
+  # 47 of them under a one-line verdict is how the verdict stops being read.
+  local actionable
+  actionable="$(printf '%s' "$wjson" | jq -r '
+    (.chains // []) | map(select(.state == "RUNNING" or .state == "STALE"))
+    | .[] | "  \(.state)\t\(.chain)\tissue=\(.issue)\tsha=\(.sha)\tpid=\(.pid)\tlast=\(.last)@\(.at)"
+  ' 2>/dev/null)" || actionable=""
+  if [ -n "$actionable" ]; then
+    printf 'ship --status: chains needing attention (RUNNING/STALE):\n%s\n' "$actionable"
+  fi
+
+  # THE JOURNAL IDENTITY. A separate reader because it answers a different
+  # question: the census says what the chains ARE DOING, the reconciler says
+  # whether what they CLAIMED actually reached production (and a GAP is the one
+  # verdict in this whole surface that means a lane's work was lost).
+  if [ ! -x "$rec" ]; then
+    printf 'oc-ship: --status: the reconciler is NOT FOUND at %s — journal coverage is UNAVAILABLE (the census above is still valid), and this is NOT "nothing landed"\n' "$rec" >&2
+    return 2
+  fi
+  rjson="$("$rec" --json 2>/dev/null)" || rrc=$?
+  if [ "$rrc" -ne 0 ]; then
+    printf 'oc-ship: --status: the reconciler (%s) failed rc=%s — journal coverage is UNAVAILABLE, this is NOT "nothing landed"\n' "$rec" "$rrc" >&2
+    return 2
+  fi
+  case "$rjson" in
+    *'"chains_total"'*) : ;;
+    *) printf 'oc-ship: --status: reconciler output carries no "chains_total" — the reconciler is stale, refusing to read a shape change as "nothing landed"\n' >&2
+       return 2 ;;
+  esac
+  printf 'ship --status: journal=%s events=%s landed=%s terminal-row-rate=%s\n' \
+    "$(printf '%s' "$rjson" | jq -r '.journal // "?"' 2>/dev/null || printf '?')" \
+    "$(printf '%s' "$rjson" | jq -r '.chains_total // "?"' 2>/dev/null || printf '?')" \
+    "$(printf '%s' "$rjson" | jq -r '.chains_landed // "?"' 2>/dev/null || printf '?')" \
+    "$(printf '%s' "$rjson" | jq -r 'if .terminal_row_rate == null then "?" else .terminal_row_rate end' 2>/dev/null || printf '?')"
+  # GAPS get their own line, unconditionally when non-zero: they are the one
+  # class where a chain reported success and production does not have it, so
+  # burying them in a count would be the same false-clean this file's whole
+  # verdict vocabulary exists to prevent.
+  local gaps
+  gaps="$(printf '%s' "$rjson" | jq -r '(.gaps // []) | length' 2>/dev/null || printf '0')"
+  case "$gaps" in ''|0) : ;; *)
+    printf '%s' "$rjson" | jq -r '(.gaps // [])[] | "  GAP\t\(.chain)\tlanded=\(.landed)\t\(.detail // "")"' 2>/dev/null || : ;;
+  esac
+  return 0
+}
+
 # ---- #305: `--n` is a FLAG ARM, not a verb-local guess ------------------------
 # `--in-flight` used to dispatch and `exit` from inside the arg loop, so any
 # `--n` that FOLLOWED it — the documented order `oc-ship --in-flight [--n
@@ -1973,6 +2120,11 @@ while [ $# -gt 0 ]; do
     # #305: it is a FLAG, not an immediate exit, so that a `--n` on EITHER side
     # of it is parsed by the `--n)` arm below before anything reads it.
     --in-flight) INFLIGHT=1; shift ;;
+    # #361 E1: `--status` — the ONE-COMMAND facade over the census and the
+    # journal. A FLAG for the same #305 reason: so a `--n` on either side of it
+    # is parsed before anything reads it. Read-only; dispatches just after the
+    # loop, before the priority block and the required-arg checks.
+    --status) STATUS=1; shift ;;
     # #305: `--n <rows>` — the ledger tail for --in-flight. Validated at this
     # boundary (rc 2) so the ledger never receives a malformed window; the value
     # is the ONLY reader of this knob, and ship_in_flight falls back to
@@ -1997,12 +2149,22 @@ done
 if [ "$INFLIGHT" = "1" ]; then
   ship_in_flight "$INFLIGHT_N"; exit $?
 fi
-# `--n` is `--in-flight`'s window and nothing else's. A chain invocation that
-# carries it would otherwise ACCEPT the flag and ignore it — the inert-knob
-# class this repo files issues about — so it is refused rather than silently
-# dropped. Reaching here with a value set means it was passed without its verb.
+# ---- #361 E1: the `--status` DISPATCH ---------------------------------------
+# Beside --in-flight and for the same reason: read-only, takes no --sha/--branch,
+# must not be reniced or gated as a chain attempt. Both verbs may be asked for in
+# one invocation (a caller scripting the pair), in which case --status runs LAST
+# because it COMPOSES the census --in-flight is part of, and its verdict line is
+# the one an operator should read.
+if [ "$STATUS" = "1" ]; then
+  ship_status; exit $?
+fi
+# `--n` is `--in-flight`'s and `--status`'s window and nothing else's. A chain
+# invocation that carries it would otherwise ACCEPT the flag and ignore it — the
+# inert-knob class this repo files issues about — so it is refused rather than
+# silently dropped. Reaching here with a value set means it was passed without
+# its verb.
 if [ -n "$INFLIGHT_N" ]; then
-  die "--n <rows> only applies to --in-flight (usage: oc-ship --in-flight [--n <rows>])" 2
+  die "--n <rows> only applies to --in-flight or --status (usage: oc-ship --in-flight [--n <rows>])" 2
 fi
 
 # ---- scheduling priority (#77) ----------------------------------------------

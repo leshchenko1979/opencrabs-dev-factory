@@ -560,6 +560,53 @@ def test_in_flight_is_in_help_and_register():
         "the oc-ship register row never names --in-flight, so a sibling lane "
         "reading the contract cannot know the verb exists (#246)")
 
+# #361 E1: the same predicate, for the facade that composes the census and the
+# journal. Kept as its own leg rather than a parametrisation of the one above
+# because the ASSERTIONS differ in kind: --in-flight's row must name the flag
+# somewhere, while --status additionally must not be described as a fourth
+# reader. A single parametrised body would have to weaken both.
+def test_status_is_in_help_and_register():
+    """#361 E1: a facade absent from `--help` and the row does not exist."""
+    import subprocess
+    tool = cf.TOOLS_DIR / "ship" / "oc-ship"
+    src = tool.read_text(encoding="utf-8")
+    assert "--status" in _dispatched_flags(src), (
+        "the arg loop no longer dispatches --status — if it was retired, "
+        "retire this leg with it, do not delete the leg to make it green")
+    help_out = subprocess.run([str(tool), "--help"], capture_output=True,
+                              text=True, env={**os.environ, "OC_SHIPCHAIN_IMPL": "0"},
+                              timeout=60)
+    assert "--status" in help_out.stdout, (
+        "--status is dispatchable but --help never names it: a verb nobody can "
+        "discover does not exist for its users (#246's rule, #361 E1)")
+    # The SYNOPSIS line, not just a prose mention: a tool can grow a bare
+    # mention while the invocation form stays undiscoverable.
+    assert "oc-ship --status" in help_out.stdout, (
+        "--help mentions --status but never shows the invocation form "
+        "`oc-ship --status [--n <rows>]` (#361 E1)")
+    row = _row_for("oc-ship")
+    assert row, "oc-ship has no register row"
+    assert "--status" in row, (
+        "the oc-ship register row never names --status, so a sibling lane "
+        "reading the contract cannot know the verb exists (#361 E1)")
+
+def test_status_leg_can_fire():
+    """POSITIVE control: the same predicates must flag an undiscoverable verb.
+
+    Without this, the leg above is green on a scanner that cannot see anything —
+    the exact failure that let #246's flag ship undiscoverable.
+    """
+    src = "    --status) STATUS=1; shift ;;\n"
+    assert "--status" in _dispatched_flags(src), (
+        "the dispatch scanner cannot enumerate a --status arm: %r"
+        % (_dispatched_flags(src),))
+    assert "--status" not in "oc-ship --in-flight [--n <rows>]", (
+        "the control text already names --status — the control would prove nothing")
+    # ...and the row predicate: a row that omits the token must report it absent.
+    row = "| oc-ship | 0 | 2 | 0 ok / 2 usage |"
+    assert "--status" not in row, (
+        "the control row names --status, so the absence check proves nothing")
+
 def test_flag_discovery_scan_can_fire():
     """POSITIVE control: the same predicate must FLAG an undiscoverable flag.
 
