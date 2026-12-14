@@ -383,6 +383,19 @@ ship_watch_deployed_sha() {
 # ship_watch_is_deployed -> 0 = deployed (suppress), 1 = not deployed (keep the
 # wake), 2 = CANNOT TELL (keep the wake, fail open). The three-way answer is the
 # point: collapsing 2 into 0 would silence a chain git merely could not resolve.
+#
+# is_deployed MEANS "ancestor of the deployed marker" (c32 E4), and it is the
+# AUTHORITATIVE answer to "is this trunk tip shipped?" because ANCESTRY is the
+# right predicate for arming: a sha that is not an ancestor of deployed.sha
+# still needs a chain. A sha with a ship/swap LEDGER row but no ancestry is
+# EVIDENCE of a ship, not deployment -- `oc-status watch` answers that weaker
+# question (`watch_evidence_of_ship`) and its verdict now says so in words. The
+# two predicates disagree on real inputs BY CONSTRUCTION and both are right
+# about their own question; what was wrong is that both answers read as
+# `covered`/`deployed`, so a lane could not tell which one it had been given.
+# Do NOT "reconcile" them by making one call the other: they measure different
+# facts, and the law (reference-tools.md) names this one authoritative for
+# arming and `oc-status watch` advisory.
 ship_watch_is_deployed() { # $1=sha
   local sha="${1:-}" dep repo
   [ "${OC_WATCH_NO_DEPLOYED_GUARD:-0}" = "1" ] && return 1   # neuter control, selftest only
@@ -567,6 +580,83 @@ ship_watch_delta() { # [$1=dep] -> "<delta>" | rc 1
   d="$(git -C "$repo" rev-list --count "${dep}..${ref}" 2>/dev/null)" || return 1
   case "${d:-}" in ''|*[!0-9]*) return 1 ;; esac
   printf '%s' "$d"
+}
+
+# ship_watch_cycle_only <sha> -> 0 = a publish-leg fork-cycle bump and nothing
+# else. THE GUARD BELONGS IN THE TOOL THAT ARMS (c32 E3).
+#
+# The delta above is a COUNT, and a count cannot tell the publish leg's own
+# counter commit from work. A successful publish commits a new `fork-cycle` (the
+# counter that keeps `fork_version` monotonic across a landing; see
+# reports/ship-task15-fork-version-decision.md) and that commit lands on the
+# trunk like any other, so without this predicate the arm dispatches a chain for
+# it: the chain builds an identical binary, publishes, bumps the counter again,
+# and arms the next one. A treadmill whose only product is its own next tick.
+#
+# THE PREDICATE USED TO LIVE ONLY IN oc-ship-discover (`shipchain_cycle_only`,
+# 2026-12-13 measurement: `fork-cycle` appeared 8 times in that file and ZERO
+# times in this one). oc-ship-discover is not the tool the cron runs -- the wired
+# path is `--wake --apply --probe` -> ship_watch_unarmed_line -> ship_watch_delta
+# -> ship_watch_arm_chain, i.e. exactly the path that had no guard. A guard in an
+# unreachable tool is a comment about a hazard that is still live, which is why
+# the predicate was PORTED here rather than re-described, and then deleted from
+# the discover tool so one predicate has one home.
+#
+# SKIP ONLY ON A POSITIVE, COMPLETE READING: the diff is non-empty, EVERY path in
+# it is `fork-cycle`, and the content at that sha is a bare integer. ANY doubt
+# returns 1 and the commit is armed. That direction is deliberate -- an
+# unreadable diff means git is broken, not that the commit is disposable, and a
+# silently dropped commit is far worse than the loop this prevents: the loop is
+# loud on every tick, a dropped commit is invisible forever.
+ship_watch_cycle_only() { # <sha> -- 0 = a cycle bump and nothing else
+  local s="${1:-}" paths p content repo
+  repo="${OC_WATCH_FORK_REPO:-${OC_FORK_REPO:-$HOME/opencrabs}}"
+  case "$s" in ''|-) return 1 ;; esac
+  git -C "$repo" rev-parse --git-dir >/dev/null 2>&1 || return 1
+  paths="$(git -C "$repo" diff-tree --no-commit-id --name-only -r "$s" 2>/dev/null)" || return 1
+  [ -n "$paths" ] || return 1                  # empty or unreadable diff: arm it
+  while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    [ "$p" = "fork-cycle" ] || return 1        # any other path: real work
+  done <<OC_WATCH_CYCLE_PATHS
+$paths
+OC_WATCH_CYCLE_PATHS
+  content="$(git -C "$repo" show "$s:fork-cycle" 2>/dev/null)" || return 1
+  case "$content" in ''|*[!0-9]*) return 1 ;; esac   # not a bare integer: arm it
+  return 0
+}
+
+# ship_watch_delta_cycle_only <dep> <tip> -> 0 = EVERY unshipped commit is a
+# publish-leg cycle bump, so there is nothing to ship.
+#
+# WHY THE WHOLE DELTA AND NOT JUST THE TIP. The arm dispatches ONE chain for the
+# TIP (`oc-ship --from-main <tip>`), so a tip-only check would be the smaller
+# change -- and it would be wrong in the one direction that matters: a real
+# commit sitting BELOW an unshipped bump would be skipped with the bump and
+# vanish from the manifest forever. This predicate therefore walks `dep..tip`
+# and answers 0 only when the range is non-empty and EVERY commit in it is
+# cycle-only. Anything else -- a real commit anywhere in the range, an
+# unreadable rev-list, an empty range -- returns 1 and the tick arms exactly as
+# it did before. Fail toward arming, always: the loop is loud on every tick, a
+# dropped commit is invisible forever.
+ship_watch_delta_cycle_only() { # <dep> <tip> -- 0 = cycle bumps only
+  local dep="${1:-}" tip="${2:-}" repo shas s n=0
+  [ "${OC_WATCH_NO_CYCLE_GUARD:-0}" = "1" ] && return 1   # neuter control, selftest only
+  case "$dep" in ''|-) return 1 ;; esac
+  [ "${#tip}" -eq 40 ] || return 1
+  repo="${OC_WATCH_FORK_REPO:-${OC_FORK_REPO:-$HOME/opencrabs}}"
+  git -C "$repo" rev-parse --git-dir >/dev/null 2>&1 || return 1
+  shas="$(git -C "$repo" rev-list "${dep}..${tip}" 2>/dev/null)" || return 1
+  [ -n "$shas" ] || return 1
+  while IFS= read -r s; do
+    [ -n "$s" ] || continue
+    n=$((n + 1))
+    ship_watch_cycle_only "$s" || return 1
+  done <<OC_WATCH_CYCLE_SHAS
+$shas
+OC_WATCH_CYCLE_SHAS
+  [ "$n" -gt 0 ] || return 1
+  return 0
 }
 
 # THE FLEET LINE IS THE ONE NUMBER THAT DECIDES A TICK, AND IT RIDES THE WAKE.
@@ -767,6 +857,19 @@ ship_watch_arm_chain() { # $1=tip
   local tip="${1:-}" _ac="oc-ship" _af="--from-main" _ship _log _budget _iv _waited _ok=1 here
   SW_ARM_VERDICT="nodispatch"
   [ "${#tip}" -eq 40 ] || return 1
+  # THE TREADMILL BACKSTOP (c32 E3). ship_watch_unarmed_line already refuses a
+  # cycle-bump-only delta before it composes a line, so this is unreachable from
+  # the wired tick -- which is exactly why it belongs here too: the guard that
+  # matters is the one in the function that DISPATCHES. A second caller (a future
+  # arm path, a hand probe) must not be able to re-open the loop by going around
+  # the line composer. rc 1 = NOT DISPATCHED, and the verdict says why so a
+  # reader can tell "nothing to do" from "the dispatcher is broken".
+  if ship_watch_delta_cycle_only "$(ship_watch_deployed_sha 2>/dev/null || true)" "$tip"; then
+    SW_ARM_VERDICT="cycle-bump"
+    printf 'oc-ship-watch: auto-arm=skipped why=cycle-bump sha=%s — nothing to dispatch\n' \
+      "${tip:0:8}" >&2
+    return 1
+  fi
   _ship="${OC_WATCH_SHIP_BIN:-}"
   if [ -z "$_ship" ]; then
     here="$(cd "$(dirname "$SELF")" && pwd)"
@@ -848,6 +951,29 @@ ship_watch_unarmed_line() { # $1=n_stale $2=n_running
   repo="${OC_WATCH_FORK_REPO:-${OC_FORK_REPO:-$HOME/opencrabs}}"
   tip="$(git -C "$repo" rev-parse "${ref}" 2>/dev/null)" || tip=""
   short="$(git -C "$repo" rev-parse --short=12 "${ref}" 2>/dev/null)" || short="?"
+
+  # ---- THE PUBLISH LEG'S COUNTER COMMIT IS NOT SHIPPABLE WORK (c32 E3) ----
+  # A delta made ONLY of `fork-cycle` bumps is the treadmill's own next tick:
+  # there is nothing to arm, nothing to tell the shipper, and nothing to ration.
+  # This gate runs BEFORE the line is composed and before any write, so every
+  # mode (hand probe, --apply, the cron's --probe --apply --wake) answers the
+  # same way: SILENT, nothing stamped, nothing sent. Returning 1 here is the
+  # same shape the swap-live / chain-live block below uses -- "there is nothing
+  # for this tick to do" is a healthy tick, not a failure, and a line telling
+  # the shipper to `action=arm` a counter bump is exactly the treadmill.
+  #
+  # THE CHECK IS THE WHOLE DELTA, NOT THE TIP. `oc-ship --from-main <tip>` arms
+  # the tip and everything under it, so a tip-only test would skip real work
+  # sitting beneath an undeployed bump and drop it from the manifest forever.
+  # ship_watch_delta_cycle_only answers 0 only when EVERY commit in dep..tip is
+  # cycle-only; one real commit anywhere in the range and the tick arms as it
+  # always did.
+  if ship_watch_delta_cycle_only "$dep" "$tip"; then
+    printf 'oc-ship-watch: auto-arm=skipped why=cycle-bump sha=%s — the publish leg fork-cycle commit is not shippable work; nothing stamped, nothing sent\n' \
+      "${tip:0:8}" >&2
+    return 1
+  fi
+
   _line="$(printf 'unarmed-delta=%s deployed=%s %s=%s action=arm' \
     "$delta" "${dep:0:12}" "$ref" "$short")"
   local _arm_cmd="oc-ship" _arm_flag="--from-main" _body _arm _afail=""
