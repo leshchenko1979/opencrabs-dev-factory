@@ -3143,7 +3143,14 @@ cmd_check_version() {
     return 1
   fi
   if [ "$bad" -eq 0 ]; then
-    echo "CAUSE UNBUMPED-LAW: the law files changed after the newest skill-bump stamp — the version fields agree because no bump was attempted; publish the NEXT version (bump SKILL.md + CHANGELOG, then: oc-ledger sync --version <next>)"
+    # #363 row 16: the remedy this line PRESCRIBES was never EXECUTED by the
+    # battery, and it did not work as written. Running it verbatim — edit
+    # SKILL.md + CHANGELOG, then sync — dies rc 7 at the stray-guard, because a
+    # bump refuses to sweep the very paths the bump itself dirties. The commit
+    # step was missing from the sentence, so a lane following it hit a refusal
+    # whose cause is not the law at all. Measured 2026-12-14 in a fixture: the
+    # prescribed sequence rc 7, the same sequence with the edits COMMITTED rc 0.
+    echo "CAUSE UNBUMPED-LAW: the law files changed after the newest skill-bump stamp — the version fields agree because no bump was attempted; publish the NEXT version: COMMIT the law edits first (a bump refuses to sweep uncommitted paths — stray-guard), then bump SKILL.md + CHANGELOG and commit that, then: oc-ledger sync --version <next>"
     return 1
   fi
   # #359: name the CAUSE, because two structurally different states shared one
@@ -4324,6 +4331,61 @@ PAYLOAD
   chk "sync302-non-git-skill-dir-syncs" 0 $?
   grep -q 'containment check SKIPPED' "$I302/err" && ok || bad "sync302-containment-skip-disclosed"
   rm -rf "$I302" "$A302" "$B302" "$C302" "$D302" "$E302" "$F302" "$G302" "$H302"
+  # ---- #363 row 16: the PRESCRIBED REMEDY is EXECUTED, not just grepped ----
+  # The defect was a sentence nobody ran. `check-version` emits
+  # "CAUSE UNBUMPED-LAW: ... publish the NEXT version (bump SKILL.md + CHANGELOG,
+  # then: oc-ledger sync --version <next>)", and the battery's only leg grepped
+  # for the token UNBUMPED-LAW. So the prescription itself was unguarded — and it
+  # did not work as written: run verbatim it dies rc 7 at the stray-guard, because
+  # a bump REFUSES to sweep the very files the bump dirtied. The commit step was
+  # missing from the sentence, so an operator following it hits a refusal whose
+  # cause is not the law at all. Measured 2026-12-14 in a fixture: prescribed
+  # sequence rc 7, the same sequence with the edits COMMITTED rc 0.
+  #
+  # Its own root, like the #302 arms: the shared $T fixture is mid-sequence and a
+  # converging bump here would move the version every later arm asserts.
+  R16="$(_302mk r16)"
+  _r16sync() { _302sync "$R16" "$@"; }
+  _r16cv() { OC_LEDGER="$R16/state/workers-ledger.json" OC_SKILL_DIR="$R16/skill" \
+    OC_DEPLOY_STATE_DIR="$R16/state" OC_SHIP_AUDIT_CHAIN=0 bash "$ME" check-version; }
+  _r16rcpt() { mkrcpt "$R16/skill/tools/tests/battery-last.json" "$R16/skill"; }
+  _r16rcpt
+  _r16sync --version 0.4.2 --why "row16 baseline bump" >/dev/null 2>&1
+  chk "r16-precondition-clean" 0 $?
+  # PRECONDITION: the law moves and the verb says UNBUMPED-LAW. Without this the
+  # remedy legs below would be "fixing" a state that was never broken.
+  printf 'row16 law move\n' > "$R16/skill/editor.md"
+  _r16cv >"$R16/cv0.out" 2>&1; chk "r16-precondition-unbumped-rc" 1 $?
+  grep -q "UNBUMPED-LAW" "$R16/cv0.out" && ok || bad "r16-precondition-names-unbumped-law"
+  # (i) THE NAIVE READING OF THE OLD SENTENCE — bump, then sync, commit nothing.
+  #     REFUSED rc 7 by the stray-guard. This arm is what proves the sentence
+  #     MUST name the commit step: a prescription that omits it sends the operator
+  #     into a refusal. If the stray-guard ever stops refusing this, the arm goes
+  #     red and the sentence must be re-derived rather than trusted.
+  sed -i 's/^version: .*/version: 0.4.3/' "$R16/skill/SKILL.md"
+  printf '\n## v0.4.3\nrow16 naive remedy\n' >> "$R16/skill/CHANGELOG.md"
+  _r16rcpt
+  _r16sync --version 0.4.3 --why "row16 naive remedy, nothing committed" >"$R16/naive.out" 2>&1
+  chk "r16-uncommitted-bump-refused" 7 $?
+  grep -q "refusing to sweep unrelated dirty paths" "$R16/naive.out" && ok \
+    || bad "r16-uncommitted-bump-names-the-stray-guard"
+  # (ii) THE REMEDY AS PRESCRIBED — commit the law edits, then commit the bump,
+  #      then sync. It must CONVERGE to a clean verdict, or the sentence is
+  #      unfollowable and the cause text is a dead end wearing an instruction.
+  git -C "$R16/skill" add -A && git -C "$R16/skill" commit -q -m "docs: row16 law move"
+  _r16rcpt
+  _r16sync --version 0.4.3 --why "row16 executes the prescribed remedy" >"$R16/rem.out" 2>&1
+  chk "r16-remedy-converges" 0 $?
+  _r16cv >"$R16/cv1.out" 2>&1; chk "r16-remedy-leaves-a-clean-verdict" 0 $?
+  grep -q "ok: all fields agree at 0.4.3" "$R16/cv1.out" && ok || bad "r16-remedy-verdict-names-the-new-version"
+  # (iii) THE SENTENCE ITSELF. Behaviour alone cannot pin WHICH shape an operator
+  #       is told to run — arms (i) and (ii) would both pass a tool whose cause
+  #       text said nothing useful, since they drive the verb directly. This leg
+  #       carries the instruction to the reader: it must name the COMMIT step,
+  #       because (i) proves an uncommitted bump is refused.
+  grep -q "COMMIT the law edits first" "$R16/cv0.out" && ok \
+    || bad "r16-cause-names-the-commit-step"
+  rm -rf "$R16"
   # factory #302: the shared $T fixture below syncs a DOZEN times from one receipt
   # and, between bumps, edits and commits the skill repo — which is exactly the
   # "code landed above the graded tree" shape the new leg refuses. A real lane
