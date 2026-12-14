@@ -98,7 +98,52 @@ LENSES=" A B C D E F G H I J brain-scrub "   # I-F3 (#361): the five PRE-LETTER 
 # derives this list from the catalog, so it cannot drift again.
 # E F G added v0.4.72; H (ledger health) v0.4.114; I (meta-review) v0.4.115; J (mechanical enforcement) v0.4.161 — whitelist var itself missed in v0.4.114 (message-only edit), fixed v0.4.115. F-6 v0.4.119: single letters A–J are now ENFORCED whitelist entries — adding a letter here is the only path to accepting it (previously the case-glob short-circuit made these 9 entries dead). v0.4.161: the case-globs in the dispatch below MUST widen in the same edit — a whitelist-only change leaves J accepted (via the *) arm) while J1 still dies on the stale [A-I][0-9] glob.
 die() { echo "oc-review-persist: $2" >&2; exit "$1"; }
-[ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ] && { echo "usage: oc-review-persist <lens> <text | @file | -> --dir <cycle>/reports"; echo "       oc-review-persist check-cycle <cycle-dir> [--catalog DIR] [--strict-receipt]"; echo "Exit: 0 persisted + re-read verified / 2 usage (incl. a --dir the census gate cannot read) / 3 re-read sha-mismatch / 4 write-fail"; echo "       oc-review-persist validate <cycle-dir|state.json> [--schema FILE] [--json]"; echo "      check-cycle: 0 census complete / 2 usage / 3 catalog underivable / 5 lenses missing (with --strict-receipt: unreceipted/unpersisted)"; echo "      validate (KEY-SET CLOSURE): 0 every key ⊆ the ruled set / 2 usage / 3 schema underivable / 5 unknown key(s)"; exit 0; }  # C-#3: help=0
+[ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ] && { echo "usage: oc-review-persist <lens> <text | @file | -> --dir <cycle>/reports"; echo "       oc-review-persist check-cycle <cycle-dir> [--catalog DIR] [--strict-receipt]"; echo "Exit: 0 persisted + re-read verified / 2 usage (incl. a --dir the census gate cannot read) / 3 re-read sha-mismatch / 4 write-fail"; echo "       oc-review-persist census [--cycle DIR] [--catalog DIR]"; echo "      census: one line per catalog lens (<lens> TAB <persisted|waived|missing> TAB <path>); 0 all present / 5 any missing / 3 catalog underivable"; echo "       oc-review-persist validate <cycle-dir|state.json> [--schema FILE] [--json]"; echo "      check-cycle: 0 census complete / 2 usage / 3 catalog underivable / 5 lenses missing (with --strict-receipt: unreceipted/unpersisted)"; echo "      validate (KEY-SET CLOSURE): 0 every key ⊆ the ruled set / 2 usage / 3 schema underivable / 5 unknown key(s)"; exit 0; }  # C-#3: help=0
+
+# ---- shared lens-population helpers (C2, #361) --------------------------------
+# check-cycle and census answer the SAME question -- "which lenses must this
+# cycle produce, and which of them exist?" -- at two different moments. A second
+# derivation would be a second source of truth, and the copy nobody exercises is
+# the one that rots; so both verbs call these, and a catalog change moves both.
+#
+# _derive_catalog_lenses <catalog-root> -> space-separated tokens on stdout
+#   Derives the expected set from the catalog AT CALL TIME. Reviewer letters come
+#   from `- **Reviewer <L> ...` lines in review-lenses.md; standing lenses from
+#   `#### STANDING LENS: `<name>`` headings in EITHER catalog file.
+#   The OLD form -- `## Review lens `<name>`` in fleet-directives.md -- matches
+#   ZERO headings in either real file, so that arm silently derived nothing and
+#   the gate called a cycle clean with the standing lens never run. One pattern,
+#   applied to BOTH catalog files, so a standing lens placed in either is caught.
+_derive_catalog_lenses() {
+  _dl_root="$1"; _dl_lm="$_dl_root/review-lenses.md"; _dl_fd="$_dl_root/fleet-directives.md"
+  _dl_exp=""
+  [ -f "$_dl_lm" ] && _dl_exp="$(sed -n 's/^ *- \*\*Reviewer \([A-Z]\) .*/\1/p' "$_dl_lm")"
+  for _dl_c in "$_dl_lm" "$_dl_fd"; do
+    [ -f "$_dl_c" ] || continue
+    _dl_exp="$_dl_exp
+$(sed -n 's/^#\{2,6\} *STANDING LENS: *`\([a-z0-9-]*\)`.*/\1/p' "$_dl_c")"
+  done
+  printf '%s\n' "$_dl_exp" | sed '/^[[:space:]]*$/d' | sort -u | tr '\n' ' '
+}
+
+# _find_canonical_report <read-dir> <lens> -> filename on stdout, empty if none
+#   Canonical (tool-written) name: skill-review-<L>[-<n>]-<YYYYMMDD>.md
+_find_canonical_report() {
+  ls -1 "$1" 2>/dev/null | grep -iE "^skill-review-$2([0-9])?-[0-9]{8}\.md$" | head -1
+}
+
+# _find_loose_report <read-dir> <lens> -> filename on stdout, empty if none
+#   A report under a NON-canonical name (e.g. review-lens-<L>.md, the pre-tool
+#   convention) proves the lens RAN -- it is state on disk. It is UNPERSISTED,
+#   never "missing": the RECEIPT is what is absent, not the review. Announcing a
+#   present report as missing is how a gate earns the right to be ignored.
+#   Token-boundary match, not a suffix match: a COMBINED report
+#   (lens-B-C-D-E-<date>.md) proves all four lenses ran, and crediting only the
+#   last token would report the other three MISSING. [0-9]? keeps multipass names
+#   (A2, G2) on their base lens; case-folded for lowercase names.
+_find_loose_report() {
+  ls -1 "$1" 2>/dev/null | awk -v l="$2" '{ o=$0; if (o !~ /\.md$/) next; n=o; sub(/\.md$/,"",n); sub(/-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]$/,"",n); if (tolower(n) ~ ("(^|-)" tolower(l) "[0-9]?(-|$)")) print o }' | head -1
+}
 
 # ---- check-cycle (I-6.1 remedy 2, v0.4.162) ------------------------------------
 # Gate, not memory. See the exit-code block at the top of this file for the
@@ -124,21 +169,9 @@ if [ "${1:-}" = "check-cycle" ]; then
   [ -d "$CY" ] || die 2 "cycle dir not found: $CY"
   LENSES_MD="$ROOT/review-lenses.md"; FD_MD="$ROOT/fleet-directives.md"
 
-  # (a) derive the expected set from the catalog AT GATE TIME
-  # Standing lenses live as `#### STANDING LENS: `<name>`` headings in the lens
-  # catalog (the `brain-scrub` STANDING LENS heading, owner order 2026-09-05).
-  # The OLD form -- `## Review lens `<name>`` in fleet-directives.md -- matches
-  # ZERO headings in either real file, so that arm silently derived nothing and
-  # the gate called a cycle clean with the standing lens never run. One pattern,
-  # applied to BOTH catalog files, so a standing lens placed in either is caught.
-  EXP=""
-  [ -f "$LENSES_MD" ] && EXP="$(sed -n 's/^ *- \*\*Reviewer \([A-Z]\) .*/\1/p' "$LENSES_MD")"
-  for _cat in "$LENSES_MD" "$FD_MD"; do
-    [ -f "$_cat" ] || continue
-    EXP="$EXP
-$(sed -n 's/^#\{2,6\} *STANDING LENS: *`\([a-z0-9-]*\)`.*/\1/p' "$_cat")"
-  done
-  EXP="$(printf '%s\n' "$EXP" | sed '/^[[:space:]]*$/d' | sort -u | tr '\n' ' ')"
+  # (a) derive the expected set from the catalog AT GATE TIME -- one derivation,
+  # shared with `census` (see the helper block above this verb).
+  EXP="$(_derive_catalog_lenses "$ROOT")"
   NEXP="$(printf '%s\n' $EXP | sed '/^[[:space:]]*$/d' | wc -l)"
   # An empty expected-set is INDISTINGUISHABLE from a clean cycle, so an
   # underivable catalog must fail LOUD rather than report "0 expected, 0 missing".
@@ -148,20 +181,11 @@ $(sed -n 's/^#\{2,6\} *STANDING LENS: *`\([a-z0-9-]*\)`.*/\1/p' "$_cat")"
   WLOG="$CY/waivers.log"
   MISSING=""; WAIVED=""; UNRECEIPTED=""; UNPERSISTED=""; DONE=""
   for L in $EXP; do
-    # Canonical (tool-written) report first: skill-review-<L>[-<n>]-<YYYYMMDD>.md
-    f="$(ls -1 "$RD" 2>/dev/null | grep -iE "^skill-review-${L}([0-9])?-[0-9]{8}\.md$" | head -1)"
-    # A report under a NON-canonical name (e.g. review-lens-<L>.md, the pre-tool
-    # convention) proves the lens RAN -- it is state on disk. It is UNPERSISTED,
-    # never "missing": the RECEIPT is what is absent, not the review. Announcing a
-    # present report as missing is how a gate earns the right to be ignored.
+    # Canonical (tool-written) report first, then the loose-name fallback; both
+    # lookups are shared with `census` (helpers above this verb).
+    f="$(_find_canonical_report "$RD" "$L")"
     loose=""
-    if [ -z "$f" ]; then
-      # Token-boundary match, not a suffix match: a COMBINED report
-      # (lens-B-C-D-E-<date>.md) proves all four lenses ran, and crediting only
-      # the last token would report the other three MISSING. [0-9]? keeps
-      # multipass names (A2, G2) on their base lens; case-folded for lowercase names.
-      loose="$(ls -1 "$RD" 2>/dev/null | awk -v l="$L" '{ o=$0; if (o !~ /\.md$/) next; n=o; sub(/\.md$/,"",n); sub(/-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]$/,"",n); if (tolower(n) ~ ("(^|-)" tolower(l) "[0-9]?(-|$)")) print o }' | head -1)"
-    fi
+    [ -n "$f" ] || loose="$(_find_loose_report "$RD" "$L")"
     if [ -n "$f" ]; then
       DONE="$DONE $L"
       # the index line IS the receipt -- a file without one is not a verified persist
@@ -199,6 +223,65 @@ $(sed -n 's/^#\{2,6\} *STANDING LENS: *`\([a-z0-9-]*\)`.*/\1/p' "$_cat")"
     exit 5
   fi
   echo "check-cycle: OK ($(cnt "$DONE") persisted, $NWAIV waived, $((NUNR+NUNP)) unreceipted)"
+  exit 0
+fi
+
+# ---- census (C2, #361) ----------------------------------------------------------
+# `check-cycle` answers "did every lens run?" AFTER a cycle is populated -- it is
+# a post-hoc audit. At GATE TIME, the moment a reviewer is spawned and needs to
+# know its own lens set, there was no command at all: the only sources were a
+# hand-read of review-lenses.md plus the BRIEF. That is a deterministic,
+# recurring, multi-step ritual performed by hand on every cycle, with a
+# silent-wrong-answer mode -- a reviewer that miscounts by hand produces a cycle
+# that closes "complete" because nobody enumerated.
+#
+# `census` is that same derivation exposed as a LIST rather than a verdict:
+# one line per catalog lens, `<lens> <status> <path>`, so a lane can read its own
+# population before writing anything. Same rc vocabulary as check-cycle (0 all
+# present / 5 any missing / 3 catalog underivable / 2 usage) and the SAME
+# derivation helpers, so the two verbs cannot disagree about what a lens is.
+#
+# --cycle DIR is OPTIONAL: with no cycle the population is still printed (every
+# lens `missing`), which is exactly what a lane at gate time needs -- the list of
+# what it must produce. Requiring a populated cycle to answer that question is
+# the ordering defect this verb exists to remove.
+if [ "${1:-}" = "census" ]; then
+  shift
+  CCY=""; CROOT="$(cd "$_OC_DIR/.." && pwd)"
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --cycle)   [ $# -ge 2 ] || die 2 "census: --cycle needs a value"; CCY="$2"; shift 2 ;;
+      --catalog) [ $# -ge 2 ] || die 2 "census: --catalog needs a value"; CROOT="$2"; shift 2 ;;
+      *)         die 2 "unknown argument: '$1' (census takes no positional; flags: --cycle DIR, --catalog DIR)" ;;
+    esac
+  done
+  [ -z "$CCY" ] || [ -d "$CCY" ] || die 2 "census: cycle dir not found: $CCY"
+  CEXP="$(_derive_catalog_lenses "$CROOT")"
+  CNEXP="$(printf '%s\n' $CEXP | sed '/^[[:space:]]*$/d' | wc -l)"
+  [ "$CNEXP" -gt 0 ] || die 3 "catalog UNDERIVABLE: no lenses found under $CROOT -- refusing to report a population off an unreadable catalog"
+  CRD=""; [ -n "$CCY" ] && { CRD="$CCY/reports"; [ -d "$CRD" ] || CRD="$CCY"; }
+  CMISS=0; CWAIV=0
+  for CL in $CEXP; do
+    if [ -n "$CRD" ]; then
+      CF="$(_find_canonical_report "$CRD" "$CL")"
+      [ -n "$CF" ] || CF="$(_find_loose_report "$CRD" "$CL")"
+    else
+      CF=""
+    fi
+    if [ -n "$CF" ]; then
+      printf '%s\tpersisted\t%s/%s\n' "$CL" "$CRD" "$CF"
+    elif [ -n "$CCY" ] && [ -f "$CCY/waivers.log" ] && awk -F'|' -v l="$CL" 'tolower($2)==tolower(l){f=1} END{exit !f}' "$CCY/waivers.log" 2>/dev/null; then
+      CWAIV=$((CWAIV+1))
+      printf '%s\twaived\t%s/waivers.log\n' "$CL" "$CCY"
+    else
+      CMISS=$((CMISS+1))
+      printf '%s\tmissing\t%s\n' "$CL" "${CRD:-<no --cycle>}/skill-review-$CL-<YYYYMMDD>.md"
+    fi
+  done
+  if [ "$CMISS" -gt 0 ]; then
+    echo "census: $CMISS of $CNEXP lens(es) not on disk" >&2
+    exit 5
+  fi
   exit 0
 fi
 
@@ -660,6 +743,52 @@ if [ "${1:-}" = "--selftest" ] || [ "${1:-}" = "selftest" ]; then
   bash "$ME" check-cycle "$CC" --catalog "$ER" >/dev/null 2>&1; chk "cycle-catalog-underivable" 3 $?
   bash "$ME" check-cycle "$CR/nope" --catalog "$CR" >/dev/null 2>&1; chk "cycle-missing-dir" 2 $?
   bash "$ME" check-cycle --catalog "$CR" >/dev/null 2>&1; chk "cycle-no-arg" 2 $?
+  # ---- census (C2, #361) -----------------------------------------------------
+  # check-cycle is a post-hoc AUDIT: it needs a populated cycle to say anything.
+  # At GATE TIME -- the moment a reviewer is spawned and needs its own lens set --
+  # the only sources were a hand-read of the catalog plus the BRIEF. census is
+  # that derivation exposed as a LIST, so a lane can read its population before
+  # writing. Same rc vocabulary, same derivation helpers, so the two verbs cannot
+  # disagree about what a lens is.
+  COUT2="$T/census.out"
+  bash "$ME" census --catalog "$CR" >"$COUT2" 2>/dev/null; chk "census-no-cycle-still-enumerates" 5 $?
+  # Every catalog lens must be NAMED -- a census that lists nothing reports a
+  # perfect score, the exact failure mode a population tool must not have.
+  for l in A B brain-scrub; do
+    grep -qP "^$l\tmissing\t" "$COUT2" && P=$((P+1)) || { F=$((F+1)); echo "  FAIL rp - census-names-$l" >&2; }
+  done
+  # With no --cycle the path column must say so rather than invent a directory.
+  grep -qF "<no --cycle>/skill-review-A-<YYYYMMDD>.md" "$COUT2" && P=$((P+1)) || { F=$((F+1)); echo "  FAIL rp - census-no-cycle-path-placeholder" >&2; }
+  # A cycle with every lens present is rc 0 and every line reads `persisted`.
+  CENC="$(mktemp -d -t oc-census.XXXXXX)"; mkdir -p "$CENC/reports"
+  for l in A B brain-scrub; do printf 'r\n' > "$CENC/reports/skill-review-$l-20260101.md"; done
+  bash "$ME" census --cycle "$CENC" --catalog "$CR" >"$COUT2" 2>/dev/null; chk "census-all-present-rc0" 0 $?
+  [ "$(grep -cP '\tpersisted\t' "$COUT2")" = "3" ] && P=$((P+1)) || { F=$((F+1)); echo "  FAIL rp - census-all-present-lines" >&2; }
+  # ...and the path column names the report it found, not a template.
+  grep -qF "$CENC/reports/skill-review-A-20260101.md" "$COUT2" && P=$((P+1)) || { F=$((F+1)); echo "  FAIL rp - census-prints-real-path" >&2; }
+  # One lens removed: rc 5, and the MISSING one is named while the present two
+  # still read `persisted`. Both halves in one arm, because a census that reports
+  # everything missing whenever anything is missing cannot be acted on.
+  rm -f "$CENC/reports/skill-review-B-20260101.md"
+  bash "$ME" census --cycle "$CENC" --catalog "$CR" >"$COUT2" 2>/dev/null; chk "census-one-missing-rc5" 5 $?
+  grep -qP "^B\tmissing\t" "$COUT2" && P=$((P+1)) || { F=$((F+1)); echo "  FAIL rp - census-names-the-missing-one" >&2; }
+  grep -qP "^A\tpersisted\t" "$COUT2" && P=$((P+1)) || { F=$((F+1)); echo "  FAIL rp - census-still-reports-the-present" >&2; }
+  # A waiver satisfies the census exactly as it satisfies check-cycle -- the two
+  # verbs must agree, or a cycle can close on one and not the other.
+  printf 'ts|B|hq|not applicable\n' > "$CENC/waivers.log"
+  bash "$ME" census --cycle "$CENC" --catalog "$CR" >"$COUT2" 2>/dev/null; chk "census-waiver-satisfies" 0 $?
+  grep -qP "^B\twaived\t" "$COUT2" && P=$((P+1)) || { F=$((F+1)); echo "  FAIL rp - census-reports-waived" >&2; }
+  rm -f "$CENC/waivers.log"
+  # A report under the pre-tool naming proves the lens RAN -- census must count it
+  # present, never missing (same rule as check-cycle, same helper).
+  printf 'r\n' > "$CENC/reports/review-lens-B.md"
+  bash "$ME" census --cycle "$CENC" --catalog "$CR" >"$COUT2" 2>/dev/null; chk "census-loose-name-counts" 0 $?
+  rm -f "$CENC/reports/review-lens-B.md"
+  # Underivable catalog refuses (rc 3) rather than printing an empty population.
+  bash "$ME" census --catalog "$ER" >/dev/null 2>&1; chk "census-catalog-underivable" 3 $?
+  bash "$ME" census --cycle "$CR/nope" --catalog "$CR" >/dev/null 2>&1; chk "census-missing-dir" 2 $?
+  bash "$ME" census --bogus >/dev/null 2>&1; chk "census-unknown-flag-refused" 2 $?
+  rm -rf "$CENC"
   # ---- validate: KEY-SET CLOSURE (#230) --------------------------------------
   # The closure hq.md says no instrument carried. Fixture is ISOLATED: the schema
   # is authored here, so no test depends on /root/agent-factories being present.
