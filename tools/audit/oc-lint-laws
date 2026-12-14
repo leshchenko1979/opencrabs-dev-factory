@@ -1683,16 +1683,24 @@ done
 # every citation's shape. It is a FINDING, not a note: a leg that cannot see
 # anything has not verified anything.
 #
-# SCOPE — CORPUS RUNS ONLY. The guard is armed where it matters, on the
-# DEFAULT_CORPUS run the gate actually executes, because that is the run whose
-# silence must never be read as verification. A `--file` run is a diagnostic
-# probe of named files, and a fixture legitimately carries no § at all; arming
-# the guard there reddened NINETEEN unrelated selftest arms (measured: 36/19)
-# without checking a single citation, which is exactly the cry-wolf that gets a
-# leg muted. OC_LINT_LAWS_SC_ZERO_GUARD=1 forces it on for a `--file` run so the
+# SCOPE — THE SHIPPING CORPUS ONLY. The guard is armed where it matters, on the
+# DEFAULT_CORPUS run the gate actually executes against the real tree, because
+# that is the run whose silence must never be read as verification. Two things
+# are NOT that run, and arming the guard on either is cry-wolf:
+#   * a `--file` probe of named files — a diagnostic fixture carries no § by
+#     definition (arming it there reddened NINETEEN unrelated arms, measured
+#     36 passed / 19 failed, without checking one citation);
+#   * a CORPUS run whose tree is a FIXTURE — signalled by an
+#     OC_LINT_LAWS_TOOLS_DIR override. Such a fixture is built from stub files
+#     to exercise a different class (e.g. #377's derived-AGENTS size gate), and
+#     its stub corpus legitimately contains no § either. Without this half the
+#     guard reddened #377's own negative control, which is the same false red
+#     one indirection over — measured on `389-377-ledger`: rc 1 where the leg
+#     wants 0.
+# OC_LINT_LAWS_SC_ZERO_GUARD=1 forces it on regardless of either scope, so the
 # selftest can prove the guard still fires — a guard that cannot be asserted is
 # a guard that rots, and this one is the leg's own definition of "not vacuous".
-if [ "$_sc_n" = 0 ] && { [ -z "$FILES" ] || [ "${OC_LINT_LAWS_SC_ZERO_GUARD:-0}" = 1 ]; }; then
+if [ "$_sc_n" = 0 ] && { { [ -z "$FILES" ] && [ -z "${OC_LINT_LAWS_TOOLS_DIR:-}" ]; } || [ "${OC_LINT_LAWS_SC_ZERO_GUARD:-0}" = 1 ]; }; then
   add "-" 0 "SECTION-CITATION" "-" "-" \
     "extraction found ZERO § citations — the leg cannot see anything"
 elif [ -n "$_sc_bad" ]; then
