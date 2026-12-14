@@ -1181,7 +1181,7 @@ oc_deploy_load_funcs() {
   # call that used to be intra-file is now cross-tool and the shell answers
   # rc 127 "command not found". Three consumers have such calls (measured by
   # whole-file scan, #68-plan T5-bis):
-  #   oc-build  -> oc-fanout (run_built_sha, decode_job_sha_any) + oc-status (watch_precheck, watch_covered)
+  #   oc-build  -> oc-fanout (run_built_sha, decode_job_sha_any) + oc-status (watch_precheck, watch_evidence_of_ship)
   #   oc-swap   -> oc-fanout (fanout_run and its closure)
   #   oc-status -> oc-fanout (fanout_run, notify_session, run_built_sha, ...)
   # Loading is acyclic by construction: every tool's FUNCS_ONLY guard sits ABOVE

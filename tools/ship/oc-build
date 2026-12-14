@@ -436,7 +436,7 @@ trap 'oc_log_finish $?' EXIT
 # (#68-plan T5-bis) CROSS-STAGE FUNCTIONS. The split moved bodies out of this
 # file, so calls that used to be intra-file are now cross-tool: this stage calls
 # run_built_sha/decode_job_sha_any (defined in oc-fanout) and watch_precheck/
-# watch_covered (defined in oc-status). Without the load the shell answered rc 127
+# watch_evidence_of_ship (defined in oc-status). Without the load the shell answered rc 127
 # for each, and rc 127 must NEVER be read as a negative answer (#932) — the whole
 # poll half of the battery died on it. Placed AFTER the trap so a broken peer
 # still writes its log row before die 2 exits.
