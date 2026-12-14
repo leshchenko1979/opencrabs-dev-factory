@@ -158,7 +158,9 @@ matter most:
 - **rc 5 is a NINE-name vocabulary with OPPOSITE remedies — never a census.** `ALREADY-LANDED`
   says *do not re-gate*; `STALE-LOCAL-MAIN` / `LOCAL-MAIN-AHEAD` / `LOCAL-MAIN-DIVERGED` say *do
   not rebase*; `NON-FF` says *rebase*; on `--from-main` only `NOT-ANCESTOR` (land it, never
-  re-gate) and `REBASE-GATE` are reachable. Read the journal line naming the cause before
+  re-gate) is reachable — `REBASE-GATE` is NOT, because `oc-build` skips both its rebase half
+  (`oc-build:702`→`:755`) and its push half (`:761`→`else`), where all four of its rc-5 token
+  emitters sit (737, 750, 911, 922). Read the journal line naming the cause before
   acting — a blind rebase rewrites a possibly correct gated tip and burns the gate.
 - **An rc number means nothing without the tool that emitted it.** `oc-ship` rc 6 is
   INFRASTRUCTURE (dispatch/poll), while `oc-build` rc 6 is CARRIER-RED (a terminal-RED
