@@ -2575,6 +2575,54 @@ law_digest_stamped() { # newest skill-bump row's stamp; "" when absent (pre-#47 
   jq_ledger -r '[.events[]? | select(.kind == "skill-bump")] | last | .law_digest // ""' 2>/dev/null
 }
 
+# --- #363 rows 12/15: the DECLARATION is an input the digest cannot decompose --
+# The digest is a hash of `name:sha256` lines over the LAW_FILES array, so it
+# moves for TWO different events: a declared file's BYTES changed (the law
+# moved), or the array's MEMBERSHIP changed (the corpus moved, every declared
+# file byte-identical). One number, two events, and until now one sentence —
+# "the law files moved" — asserted for both.
+#
+# Measured, cycle c31 (lane 95bec69b, 2026-12-02): the stamped digest was
+# REPRODUCIBLE BYTE-FOR-BYTE by recomputing over the CURRENT files under the OLD
+# membership. Not one byte of any law file had changed; the whole DRIFT was
+# `editor-ship.md` dropped and `shipper.md` + `reference-ship-traps.md` added in
+# the same commit that bumped nothing. 40 poll targets were then told by their
+# RELOAD footer to "re-read changed files" — and the only file that changed was
+# the ledger tool itself. The advisory was not merely vague: it was false, and it
+# is the sentence a lane quotes as its reason to stop work.
+#
+# The fix is a carrier, not a second algorithm: `sync` now stamps the declared
+# SET into the same append-only row as the digest (both are the publishing act's
+# record of WHAT it published), and the verdict compares sets before it blames
+# bytes. Row 12's half is the rule this makes enforceable — an ADDITION moves the
+# digest exactly as a deletion does, so "any LAW_FILES membership change is a law
+# change" is the only definition that matches the instrument.
+#
+# A pre-fix row carries no set. That is NOT a licence to guess: with no baseline
+# set the discrimination is impossible, so the verdict falls back to DRIFT and
+# says so. Inventing "the set moved" from a digest difference alone would be the
+# same class of confident-unmeasured claim this row exists to remove.
+law_files_declared() { # the current corpus, one name per line, C-sorted for comm
+  printf '%s\n' "${LAW_FILES[@]}" | LC_ALL=C sort
+}
+law_files_stamped() { # newest skill-bump row's declared SET; "" when the row predates it
+  jq_ledger -r '[.events[]? | select(.kind == "skill-bump")] | last | (.law_files // []) | .[]' 2>/dev/null | LC_ALL=C sort
+}
+law_files_delta() { # $1 = added | removed -> space-separated names; "" with no baseline
+  local stamp_set; stamp_set="$(law_files_stamped)"
+  [ -n "$stamp_set" ] || return 0
+  case "$1" in
+    added)   comm -13 <(printf '%s\n' "$stamp_set") <(law_files_declared) | tr '\n' ' ' | sed 's/ *$//' ;;
+    removed) comm -23 <(printf '%s\n' "$stamp_set") <(law_files_declared) | tr '\n' ' ' | sed 's/ *$//' ;;
+  esac
+}
+law_set_moved() { # 0 = the declared SET differs from the stamp's; 1 = same, or no baseline
+  local stamp_set cur_set
+  stamp_set="$(law_files_stamped)"; cur_set="$(law_files_declared)"
+  [ -n "$stamp_set" ] || return 1
+  [ "$stamp_set" != "$cur_set" ]
+}
+
 # --- factory #302: the battery receipt must CONTAIN the bump ----------------
 # The #301 hole, one verb over. `oc-issue-close` learned to refuse a stale receipt
 # by scanning the gap between the graded sha and HEAD (48255d405); `cmd_sync` kept
@@ -2845,8 +2893,15 @@ cmd_sync() {
       git_state_commit "ledger: skill-bump v$v re-sync via oc-ledger"
       return 0
     fi
+    # #363 row 12: the SET is stamped beside the digest. Both are the publishing
+    # act's record of what it published, and the set is what makes a DECLARATION
+    # change distinguishable from a content change at read time. Stamped from the
+    # same LAW_FILES the digest was computed over, in the same row, so the two can
+    # never describe different corpora.
+    local lf; lf="$(printf '%s\n' "${LAW_FILES[@]}" | jq -R . | jq -sc .)"
     atomic_jq --arg v "$v" --arg n "$n" --arg t "$t" --arg why "$why" --arg rts "$rts" --arg gsum "$gsum" \
       --arg cur "$cur" --arg skipped "$skipped" --argjson catchup "$catchup" --arg ldg "$ldg" \
+      --argjson lf "$lf" \
       '.current_skill_version = $v
        | .meta.current_skill_version = $v
        | .meta.skill_version = $v
@@ -2857,7 +2912,7 @@ cmd_sync() {
                                     + (if $skipped != "" then " (" + $skipped + ")" else "" end) + ": ")
                               else ("v" + $v + " — ") end)
                              + $why + "; " + $gsum + "; battery receipt ts " + $rts),
-                      law_digest: $ldg}]' || return $?
+                      law_digest: $ldg, law_files: $lf}]' || return $?
     echo "synced version=$v (event n=$n)"
     git_state_commit "ledger n=$n: skill-bump v$v via oc-ledger sync"
     return 0
@@ -3119,20 +3174,57 @@ cmd_check_version() {
 cmd_law_digest() {
   case "${1:-}" in -h|--help) echo "usage: oc-ledger law-digest [--json]"; echo "Exit: 0 MATCH or NO-BASELINE / 1 DRIFT / 3 ledger unreadable / 4 law_digest refused (LAW_FILES names an absent file — drop the name in the next bump)"; exit 0 ;; esac
   ledger_ok || die 3 "ledger missing or unparseable: $LEDGER"
-  local ldg stamped verdict rc
+  local ldg stamped verdict rc added removed set_stamped
   ldg="$(law_digest)" || die 4 "law_digest refused — LAW_FILES names a missing file (stderr above)"
   stamped="$(law_digest_stamped)"
+  added="$(law_files_delta added)"; removed="$(law_files_delta removed)"
+  set_stamped="$(law_files_stamped)"
+  # THE DISCRIMINATOR (#363 rows 12/15). One digest, two events. A content edit
+  # moves it; so does adding or removing a declared name, with every law file
+  # byte-identical. Reporting the second as "the law files moved" is a false
+  # sentence relayed to every lane that runs the RELOAD verb — measured in c31,
+  # where the stamped digest was reproducible byte-for-byte from the CURRENT
+  # files under the OLD membership, so the DRIFT was the declaration alone.
+  #
+  # rc is deliberately UNCHANGED (1 for both): RC-CONTRACT's law-digest row says
+  # 0 MATCH/NO-BASELINE, 1 DRIFT, 3 unreadable, 4 refused, and the caller-facing
+  # question — "does the published stamp describe this tree?" — has the same
+  # answer NO in both cases. What was wrong was never the exit code; it was the
+  # CLAIM. The verdict NAME and the message now say which event fired, and which
+  # names moved.
+  #
+  # A pre-fix row carries no `law_files`, so the discrimination is impossible and
+  # the verdict falls back to DRIFT — disclosed, never guessed. Inferring "the set
+  # moved" from a digest difference alone is exactly the confident-unmeasured
+  # claim this row removes.
   if [ -z "$stamped" ]; then verdict="NO-BASELINE"; rc=0
   elif [ "$stamped" = "$ldg" ]; then verdict="MATCH"; rc=0
+  elif [ -n "$set_stamped" ] && [ "$set_stamped" != "$(law_files_declared)" ]; then verdict="CORPUS-CHANGED"; rc=1
   else verdict="DRIFT"; rc=1; fi
   if [ "${1:-}" = "--json" ]; then
     jq -n --arg v "$verdict" --arg cur "$ldg" --arg st "$stamped" \
-      '{verdict:$v, current:$cur, stamped:$st}'
+          --arg add "$added" --arg rem "$removed" --argjson base "$([ -n "$set_stamped" ] && echo 1 || echo 0)" \
+      '{verdict:$v, current:$cur, stamped:$st,
+        set_baseline:($base == 1),
+        added:($add | if . == "" then [] else split(" ") end),
+        removed:($rem | if . == "" then [] else split(" ") end)}'
   else
     case "$verdict" in
       MATCH)       echo "law-digest: MATCH $ldg" ;;
       NO-BASELINE) echo "law-digest: NO-BASELINE (newest skill-bump row predates #47; stamped at the next sync) — current $ldg" ;;
-      DRIFT)       echo "law-digest: DRIFT — the law files moved after the newest skill-bump stamp"
+      CORPUS-CHANGED)
+                   echo "law-digest: CORPUS-CHANGED — the LAW_FILES DECLARATION moved after the newest skill-bump stamp; the law TEXT may be byte-identical"
+                   echo "  added:   ${added:-—}"
+                   echo "  removed: ${removed:-—}"
+                   echo "  current: $ldg"
+                   echo "  stamped: $stamped"
+                   echo "  a membership change IS a law change (an addition moves the digest exactly as a deletion does): declare it in the next bump (bump SKILL.md + CHANGELOG, then: oc-ledger sync --version <next>)" ;;
+      DRIFT)       if [ -z "$set_stamped" ]; then
+                     echo "law-digest: DRIFT — the law files moved after the newest skill-bump stamp"
+                     echo "  note: the stamp carries no LAW_FILES set (it predates the field), so a declaration-only change CANNOT be excluded here"
+                   else
+                     echo "law-digest: DRIFT — a declared law file's CONTENT moved after the newest skill-bump stamp (the LAW_FILES set is unchanged)"
+                   fi
                    echo "  current: $ldg"
                    echo "  stamped: $stamped"
                    echo "  a law edit without a bump: publish the NEXT version (bump SKILL.md + CHANGELOG, then: oc-ledger sync --version <next>)" ;;
@@ -4558,6 +4650,66 @@ EOF
   # restore the fixture corpus so later legs see the state they expect
   printf '# fixture AGENTS (home)\n' > "$T/brain/AGENTS.md"
   printf '# fixture AGENTS (ops profile)\n' > "$T/brain/profiles/ops/AGENTS.md"
+  # ---- #363 rows 12/15: a DECLARATION change is not "the law files moved" ----
+  # One digest, two events: a declared file's BYTES moved, or the LAW_FILES
+  # MEMBERSHIP moved with every declared file byte-identical. The battery could
+  # not see the second at all — every law-drift leg above mutates file CONTENT
+  # and none mutates the array — which is why the false sentence survived the
+  # commit that fixed the array. Measured in c31 (lane 95bec69b): the stamped
+  # digest was reproducible BYTE-FOR-BYTE from the CURRENT files under the OLD
+  # membership, so zero law bytes had moved and 40 poll targets were still told
+  # to "re-read changed files".
+  #
+  # Both arms are load-bearing in opposite directions: an arm asserting only
+  # CORPUS-CHANGED would pass on a tool that never says DRIFT, and an arm
+  # asserting only DRIFT would pass on the UNFIXED tool, which says it for both.
+  # The pair is what pins the predicate, and each names its own verdict string
+  # because the whole defect was the sentence, not the exit code.
+  lawmk_names() { printf '%s\n' "${LAW_FILES[@]}" | jq -R . | jq -sc .; }
+  # A: content-only move. The stamp carries the CURRENT set (so no membership
+  # change can be blamed) and a digest that no longer matches.
+  bash "$ME" law-digest >/dev/null 2>&1; chk "r12-precondition-match" 0 $?
+  _d_stamp="$(jq -r '[.events[] | select(.kind=="skill-bump")] | last | .law_digest // ""' "$OC_LEDGER")"
+  # the stamp row must actually carry the SET now — the carrier this row adds
+  if [ "$(jq -r '[.events[] | select(.kind=="skill-bump")] | last | (.law_files // []) | length' "$OC_LEDGER")" -gt 0 ]; then ok
+  else bad "r12-sync-stamps-the-law-files-set"; fi
+  printf 'fixture law\n' > "$T/skill/editor.md"
+  bash "$ME" law-digest >"$T/r12-content.out" 2>&1; chk "r15-content-move-rc1" 1 $?
+  grep -q "law-digest: DRIFT — a declared law file's CONTENT moved" "$T/r12-content.out" && ok || bad "r15-content-move-says-content"
+  if grep -q "CORPUS-CHANGED" "$T/r12-content.out"; then bad "r15-content-move-is-not-a-corpus-change"; else ok; fi
+  # B: DECLARATION-only move, the c31 shape. Rewrite the stamp's set to one the
+  # tree does not declare, leaving the digest alone: the files are untouched, so
+  # ONLY the membership differs. Nothing in the fixture moves a byte here.
+  cp "$OC_LEDGER" "$T/r12-ledger.json"
+  jq --argjson s "$(lawmk_names)" '.events = [.events[] | select(.kind=="skill-bump")] | .events[-1].law_files = ($s + ["a-dropped-name.md"] | unique)' \
+    "$T/r12-ledger.json" > "$T/r12-l.tmp" && mv "$T/r12-l.tmp" "$T/r12-ledger.json"
+  OC_LEDGER="$T/r12-ledger.json" bash "$ME" law-digest >"$T/r12-decl.out" 2>&1; chk "r12-decl-move-rc1" 1 $?
+  grep -q "law-digest: CORPUS-CHANGED" "$T/r12-decl.out" && ok || bad "r12-decl-move-says-corpus-changed"
+  grep -q "a-dropped-name.md" "$T/r12-decl.out" && ok || bad "r12-decl-move-names-what-moved"
+  # the SENTENCE is the defect: a declaration change must never be reported as
+  # law TEXT moving, because that is the claim lanes act on.
+  if grep -q "a declared law file's CONTENT moved" "$T/r12-decl.out"; then bad "r12-decl-move-does-not-blame-content"; else ok; fi
+  # …and the JSON consumer gets the same discrimination, since oc-drift-check
+  # relays the verdict rather than forming its own.
+  chk "r12-decl-json-verdict" "CORPUS-CHANGED" \
+    "$(OC_LEDGER="$T/r12-ledger.json" bash "$ME" law-digest --json 2>/dev/null | jq -r .verdict)"
+  chk "r12-decl-json-names-the-addition" "a-dropped-name.md" \
+    "$(OC_LEDGER="$T/r12-ledger.json" bash "$ME" law-digest --json 2>/dev/null | jq -r '.removed[0]')"
+  chk "r12-decl-json-declares-its-baseline" "true" \
+    "$(OC_LEDGER="$T/r12-ledger.json" bash "$ME" law-digest --json 2>/dev/null | jq -r '.set_baseline')"
+  # C: NO BASELINE SET must not be guessed. A pre-fix row has a digest and no
+  # set; the discrimination is impossible there, so the verdict falls back to
+  # DRIFT and SAYS it cannot exclude a declaration change. Inferring the set from
+  # a digest difference is the confident-unmeasured claim this row removes.
+  jq '.events[-1] |= del(.law_files)' "$T/r12-ledger.json" > "$T/r12-l.tmp" && mv "$T/r12-l.tmp" "$T/r12-ledger.json"
+  OC_LEDGER="$T/r12-ledger.json" bash "$ME" law-digest >"$T/r12-nobase.out" 2>&1; chk "r12-no-baseline-rc1" 1 $?
+  grep -q "carries no LAW_FILES set" "$T/r12-nobase.out" && ok || bad "r12-no-baseline-is-disclosed"
+  chk "r12-no-baseline-json" "false" \
+    "$(OC_LEDGER="$T/r12-ledger.json" bash "$ME" law-digest --json 2>/dev/null | jq -r '.set_baseline')"
+  rm -f "$T/r12-ledger.json"
+  # restore the content change so the legs below see the state they expect
+  printf '# fixture law: editor.md\n' > "$T/skill/editor.md"
+  bash "$ME" law-digest >/dev/null 2>&1; chk "r12-restored-rc" 0 $?
   # 2026-12-02 (toolsmith): the UNDECLARED direction — the mirror of the refusal
   # above, and the half nothing guarded. law_digest refuses a DECLARED name that
   # is absent (the phantom: #71 war-stories.md, editor-ship.md), but a root law
