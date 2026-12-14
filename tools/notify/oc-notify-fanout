@@ -111,11 +111,13 @@
 #     [--no-reload] [--only <uuid-file>] \
 #     [--verify <wave-id>]
 #
-#   --no-reload suppresses the RELOAD: footer (the oc-drift-check --ack
+#   --no-reload suppresses the RELOAD: footer (the oc-drift-check
 #   prescription). Default is ON: the footer is the only drift-check
 #   prescription most lanes ever receive, so silence is opt-in. Use it for a
 #   wave that already states its own ack policy — a brief carrying both an
 #   explicit ack instruction and a RELOAD: line tells the lane two things.
+#   The footer prescribes the READ, never `--ack` (#363 row 25): a broadcast
+#   that mints an adoption row for every lane attests delivery, not reading.
 #
 #   --only <file> replaces the role roster with an explicit uuid list, one per
 #   line (blank lines and #comments skipped). A uuid not in the roster is
@@ -536,9 +538,17 @@ JSON
   # from v0.4.123. The battery could never catch it because every fixture run
   # passes OC_FANOUT_SELF explicitly — these assertions exercise the DEFAULT
   # path (no OC_FANOUT_SELF) with OC_ACTOR as the only identity source.
+  #
+  # OPENCRABS_SESSION_ID IS UNSET TOO, and it is the same class as the
+  # OC_FANOUT_LEDGER pin at 679: a lane runs its selftest from INSIDE a session,
+  # so the ambient id is always present and outranks OC_ACTOR in the self
+  # resolution — the leg then measured the CALLER'S identity and reported it as
+  # a broken default. Measured 2026-12-14: FAIL self-default-from-actor in a
+  # session shell, 110/0 with the var unset. A selftest that only passes in a
+  # clean login shell is not a selftest.
   selfrun() { # $1=run dir, $2=actor uuid; remaining args appended
     local rd="$1" actor="$2"; shift 2
-    env -u OC_FANOUT_SELF OC_ACTOR="$actor" OC_NOTIFY_DB="$T/db.sqlite" \
+    env -u OC_FANOUT_SELF -u OPENCRABS_SESSION_ID OC_ACTOR="$actor" OC_NOTIFY_DB="$T/db.sqlite" \
       OC_NOTIFY_BIN="$T/fake-notify" OC_FANOUT_LEDGER="$LEDG" OC_FANOUT_FORUM_CHAT="$FORUM" \
       OC_FANOUT_SEND_TIMEOUT=5 OC_FANOUT_RUN_DIR="$rd" FAKE_NOTIFY_LOG="$T/fake-notify-log" \
       bash "$0" --title T --text "brief {{UUID}}" --no-stamp --dry-run "$@" 2>&1
@@ -691,8 +701,18 @@ JSON
   # only "the line mentions oc-drift-check" would pass on the broken form:
   # the defect WAS a well-formed invocation, which is why it survived.
   case "$A_B" in
-    *"oc-drift-check $L1 --ack"*) chk 0 reload-line-omit-arg ;;
-    *) chk 1 "reload-line-omit-arg (brief has no 'oc-drift-check <uuid> --ack')" ;;
+    *"oc-drift-check $L1 --ack"*) chk 1 "reload-line-prescribes-no-ack (the footer MINTS an adoption row on a lane that has read nothing — #363 row 25)" ;;
+    *) chk 0 reload-line-prescribes-no-ack ;;
+  esac
+  # CONTROL: the assertion above passes on any brief that simply lacks the
+  # tool, so prove the extraction CAN see the pre-fix shape. Without this the
+  # leg is satisfied by a brief with no RELOAD line at all.
+  case "$L1" in
+    "") chk 1 "reload-no-ack-control (no uuid extracted — the leg above is vacuous)" ;;
+    *) case "RELOAD: run x/oc-drift-check $L1 --ack, re-read changed files." in
+         *"oc-drift-check $L1 --ack"*) chk 0 reload-no-ack-control ;;
+         *) chk 1 "reload-no-ack-control (the matcher cannot see the pre-fix shape)" ;;
+       esac ;;
   esac
   case "$A_B" in
     *"oc-drift-check $L1 0."*) chk 1 "reload-line-carries-no-live-version (brief still passes the version as argv)" ;;
@@ -1651,7 +1671,13 @@ while IFS=$'\t' read -r uuid role topic wstate; do
     # so a space separator glues the footer onto it and the uuid line stops
     # being its own line in exactly the default case (measured 2026-11-21 while
     # writing the arm that asserts it — the arm would have caught this).
-    brief="${brief}"$'\n'"RELOAD: run ${SKILL_DIR}/tools/state/oc-drift-check ${uuid} --ack, re-read changed files."
+    # #363 row 25: NO --ack. `--ack` MINTS an adoption row, and this footer is a
+    # BROADCAST — it reaches every lane in the wave whether or not that lane has
+    # read anything. A broadcast that prescribes a state mutation makes the
+    # receipt meaningless: the row then attests "a fan-out reached me", never
+    # "I read the changed law". The plain form is a READ (verdict, no stamp) and
+    # the lane acks on its own turn, when adopting is what it actually did.
+    brief="${brief}"$'\n'"RELOAD: run ${SKILL_DIR}/tools/state/oc-drift-check ${uuid}, re-read changed files."
   fi
   case "$brief" in *'{{'*'}}'*)
     receipts+="ABORT ${uuid} ${role} placeholder-token-survived-substitution(law1)"$'\n'
