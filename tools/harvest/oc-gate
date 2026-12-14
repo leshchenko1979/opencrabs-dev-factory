@@ -32,7 +32,9 @@
 #   oc-gate --selftest          offline, gh-shim injected (zero network)
 #
 # Defaults: --repo leshchenko1979/opencrabs, --carrier ci/quick-build-linux,
-# --wait 600 (15s poll). Env: OC_GH (gh shim), OC_PRCHECKS_POLL,
+# --wait 2700 (30s poll; builds measure 15-30+ min, so a 10-minute budget gave up
+# on every normal build and made "resume" the expected path — #363 row 13).
+# An explicit --wait N is honoured exactly as given. Env: OC_GH (gh shim), OC_PRCHECKS_POLL,
 # OC_PRCHECKS_RESOLVE_WAIT, OC_PRCHECKS_RESOLVE_POLL,
 # OC_PRCHECKS_DEDUP_WINDOW (pre-dispatch dedup window, seconds, default 21600=6h;
 # a same-sha/ref run witness inside the window is adopted if still live —
@@ -203,7 +205,14 @@ gh_retry() {
 }
 REPO="leshchenko1979/opencrabs"
 CARRIER="ci/quick-build-linux"
-WAIT_SECS=600
+# #363 row 13: the DISPATCH budget defaulted to 600s (10 min) while this tool's
+# own dedup comment two thousand lines down measures builds at "15-30+ min" —
+# so the DEFAULT invocation gave up on every normal build and printed
+# "IN-FLIGHT ... resume: oc-gate resume <id>", i.e. the tool prescribed its own
+# re-entry as the normal path. 2700s (45 min) is what the `wait` subcommand
+# already re-defaulted to at the bottom of this file, and it is the number the
+# shipper's LEG4 budget uses; one build budget in one tool is the point.
+WAIT_SECS=2700
 POLL="${OC_PRCHECKS_POLL:-30}"
 RESOLVE_WAIT="${OC_PRCHECKS_RESOLVE_WAIT:-60}"
 RESOLVE_POLL="${OC_PRCHECKS_RESOLVE_POLL:-15}"
@@ -382,7 +391,7 @@ _pr_write_checkpoint() {
       --arg sha "${SHA:-}" \
       --arg pid "$$" \
       --arg started_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-      --argjson wait_secs "${WAIT_SECS:-600}" \
+      --argjson wait_secs "${WAIT_SECS:-2700}" \
       --argjson poll "${POLL:-30}" \
       '{session_id:$session_id, run_id:$run_id, repo:$repo, carrier:$carrier, ref:$ref, sha:$sha, pid:($pid|tonumber), started_at:$started_at, wait_secs:$wait_secs, poll:$poll}' > "$tmp_cp" 2>/dev/null && mv -f "$tmp_cp" "$CHECKPOINT_FILE" 2>/dev/null || rm -f "$tmp_cp"
   fi
@@ -2413,6 +2422,36 @@ FDV
     && t_ok "21j2 T-1: row carries extra.detached_log = the path the caller was given" \
     || t_bad "21j2 T-1: extra.detached_log missing or wrong (want $D/t1-dlog.log; got $(jq -c '.extra' "$D/t1-dlog-row.log" 2>/dev/null || echo '<no row>'))"
 
+  # 21l. #363 row 13: the DISPATCH budget. Builds measure 15-30+ min, and the
+  #      default was 600s (10 min), so the DEFAULT invocation gave up on every
+  #      normal build and printed its own re-entry ("resume: oc-gate resume <id>")
+  #      as the expected path. The value is asserted from the tool's OWN source
+  #      rather than by timing a dispatch: a leg that waited 45 minutes to prove a
+  #      default would never run. The positive control is the second arm — the
+  #      header DOC must agree with the assignment, because the doc is what an
+  #      operator reads before choosing a budget, and a doc disagreeing with the
+  #      code is how the 600 outlived its own correction.
+  _wdef="$(awk '/^WAIT_SECS=/{sub(/^WAIT_SECS=/,""); print; exit}' "$SELF")"
+  [ "$_wdef" = "2700" ] && t_ok "21l row13: dispatch --wait defaults to 2700s (a 10-min budget gave up on every 15-30min build)" \
+    || t_bad "21l row13: dispatch --wait default is '$_wdef', want 2700"
+  grep -q '^# --wait 2700 ' "$SELF" && t_ok "21l row13: the header doc names the same 2700s default" \
+    || t_bad "21l row13: header doc does not name the 2700s default (doc and code disagree)"
+  #      An EXPLICIT --wait must be honoured, not rewritten. That is the half that
+  #      made the sentinel dangerous: the old code could not tell "said nothing"
+  #      from "said 600", so a deliberate 10-minute watch silently became 45.
+  #      Asserted on the SOURCE, and the arm is written so that restoring the
+  #      defect reddens it — the rewrite is a single assignment line, so a grep
+  #      for it is the whole discriminator.
+  #      The needle is ASSEMBLED, not written out: a literal here would be found
+  #      by this very grep and the leg would report the defect permanently, which
+  #      is a leg that cannot pass and therefore pins nothing.
+  _sn_a='[ "$WAIT'; _sn_b='_SECS" = "600" ] && WAIT_SECS=2700'; _sn="$_sn_a$_sn_b"
+  if grep -qF "$_sn" "$SELF"; then
+    t_bad "21l row13: the 600-sentinel rewrite is back (an explicit --wait 600 would be discarded)"
+  else
+    t_ok "21l row13: no sentinel rewrite — an explicit --wait N is honoured as given"
+  fi
+
   # 21k. T-1 PARENT SILENCE: a run that HANDS OFF writes no row of its own.
   #      The stub detach launches no child, so any row in this log could only
   #      have come from the parent — one invocation, one row, owned by whoever
@@ -2527,8 +2566,16 @@ if [ "$FIND_MODE" -eq 1 ]; then
 fi
 [ -n "$REF" ] || usage "missing <branch-or-sha> argument"
 if [ "$WAIT_SUBCOMMAND" -eq 1 ]; then
-  # C-1 (Duty-6 Cycle-5 review): single-invocation wait defaults to 2700s budget and 30s poll
-  [ "$WAIT_SECS" = "600" ] && WAIT_SECS=2700
+  # C-1 (Duty-6 Cycle-5 review): the wait subcommand polls at 30s.
+  #
+  # #363 row 13: this block used to also rewrite the budget — a SENTINEL test on
+  # the literal 600, not a default. It could not tell "the caller said nothing"
+  # from "the caller said 600", so an operator who deliberately asked for a
+  # 10-minute watch got 45 minutes and no way to say so. The default now lives in
+  # the assignment at the top of this file, where a default belongs, and an
+  # explicit --wait is honoured as given. (The sentinel is deliberately NOT
+  # quoted here: the selftest leg below greps this file for it, and a comment
+  # that spells the defect out would satisfy the grep and hide its return.)
   [ "$POLL" = "15" ] && POLL=30
   oc_log_extra "wait_subcommand" "1"
 fi
