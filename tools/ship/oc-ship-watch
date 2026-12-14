@@ -148,6 +148,21 @@ set -euo pipefail
 
 SELF="${BASH_SOURCE[0]}"
 
+# --- unified tools log (C1/F1, #361) ---------------------------------------
+# This tool carried a register row and NO instrumentation, so a watchdog tick
+# was invisible in tools.log — and its row reserves rc 1 for "a wrapper
+# failure", a signal an unlogged tool has no channel to send. Sourced BEFORE the
+# argument parse so oc_log_init sees the real argv; degrades to no-ops, never to
+# a failure, because telemetry must not change this tool's rc.
+_OC_LOG_LIB="$(cd "$(dirname "$SELF")/.." 2>/dev/null && pwd)/lib/oc-log.sh"
+if [ -f "$_OC_LOG_LIB" ]; then
+  . "$_OC_LOG_LIB"; oc_log_init "oc-ship-watch" "$@"
+else
+  oc_log_init() { :; }; oc_log_extra() { :; }; oc_log_finish() { :; }
+  oc_log_scan() { return 4; }; oc_log_rotate() { :; }; oc_log_flood_guard() { :; }
+fi
+trap 'oc_log_finish $?' EXIT
+
 APPLY=0
 # --dry-run is STICKY (factory #326). It used to be nothing but `APPLY=0`, so
 # `--dry-run --apply --wake` re-enabled the write and the dry run ARMED A CHAIN
@@ -1987,7 +2002,10 @@ ship_watch_selftest() {
   # T is GLOBAL on purpose: the EXIT trap runs after this function's locals have
   # gone out of scope, so a `local T` left the trap expanding an unbound variable.
   SW_T="$(mktemp -d)"; local T="$SW_T"
-  trap 'rm -rf "${SW_T:-}"' EXIT
+  # MERGED with the unified-log EXIT trap (a second `trap ... EXIT` silently
+  # disarms the first). The selftest suppresses logging, so the finish call is a
+  # no-op here — it is merged so the ordering is explicit, not accidental.
+  trap '_sw_rc=$?; rm -rf "${SW_T:-}"; oc_log_finish "$_sw_rc"' EXIT
   local pass=0 fail=0
   ok() { pass=$((pass + 1)); printf 'ok %s\n' "$1"; }
 

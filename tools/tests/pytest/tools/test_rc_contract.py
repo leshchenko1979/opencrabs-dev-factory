@@ -1,4 +1,4 @@
-"""RC-contract table integrity (§44, §48) + coverage (§45).
+"""RC-contract table integrity (§44, §48) + coverage (§45) + log instrumentation.
 
 §44 and §45 are scanners over ``tools/docs/RC-CONTRACT.md``, and both carry
 their own positive AND negative controls, because a scanner that cannot fire
@@ -12,6 +12,13 @@ on ``| oc-`` and the table where the 1,566 B incident happened carries no such
 row. §44 stays: it is the RC-CONTRACT-specific floor, and a widened guard that
 replaced a narrow one would lose the 6-pipe assertion for the register.
 
+§50 and §51 close the OPPOSITE direction of §45: not "every row names a live
+executable" but "every live executable can emit a log line at all" (§50), and
+"the zero-log census the CONTRACT states in prose reproduces itself" (§51).
+Both were carried in as §48/§49 by the #361 branch and RENUMBERED here, because
+the #391-persist landing claimed §48/§49 for the table surface first; the trunk
+numbers are the newer, wider authority and are left untouched.
+
 The canary rows are built by INTERPOLATION, never written literally — a
 literal well-formed ``| oc-…`` row in this file would be found by the live scan
 as a real site (the same move the shell harness's shell-quoting canary made).
@@ -21,6 +28,7 @@ from __future__ import annotations
 
 import os
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -616,6 +624,192 @@ def test_phantom_span_scan_can_fire(run_tool, tmp_path):
     assert _unknown_tool_hits(res.combined), (
         "the lint did not flag a fabricated `oc-ghost-tool` span — the control "
         "cannot fire, so the green above proves nothing:\n%s" % res.combined[-800:])
+
+# --- §50: every executable must be ABLE to write a tools.log row ------------
+#
+# #361 rows C1/F1. Every structural leg above reads the register in ONE
+# direction: row -> executable (§45), code/verb -> row (§46/§47). Nothing
+# asserted executable -> row, i.e. that a registered tool can emit a log line at
+# all. The gap was not theoretical: SEVEN live executables (oc-db-verify,
+# oc-db-vacuum, oc-poll, oc-ship-reconcile, oc-ship-watch,
+# oc-ontology-coverage, oc-issue-close) carried register rows and zero
+# oc_log/oc-log.sh/OC_TOOLS_LOG references, so they could never appear in the
+# unified log however often they ran — and that log is the fleet's only ground
+# truth about what ran. oc-issue-close made it acute: a close attempt that
+# failed left no fleet-visible trace anywhere, so its eleven refusal codes were
+# unreachable as evidence.
+#
+# WHY A LEG AND NOT A CENSUS PARAGRAPH. RC-CONTRACT's zero-log-row section
+# stated the population as four when the measured set was nine. Prose is
+# re-derived by hand and drifts; this leg re-derives it from the tree.
+
+# What counts as "can write a row": the bash lib's entry point, its path, the
+# Python lib's import forms, or the env var both read. Deliberately permissive
+# on SPELLING and strict on PRESENCE — a tool that mentions the lib but never
+# calls it is a weaker, different defect; a tool that has never heard of it is
+# this leg's class.
+LOG_REF_RE = re.compile(r"oc_log_init|oc-log\.sh|from oc_log import|import oc_log|OC_TOOLS_LOG")
+
+# The ONE earned exemption. ``tools/lib/oc-log.sh`` expands `${VAR:0:500}` to
+# clip log fields, which POSIX sh (dash) rejects with "Bad substitution", so a
+# ``#!/bin/sh`` tool cannot source it without breaking its own output. Named
+# explicitly — and the claim is re-DERIVED by
+# test_log_exemptions_are_earned, because a hand-kept set is exactly where a
+# second tool goes to hide.
+LOG_EXEMPT = {"oc-fmt"}
+
+def _exe_paths():
+    """{name: Path} for every enumerated oc-* executable (same walk as §45)."""
+    out = {}
+    for root, dirs, files in os.walk(cf.TOOLS_DIR):
+        dirs[:] = [d for d in dirs if d not in SKIP_DIR and not d.startswith(".")]
+        for f in files:
+            if not f.startswith("oc-") or ".bak" in f or ".pre-" in f:
+                continue
+            p = os.path.join(root, f)
+            if os.path.isfile(p) and os.access(p, os.X_OK):
+                out[f] = cf.Path(p)
+    return out
+
+def _shebang(path):
+    try:
+        return path.read_text(encoding="utf-8", errors="ignore").split("\n", 1)[0]
+    except OSError:
+        return ""
+
+def _has_log_ref(path):
+    try:
+        return bool(LOG_REF_RE.search(path.read_text(encoding="utf-8", errors="ignore")))
+    except OSError:
+        return False
+
+def _unlogged(paths):
+    """Enumerated, non-library, non-exempt executables with no log reference."""
+    return sorted(n for n, p in paths.items()
+                  if n not in LIB_RESIDENT and n not in LOG_EXEMPT and not _has_log_ref(p))
+
+def test_every_executable_sources_the_log_lib():
+    """#361 C1/F1: a registered tool that cannot log is invisible to the fleet."""
+    paths = _exe_paths()
+    assert len(paths) >= 45, "only %d executable(s) enumerated (floor 45)" % len(paths)
+    unlogged = _unlogged(paths)
+    assert not unlogged, (
+        "%d executable(s) carry a register row but no log instrumentation, so "
+        "they can never appear in tools.log (#361): %s\n"
+        "Source lib/oc-log.sh (bash) or import lib/oc_log.py (python) and call "
+        "its entry point." % (len(unlogged), unlogged))
+
+def test_log_exemptions_are_earned():
+    """POSITIVE control on the EXEMPTION: it must be a measurement, not a hole.
+
+    Two halves, both re-derived here rather than trusted. (a) each exempt tool
+    must still be a POSIX-sh script that still has no log reference — a stale
+    entry that was quietly wired would otherwise excuse nothing forever; (b) no
+    OTHER enumerated tool may be a POSIX-sh script, because a new one is a new
+    decision someone has to make out loud. Without (b) a second /bin/sh tool
+    joins the fleet and the exemption set silently under-covers.
+    """
+    paths = _exe_paths()
+    sh = {n for n, p in paths.items() if _shebang(p).lstrip().startswith("#!/bin/sh")}
+    assert sh == LOG_EXEMPT, (
+        "the POSIX-sh set moved to %s (pinned %s). Either the tool gained a bash "
+        "shebang — then drop it here and wire it to lib/oc-log.sh — or a NEW "
+        "/bin/sh tool joined the fleet and needs its own stated reason."
+        % (sorted(sh), sorted(LOG_EXEMPT)))
+    wired = sorted(n for n in LOG_EXEMPT if _has_log_ref(paths[n]))
+    assert not wired, (
+        "%s is exempt AND instrumented — the exemption is stale, drop it so the "
+        "leg above covers the tool" % wired)
+
+def test_log_lib_scan_can_fire(tmp_path):
+    """POSITIVE control: the SAME predicate must redden on a stripped copy.
+
+    Without this the leg above passes on a scanner that returns True for
+    everything — which is precisely how seven tools shipped into the gap.
+    """
+    paths = _exe_paths()
+    canary = next((n for n in ("oc-wt", "oc-poll") if n in paths and _has_log_ref(paths[n])), None)
+    assert canary, "no instrumented canary tool found — the control cannot be built"
+    text = paths[canary].read_text(encoding="utf-8", errors="ignore")
+    stripped = tmp_path / "oc-stripped"
+    stripped.write_text(LOG_REF_RE.sub("_gone_", text), encoding="utf-8")
+    assert not _has_log_ref(stripped), (
+        "the scanner cannot fire: stripping every log reference from %s still "
+        "read as instrumented, so the green above proves nothing" % canary)
+
+# --- §51: the zero-log census in the PROSE must reproduce itself ------------
+#
+# #361 row F2. RC-CONTRACT stated the zero-log-row population as "four register
+# rows" and named them by hand. By the time it was re-derived the set was three
+# and the names were wrong in BOTH directions: oc-poll had been instrumented and
+# no longer belonged, while the count had simply been copied forward. Prose that
+# states a measurement is a cached query with no invalidation — the fix is not a
+# better number, it is a command, and a command nobody runs is prose again.
+#
+# So the section's fenced block is EXECUTED here and its output is compared to
+# the census the legs above derive. The doc may not disagree with the tree.
+
+DOC_ZERO_LOG_HEAD = '### Zero log rows is NOT'
+
+def _doc_census_script():
+    """The bash block under the zero-log heading, as (script, section_text)."""
+    text = CONTRACT.read_text(encoding="utf-8")
+    lines = text.split("\n")
+    head = next((i for i, ln in enumerate(lines) if ln.startswith(DOC_ZERO_LOG_HEAD)), None)
+    assert head is not None, (
+        "the zero-log section is gone — if it was renamed, point this leg at the "
+        "new heading; if it was deleted, delete this leg and say why")
+    start = next((i for i in range(head, len(lines)) if lines[i] == "```bash"), None)
+    assert start is not None, "the zero-log section carries no ```bash derivation block"
+    end = next((i for i in range(start + 1, len(lines)) if lines[i] == "```"), None)
+    assert end is not None, "the ```bash block is unterminated"
+    return "\n".join(lines[start + 1:end]) + "\n"
+
+def _run_census_script(script):
+    """Run the doc's block from the repo root; return the set of tool names."""
+    res = subprocess.run(["bash", "-c", script], cwd=str(cf.REPO_ROOT),
+                         capture_output=True, text=True, timeout=120)
+    assert res.returncode == 0, (
+        "the doc's derivation command FAILED (rc=%d) — a recipe a reader cannot "
+        "run is worse than no recipe:\n%s" % (res.returncode, res.stderr[-800:]))
+    return {ln.split("\t")[0] for ln in res.stdout.split("\n") if ln.strip()}
+
+def _authority_census():
+    """What the legs above say: exempt + library-resident register rows."""
+    paths = _exe_paths()
+    rows = _enumerate_rows(CONTRACT.read_text(encoding="utf-8"))
+    return (set(LIB_RESIDENT) | set(LOG_EXEMPT)) & rows | set(_unlogged(paths))
+
+def test_doc_zero_log_census_matches_the_tree():
+    """#361 F2: the section's own command must print the census, not a memory."""
+    got = _run_census_script(_doc_census_script())
+    want = _authority_census()
+    assert got == want, (
+        "RC-CONTRACT's zero-log section disagrees with the tree.\n"
+        "  the doc's command printed: %s\n"
+        "  the tree says:             %s\n"
+        "Fix the COMMAND if it is wrong; if the tree moved, the section's prose "
+        "naming individual tools is stale and must be re-derived." % (sorted(got), sorted(want)))
+
+def test_doc_census_comparison_can_fire():
+    """POSITIVE control: a census that cannot disagree proves nothing.
+
+    Two perturbations of the SAME script the doc ships: (a) invert the log test
+    so it selects instrumented tools instead of unlogged ones, (b) drop the
+    library-resident branch so a declared row falls through. Either must change
+    the printed set — otherwise the comparison above is a tautology.
+    """
+    script = _doc_census_script()
+    base = _run_census_script(script)
+    inverted = script.replace('grep -qE "$LOGREF" "$f" ||', 'grep -qE "$LOGREF" "$f" &&')
+    assert inverted != script, "the control could not find the log test to invert"
+    assert _run_census_script(inverted) != base, (
+        "inverting the log test did not change the census — the script is not "
+        "actually deciding anything")
+    no_lib = script.replace('tools/lib/*|tools/tests/*) printf', 'tools/NOPE/*) printf')
+    assert no_lib != script, "the control could not find the library branch"
+    assert _run_census_script(no_lib) != base, (
+        "dropping the library-resident branch did not change the census")
 
 # --- §48: EVERY table in the law surface is row-consistent -------------------
 #

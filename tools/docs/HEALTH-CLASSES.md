@@ -1,7 +1,7 @@
-# HEALTH-CLASSES.md — 8-Class Rotating System Health & Cleanliness Architecture
+# HEALTH-CLASSES.md — 9-Class Rotating System Health & Cleanliness Architecture
 
 **Owner order 2026-09-11.** Toolsmith owns the cleanup/health process.
-This document defines the 8-class rotating system object health catalog,
+This document defines the 9-class rotating system object health catalog,
 mechanized by `tools/state/oc-health`.
 
 ---
@@ -9,7 +9,7 @@ mechanized by `tools/state/oc-health`.
 ## 1. Architecture: Base Invariants vs. Rotating Classes
 
 A monolithic sweep inspecting every fleet subsystem every hour creates
-unnecessary I/O pressure and API churn. The 8-class rotation divides checks
+unnecessary I/O pressure and API churn. The 9-class rotation divides checks
 into two tiers:
 
 1. **Base Invariants (Every Run):**
@@ -19,14 +19,15 @@ into two tiers:
    - Snapshot mirror and stale `/tmp/oc-*` cleanup (when `--reap` is passed)
 
 2. **Rotating Class (1 Class per Hourly Run or `--class <name>`):**
-   One class from the 8-class ring is selected per run (advancing round-robin
-   in `health-rotation.json`). A full deep audit across all 8 classes completes
-   every 8 hours. Running `oc-health --all` or `oc-health --class all` executes
-   all 8 classes in a single pass.
+   One class from the 9-class ring is selected per run (advancing round-robin
+   in `health-rotation.json`). A full deep audit across all 9 classes completes
+   every 9 hours. Running `oc-health --all` or `oc-health --class all` executes
+   all 9 classes in a single pass. **Class 9 `probe_homes` (c32 J-F4) was added
+   2026-12-14: the ring lengthened, so the full-audit period moved 8h -> 9h.**
 
 ---
 
-## 2. The 8 System Object Classes
+## 2. The 9 System Object Classes
 
 ```
                    ┌──────────────────────────────────┐
@@ -44,6 +45,9 @@ into two tiers:
                     │
                     ▼
             8. issue_portfolio
+                    │
+                    ▼
+            9. probe_homes
 ```
 
 ### Class 1: `filesystem`
@@ -124,6 +128,19 @@ into two tiers:
   - Branch linkage drift: claimed issue branch deleted from git remotes.
 - **Remediation:** Report via `REPORT` / `QUIRK` for Triage/HQ assignment.
 
+### Class 9: `probe_homes`
+- **Objects Audited:** `profiles.toml` (the profile REGISTRY) joined against the enabled `cron_jobs` rows of each registered profile's home, plus the directories present under the profiles root. Added c32 J-F4, because `reference-fleet-ops.md` routed a pure predicate here and this catalog had no class to receive it.
+- **The load-bearing fact it encodes:** *the REGISTRY is the switch, not the disk.* A profile still listed in `profiles.toml` stays ADOPTED by the default daemon (`daemon.adopt_profiles` defaults true), which runs a cron-only scheduler for it and holds its lock and DB fds open however far away the data sits — so "registered" and "on disk" are different states and are reported apart.
+- **Invariants Checked:**
+  - `probe-home-registered-absent` (QUIRK, FINDING): registered but its home directory is gone. The daemon adopts a home that does not exist, and `opencrabs profile delete` bails when the dir is already absent (#452), so the orphan is un-unregisterable without the empty-placeholder workaround.
+  - `probe-home-orphan` (QUIRK, FINDING): registered, home present, ZERO enabled crons, not declared — an adopted home firing nothing.
+  - `probe-home-declared` (note): registered and named in `$OC_HEALTH_STATE/rigs-declared` as intentional. A DECLARATION is a file, never a name list, for the same reason the size rule uses a rotation header: a list exempts forever.
+  - `probe-home-live-undeclared` (note): registered with ≥1 enabled cron — a live rig, adopted on purpose. Named so it can be declared, never failed; the reap-or-declare call belongs to the rig's owner.
+  - `probe-home-unregistered` (note): on disk but absent from the registry — inert residue (nothing adopts it), so disk space only.
+  - `probe-home-registry-unreadable` (MEASUREMENT FAILURE, rc 3): the registry could not be read. "Could not read the switch" is not "the switch says nothing", and only one of those is clean.
+- **Declaration format:** one `<profile-name> — <why>` per line in `$OC_HEALTH_STATE/rigs-declared`.
+- **Remediation:** Unregister the home (`opencrabs profile delete <name> --force`) or declare it. Test hooks `OC_HEALTH_PROFILES_TOML` / `OC_HEALTH_HOMES_DIR` keep the selftest off the live registry.
+
 ---
 
 ## 3. Rotation State Schema (`health-rotation.json`)
@@ -158,14 +175,14 @@ Location: `$STATE/health-rotation.json` (overridden by `OC_HEALTH_ROTATION_FILE`
 oc-health [--class <name>|--all] [--rotate] [--status] [--reap] [--json] [--quiet] [--selftest]
 ```
 
-- `--class <name>`: Explicitly execute a specific class (`filesystem`, `runtime_procs`, `persistence`, `git_vcs`, `schedulers`, `fleet_lanes`, `logs`, `issue_portfolio`, or `all`).
-- `--all`: Execute all 8 classes in a single pass.
+- `--class <name>`: Explicitly execute a specific class (`filesystem`, `runtime_procs`, `persistence`, `git_vcs`, `schedulers`, `fleet_lanes`, `logs`, `issue_portfolio`, `probe_homes`, or `all`).
+- `--all`: Execute all 9 classes in a single pass.
 - `--rotate`: (Default when `--class` is omitted) Execute base invariants + the next rotating class, advancing `health-rotation.json`.
 - `--status`: Display current rotation state, last execution time per class, and next class up.
 - `--reap`: Apply safe remediations (stale locks, backups > keep, dead mirrors, tmp > 48h).
 - `--json`: Output machine-readable JSON matching the cron delivery contract.
 - `--quiet`: Print only findings, suppressing clean lines.
-- `--selftest`: Hermetic offline test suite verifying all 8 classes and rotation engine (27 assertions).
+- `--selftest`: Hermetic offline test suite verifying all 9 classes and rotation engine (133 assertions).
 
 **Environment overrides (hermetic testing / tuning):** `OC_HEALTH_STATE`, `OC_HEALTH_FORK`, `OC_HEALTH_DB`, `OC_HEALTH_TMP_GLOB`, `OC_HEALTH_TMP2_GLOB`, `OC_HEALTH_TMP2_MAX_AGE_H`, `OC_HEALTH_SKILL_DIR`, `OC_HEALTH_WT_PATTERNS`, `OC_HEALTH_SKIP_VERSION`, `OC_HEALTH_LOG`, `OC_HEALTH_ROTATION_FILE`, `OC_HEALTH_DETACHED_DIR`, `OC_HEALTH_WATCHER_WINDOW_H`.
 
