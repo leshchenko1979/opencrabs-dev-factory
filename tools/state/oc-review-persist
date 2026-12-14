@@ -515,6 +515,37 @@ if [ "${1:-}" = "--selftest" ] || [ "${1:-}" = "selftest" ]; then
   OC_DEV_STATE="$MOCK_SKILL" bash "$MOCK_SKILL/tools/state/oc-review-persist" C "coincident-root probe" --dir "$MOCK_SKILL/reviews/20260101-cycle/reports" >/dev/null 2>&1
   chk "frozen-check-allows-coincident-roots" 0 $?
   rm -rf "$MOCK_SKILL"
+  # ARM 3d: the STATE ROOT FALLBACK itself. The three arms above all set
+  # OC_DEV_STATE, so none of them constrains what the tool does when it is
+  # UNSET — and that is the variable I-F1 was actually about. Mutating the
+  # `_STATE_ROOT` fallback to the skill root makes _FROZEN == _LIVE, R3's
+  # refusal goes VACUOUS, and an explicit write into the frozen tree returns
+  # rc 0. Measured before this arm existed: all 80 cases stayed GREEN, because
+  # every R3 fixture hands the tool a DIFFERENT root.
+  #
+  # The assertion reads the REAL assignment out of the tool with sed, never a
+  # restatement of it: a copy in this file would be a second source of truth,
+  # and mutating the original would leave the copy — and the leg — untouched.
+  MOCK_SKILL2="$(mktemp -d -t oc-skill-mock2.XXXXXX)"
+  mkdir -p "$MOCK_SKILL2/tools/state"
+  cp "$ME" "$MOCK_SKILL2/tools/state/oc-review-persist"
+  chmod +x "$MOCK_SKILL2/tools/state/oc-review-persist"
+  SR="$(cd "$MOCK_SKILL2/tools/state" && pwd -P | sed 's|/tools/state$||')"
+  STR="$(cd "$MOCK_SKILL2/tools/state" && env -u OC_DEV_STATE bash -c '
+    _OC_DIR="$PWD"
+    _SKILL_ROOT="$(cd "$_OC_DIR/.." 2>/dev/null && pwd -P)" || _SKILL_ROOT="$_OC_DIR/.."
+    eval "$(sed -n "s/^_STATE_ROOT=/X=/p" ./oc-review-persist)"
+    printf "%s" "${X:-}"')"
+  okf "[ -n '$STR' ]" "state-root-fallback-resolves-when-unset"
+  okf "[ '$STR' != '$SR' ]" "state-root-fallback-is-not-the-skill-root"
+  # And the consequence arm, end-to-end: with OC_DEV_STATE unset, an explicit
+  # --dir into the skill-repo reviews/ tree must STILL be refused. The root
+  # assertion above names WHICH variable moved; this one proves the refusal.
+  mkdir -p "$MOCK_SKILL2/reviews/20260101-cycle/reports"
+  env -u OC_DEV_STATE bash "$MOCK_SKILL2/tools/state/oc-review-persist" C "fallback probe" --dir "$MOCK_SKILL2/reviews/20260101-cycle/reports" >"$T/v390d.out" 2>&1
+  chk "refuse-frozen-tree-when-state-root-unset" 2 $?
+  okf "[ -z \"\$(ls -A '$MOCK_SKILL2/reviews/20260101-cycle/reports' 2>/dev/null)\" ]" "refuse-frozen-when-unset-writes-nothing"
+  rm -rf "$MOCK_SKILL2"
   # ---- check-cycle (I-6.1 remedy 2, v0.4.162) --------------------------------
   # Fixture is an ISOLATED mock skill root -- the live catalog is never touched.
   CR="$(mktemp -d -t oc-cycle-root.XXXXXX)"
@@ -702,12 +733,11 @@ _STATE_ROOT="${OC_DEV_STATE:-$HOME/.opencrabs/profiles/ops/opencrabs-dev}"
 # Named ONLY for the refusal message (R1): this is the path the tool used to
 # write to by default, and a reader who meets the refusal needs to see it.
 DEFAULT_DIR="$_SKILL_ROOT/reviews/$(date -u +%Y%m%d)-cycle/reports"
-DIR="${OC_REVIEW_DIR:-}"; EXPLICIT_DIR=0
-[ -n "$DIR" ] && EXPLICIT_DIR=1
+DIR="${OC_REVIEW_DIR:-}"
 shift 2 2>/dev/null || true
 while [ $# -gt 0 ]; do
   case "$1" in
-    --dir) [ $# -ge 2 ] || die 2 "--dir needs a value"; DIR="${2:-}"; EXPLICIT_DIR=1; shift 2 ;;
+    --dir) [ $# -ge 2 ] || die 2 "--dir needs a value"; DIR="${2:-}"; shift 2 ;;
     # #250: the old `*) shift ;;` silently swallowed ANY unknown token —
     # measured live: `--dirr <path>` (typo) persisted the report to the DEFAULT
     # directory with rc 0, which reads exactly like a successful --dir and
