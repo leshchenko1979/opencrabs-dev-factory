@@ -204,6 +204,22 @@ fi
 SELF="$_oc_self"
 unset _oc_self
 
+# --- unified tools log (C1/F1, #361) ---------------------------------------
+# `oc-poll` had a register row, is named in RC-CONTRACT's zero-row section, and
+# emitted no row ever — so a lane reading the unified log could not tell a poll
+# had run at all, and the census that section exists to protect could not see
+# it either. oc-poll IS in the lib's bare-`selftest` owner list, so its selftest
+# stays silent by construction; the sourcing degrades to no-ops, never to a
+# failure, because telemetry must not change this tool's rc.
+_OC_LOG_LIB="$SKILL_DIR/tools/lib/oc-log.sh"
+if [ -f "$_OC_LOG_LIB" ]; then
+  . "$_OC_LOG_LIB"; oc_log_init "$PROG" "$@"
+else
+  oc_log_init() { :; }; oc_log_extra() { :; }; oc_log_finish() { :; }
+  oc_log_scan() { return 4; }; oc_log_rotate() { :; }; oc_log_flood_guard() { :; }
+fi
+trap 'oc_log_finish $?' EXIT
+
 usage() {
   cat <<'USAGE'
 usage: oc-poll open <dir> --targets <file> [--since <ts>] [--force]
@@ -622,7 +638,10 @@ _poll_join() {
   # fact been sent (#43). Read the writer's own root, and honour its override.
   fanout_run="${OC_FANOUT_RUN_DIR:-$SKILL_DIR/run}"
   W="$(mktemp -d)" || die 4 "status: cannot create scratch dir"
-  trap 'rm -rf "${W:-}"; W=""' EXIT
+  # #361/C1: MERGED with the unified-log EXIT trap rather than replacing it —
+  # a second `trap ... EXIT` silently disarms the first, and the log trap is
+  # what makes this tool's runs visible at all.
+  trap '_poll_rc=$?; rm -rf "${W:-}"; W=""; oc_log_finish "$_poll_rc"' EXIT
   : > "$W/targeted"; : > "$W/sent"; : > "$W/answered_raw"
   : > "$W/answered_targeted"
 

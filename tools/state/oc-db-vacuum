@@ -67,6 +67,33 @@ import time
 
 PROG = os.path.basename(sys.argv[0]) or "oc-db-vacuum"
 
+# --- unified tools log (C1/F1, #361) -----------------------------------------
+# This tool carried a register row and NO instrumentation: no `oc_log` /
+# `oc-log.sh` / `OC_TOOLS_LOG` reference anywhere, so it could never appear in
+# the unified log no matter how often it ran, and every deletion/YAGNI judgement
+# about it was made against an instrument that structurally could not see it.
+# Imported through the canonical Python home (tools/lib/oc_log.py, #739/#760),
+# which also arms the flood guard and the signal traps. DEGRADES TO SILENCE when
+# the module is absent: this tool's registered rc vocabulary must not change
+# because telemetry is missing.
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                "..", "lib"))
+try:
+    from oc_log import oc_log_init, oc_log_finish, oc_log_extra  # noqa: F401
+    _OC_LOG_OK = True
+except ImportError:  # pragma: no cover
+    _OC_LOG_OK = False
+
+    def oc_log_init(*a, **k):
+        return None
+
+    def oc_log_finish(*a, **k):
+        return None
+
+    def oc_log_extra(*a, **k):
+        return None
+
+
 DEFAULT_PAGES = 256
 DEFAULT_BUDGET_S = 60.0
 # An incremental vacuum needs the write lock; wait this long for it before
@@ -887,4 +914,17 @@ def main(argv):
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    oc_log_init('oc-db-vacuum', sys.argv[1:])
+    # `die()` exits with SystemExit, so the rc must be captured from BOTH paths
+    # or a refusal logs as a generic 1 and the log's `exit` field stops
+    # describing the tool's documented vocabulary (measured: oc-db-verify
+    # --db /nonexistent exits 3 and logged 1 before this was written).
+    _oc_rc = 0
+    try:
+        _oc_rc = main(sys.argv[1:])
+    except SystemExit as _oc_e:
+        _oc_rc = _oc_e.code if isinstance(_oc_e.code, int) else 1
+        raise
+    finally:
+        oc_log_finish(_oc_rc)
+    sys.exit(_oc_rc)
