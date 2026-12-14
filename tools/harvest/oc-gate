@@ -32,7 +32,9 @@
 #   oc-gate --selftest          offline, gh-shim injected (zero network)
 #
 # Defaults: --repo leshchenko1979/opencrabs, --carrier ci/quick-build-linux,
-# --wait 600 (15s poll). Env: OC_GH (gh shim), OC_PRCHECKS_POLL,
+# --wait 2700 (30s poll; builds measure 15-30+ min, so a 10-minute budget gave up
+# on every normal build and made "resume" the expected path — #363 row 13).
+# An explicit --wait N is honoured exactly as given. Env: OC_GH (gh shim), OC_PRCHECKS_POLL,
 # OC_PRCHECKS_RESOLVE_WAIT, OC_PRCHECKS_RESOLVE_POLL,
 # OC_PRCHECKS_DEDUP_WINDOW (pre-dispatch dedup window, seconds, default 21600=6h;
 # a same-sha/ref run witness inside the window is adopted if still live —
@@ -203,7 +205,14 @@ gh_retry() {
 }
 REPO="leshchenko1979/opencrabs"
 CARRIER="ci/quick-build-linux"
-WAIT_SECS=600
+# #363 row 13: the DISPATCH budget defaulted to 600s (10 min) while this tool's
+# own dedup comment two thousand lines down measures builds at "15-30+ min" —
+# so the DEFAULT invocation gave up on every normal build and printed
+# "IN-FLIGHT ... resume: oc-gate resume <id>", i.e. the tool prescribed its own
+# re-entry as the normal path. 2700s (45 min) is what the `wait` subcommand
+# already re-defaulted to at the bottom of this file, and it is the number the
+# shipper's LEG4 budget uses; one build budget in one tool is the point.
+WAIT_SECS=2700
 POLL="${OC_PRCHECKS_POLL:-30}"
 RESOLVE_WAIT="${OC_PRCHECKS_RESOLVE_WAIT:-60}"
 RESOLVE_POLL="${OC_PRCHECKS_RESOLVE_POLL:-15}"
@@ -271,8 +280,32 @@ _pr_write_gate_receipt() { # $1=verdict $2=reason $3=adopted pin sha [$4=state]
   command -v jq >/dev/null 2>&1 || { oc_log_extra "gate_receipt" "skipped-no-jq"; return 0; }
   _dir="$(dirname "$(_pr_gate_receipt_path)")"
   mkdir -p "$_dir" 2>/dev/null || { oc_log_extra "gate_receipt" "skipped-mkdir"; return 0; }
-  # blocking = a job whose conclusion is anything other than success/skipped/
-  # neutral. Derived, never a hardcoded job-name list: the carrier may add jobs.
+  # THREE fields, because ONE boolean was answering two questions (#363 row 22).
+  # Until this, the receipt carried `blocking`, computed as "conclusion is not
+  # success/skipped/neutral" — i.e. "this job FAILED" — while the verdict uses
+  # the same word for "this job counts against the gate", which is NOT the same
+  # predicate: the verdict additionally excludes any job the workflow declares
+  # `(non-blocking)` (:3387-3402). So the receipt could mark a job blocking that
+  # the gate itself had explicitly declined to count, and an auditor asking the
+  # receipt "did the blocking verdict job run and pass?" got `[.jobs[] |
+  # select(.blocking)]` = empty on every GREEN — indistinguishable from the rc-5
+  # MISSING-BLOCKING-JOB failure mode, which is why the answer could not be
+  # trusted either way.
+  # Each field now names exactly ONE thing, and the advisory marker is derived
+  # from the SAME regex the verdict uses, so receipt and verdict cannot disagree:
+  #   failed        the job's conclusion is a failure class (outcome)
+  #   advisory      the job's name carries the workflow's `(non-blocking)` marker
+  #                 (the role declaration — the ONLY visible carrier; GitHub
+  #                 exposes no continue-on-error field, see :3375)
+  #   gate_blocking failed AND NOT advisory — exactly the predicate the verdict
+  #                 applies to decide RED, so `select(.gate_blocking)` non-empty
+  #                 iff the gate counted a job against this run.
+  # The old `blocking` key is REMOVED rather than left as an alias: a boolean
+  # that means two things is read as the expensive one, and an alias would keep
+  # the misreading alive for every existing consumer. No production reader exists
+  # (measured: the only `.blocking` consumer in the tree is this tool's own
+  # selftest leg), and the field is documented in tools/docs/RC-CONTRACT.md.
+  # Derived, never a hardcoded job-name list: the carrier may add jobs.
   # Fetch RAW and transform locally. gh's own --jq is not relied on: the selftest
   # shim serves the raw payload, so a --jq-shaped call made the array/object
   # distinction untestable (the fixture handed back {"jobs":[…]} and the arm
@@ -288,9 +321,27 @@ _pr_write_gate_receipt() { # $1=verdict $2=reason $3=adopted pin sha [$4=state]
   else
     _jobs="$("$GH_BIN" run view "$RUN_ID" --repo "$REPO" --json jobs 2>/dev/null || true)"
     [ -n "$_jobs" ] || _jobs='{}'
-    _jobs="$(printf '%s' "$_jobs" | jq -c '[.jobs[]? | {name: .name, conclusion: .conclusion,
-               blocking: (.conclusion != "success" and .conclusion != "skipped" and .conclusion != "neutral"),
-               failed_steps: [.steps[]? | select(.conclusion == "failure") | .name]}]' 2>/dev/null || true)"
+    # The advisory marker is read through the SAME variable the verdict reads, so
+    # an operator override moves both together. A separate literal here would be
+    # a second source of truth and could silently disagree with the verdict it is
+    # supposed to describe.
+    _adv_re="${OC_PRCHECKS_ADVISORY_RE:-\(non-blocking\)}"
+    # A bad regex must not silently match nothing: `test()` on an invalid pattern
+    # would leave every job non-advisory and quietly reintroduce the divergence
+    # this fix removes. Fall back to the documented default and SAY so, rather
+    # than writing a receipt whose fields were computed from a dead pattern.
+    if ! jq -n --arg re "$_adv_re" '"probe" | test($re)' >/dev/null 2>&1; then
+      oc_log_extra "gate_receipt" "bad-advisory-re-fallback"
+      _adv_re='\(non-blocking\)'
+    fi
+    _jobs="$(printf '%s' "$_jobs" | jq -c --arg re "$_adv_re" '
+      def failed: (.conclusion != "success" and .conclusion != "skipped" and .conclusion != "neutral");
+      [.jobs[]? | . as $j
+        | {name: $j.name, conclusion: $j.conclusion}
+          + {failed: ($j | failed),
+             advisory: (($j.name // "") | test($re))}
+          + {gate_blocking: (($j | failed) and (($j.name // "") | test($re) | not)),
+             failed_steps: [$j.steps[]? | select(.conclusion == "failure") | .name]}]' 2>/dev/null || true)"
     [ -n "$_jobs" ] || _jobs='[]'
   fi
   _tmp="$(_pr_gate_receipt_path).tmp.$$"
@@ -382,7 +433,7 @@ _pr_write_checkpoint() {
       --arg sha "${SHA:-}" \
       --arg pid "$$" \
       --arg started_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-      --argjson wait_secs "${WAIT_SECS:-600}" \
+      --argjson wait_secs "${WAIT_SECS:-2700}" \
       --argjson poll "${POLL:-30}" \
       '{session_id:$session_id, run_id:$run_id, repo:$repo, carrier:$carrier, ref:$ref, sha:$sha, pid:($pid|tonumber), started_at:$started_at, wait_secs:$wait_secs, poll:$poll}' > "$tmp_cp" 2>/dev/null && mv -f "$tmp_cp" "$CHECKPOINT_FILE" 2>/dev/null || rm -f "$tmp_cp"
   fi
@@ -671,9 +722,9 @@ YEOF
       # sha from it, so the receipt leg must fail closed and write nothing.
       receipt_unpinned) printf '{"jobs":[{"name":"gate / PR-lane gates (queued-no-sha-yet)","conclusion":"success","steps":[]}]}\n' ;;
       # Gate-receipt DERIVATION fixture: a sha-bearing pin (so a receipt IS
-      # written) alongside one genuinely failing job. Proves the blocking flag is
-      # derived from the conclusion rather than hardcoded, and that the failed
-      # step name survives into the receipt — the two fields ship reads.
+      # written) alongside one genuinely failing job. Proves the gate_blocking
+      # flag is derived from the conclusion rather than hardcoded, and that the
+      # failed step name survives into the receipt — the two fields ship reads.
       # NO BACKTICKS HERE: this body is an UNQUOTED heredoc, so a backtick pair
       # in a comment runs as a command substitution at shim-generation time.
       receipt_red) printf '{"jobs":[{"name":"gate / PR-lane gates (aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)","conclusion":"success","steps":[]},{"name":"gate / PR-lane tests","conclusion":"failure","steps":[{"name":"Run tests","conclusion":"failure"}]}]}\n' ;;
@@ -1361,12 +1412,20 @@ do_selftest() {
   # Explicit .jobs[...] indexing rather than `.jobs | length >= 1 and (.[0] | …)`:
   # `|` binds looser than `and`, so the pipe form silently compared keys of the
   # array itself and read as a shape failure even on a well-formed receipt.
-  if jq -e '(.jobs | length) >= 1 and (.jobs[0] | has("name") and has("conclusion") and has("blocking"))' "$_rcp" >/dev/null 2>&1; then
-    t_ok "receipt: jobs[] carries name/conclusion/blocking"
-  else t_bad "receipt: jobs[] missing or shapeless"; fi
+  # `blocking` is GONE (#363 row 22): it named "this job failed" while the
+  # verdict uses the same word for "this job counts", so the receipt could
+  # contradict the gate. `failed` / `advisory` / `gate_blocking` each name one
+  # thing. `has("blocking")` must FAIL here — an alias left behind would let the
+  # old two-meaning field be read again.
+  if jq -e '(.jobs | length) >= 1
+            and (.jobs[0] | has("name") and has("conclusion") and has("failed")
+                            and has("advisory") and has("gate_blocking"))
+            and ((.jobs[0] | has("blocking")) | not)' "$_rcp" >/dev/null 2>&1; then
+    t_ok "receipt: jobs[] carries name/conclusion/failed/advisory/gate_blocking (no two-meaning 'blocking')"
+  else t_bad "receipt: jobs[] missing or shapeless: $(jq -c '.jobs[0]' "$_rcp" 2>/dev/null | cut -c1-200)"; fi
   # DERIVATION, not shape. A RED run whose pin IS present must still write a
-  # receipt, and `blocking` must be true for the failing job ALONE, with its
-  # failed step named. A hardcoded blocking:false, a receipt written only on
+  # receipt, and `gate_blocking` must be true for the failing job ALONE, with its
+  # failed step named. A hardcoded gate_blocking:false, a receipt written only on
   # GREEN, or a dropped steps[] all fail here while the shape arm above passes.
   rm -rf "$D/state/oc-deploy"
   mk_shim "$D/gh" receipt_red
@@ -1375,11 +1434,40 @@ do_selftest() {
     OC_TOOLS_NOLOG=1 "$SELF" "$SHA" >/dev/null 2>&1 || true
   if [ -s "$_rcp" ] \
      && [ "$(jq -r '.verdict // empty' "$_rcp" 2>/dev/null)" = "RED" ] \
-     && [ "$(jq -r '[.jobs[] | select(.blocking)] | length' "$_rcp" 2>/dev/null)" = "1" ] \
-     && [ "$(jq -r '[.jobs[] | select(.blocking)][0].name' "$_rcp" 2>/dev/null)" = "gate / PR-lane tests" ] \
-     && [ "$(jq -r '[.jobs[] | select(.blocking)][0].failed_steps[0]' "$_rcp" 2>/dev/null)" = "Run tests" ]; then
-    t_ok "receipt: RED with a pin still writes; blocking derived on the failing job, failed step named"
+     && [ "$(jq -r '[.jobs[] | select(.gate_blocking)] | length' "$_rcp" 2>/dev/null)" = "1" ] \
+     && [ "$(jq -r '[.jobs[] | select(.gate_blocking)][0].name' "$_rcp" 2>/dev/null)" = "gate / PR-lane tests" ] \
+     && [ "$(jq -r '[.jobs[] | select(.gate_blocking)][0].failed_steps[0]' "$_rcp" 2>/dev/null)" = "Run tests" ]; then
+    t_ok "receipt: RED with a pin still writes; gate_blocking derived on the failing job, failed step named"
   else t_bad "receipt: RED receipt absent or wrong (verdict=$(jq -r '.verdict // "none"' "$_rcp" 2>/dev/null))"; fi
+  # #363 row 22 — THE DIVERGENCE ITSELF. On a GREEN run that carries a FAILED
+  # advisory job (the live #91 shape), the receipt must agree with the verdict:
+  # the advisory job is `failed` but NOT `gate_blocking`, so
+  # `select(.gate_blocking)` is empty exactly when the gate counted nothing.
+  # Before the split this receipt said `blocking: true` for a job the gate had
+  # explicitly excluded — a receipt contradicting its own verdict, and the query
+  # "is a blocking job present?" then read as the rc-5 MISSING-BLOCKING-JOB
+  # failure on a GREEN gate. Both directions are asserted: the advisory job must
+  # be failed+advisory+not-gate_blocking, and the green job must be
+  # none-of-the-three — a predicate that simply returned `false` everywhere would
+  # pass the first and must fail the second.
+  rm -rf "$D/state/oc-deploy"
+  mk_shim "$D/gh" advisory_timeout
+  OC_GH="$D/gh" OC_DEPLOY_STATE_DIR="$D/state" OC_PRCHECKS_LOCK_WAIT=5 \
+    OC_PRCHECKS_RESOLVE_WAIT=2 OC_PRCHECKS_RESOLVE_POLL=1 OC_PRCHECKS_POLL=1 \
+    OC_TOOLS_NOLOG=1 "$SELF" "$SHA" >/dev/null 2>&1 || true
+  if [ -s "$_rcp" ] \
+     && [ "$(jq -r '.verdict // empty' "$_rcp" 2>/dev/null)" = "GREEN" ] \
+     && [ "$(jq -r '[.jobs[] | select(.gate_blocking)] | length' "$_rcp" 2>/dev/null)" = "0" ] \
+     && [ "$(jq -r '[.jobs[] | select(.advisory)] | length' "$_rcp" 2>/dev/null)" = "1" ] \
+     && [ "$(jq -r '[.jobs[] | select(.advisory)][0].failed' "$_rcp" 2>/dev/null)" = "true" ] \
+     && [ "$(jq -r '[.jobs[] | select(.failed)] | length' "$_rcp" 2>/dev/null)" = "1" ]; then
+    t_ok "#363/22: a failed ADVISORY job is failed+advisory but NOT gate_blocking — receipt agrees with the GREEN verdict"
+  else t_bad "#363/22: receipt contradicts its own verdict ($(jq -c '[.jobs[]|{name,conclusion,failed,advisory,gate_blocking}]' "$_rcp" 2>/dev/null | cut -c1-200))"; fi
+  # and the GREEN job carries no flag at all — the positive control for the arm
+  # above, so "everything false" cannot pass it.
+  if [ "$(jq -r '[.jobs[] | select(.conclusion=="success")][0] | [.failed, .advisory, .gate_blocking] | @csv' "$_rcp" 2>/dev/null)" = "false,false,false" ]; then
+    t_ok "#363/22: a green job is failed=false advisory=false gate_blocking=false (the flags are DERIVED, not constant)"
+  else t_bad "#363/22: green job flags wrong ($(jq -c '[.jobs[]|select(.conclusion=="success")][0]' "$_rcp" 2>/dev/null | cut -c1-160))"; fi
   # UNPINNED -> NO receipt (fail closed). A sha-less job name means the tested
   # identity is UNCONFIRMED; writing a receipt anyway would let `ship` bind an
   # artifact to a run nobody verified.
@@ -2413,6 +2501,36 @@ FDV
     && t_ok "21j2 T-1: row carries extra.detached_log = the path the caller was given" \
     || t_bad "21j2 T-1: extra.detached_log missing or wrong (want $D/t1-dlog.log; got $(jq -c '.extra' "$D/t1-dlog-row.log" 2>/dev/null || echo '<no row>'))"
 
+  # 21l. #363 row 13: the DISPATCH budget. Builds measure 15-30+ min, and the
+  #      default was 600s (10 min), so the DEFAULT invocation gave up on every
+  #      normal build and printed its own re-entry ("resume: oc-gate resume <id>")
+  #      as the expected path. The value is asserted from the tool's OWN source
+  #      rather than by timing a dispatch: a leg that waited 45 minutes to prove a
+  #      default would never run. The positive control is the second arm — the
+  #      header DOC must agree with the assignment, because the doc is what an
+  #      operator reads before choosing a budget, and a doc disagreeing with the
+  #      code is how the 600 outlived its own correction.
+  _wdef="$(awk '/^WAIT_SECS=/{sub(/^WAIT_SECS=/,""); print; exit}' "$SELF")"
+  [ "$_wdef" = "2700" ] && t_ok "21l row13: dispatch --wait defaults to 2700s (a 10-min budget gave up on every 15-30min build)" \
+    || t_bad "21l row13: dispatch --wait default is '$_wdef', want 2700"
+  grep -q '^# --wait 2700 ' "$SELF" && t_ok "21l row13: the header doc names the same 2700s default" \
+    || t_bad "21l row13: header doc does not name the 2700s default (doc and code disagree)"
+  #      An EXPLICIT --wait must be honoured, not rewritten. That is the half that
+  #      made the sentinel dangerous: the old code could not tell "said nothing"
+  #      from "said 600", so a deliberate 10-minute watch silently became 45.
+  #      Asserted on the SOURCE, and the arm is written so that restoring the
+  #      defect reddens it — the rewrite is a single assignment line, so a grep
+  #      for it is the whole discriminator.
+  #      The needle is ASSEMBLED, not written out: a literal here would be found
+  #      by this very grep and the leg would report the defect permanently, which
+  #      is a leg that cannot pass and therefore pins nothing.
+  _sn_a='[ "$WAIT'; _sn_b='_SECS" = "600" ] && WAIT_SECS=2700'; _sn="$_sn_a$_sn_b"
+  if grep -qF "$_sn" "$SELF"; then
+    t_bad "21l row13: the 600-sentinel rewrite is back (an explicit --wait 600 would be discarded)"
+  else
+    t_ok "21l row13: no sentinel rewrite — an explicit --wait N is honoured as given"
+  fi
+
   # 21k. T-1 PARENT SILENCE: a run that HANDS OFF writes no row of its own.
   #      The stub detach launches no child, so any row in this log could only
   #      have come from the parent — one invocation, one row, owned by whoever
@@ -2527,8 +2645,16 @@ if [ "$FIND_MODE" -eq 1 ]; then
 fi
 [ -n "$REF" ] || usage "missing <branch-or-sha> argument"
 if [ "$WAIT_SUBCOMMAND" -eq 1 ]; then
-  # C-1 (Duty-6 Cycle-5 review): single-invocation wait defaults to 2700s budget and 30s poll
-  [ "$WAIT_SECS" = "600" ] && WAIT_SECS=2700
+  # C-1 (Duty-6 Cycle-5 review): the wait subcommand polls at 30s.
+  #
+  # #363 row 13: this block used to also rewrite the budget — a SENTINEL test on
+  # the literal 600, not a default. It could not tell "the caller said nothing"
+  # from "the caller said 600", so an operator who deliberately asked for a
+  # 10-minute watch got 45 minutes and no way to say so. The default now lives in
+  # the assignment at the top of this file, where a default belongs, and an
+  # explicit --wait is honoured as given. (The sentinel is deliberately NOT
+  # quoted here: the selftest leg below greps this file for it, and a comment
+  # that spells the defect out would satisfy the grep and hide its return.)
   [ "$POLL" = "15" ] && POLL=30
   oc_log_extra "wait_subcommand" "1"
 fi
