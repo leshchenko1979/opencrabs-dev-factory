@@ -53,6 +53,12 @@
 # Exit: 0 all lenses accounted for (persisted or waived) · 2 usage
 #   · 3 catalog UNDERIVABLE (refuses to call a clean cycle off a bad path)
 #   · 5 lens(es) missing, or -- under --strict-receipt -- unreceipted/unpersisted
+#   · 6 (--channels) a DECLARED channel the tree cannot honour. The declaration
+#     is the cycle's `intake.json` plus the law-mandated `proposals/` directory
+#     plus any `--channel NAME=PATH`; the verdict is separate from the lens
+#     census because "did every lens run" and "is the declared input there" are
+#     different questions. An undeclared/unreadable declaration REFUSES (rc 6)
+#     rather than reading nothing and reporting clean (hq.md:219-228).
 # A report on disk under a NON-canonical name (e.g. review-lens-B.md, the pre-tool
 #   convention) is UNPERSISTED, never "missing": the lens ran, the receipt is what
 #   is absent. A gate that cries wolf on a present report gets ignored.
@@ -91,30 +97,173 @@ trap 'oc_log_finish $?' EXIT
 
 LENSES=" A B C D E F G H I J self redundancy-ontology efficiency-creep cli-automation deletion-safety brain-scrub "   # E F G added v0.4.72; H (ledger health) v0.4.114; I (meta-review) v0.4.115; J (mechanical enforcement) v0.4.161 — whitelist var itself missed in v0.4.114 (message-only edit), fixed v0.4.115. F-6 v0.4.119: single letters A–J are now ENFORCED whitelist entries — adding a letter here is the only path to accepting it (previously the case-glob short-circuit made these 9 entries dead). v0.4.161: the case-globs in the dispatch below MUST widen in the same edit — a whitelist-only change leaves J accepted (via the *) arm) while J1 still dies on the stale [A-I][0-9] glob.
 die() { echo "oc-review-persist: $2" >&2; exit "$1"; }
-[ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ] && { echo "usage: oc-review-persist <lens> <text | @file | -> --dir <cycle>/reports"; echo "       oc-review-persist check-cycle <cycle-dir> [--catalog DIR] [--strict-receipt]"; echo "Exit: 0 persisted + re-read verified / 2 usage (incl. a --dir the census gate cannot read) / 3 re-read sha-mismatch / 4 write-fail"; echo "       oc-review-persist validate <cycle-dir|state.json> [--schema FILE] [--json]"; echo "      check-cycle: 0 census complete / 2 usage / 3 catalog underivable / 5 lenses missing (with --strict-receipt: unreceipted/unpersisted)"; echo "      validate (KEY-SET CLOSURE): 0 every key ⊆ the ruled set / 2 usage / 3 schema underivable / 5 unknown key(s)"; exit 0; }  # C-#3: help=0
+[ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ] && { echo "usage: oc-review-persist <lens> <text | @file | -> --dir <cycle>/reports"; echo "       oc-review-persist check-cycle <cycle-dir|--dir DIR|cycle-id> [--catalog DIR] [--strict-receipt] [--channels] [--channel NAME=PATH]"; echo "Exit: 0 persisted + re-read verified / 2 usage (incl. a --dir the census gate cannot read) / 3 re-read sha-mismatch / 4 write-fail"; echo "       oc-review-persist validate <cycle-dir|state.json> [--schema FILE] [--json]"; echo "      check-cycle: 0 census complete / 2 usage / 3 catalog underivable / 5 lenses missing (with --strict-receipt: unreceipted/unpersisted) / 6 a DECLARED channel unresolved (--channels)"; echo "      validate (KEY-SET CLOSURE): 0 every key ⊆ the ruled set / 2 usage / 3 schema underivable / 5 unknown key(s)"; exit 0; }  # C-#3: help=0
 
 # ---- check-cycle (I-6.1 remedy 2, v0.4.162) ------------------------------------
 # Gate, not memory. See the exit-code block at the top of this file for the
 # rationale; the short version is that the census is decidable from disk and a
 # reviewer who "forgets" to run a lens leaves no trace.
 if [ "${1:-}" = "check-cycle" ]; then
-  CY="${2:-}"; shift 2 2>/dev/null || true
-  ROOT="$(cd "$_OC_DIR/.." && pwd)"; STRICT=0
+  CY=""; shift 1
+  ROOT="$(cd "$_OC_DIR/.." && pwd)"; STRICT=0; CHANNELS=0; CHANNEL_DECL=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --catalog) [ $# -ge 2 ] || { echo "oc-review-persist: --catalog needs a value" >&2; exit 2; };        ROOT=""$2""; shift 2 ;;
       --strict-receipt) STRICT=1; shift ;;
+      # M6c (c32, 2026-12-13): `--dir` is the spelling the OTHER half of this verb
+      # pair takes, and every cycle BRIEF hands out `--dir <cycle>`. Refusing it
+      # here made one cycle one directory three spellings (positional path,
+      # `--dir <path>`, bare cycle id) and cost seven of this cycle's eight
+      # check-cycle invocations, three of them the flood guard (rc 8, "identical
+      # args already failed 6x in the last 120s"). One verb pair, one spelling:
+      # `--dir` is an ALIAS for the positional, not a second meaning.
+      --dir)     [ $# -ge 2 ] || die 2 "--dir needs a value"; CY="${2:-}"; shift 2 ;;
+      # J-F2 (c32, 2026-12-13): the declared-channel census. hq.md:219-228 assigns
+      # "REFUSES on an undeclared or absent channel" to a HUMAN because no
+      # instrument carried it -- measured, and re-measured on the pre-fix tool:
+      # `grep -cniE 'proposal|channel|declared' tools/state/oc-review-persist`
+      # returned 0. A rule phrased as a refusal with no mechanism is the J-class
+      # defect this verb pair exists to close, so the mechanism lives here.
+      --channels) CHANNELS=1; shift ;;
+      --channel) [ $# -ge 2 ] || die 2 "--channel needs a value (NAME=PATH)"
+                 case "$2" in
+                   *=*) ;;
+                   *)   die 2 "--channel needs NAME=PATH, got '$2' (a name with no path declares nothing, which is the empty read this flag exists to refuse)" ;;
+                 esac
+                 CHANNEL_DECL="$CHANNEL_DECL
+$2"
+                 shift 2 ;;
       # #250: an unknown argument is REFUSED, never swallowed. The old bare
-      # `*) shift ;;` ate a typo'd --dirr AND --dir itself (check-cycle takes a
-      # POSITIONAL cycle dir, so a caller who reached for the documented --dir
-      # spelling saw "cycle dir not found: --dir"), and a silent swallow here
-      # can silently change WHICH DIRECTORY the verb reads -- the one outcome
+      # `*) shift ;;` ate a typo'd --dirr AND --dir itself, and a silent swallow
+      # here can silently change WHICH DIRECTORY the verb reads -- the one outcome
       # a census gate must not be able to produce by accident.
-      *)                die 2 "unknown argument: '$1' (check-cycle takes a positional cycle-dir; flags: --catalog DIR, --strict-receipt)" ;;
+      -*)        die 2 "unknown argument: '$1' (check-cycle takes a cycle-dir, positional or --dir; flags: --catalog DIR, --strict-receipt, --channels, --channel NAME=PATH)" ;;
+      # A bare positional. TWO of them is ambiguous, and a gate that guesses
+      # which directory to read is the defect class -- refuse instead.
+      *)         [ -z "$CY" ] || die 2 "check-cycle: two cycle dirs given ('$CY' and '$1') -- pass one"
+                 CY="$1"; shift ;;
     esac
   done
-  [ -n "$CY" ] || die 2 "usage: oc-review-persist check-cycle <cycle-dir> [--catalog DIR] [--strict-receipt]"
+  [ -n "$CY" ] || die 2 "usage: oc-review-persist check-cycle <cycle-dir|--dir DIR|cycle-id> [--catalog DIR] [--strict-receipt] [--channels] [--channel NAME=PATH]"
+  # M6c: a BARE CYCLE ID is a legitimate spelling -- `check-cycle 20261213-c32`
+  # from any cwd. Resolve it against the reviews ROOT rather than the caller's
+  # cwd, which is where a bare id resolves to nothing. Only when the token is not
+  # already a directory, so a real relative path is never shadowed.
+  if [ ! -d "$CY" ]; then
+    _rev_root="${OC_DEV_STATE:-$HOME/.opencrabs/profiles/ops/opencrabs-dev}/reviews"
+    [ -d "$_rev_root/$CY" ] && CY="$_rev_root/$CY"
+  fi
   [ -d "$CY" ] || die 2 "cycle dir not found: $CY"
+
+  # ---- J-F2: the DECLARED-CHANNEL census (c32, 2026-12-13) --------------------
+  # hq.md:219-228 states the rule -- "the channels are DECLARED, not inferred ...
+  # the instrument REFUSES on an undeclared or absent channel rather than reading
+  # nothing and reporting clean" -- and then hands the refusal to a HUMAN, because
+  # the paragraph two above it measures that no instrument carries it:
+  # `grep -cniE 'proposal|channel|declared' tools/state/oc-review-persist` -> 0
+  # (re-measured on the pre-fix tool: still 0 over 815 lines). A rule phrased as a
+  # refusal with no carrier is the J-class defect this verb pair exists to close,
+  # and the tool that already refuses on unresolvable lens state is its natural
+  # host, so the mechanism lives HERE and hq.md's paragraph becomes descriptive.
+  #
+  # WHAT IS DECLARED. Three sources, unioned, because a cycle may declare on any:
+  #   · `<cycle>/intake.json` -- the intake declaration the review engine reads
+  #     (`{"ledger": "...", "ledger_kind": "..."}`) and a `channels` array of
+  #     `{"name","path","kind"}` objects. Its ABSENCE is a state, not an error:
+  #     a member with no ledger says so by not declaring one.
+  #   · `<cycle>/proposals/` -- the one channel this factory's law makes
+  #     MANDATORY: hq.md gives its literal path as where proposals land, so a
+  #     cycle with no proposals directory has nothing to read and must say so.
+  #   · `--channel NAME=PATH` -- an explicit declaration on the command line.
+  #
+  # THE DISTINCTION THAT MATTERS, and the reason rc 6 exists: a declared channel
+  # that the tree cannot honour is a REFUSAL, not an empty read. "Nobody
+  # submitted" and "the directory the cycle reads is not there" both look like a
+  # clean zero to a counter, and they are not the same answer. c32 carries two
+  # proposals (`61161247`, `52058a75`) that a hand-run read was the only thing
+  # standing between and a false "all read".
+  NCHANF=0
+  if [ "$CHANNELS" = "1" ]; then
+    _chans=""
+    _decl="$CY/intake.json"
+    if [ -f "$_decl" ]; then
+      _raw="$(python3 - "$_decl" <<'PYCH'
+import json, sys
+try:
+    d = json.load(open(sys.argv[1], encoding="utf-8"))
+except Exception as exc:
+    print("ERR\t" + str(exc)); raise SystemExit(0)
+if not isinstance(d, dict):
+    print("ERR\ttop level is not an object"); raise SystemExit(0)
+out = []
+for ch in (d.get("channels") or []):
+    if isinstance(ch, dict) and ch.get("path"):
+        out.append("\t".join([str(ch.get("name") or ch.get("path")),
+                              str(ch["path"]), str(ch.get("kind") or "dir")]))
+led = d.get("ledger")
+if led:
+    out.append("\t".join(["ledger", str(led), str(d.get("ledger_kind") or "ledger")]))
+print("OK")
+for line in out:
+    print("CH\t" + line)
+PYCH
+)" || _raw="ERR\tintake.json reader failed"
+      case "$_raw" in
+        ERR*) die 6 "check-cycle --channels: the declared intake at $_decl is UNREADABLE ($(printf '%s' "$_raw" | cut -f2)) — a declaration that cannot be read is not a declaration, and reading nothing from it must not report clean" ;;
+      esac
+      _chans="$(printf '%s\n' "$_raw" | sed -n 's/^CH\t//p')"
+    fi
+    # The mandatory channel, named by law rather than declared by a file.
+    _chans="$_chans
+proposals	$CY/proposals	dir"
+    # NAME=PATH declarations from the command line, rendered into the same
+    # tab-separated shape the file declarations use (one channel per line).
+    if [ -n "$CHANNEL_DECL" ]; then
+      _tab="$(printf '\t')"
+      while IFS= read -r _decl_line; do
+        [ -n "$_decl_line" ] || continue
+        _chans="$_chans
+${_decl_line%%=*}${_tab}${_decl_line#*=}${_tab}explicit"
+      done <<CHDECL
+$CHANNEL_DECL
+CHDECL
+    fi
+    _cn=0; _cok=0
+    _seen=""
+    while IFS="$(printf '\t')" read -r _cname _cpath _ckind; do
+      [ -n "$_cname" ] || continue
+      # A name repeated is a second DECLARATION of one channel; the first wins,
+      # so a duplicate cannot double-count in the receipt.
+      case " $_seen " in *" $_cname "*) continue ;; esac
+      _seen="$_seen $_cname"; _cn=$((_cn+1))
+      # A relative path is relative to the cycle, not to the caller's cwd — the
+      # declaration lives in the cycle and so do the paths it names.
+      case "$_cpath" in /*) ;; *) _cpath="$CY/$_cpath" ;; esac
+      if [ ! -e "$_cpath" ]; then
+        echo "check-cycle: CHANNEL-UNRESOLVED '$_cname' (kind=$_ckind) -> $_cpath DOES NOT EXIST"
+        echo "  a declared channel the tree cannot honour is a REFUSAL, not an empty read:"
+        echo "  'nobody submitted' and 'the directory is not there' both count zero, and they are not the same answer"
+        NCHANF=$((NCHANF+1)); continue
+      fi
+      if [ -d "$_cpath" ]; then
+        [ -r "$_cpath" ] && [ -x "$_cpath" ] || { echo "check-cycle: CHANNEL-UNRESOLVED '$_cname' (kind=$_ckind) -> $_cpath is NOT READABLE"; NCHANF=$((NCHANF+1)); continue; }
+        _n="$(ls -1 "$_cpath" 2>/dev/null | wc -l | tr -d ' ')"
+        echo "check-cycle: channel '$_cname' (dir) -> $_cpath  files=$_n"
+      elif [ -f "$_cpath" ]; then
+        [ -r "$_cpath" ] || { echo "check-cycle: CHANNEL-UNRESOLVED '$_cname' (kind=$_ckind) -> $_cpath is NOT READABLE"; NCHANF=$((NCHANF+1)); continue; }
+        _n="$(wc -l <"$_cpath" 2>/dev/null | tr -d ' ')"; _b="$(wc -c <"$_cpath" 2>/dev/null | tr -d ' ')"
+        echo "check-cycle: channel '$_cname' (file) -> $_cpath  lines=$_n bytes=$_b"
+      else
+        echo "check-cycle: CHANNEL-UNRESOLVED '$_cname' (kind=$_ckind) -> $_cpath is neither a file nor a directory"
+        NCHANF=$((NCHANF+1)); continue
+      fi
+      _cok=$((_cok+1))
+    done <<EOF
+$_chans
+EOF
+    echo "check-cycle: channels $_cok of $_cn resolved (DECLARED, not inferred)"
+  fi
+
   LENSES_MD="$ROOT/review-lenses.md"; FD_MD="$ROOT/fleet-directives.md"
 
   # (a) derive the expected set from the catalog AT GATE TIME
@@ -187,6 +336,14 @@ $(sed -n 's/^#\{2,6\} *STANDING LENS: *`\([a-z0-9-]*\)`.*/\1/p' "$_cat")"
     echo "  re-persist with: oc-review-persist <lens> @<that file>  (writes the canonical name + the index receipt)"
   fi
   echo "check-cycle: catalog=$ROOT expected=$NEXP lens(es): $EXP"
+  # J-F2: an unresolved DECLARED channel is its own verdict (rc 6), not a lens
+  # failure. They are different questions -- "did every lens run" versus "is the
+  # input the cycle declares actually there" -- and collapsing them into one rc
+  # would let a fix to one silently stand in for the other.
+  if [ "$NCHANF" -gt 0 ]; then
+    echo "check-cycle: CHANNELS FAIL -- $NCHANF declared channel(s) UNRESOLVED (see CHANNEL-UNRESOLVED above)"
+    exit 6
+  fi
   if [ "$NMISS" -gt 0 ] || { [ "$STRICT" = "1" ] && { [ "$NUNR" -gt 0 ] || [ "$NUNP" -gt 0 ]; }; }; then
     echo "check-cycle: FAIL"
     exit 5
@@ -658,6 +815,132 @@ JSON
   # refusal itself.
   bash "$ME" check-cycle "$CC" --dirr "$CC" >/dev/null 2>&1; chk "check-cycle-typo-flag-refused" 2 $?
   bash "$ME" validate "$VC/state.json" --dirr "$CC" >/dev/null 2>&1; chk "validate-typo-flag-refused" 2 $?
+
+  # ---- M6c (c32, 2026-12-13): ONE verb pair, ONE spelling -------------------
+  # `persist` takes --dir and every cycle BRIEF hands out `--dir <cycle>`;
+  # `check-cycle` took a bare positional only, so the documented spelling died
+  # with "unknown argument" (rc 2) and one cycle had three spellings for one
+  # directory. Measured on c32: seven of this cycle's eight check-cycle
+  # invocations were these traps and the flood guard fired (rc 8). The alias must
+  # land on the SAME directory the positional does -- asserted by VERDICT
+  # equality, not by rc alone, because rc 2 for a wrong reason satisfies a bare
+  # rc leg.
+  _MEABS="$(cd "$(dirname "$ME")" && pwd)/$(basename "$ME")"
+  _m6c_pos="$(bash "$ME" check-cycle "$CC" --catalog "$CR" 2>&1)"; _m6c_pos_rc=$?
+  _m6c_dir="$(bash "$ME" check-cycle --dir "$CC" --catalog "$CR" 2>&1)"; _m6c_dir_rc=$?
+  [ "$_m6c_dir_rc" = "$_m6c_pos_rc" ] && P=$((P+1)) || { F=$((F+1)); echo "  FAIL rp - check-cycle-dir-alias-rc (positional=$_m6c_pos_rc --dir=$_m6c_dir_rc)" >&2; }
+  [ "$_m6c_dir" = "$_m6c_pos" ] && P=$((P+1)) || { F=$((F+1)); echo "  FAIL rp - check-cycle-dir-alias-same-verdict" >&2; }
+  # A BARE CYCLE ID resolves under $OC_DEV_STATE/reviews/ from ANY cwd -- the
+  # third spelling, and the one that resolves against NOTHING when cwd is wrong.
+  # Run from /tmp with an absolute tool path, so a relative-path accident cannot
+  # stand in for the resolution being tested.
+  _m6c_root="$(mktemp -d -t oc-rp-m6c.XXXXXX)"
+  mkdir -p "$_m6c_root/reviews/20260101-cycle/reports"
+  cp "$CR/review-lenses.md" "$_m6c_root/review-lenses.md"
+  ( cd /tmp && OC_DEV_STATE="$_m6c_root" bash "$_MEABS" check-cycle 20260101-cycle --catalog "$_m6c_root" >"$T/vm6c.out" 2>&1 )
+  _m6c_bare_rc=$?
+  # The bare id must resolve to the ABSOLUTE path under the reviews root -- the
+  # census line names the directory it read, so grep THAT. (An earlier draft
+  # grepped the bare id, which the "cycle dir not found: 20260101-cycle" error
+  # also contains: the leg was green on BOTH arms and pinned nothing.)
+  grep -qF "in $_m6c_root/reviews/20260101-cycle" "$T/vm6c.out" && P=$((P+1)) || { F=$((F+1)); echo "  FAIL rp - check-cycle-bare-cycle-id-resolved (did not read $_m6c_root/reviews/20260101-cycle): $(head -3 "$T/vm6c.out")" >&2; }
+  [ "$_m6c_bare_rc" = "5" ] && P=$((P+1)) || { F=$((F+1)); echo "  FAIL rp - check-cycle-bare-cycle-id-rc (want 5 = a real census verdict, got $_m6c_bare_rc; 2 would mean it never resolved)" >&2; }
+  # ...and an id that resolves NOWHERE is still a usage error, not a silent read
+  # of cwd. Without this arm the bare-id branch could resolve anything to
+  # anything and the leg above would stay green.
+  ( cd /tmp && OC_DEV_STATE="$_m6c_root" bash "$_MEABS" check-cycle 19990101-nope --catalog "$_m6c_root" >/dev/null 2>&1 ); chk "check-cycle-bare-id-unresolvable" 2 $?
+  rm -rf "$_m6c_root"
+
+  # ---- J-F2 (c32, 2026-12-13): the DECLARED-CHANNEL census, rc 6 ------------
+  # hq.md:219-228 assigns "REFUSES on an undeclared or absent channel" to a HUMAN
+  # because no instrument carried it (measured then, and re-measured on the
+  # pre-fix tool: `grep -cniE 'proposal|channel|declared'` -> 0 over 815 lines).
+  # These arms are the mechanism. The fixture is its OWN cycle with its OWN
+  # catalog, all lenses persisted, so the lens census is CLEAN in every arm and
+  # rc 6 cannot be a lens failure wearing a new number.
+  J2="$(mktemp -d -t oc-rp-j2.XXXXXX)"; JC="$J2/reviews/20260202-cycle"; mkdir -p "$JC/reports"
+  printf '# catalog\n   - **Reviewer A -- REDUNDANCY:** x\n' > "$J2/review-lenses.md"
+  printf 'r\n' > "$JC/reports/skill-review-A-20260202.md"
+  printf 'ts|A|%s|sha|1\n' "$JC/reports/skill-review-A-20260202.md" > "$JC/reports/skill-review-index.log"
+  bash "$ME" check-cycle "$JC" --catalog "$J2" >/dev/null 2>&1; chk "j2-fixture-baseline-clean" 0 $?
+
+  # ARM 1: the law-mandated `proposals/` channel is ABSENT -> rc 6, and the
+  # message names the channel. This is the shape c32 was in: two proposals on
+  # disk and a hand-run read as the only thing between them and a false "all
+  # read".
+  bash "$ME" check-cycle "$JC" --catalog "$J2" --channels >"$T/vjf2.out" 2>&1; chk "channels-unresolved-rc6" 6 $?
+  grep -qF "CHANNEL-UNRESOLVED 'proposals'" "$T/vjf2.out" && P=$((P+1)) || { F=$((F+1)); echo "  FAIL rp - channels-names-the-missing-channel" >&2; }
+  grep -qF "REFUSAL, not an empty read" "$T/vjf2.out" && P=$((P+1)) || { F=$((F+1)); echo "  FAIL rp - channels-says-why-zero-is-not-an-answer" >&2; }
+  # ARM 2 (the control): create the channel and the SAME command line reads
+  # clean. One mkdir is the only variable, so a tool that always returned 6 would
+  # fail here.
+  mkdir -p "$JC/proposals"; printf 'ADD x in y BECAUSE z\n' > "$JC/proposals/61161247.md"
+  bash "$ME" check-cycle "$JC" --catalog "$J2" --channels >"$T/vjf2b.out" 2>&1; chk "channels-resolved-rc0" 0 $?
+  grep -qF "channels 1 of 1 resolved" "$T/vjf2b.out" && P=$((P+1)) || { F=$((F+1)); echo "  FAIL rp - channels-counts-resolved" >&2; }
+  grep -qF "files=1" "$T/vjf2b.out" && P=$((P+1)) || { F=$((F+1)); echo "  FAIL rp - channels-counts-the-files" >&2; }
+  # ARM 3: an explicit --channel declaration that names nothing on disk is the
+  # same refusal -- a CLI declaration must not be weaker than a file one.
+  bash "$ME" check-cycle "$JC" --catalog "$J2" --channels --channel "ext=/nonexistent/ext.md" >"$T/vjf2c.out" 2>&1; chk "channels-explicit-unresolved-rc6" 6 $?
+  grep -qF "CHANNEL-UNRESOLVED 'ext'" "$T/vjf2c.out" && P=$((P+1)) || { F=$((F+1)); echo "  FAIL rp - channels-names-the-explicit-channel" >&2; }
+  # ARM 4: an intake.json the tree cannot PARSE is a refusal, never an empty
+  # declaration. This is the half a presence-only test misses: the file EXISTS, so
+  # "is it there" says yes, and reading nothing from it reports clean.
+  printf 'not json at all\n' > "$JC/intake.json"
+  bash "$ME" check-cycle "$JC" --catalog "$J2" --channels >"$T/vjf2d.out" 2>&1; chk "channels-unreadable-intake-rc6" 6 $?
+  grep -qF "UNREADABLE" "$T/vjf2d.out" && P=$((P+1)) || { F=$((F+1)); echo "  FAIL rp - channels-unreadable-says-so" >&2; }
+  # ARM 5: a DECLARED ledger path in a readable intake.json, absent on disk ->
+  # rc 6 naming it. The declaration is HONOURED, not ignored.
+  printf '{"ledger":"/nonexistent/workers-ledger.json","ledger_kind":"proposal"}\n' > "$JC/intake.json"
+  bash "$ME" check-cycle "$JC" --catalog "$J2" --channels >"$T/vjf2e.out" 2>&1; chk "channels-declared-ledger-absent-rc6" 6 $?
+  grep -qF "CHANNEL-UNRESOLVED 'ledger'" "$T/vjf2e.out" && P=$((P+1)) || { F=$((F+1)); echo "  FAIL rp - channels-names-the-declared-ledger" >&2; }
+  # ARM 6: a readable intake.json declaring a ledger that IS on disk resolves,
+  # and the declared channels array is read too (the union, not just the ledger).
+  printf '{"ledger":"%s","ledger_kind":"proposal","channels":[{"name":"poll","path":"poll","kind":"dir"}]}\n' "$JC/proposals/61161247.md" > "$JC/intake.json"
+  mkdir -p "$JC/poll"
+  bash "$ME" check-cycle "$JC" --catalog "$J2" --channels >"$T/vjf2f.out" 2>&1; chk "channels-intake-union-rc0" 0 $?
+  grep -qF "channels 3 of 3 resolved" "$T/vjf2f.out" && P=$((P+1)) || { F=$((F+1)); echo "  FAIL rp - channels-reads-ledger-and-channels-array (want 3: proposals + ledger + poll)" >&2; }
+  rm -f "$JC/intake.json"
+  # ARM 7 (the negative control for the WHOLE class): WITHOUT --channels the verb
+  # is unchanged. A tool that started refusing on channels unconditionally would
+  # pass every arm above and break every existing caller.
+  bash "$ME" check-cycle "$JC" --catalog "$J2" >/dev/null 2>&1; chk "channels-not-on-by-default" 0 $?
+  rm -rf "$J2"
+
+  # ---- C-9 (c32, 2026-12-13): ONE receipt per REPORT, not per INVOCATION ----
+  # c32 measured 18 receipt rows for 11 reports (A 1, B 3, C 2, D 2, E 2, F 1,
+  # G 2, H 2, I 1, J 1, brain-scrub 1). Each duplicate carried a DIFFERENT sha256
+  # for the SAME path, so the log answered "how many times was this verb called"
+  # when the gate asks "how many reports are receipted" -- which is what made the
+  # gate's UNRECEIPTED count unreadable. The row is now KEYED ON THE PATH.
+  C9="$(mktemp -d -t oc-rp-c9.XXXXXX)/reports"; mkdir -p "$C9"
+  bash "$ME" A "c9 first" --dir "$C9" >/dev/null 2>&1
+  bash "$ME" A "c9 second" --dir "$C9" >/dev/null 2>&1
+  bash "$ME" A "c9 third" --dir "$C9" >/dev/null 2>&1
+  _c9rows="$(wc -l < "$C9/skill-review-index.log" | tr -d ' ')"
+  [ "$_c9rows" = "1" ] && P=$((P+1)) || { F=$((F+1)); echo "  FAIL rp - c9-one-row-for-three-invocations (got $_c9rows)" >&2; }
+  # The surviving row must describe the bytes ON DISK. A "dedupe" that kept the
+  # FIRST row passes the count leg and leaves a receipt for bytes that no longer
+  # exist -- strictly worse than the defect.
+  _c9sha="$(sha256sum "$C9/skill-review-A-$day.md" | cut -d' ' -f1)"
+  grep -qF "|$_c9sha|" "$C9/skill-review-index.log" && P=$((P+1)) || { F=$((F+1)); echo "  FAIL rp - c9-row-names-the-bytes-on-disk" >&2; }
+  # The supersede COUNT survives as the row's sixth field, so collapsing the row
+  # does not lose "how many invocations touched this report".
+  grep -qE '\|3$' "$C9/skill-review-index.log" && P=$((P+1)) || { F=$((F+1)); echo "  FAIL rp - c9-row-carries-the-revision (got: $(cat "$C9/skill-review-index.log"))" >&2; }
+  grep -qF "rev 3 of one report" "$C9/skill-review-A-$day.md" && P=$((P+1)) || { F=$((F+1)); echo "  FAIL rp - c9-report-note-names-the-revision" >&2; }
+  # ANTI-VACUITY: two DIFFERENT reports must still be two rows. A "keep one row"
+  # implementation satisfies every leg above and destroys the receipt set.
+  bash "$ME" B "c9 other report" --dir "$C9" >/dev/null 2>&1
+  _c9rows2="$(wc -l < "$C9/skill-review-index.log" | tr -d ' ')"
+  [ "$_c9rows2" = "2" ] && P=$((P+1)) || { F=$((F+1)); echo "  FAIL rp - c9-two-reports-two-rows (got $_c9rows2)" >&2; }
+  # ...and the neighbour's row survives the first report's in-place rewrite: an
+  # awk that drops non-matching lines is the classic bug in this shape.
+  grep -qF "|B|$C9/skill-review-B-$day.md|" "$C9/skill-review-index.log" && P=$((P+1)) || { F=$((F+1)); echo "  FAIL rp - c9-neighbour-row-survives" >&2; }
+  # The gate's UNRECEIPTED count and the log's row count now AGREE -- which is
+  # the whole point of the row. Asserted through the GATE, not the log.
+  bash "$ME" check-cycle "$(dirname "$C9")" --catalog "$CR" >"$T/vc9.out" 2>&1
+  grep -qF "UNRECEIPTED" "$T/vc9.out" && { F=$((F+1)); echo "  FAIL rp - c9-gate-sees-no-unreceipted (2 reports, 2 rows, and the gate still counted one unreceipted)" >&2; } || P=$((P+1))
+  rm -rf "$(dirname "$C9")"
+
   rm -rf "$VCR"
   rm -rf "$CR" "$ER"
   rm -rf "$T"
@@ -802,12 +1085,69 @@ esac
 mkdir -p "$DIR" || die 4 "cannot create dir: $DIR"
 day="$(date -u +%Y%m%d)"; ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 OUT="$DIR/skill-review-$lens-$day.md"
+IDX="$DIR/skill-review-index.log"
+# ---- C-9: ONE receipt per REPORT, not one per INVOCATION ---------------------
+# The index used to be an unconditional append, so every re-persist minted a
+# SECOND receipt for the SAME report: c32 measured 18 receipt rows for 11 reports
+# (A 1, B 3, C 2, D 2, E 2, F 1, G 2, H 2, I 1, J 1, brain-scrub 1). Each
+# duplicate carried a DIFFERENT sha256 for the same path, so "which row is this
+# report's receipt?" had no answer from the log alone — the receipt set was a
+# stream of invocations, not a keyed set of reports. That is what made the gate's
+# UNRECEIPTED count unreadable: the gate counts REPORTS, and the thing a reader
+# naturally compared it against was an INVOCATION count.
+#
+# The row is now KEYED ON THE REPORT PATH. A re-persist SUPERSEDES the prior row
+# for that path in place, so rows == reports and every row's sha256 is the bytes
+# currently on disk. Two properties are preserved deliberately:
+#   * the supersede is NOT silent — the revision number rides in the report's own
+#     NOTE line and in the "persisted:" receipt line, so a reader can see this is
+#     rev 3 of one report rather than the first write of three reports;
+#   * the rewrite is tmp -> verify -> mv (the ledger's own discipline), so a crash
+#     mid-rewrite leaves the PREVIOUS log intact, never a truncated one. The
+#     verify step re-reads the temp file and refuses to install it unless exactly
+#     one row for this path survived.
+# The row carries a REVISION as its sixth field, which is what makes "one row per
+# report" lossless: the superseded row's content is replaced, but the count of
+# times this report was written survives, so the log still answers "how many
+# invocations touched it" without carrying a second row per invocation.
+_prev=0; _rev=1
+if [ -f "$IDX" ]; then
+  _prev="$(awk -F'|' -v f="$OUT" '$3==f{n++; if ($6+0 > m) m=$6+0} END{print n+0}' "$IDX" 2>/dev/null)"
+  _p6="$(awk -F'|' -v f="$OUT" '$3==f{if ($6+0 > m) m=$6+0} END{print m+0}' "$IDX" 2>/dev/null)"
+  case "${_p6:-0}" in ''|*[!0-9]*) _p6=0 ;; esac
+  [ "$_p6" -gt 0 ] && _rev=$((_p6+1))
+fi
+case "${_prev:-0}" in ''|*[!0-9]*) _prev=0 ;; esac
+# The NOTE line is composed HERE, before the write, because it is part of the
+# report's bytes and therefore of its sha256 — and the revision is already known,
+# so the note can say WHICH write of this one report this is.
 note=""
 [ -f "$OUT" ] && note="same-day overwrite of prior version"
+[ "$_rev" -gt 1 ] && note="${note:+$note; }receipt superseded in place (rev $_rev of one report)"
 { [ -n "$note" ] && echo "[$ts] NOTE: $note"; echo "$BODY"; } > "$OUT" || die 4 "write failed: $OUT"
 
 sum="$(sha256sum "$OUT" | cut -d' ' -f1)"; bytes="$(wc -c < "$OUT")"
-echo "$ts|$lens|$OUT|$sum|$bytes" >> "$DIR/skill-review-index.log" || die 4 "index append failed"
+row="$ts|$lens|$OUT|$sum|$bytes|$_rev"
+if [ "$_prev" -gt 0 ]; then
+  _rowf="$(mktemp "${TMPDIR:-/tmp}/oc-rp-row.XXXXXX")" || die 4 "cannot mint a receipt row (mktemp failed)"
+  _idxf="$(mktemp "${TMPDIR:-/tmp}/oc-rp-idx.XXXXXX")" || { rm -f "$_rowf"; die 4 "cannot mint a receipt row (mktemp failed)"; }
+  printf '%s\n' "$row" > "$_rowf" || { rm -f "$_rowf" "$_idxf"; die 4 "cannot write the receipt row"; }
+  # Replace the FIRST row for this path and drop the rest; append if it somehow
+  # vanished between the count and the rewrite.
+  awk -F'|' -v f="$OUT" -v rf="$_rowf" '
+    BEGIN { getline newrow < rf; close(rf) }
+    $3 == f { if (!done) { print newrow; done=1 } ; next }
+    { print }
+    END { if (!done) print newrow }
+  ' "$IDX" > "$_idxf" || { rm -f "$_rowf" "$_idxf"; die 4 "index rewrite failed"; }
+  # Re-read verify: a receipt file that lost rows is not trusted either.
+  _kept="$(awk -F'|' -v f="$OUT" '$3==f{n++} END{print n+0}' "$_idxf" 2>/dev/null)"
+  [ "${_kept:-0}" = "1" ] || { rm -f "$_rowf" "$_idxf"; die 4 "index rewrite produced ${_kept:-0} receipt row(s) for $OUT, want 1 — refusing to replace the log"; }
+  mv -f "$_idxf" "$IDX" || { rm -f "$_rowf" "$_idxf"; die 4 "index rewrite could not replace $IDX"; }
+  rm -f "$_rowf"
+else
+  printf '%s\n' "$row" >> "$IDX" || die 4 "index append failed"
+fi
 
 # re-read verify: storage is not trusted until the bytes round-trip
 rsum="$(sha256sum "$OUT" 2>/dev/null | cut -d' ' -f1)"
