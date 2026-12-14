@@ -144,22 +144,51 @@ guessing — they carry **no `pid` field at all**, while the current writer alwa
 a violation of the `tool`-is-a-KEY contract, and the remediation is to find and update the stale
 copy (routed to the questions register's owner), not to document the leak as a tool.
 
-### Zero log rows is NOT "never ran" — four register rows, and only two of them are exempt by design
+### Zero log rows is NOT "never ran" — three register rows, DERIVED not counted
 
-`oc-base-red`, `oc-fmt`, `oc-mutate` and `oc-poll` have register rows and **zero** rows in
-`tools.log`. That is a property of the INSTRUMENT, not of the tools: none of the four calls
-`oc_log`/`oc_log_init` at all, so none can ever appear in the unified log no matter how often it
-runs. Two distinct reasons, and conflating them is the error:
+A register row with **zero** rows in `tools.log` is a property of the INSTRUMENT, not of the tool:
+the executable never calls `oc_log`/`oc_log_init`, so it cannot appear in the unified log no matter
+how often it runs. **A future audit that reads "0 log rows" as "retired" would delete a live tool** —
+this is the rule-7 shape: a zero is worth only what the instrument can see.
 
-- **Library-resident by declaration** — `oc-base-red` (`tools/lib/`) and `oc-mutate` (`tools/tests/`).
-  Both sit in a directory the coverage scanner skips, and both are listed in the test's
-  `LIB_RESIDENT` set, so their rows are deliberate. `oc-mutate`'s only `tools.log` reference is a
-  *fixture* export into a sandbox (`tools/tests/oc-mutate:168`), never its own emission.
-- **Live executables that simply do not log** — `oc-fmt` (`tools/git/`) and `oc-poll`
-  (`tools/state/`). Both are enumerated by the coverage scanner and both carry register rows, so
-  they are NOT phantom; they are real tools with no log instrumentation. **A future audit that
-  reads "0 log rows" as "retired" would delete a live tool** — this is the rule-7 shape: a zero is
-  worth only what the instrument can see.
+This section used to state the population as *four* and name them by hand. By the time anyone
+re-derived it, the measured set was **three** and the named set was wrong in both directions —
+`oc-poll` had been wired and no longer belonged, while the count itself had been copied forward
+unchecked. A hand-kept census of a moving tree drifts on the first commit. **Derive it:**
+
+```bash
+# Prints "<tool> TAB <path> TAB <cause>" for every register row that can never
+# write a log line. Run from the repo root. No hand-kept list.
+LOGREF='oc_log_init|oc-log\.sh|from oc_log import|import oc_log|OC_TOOLS_LOG'
+grep -o '^| oc-[a-z0-9-]*' tools/docs/RC-CONTRACT.md | cut -d' ' -f2 | sort -u |
+while read -r t; do
+  f=$(git ls-files "tools/*/$t" | head -1)
+  case "$f" in
+    tools/lib/*|tools/tests/*) printf '%s\t%s\tlibrary-resident by declaration\n' "$t" "$f"; continue ;;
+    "") printf '%s\t-\tNO EXECUTABLE (phantom row)\n' "$t"; continue ;;
+  esac
+  grep -qE "$LOGREF" "$f" || printf '%s\t%s\tlive, no log instrumentation\n' "$t" "$f"
+done
+```
+
+Measured 2026-12-13 against the tree, it prints exactly three rows, in **two** causes — and the
+causes are not interchangeable, which is why conflating them is the error:
+
+- **Library-resident by declaration** — `oc-base-red` (`tools/lib/`) and `oc-mutate`
+  (`tools/tests/`). Both sit in a directory the coverage scanner skips and both are named in the
+  test's `LIB_RESIDENT` set, so their rows are deliberate. `oc-mutate`'s only `tools.log` reference
+  is a *fixture* export into a sandbox (`tools/tests/oc-mutate:168`), never its own emission.
+- **Live executables that cannot log** — `oc-fmt` (`tools/git/`) alone. It is enumerated by the
+  coverage scanner and carries a register row, so it is NOT phantom; it is a real tool with no log
+  instrumentation. It is exempt rather than broken: `tools/lib/oc-log.sh` clips fields with
+  `${VAR:0:500}`, which POSIX `sh` (dash) rejects as `Bad substitution`, so a `#!/bin/sh` tool
+  cannot source the lib without corrupting its own output.
+
+The guard is `tools/tests/pytest/tools/test_rc_contract.py` §48, and it is the authority over this
+prose: `test_every_executable_sources_the_log_lib` asserts the census in the other direction (every
+enumerated executable minus `LIB_RESIDENT` minus the exemption must carry a log reference), and
+`test_log_exemptions_are_earned` re-derives the exemption from the shebang so the set cannot become
+a hiding place. If this section and that leg disagree, the leg is right.
 
 ### One thing this section must NOT do
 

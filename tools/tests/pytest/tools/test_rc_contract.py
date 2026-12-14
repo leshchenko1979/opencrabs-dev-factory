@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import os
 import re
+import subprocess
 
 import pytest
 
@@ -721,3 +722,77 @@ def test_log_lib_scan_can_fire(tmp_path):
     assert not _has_log_ref(stripped), (
         "the scanner cannot fire: stripping every log reference from %s still "
         "read as instrumented, so the green above proves nothing" % canary)
+
+# --- §49: the zero-log census in the PROSE must reproduce itself ------------
+#
+# #361 row F2. RC-CONTRACT stated the zero-log-row population as "four register
+# rows" and named them by hand. By the time it was re-derived the set was three
+# and the names were wrong in BOTH directions: oc-poll had been instrumented and
+# no longer belonged, while the count had simply been copied forward. Prose that
+# states a measurement is a cached query with no invalidation — the fix is not a
+# better number, it is a command, and a command nobody runs is prose again.
+#
+# So the section's fenced block is EXECUTED here and its output is compared to
+# the census the legs above derive. The doc may not disagree with the tree.
+
+DOC_ZERO_LOG_HEAD = '### Zero log rows is NOT'
+
+def _doc_census_script():
+    """The bash block under the zero-log heading, as (script, section_text)."""
+    text = CONTRACT.read_text(encoding="utf-8")
+    lines = text.split("\n")
+    head = next((i for i, ln in enumerate(lines) if ln.startswith(DOC_ZERO_LOG_HEAD)), None)
+    assert head is not None, (
+        "the zero-log section is gone — if it was renamed, point this leg at the "
+        "new heading; if it was deleted, delete this leg and say why")
+    start = next((i for i in range(head, len(lines)) if lines[i] == "```bash"), None)
+    assert start is not None, "the zero-log section carries no ```bash derivation block"
+    end = next((i for i in range(start + 1, len(lines)) if lines[i] == "```"), None)
+    assert end is not None, "the ```bash block is unterminated"
+    return "\n".join(lines[start + 1:end]) + "\n"
+
+def _run_census_script(script):
+    """Run the doc's block from the repo root; return the set of tool names."""
+    res = subprocess.run(["bash", "-c", script], cwd=str(cf.REPO_ROOT),
+                         capture_output=True, text=True, timeout=120)
+    assert res.returncode == 0, (
+        "the doc's derivation command FAILED (rc=%d) — a recipe a reader cannot "
+        "run is worse than no recipe:\n%s" % (res.returncode, res.stderr[-800:]))
+    return {ln.split("\t")[0] for ln in res.stdout.split("\n") if ln.strip()}
+
+def _authority_census():
+    """What the legs above say: exempt + library-resident register rows."""
+    paths = _exe_paths()
+    rows = _enumerate_rows(CONTRACT.read_text(encoding="utf-8"))
+    return (set(LIB_RESIDENT) | set(LOG_EXEMPT)) & rows | set(_unlogged(paths))
+
+def test_doc_zero_log_census_matches_the_tree():
+    """#361 F2: the section's own command must print the census, not a memory."""
+    got = _run_census_script(_doc_census_script())
+    want = _authority_census()
+    assert got == want, (
+        "RC-CONTRACT's zero-log section disagrees with the tree.\n"
+        "  the doc's command printed: %s\n"
+        "  the tree says:             %s\n"
+        "Fix the COMMAND if it is wrong; if the tree moved, the section's prose "
+        "naming individual tools is stale and must be re-derived." % (sorted(got), sorted(want)))
+
+def test_doc_census_comparison_can_fire():
+    """POSITIVE control: a census that cannot disagree proves nothing.
+
+    Two perturbations of the SAME script the doc ships: (a) invert the log test
+    so it selects instrumented tools instead of unlogged ones, (b) drop the
+    library-resident branch so a declared row falls through. Either must change
+    the printed set — otherwise the comparison above is a tautology.
+    """
+    script = _doc_census_script()
+    base = _run_census_script(script)
+    inverted = script.replace('grep -qE "$LOGREF" "$f" ||', 'grep -qE "$LOGREF" "$f" &&')
+    assert inverted != script, "the control could not find the log test to invert"
+    assert _run_census_script(inverted) != base, (
+        "inverting the log test did not change the census — the script is not "
+        "actually deciding anything")
+    no_lib = script.replace('tools/lib/*|tools/tests/*) printf', 'tools/NOPE/*) printf')
+    assert no_lib != script, "the control could not find the library branch"
+    assert _run_census_script(no_lib) != base, (
+        "dropping the library-resident branch did not change the census")
