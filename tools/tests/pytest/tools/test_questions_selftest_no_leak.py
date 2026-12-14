@@ -78,7 +78,7 @@ def _leak_scan(selftest_pgid=None):
 
 
 @pytest.mark.slow
-def test_oc_questions_selftest_no_leak_on_term():
+def test_oc_questions_selftest_no_leak_on_term(tmp_path):
     """§9: TERM the selftest mid-flight; nothing survives, nothing leaks.
 
     The bound is the POINT: the trap handler's two arms (setsid + pgid sweep)
@@ -88,8 +88,19 @@ def test_oc_questions_selftest_no_leak_on_term():
     """
     assert TOOL.exists(), "oc-questions moved? %s" % TOOL
     # OC_DEPLOY_STATE_DIR per-call scratch (M2-22): never the live state dir.
+    #
+    # UNDER ``tmp_path``, NOT ``REPO_ROOT`` (factory #361/D4). This used to be
+    # ``cf.REPO_ROOT / "st-oc-questions"``, which created an untracked EMPTY
+    # directory in the SKILL repo root that nothing reaped: `st-` is not in
+    # ``.gitignore``, and the leg is ``@pytest.mark.slow`` so the gate's
+    # ``-m "not slow"`` never even ran it — the dir only appeared on a
+    # ``-m slow`` run and then survived every subsequent checkout-cleanliness
+    # census. pytest's ``tmp_path`` is function-scoped and auto-removed, so the
+    # residue cannot outlive the test. The directory name is preserved (the
+    # selftest reads nothing from it; it is a scratch sink), so behaviour is
+    # unchanged.
     env = dict(os.environ)
-    sd = cf.REPO_ROOT / "st-oc-questions"
+    sd = tmp_path / "st-oc-questions"
     sd.mkdir(parents=True, exist_ok=True)
     env["OC_DEPLOY_STATE_DIR"] = str(sd)
     env["OC_TOOLS_NOLOG"] = "1"
