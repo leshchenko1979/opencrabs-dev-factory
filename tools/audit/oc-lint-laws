@@ -905,6 +905,65 @@ PFEOF
   run "$T/clean.md"
   chk "§ guard is scoped OFF for a --file probe (no vacuous red)" 0 "" "SECTION-CITATION"
 
+  # --- #398 REGRESSION LEGS --------------------------------------------------
+  # The span fix and the profile-scope classification each ship with a leg that
+  # FAILS on the pre-fix tool, because a leg that is green both ways is
+  # decoration. Both arms are asserted for the span rule: a comma DOES end the
+  # span when a further citation follows it (fx2), and a comma does NOT end it
+  # when the section name legitimately contains one (fx3) — the second half is
+  # what stops the fix from over-correcting into the same defect reversed.
+  #
+  # fx2's header is deliberately LONG, matching the live shape it was derived
+  # from (`## Item 2 — Design gate: ...`). A short header like `## Item 2` is
+  # rescued by _sc_resolve_batch's prefix rule (n==nh) and passes pre-fix, so a
+  # fixture built from a short name measures nothing.
+  printf '## Item 2 \342\200\224 Design gate: the owner approves EVERY design (owner order 2026-09-09)\n\nA.\n\n## Box law, one statement\n\nC.\n' > "$T/sp-target.md"
+  printf '## Hard rules\n\nB.\n' > "$T/sp-other.md"
+  printf 'see `sp-target.md` \302\247Item 2.\n'                                  > "$T/sp-comma.md"
+  printf 'see `sp-target.md` \302\247Item 2, and 17 in `sp-other.md` \302\247Hard rules.\n' > "$T/sp-span.md"
+  printf 'see `sp-target.md` \302\247Box law, one statement for details.\n'      > "$T/sp-namecomma.md"
+  run "$T/sp-comma.md"
+  chk "#398: a plain citation to a long-headed section resolves" 0 "" "SECTION-CITATION"
+  run "$T/sp-span.md"
+  chk "#398: a comma before a FURTHER citation ends the span (no false accusation)" 0 "" "SECTION-CITATION"
+  run "$T/sp-namecomma.md"
+  chk "#398: a comma INSIDE the real section name is not truncated" 0 "" "SECTION-CITATION"
+
+  # PROFILE SCOPE (#398). A derived AGENTS.md outside the owning profile is
+  # COUNTED and printed, never graded — a gate red on day one for a file this
+  # lane may not edit gets muted, taking the real check with it. The in-profile
+  # arm is the anti-vacuity half: without it the classification could swallow
+  # EVERY AGENTS.md and still look like a working exemption.
+  local _PO="$T/po"; local _PFX="$T/pofx"
+  mkdir -p "$_PO/profiles/ops" "$_PO/profiles/family" "$_PFX/tools"
+  for _f in $(sed -n 's/^DEFAULT_CORPUS="\(.*\)"$/\1/p' "$SELF" | head -n1); do
+    mkdir -p "$_PFX/$(dirname "$_f")"; printf '# stub %s\n' "$_f" > "$_PFX/$_f"
+  done
+  # The owning profile is identified by its skills/opencrabs-dev resolving to
+  # SKILL_DIR. A symlink to the fixture tools dir makes `ops` the owner without
+  # copying the tree.
+  mkdir -p "$_PO/profiles/ops/skills"
+  ln -s "$_PFX" "$_PO/profiles/ops/skills/opencrabs-dev"
+  printf '# home AGENTS\n'   > "$_PO/AGENTS.md"
+  printf '# ops AGENTS\n'    > "$_PO/profiles/ops/AGENTS.md"
+  # 401 lines / >32 KiB: over the BYTE cap while UNDER the line cap, so a leg
+  # that passes cannot have been carried by the line gate.
+  { printf '# family AGENTS\n'; _i=0; while [ "$_i" -lt 400 ]; do
+      printf 'row %04d: filler filler filler filler filler filler filler filler filler filler filler filler\n' "$_i"; _i=$((_i+1)); done; } > "$_PO/profiles/family/AGENTS.md"
+  _fsz="$(wc -c < "$_PO/profiles/family/AGENTS.md" | tr -d ' ')"; _fln="$(awk 'END{print NR}' "$_PO/profiles/family/AGENTS.md")"
+  if [ "$_fsz" -gt 32768 ] && [ "$_fln" -le 500 ]; then ok "#398 fixture is over the BYTE cap only (${_fln}L/${_fsz}B)"; else bad "#398 fixture is not shaped as intended (${_fln}L/${_fsz}B)"; fi
+  OUTP="$(OC_LINT_LAWS_TOOLS_DIR="$_PFX/tools" OC_LAW_AGENTS_HOME="$_PO" bash "$SELF" 2>"$T/err")"; RC=$?
+  ERR="$(cat "$T/err")"
+  chk "#398: an OUT-OF-PROFILE oversized AGENTS.md is counted, never failed" 0 "out-of-profile findings: 1"
+  grep -qF "out-of-profile: not this lane's to edit" <<<"$OUTP" && ok "#398: the out-of-profile finding is still PRINTED" || bad "#398: the out-of-profile finding is not printed"
+  # IN-PROFILE ARM — same fixture, same size, the owning profile's own file.
+  cp "$_PO/profiles/family/AGENTS.md" "$_PO/profiles/ops/AGENTS.md"
+  OUTP="$(OC_LINT_LAWS_TOOLS_DIR="$_PFX/tools" OC_LAW_AGENTS_HOME="$_PO" bash "$SELF" 2>"$T/err")"; RC=$?
+  ERR="$(cat "$T/err")"
+  chk "#398: an IN-PROFILE oversized AGENTS.md still reddens" 1 "FILE-OVERSIZE"
+  printf '# ops AGENTS\n' > "$_PO/profiles/ops/AGENTS.md"
+  rm -f "$_PO/profiles/ops/skills/opencrabs-dev"
+
   mkdir -p "$T/tools/state"
   printf '%s\n' '#!/bin/bash' 'jq -r ".events[]" "$HOME/x/workers-ledger.json"' > "$T/tools/state/oc-bad-reader"
   chmod +x "$T/tools/state/oc-bad-reader"
