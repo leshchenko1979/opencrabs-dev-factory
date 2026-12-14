@@ -52,6 +52,14 @@ BYTES_CAP = 32768
 ROTATION = ("<!-- rotation: entries older than 2026-10 are in "
             "memory/archive/2026-09.md -->")
 
+# The CHANGELOG.md shape: a rotation that needed TWO archives. The live header at
+# ``CHANGELOG.md:1`` has read like this since v0.4.379, and the predicate used to
+# admit exactly one path — so a lawful, declared rotation scored FILE-OVERSIZE.
+# A declared rotation is declared however many archives it took.
+ROTATION_TWO = ("<!-- rotation: entries older than v0.4.379 are in "
+                "tools/docs/archive/CHANGELOG-v0.4.354-v0.4.378.md and "
+                "tools/docs/archive/CHANGELOG-pre-v0.4.354.md -->")
+
 
 def _lines(path, n):
     """A file of exactly ``n`` SHORT lines (~12 B each) — the LINE-cap shape."""
@@ -111,6 +119,7 @@ def corpus(tmp_path):
         "bytes_exact": _wide(d / "bytes-exact.md", 32, 1023),  # 32,768 B
         "small": _lines(d / "small.md", 20),
         "rotated": _with_header(d / "rotated.md", body),
+        "rot_two": _with_header(d / "rot-two.md", body, ROTATION_TWO),
         "rot_nodate": _with_header(
             d / "rot-nodate.md", body,
             "<!-- rotation: entries older than are in memory/archive/2026-09.md -->"),
@@ -178,6 +187,27 @@ def test_a_declared_rotation_header_exempts(lint, corpus):
         % (res.rc, res.combined[-1200:]))
     assert "FILE-OVERSIZE" not in res.out, res.combined[-1200:]
 
+
+def test_a_two_path_rotation_header_exempts(lint, corpus):
+    """c32 D-6: a rotation split across TWO archives is still a rotation.
+
+    The same oversized body as ``test_a_declared_rotation_header_exempts``, with
+    the header naming two archive paths — the shape ``CHANGELOG.md:1`` carries
+    live. The pre-fix predicate admitted exactly ONE ``[^[:space:]]+`` path, so
+    this fixture read ``FILE-OVERSIZE`` and rc 1: a lawful, DECLARED rotation
+    accused of being an undeclared oversize, which is the false-accusation
+    failure the rule's own doc block says it cannot afford.
+
+    The discriminator is the path COUNT, not the header's presence: the one-path
+    leg above stays green under the same predicate, so a leg asserting only
+    "a header exempts" could never have caught this.
+    """
+    res = lint(corpus["rot_two"])
+    assert res.rc == 0, (
+        "an oversized file whose rotation header names TWO archives read rc=%d, "
+        "want 0 — a declared rotation is declared however many archives it "
+        "took\n%s" % (res.rc, res.combined[-1200:]))
+    assert "FILE-OVERSIZE" not in res.out, res.combined[-1200:]
 
 @pytest.mark.parametrize("key,what", [
     ("rot_nodate", "no <date>"),
