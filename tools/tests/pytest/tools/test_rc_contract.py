@@ -1,10 +1,23 @@
-"""RC-contract table integrity (§44) + coverage (§45).
+"""RC-contract table integrity (§44, §48) + coverage (§45) + log instrumentation.
 
-Both sections are scanners over ``tools/docs/RC-CONTRACT.md``, and both carry
+§44 and §45 are scanners over ``tools/docs/RC-CONTRACT.md``, and both carry
 their own positive AND negative controls, because a scanner that cannot fire
 reports a perfect score. The controls are the load-bearing half: §44's escaped-
 pipe row must still read as a six-pipe row while a bare pipe must be flagged,
 and §45's dropped-row / invented-row fixtures must be seen.
+
+§48 widens the row-integrity guard from that ONE file to EVERY markdown table in
+the law surface (skill-root ``*.md`` plus ``tools/docs/*.md``), because §44 keys
+on ``| oc-`` and the table where the 1,566 B incident happened carries no such
+row. §44 stays: it is the RC-CONTRACT-specific floor, and a widened guard that
+replaced a narrow one would lose the 6-pipe assertion for the register.
+
+§50 and §51 close the OPPOSITE direction of §45: not "every row names a live
+executable" but "every live executable can emit a log line at all" (§50), and
+"the zero-log census the CONTRACT states in prose reproduces itself" (§51).
+Both were carried in as §48/§49 by the #361 branch and RENUMBERED here, because
+the #391-persist landing claimed §48/§49 for the table surface first; the trunk
+numbers are the newer, wider authority and are left untouched.
 
 The canary rows are built by INTERPOLATION, never written literally — a
 literal well-formed ``| oc-…`` row in this file would be found by the live scan
@@ -16,6 +29,7 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -611,7 +625,7 @@ def test_phantom_span_scan_can_fire(run_tool, tmp_path):
         "the lint did not flag a fabricated `oc-ghost-tool` span — the control "
         "cannot fire, so the green above proves nothing:\n%s" % res.combined[-800:])
 
-# --- §48: every executable must be ABLE to write a tools.log row ------------
+# --- §50: every executable must be ABLE to write a tools.log row ------------
 #
 # #361 rows C1/F1. Every structural leg above reads the register in ONE
 # direction: row -> executable (§45), code/verb -> row (§46/§47). Nothing
@@ -723,7 +737,7 @@ def test_log_lib_scan_can_fire(tmp_path):
         "the scanner cannot fire: stripping every log reference from %s still "
         "read as instrumented, so the green above proves nothing" % canary)
 
-# --- §49: the zero-log census in the PROSE must reproduce itself ------------
+# --- §51: the zero-log census in the PROSE must reproduce itself ------------
 #
 # #361 row F2. RC-CONTRACT stated the zero-log-row population as "four register
 # rows" and named them by hand. By the time it was re-derived the set was three
@@ -796,3 +810,311 @@ def test_doc_census_comparison_can_fire():
     assert no_lib != script, "the control could not find the library branch"
     assert _run_census_script(no_lib) != base, (
         "dropping the library-resident branch did not change the census")
+
+# --- §48: EVERY table in the law surface is row-consistent -------------------
+#
+# THE INCIDENT (2026-12-14). A 1,566 B append landed INSIDE an escape pair
+# `\|\|` in a table row and split it: the row carried 7 unescaped pipes where
+# its table carried 6. GFM DISCARDS everything after a stray delimiter, so all
+# 1,566 B were invisible to a reader while sitting byte-intact in the file. A
+# human found it by reading, not by a gate. The answer that came back was
+# blunt: a guard that depends on a human reading carefully is not a guard.
+#
+# WHY §44 ABOVE COULD NOT SEE IT. `_scan_rows()` filters on
+# `ln.startswith("| oc-")` and reads exactly ONE file. Measured 2026-12-14:
+# `grep -c '^| oc-' tools/docs/RC-CONTRACT.md` = 56, `reference-ship-traps.md` =
+# 0 — the traps table, the table this defect class lives in, had ZERO coverage.
+# A guard that reads only the file it was born in does not guard the corpus.
+#
+# THE WIDENING. Every markdown table in the LAW SURFACE — skill-root `*.md`
+# plus `tools/docs/*.md` — is scanned, whatever its first cell says. A table is
+# a maximal run of consecutive lines whose STRIPPED form starts with `|`; every
+# row in a table must carry the same number of unescaped (`(?<!\\)\|`) pipes,
+# header and separator INCLUDED, because the header is what sets the count.
+#
+# WHAT IS DELIBERATELY NOT SCANNED, AND WHY
+#   * HISTORY. `reviews/`, `evidence/`, `reports/`, `archive/` are FROZEN
+#     records of past cycles. A report that quotes a malformed table is quoting
+#     a FACT; editing history until a gate goes green is how a record stops
+#     being one, and gating it would pressure the next lane to rewrite the past.
+#     Excluded by `_is_history()` — a NAMED predicate, not a glob accident — so
+#     widening the surface later cannot silently pull them back in.
+#   * FENCED BLOCKS. A `|` inside ``` … ``` is code, or a picture of a table,
+#     not a row. GFM does not parse tables inside a fence and neither do we.
+#   * A LONE `|` LINE. A run of one row has nothing to disagree with, so it is
+#     counted toward the population floors and never flagged.
+#
+# THE LIVE STATE, MEASURED — AND NOTHING HERE EXEMPTS IT. Run against base
+# `7b82f6c55` on 2026-12-14 the scan found exactly 5 defects, all in
+# `reference-tools.md` — skill markdown that is HQ-OWNED, so an editor must not
+# edit it. Each was a bare `|` inside inline code (`` `<record|resolve|show|
+# clear>` ``), which truncated the Slot cell for every reader:
+#
+#     reference-tools.md:24 (table@9)  bare=6 want=3
+#     reference-tools.md:39 (table@9)  bare=4 want=3
+#     reference-tools.md:43 (table@9)  bare=2 want=3
+#     reference-tools.md:52 (table@48) bare=5 want=3
+#     reference-tools.md:66 (table@48) bare=7 want=3
+#
+# HQ fixed all five (and the oc-smoke row a pipe counter cannot see, because
+# d53650bbb had split it across five lines that were not rows) in `132446ee1`.
+# So the leg is GREEN on the base this branch lands on, and that green is earned,
+# not exempted: there is no allowlist, no xfail, no skip and no "known-open"
+# ledger here. The five measurements above are the record of the leg firing on
+# real text, and the mutation controls below are what keep it able to fire again.
+
+_FENCE_RE = re.compile(r"^(?:`{3,}|~{3,})")
+_BARE_PIPE_RE = re.compile(r"(?<!\\)\|")
+
+# Skill root (``.``) and ``tools/docs`` — the surface a lane OBEYS.
+LAW_ROOTS = (".", "tools/docs")
+
+# FROZEN HISTORY — see the block comment above. Never gate on it.
+HISTORY_DIRS = frozenset({"reviews", "evidence", "reports", "archive"})
+
+def _is_history(rel):
+    """True for a repo-relative path under a frozen-history directory."""
+    return bool(HISTORY_DIRS & set(Path(rel).parts[:-1]))
+
+def _law_surface():
+    """Every law-surface markdown file, as (path, repo-relative posix name)."""
+    seen, out = set(), []
+    for root in LAW_ROOTS:
+        for p in sorted((cf.REPO_ROOT / root).glob("*.md")):
+            rel = p.relative_to(cf.REPO_ROOT).as_posix()
+            if rel in seen or _is_history(rel):
+                continue
+            seen.add(rel)
+            out.append((p, rel))
+    return out
+
+def _iter_tables(text):
+    """Yield each table as [(lineno, unescaped_pipe_count, raw_line), ...]."""
+    tables, cur, fence = [], [], None
+    for i, ln in enumerate(text.split("\n"), 1):
+        s = ln.strip()
+        m = _FENCE_RE.match(s)
+        if m:
+            run = m.group(0)
+            if fence is None:
+                fence = (run[0], len(run))
+            elif run[0] == fence[0] and len(run) >= fence[1]:
+                fence = None
+            if cur:
+                tables.append(cur)
+                cur = []
+            continue
+        if fence is not None:
+            continue
+        if s.startswith(PIPE):
+            cur.append((i, len(_BARE_PIPE_RE.findall(ln)), ln))
+        elif cur:
+            tables.append(cur)
+            cur = []
+    if cur:
+        tables.append(cur)
+    return tables
+
+def _scan_tables(text, rel="<fixture>"):
+    """[(rel, lineno, header_lineno, want, got, stripped_line)]; [] is clean.
+
+    `want` is the pipe count of the table's FIRST row (its header) and `got` the
+    offending row's. Both are reported: a bare count alone cannot tell a lane
+    whether a row GAINED a pipe or the whole table lost one.
+    """
+    bad = []
+    for table in _iter_tables(text):
+        if len(table) < 2:
+            continue
+        want = table[0][1]
+        for lineno, got, raw in table[1:]:
+            if got != want:
+                bad.append((rel, lineno, table[0][0], want, got, raw.strip()))
+    return bad
+
+def _scan_surface():
+    """Every inconsistency in the live law surface, plus the population sizes."""
+    bad, files, tables, rows = [], 0, 0, 0
+    for path, rel in _law_surface():
+        files += 1
+        text = path.read_text(encoding="utf-8", errors="replace")
+        found = _iter_tables(text)
+        tables += len(found)
+        rows += sum(len(t) for t in found)
+        bad.extend(_scan_tables(text, rel))
+    return bad, files, tables, rows
+
+def _fmt(bad):
+    return "\n".join(
+        "%s:%d (table@%d) bare=%d want=%d" % (rel, ln, t0, got, want)
+        for rel, ln, t0, want, got, _txt in bad)
+
+def test_scan_population_is_the_whole_law_surface():
+    """FLOOR: a scanner that enumerated nothing reports a perfect score.
+
+    Measured 2026-12-14: 31 files, 47 tables, 494 rows (48 tables at base
+    `7b82f6c55`, before HQ joined the split `oc-smoke` row). The floors sit well
+    under that so ordinary edits do not trip them, and far above zero so a
+    broken glob cannot pass.
+    """
+    _bad, files, tables, rows = _scan_surface()
+    assert files >= 25, "only %d law-surface file(s) scanned (floor 25)" % files
+    assert tables >= 40, "only %d table(s) enumerated (floor 40)" % tables
+    assert rows >= 400, "only %d table row(s) enumerated (floor 400)" % rows
+
+def test_the_surface_reaches_the_files_the_defect_lives_in():
+    """COVERAGE, asserted BY NAME — §44's blind spot was a filter, not a glob.
+
+    The register (§44's one file) must still be scanned, and so must the files
+    that carry no `| oc-` row at all and were therefore invisible to §44:
+    `reference-ship-traps.md` measured 0 such rows. Counts are floors, not
+    equalities, so HQ editing those files cannot redden this leg.
+    """
+    seen = {rel: path for path, rel in _law_surface()}
+    # ROWS, not tables: `reference-tools.md` is one 55-row register today, and a
+    # HEADER change is free to split or join it. Counting tables there would
+    # redden on an editorial decision and say nothing about coverage. Rows are
+    # the population this guard must see.
+    for rel, floor in (("tools/docs/RC-CONTRACT.md", 60),
+                       ("reference-tools.md", 45),
+                       ("reference-ship-traps.md", 10), ("SKILL.md", 20)):
+        assert rel in seen, "%s is not in the law surface — the roots are wrong" % rel
+        found = _iter_tables(seen[rel].read_text(encoding="utf-8", errors="replace"))
+        rows = sum(len(t) for t in found)
+        assert rows >= floor, (
+            "%s: only %d table row(s) enumerated (floor %d) — the scan stopped "
+            "covering the file" % (rel, rows, floor))
+
+def test_history_is_never_scanned():
+    """The exclusions are NAMED, not accidental: all four frozen dirs, at any
+    depth, and nothing the surface yields is history."""
+    for d in ("reviews", "evidence", "reports", "archive"):
+        assert _is_history("%s/x.md" % d), "%s is not excluded from the scan" % d
+        assert _is_history("tools/%s/deep/x.md" % d), \
+            "nested %s is not excluded from the scan" % d
+    assert not _is_history("reference-tools.md")
+    assert not _is_history("tools/docs/RC-CONTRACT.md")
+    for _p, rel in _law_surface():
+        assert not _is_history(rel), "%s is history and must not be gated" % rel
+
+def test_gfm_table_integrity():
+    """THE ASSERTION: no table row in the law surface may disagree with its own
+    header. Such a row is text GFM silently DROPS — contract text a reader
+    loses while the bytes sit intact in the file (§48).
+
+    Measured RED on 5 rows of `reference-tools.md` at base `7b82f6c55` (listed
+    in the §48 block above); HQ escaped them in `132446ee1`. No exemption list:
+    the first row that disagrees again reddens this leg, and the mutation
+    controls below are the standing proof that it can.
+    """
+    bad, _files, _tables, _rows = _scan_surface()
+    assert not bad, (
+        "%d table row(s) disagree with their table's header — GFM drops "
+        "everything after the stray pipe, so a reader loses the rest of the "
+        "cell (§48). Escape the pipe as \\| or move it out of the cell:\n  %s"
+        % (len(bad), _fmt(bad).replace("\n", "\n  ")))
+
+# =============================================================================
+# CONTROLS — a scanner that cannot fire reports a perfect score
+# =============================================================================
+# Every fixture is BUILT BY INTERPOLATION from PIPE/BS, never written as a
+# literal malformed table: this file lives under `tools/`, and a hazard spelled
+# out literally would be read by the live scan as a REAL site.
+
+def test_wellformed_table_passes():
+    """POSITIVE control: a clean 2-column table with an ESCAPED pipe in a cell
+    produces nothing. Without it the leg above could be red on everything."""
+    text = "\n".join([
+        "%s Tool %s Slot %s" % (PIPE, PIPE, PIPE),
+        "%s---%s---%s" % (PIPE, PIPE, PIPE),
+        "%s a %s 1 %s%s 2 %s" % (PIPE, PIPE, BS, PIPE, PIPE),
+        "%s b %s plain %s" % (PIPE, PIPE, PIPE),
+    ])
+    assert not _scan_tables(text), \
+        "a well-formed table was flagged: %r" % (_scan_tables(text),)
+
+def test_extra_bare_pipe_is_flagged_with_both_counts():
+    """NEGATIVE control: one bare pipe in a cell splits the GFM column. The
+    finding must carry file:line AND both counts, or a lane cannot act on it."""
+    row = "%s a %s 1 %s 2 %s" % (PIPE, PIPE, PIPE, PIPE)
+    text = "\n".join([
+        "%s Tool %s Slot %s" % (PIPE, PIPE, PIPE),
+        "%s---%s---%s" % (PIPE, PIPE, PIPE),
+        row,
+    ])
+    bad = _scan_tables(text, "fixture.md")
+    assert bad == [("fixture.md", 3, 1, 3, 4, row)], \
+        "the scanner cannot fire on an extra bare pipe: %r" % (bad,)
+    assert _fmt(bad) == "fixture.md:3 (table@1) bare=4 want=3", \
+        "the report does not name file:line and both counts: %r" % _fmt(bad)
+
+def test_incident_mutation_reddens():
+    """MUTATION CONTROL — THE ACCEPTANCE CRITERION.
+
+    The ACTUAL incident, replayed. A clean 6-pipe `| oc-…` row whose verdict
+    cell holds an escape pair `\\|\\|`. The 1,566 B append landed INSIDE that
+    pair, so `\\|\\|` became `\\| <text> | <text> \\|` — both escapes survive and
+    ONE bare pipe is inserted between them, taking the row from 6 to 7. GFM
+    drops everything after that bare pipe: exactly how 1,566 B went invisible.
+
+    If this does not redden, the leg above is decoration.
+    """
+    header = "%s Tool %s help %s usage %s verdicts %s defaults %s" % (
+        PIPE, PIPE, PIPE, PIPE, PIPE, PIPE)
+    sep = "%s---%s---%s---%s---%s---%s" % (PIPE, PIPE, PIPE, PIPE, PIPE, PIPE)
+    clean = "%s oc-gate %s 0 %s 1 %s a %s%s%s%s b %s 2700 %s" % (
+        PIPE, PIPE, PIPE, PIPE, BS, PIPE, BS, PIPE, PIPE, PIPE)
+    assert len(_BARE_PIPE_RE.findall(header)) == 6, \
+        "the fixture header is not a 6-pipe row: %r" % header
+    assert len(_BARE_PIPE_RE.findall(clean)) == 6, \
+        "the clean fixture is not a 6-pipe row: %r" % clean
+    table = "\n".join([header, sep, clean])
+    assert not _scan_tables(table), \
+        "the clean fixture is already red — the control proves nothing: %r" % table
+
+    split = clean.replace(BS + PIPE + BS + PIPE,
+                          BS + PIPE + " appended" + PIPE + " text " + BS + PIPE)
+    assert split != clean, "the mutation did not apply — no escape pair found"
+    assert len(_BARE_PIPE_RE.findall(split)) == 7, \
+        "the mutation did not produce a 7-pipe row: %r" % split
+    bad = _scan_tables("\n".join([header, sep, split]), "RC-CONTRACT.md")
+    assert bad and bad[0][1:5] == (3, 1, 6, 7), (
+        "the guard did NOT redden on the replayed incident — a 6-pipe row split "
+        "to 7 went unseen, so this leg is decoration: %r" % (bad,))
+    assert _fmt(bad) == "RC-CONTRACT.md:3 (table@1) bare=7 want=6", \
+        "the incident report is not actionable: %r" % _fmt(bad)
+
+def test_inline_code_pipe_mutation_reddens():
+    """MUTATION CONTROL: a bare `|` INSIDE inline code is still a bare pipe to
+    GFM. This is the class of all 5 live defects (`` `<record|resolve|show>` ``)
+    — the one a reader trusts most, because backticks LOOK like protection. A
+    guard that counted only pipes outside code spans would miss every one."""
+    row = "%s `oc-x <a%sresolve%sshow>` %s truncated %s" % (
+        PIPE, PIPE, PIPE, PIPE, PIPE)
+    text = "\n".join([
+        "%s Tool %s Slot %s" % (PIPE, PIPE, PIPE),
+        "%s---%s---%s" % (PIPE, PIPE, PIPE),
+        row,
+    ])
+    bad = _scan_tables(text, "reference-tools.md")
+    assert bad and bad[0][3:5] == (3, 5), (
+        "a bare pipe inside inline code went unseen — the guard cannot find the "
+        "live defects: %r" % (bad,))
+    assert "bare=5 want=3" in _fmt(bad), \
+        "the report does not name both counts: %r" % _fmt(bad)
+
+def test_fenced_block_is_not_a_table():
+    """A `|` inside a fence is not a row: a table QUOTED in a fence must not
+    redden, and the real table after the fence still must."""
+    fence = chr(96) * 3
+    text = "\n".join([
+        fence, "%s a %s b %s c %s" % (PIPE, PIPE, PIPE, PIPE), fence,
+        "%s Tool %s Slot %s" % (PIPE, PIPE, PIPE),
+        "%s---%s---%s" % (PIPE, PIPE, PIPE),
+        "%s a %s 1 %s" % (PIPE, PIPE, PIPE),
+    ])
+    assert not _scan_tables(text), \
+        "a fenced block was read as a table: %r" % (_scan_tables(text),)
+    reddened = text + "\n%s b %s 1 %s 2 %s" % (PIPE, PIPE, PIPE, PIPE)
+    assert _scan_tables(reddened), \
+        "the table AFTER the fence is not being scanned — the fence skip ate it"

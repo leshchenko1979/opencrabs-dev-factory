@@ -179,18 +179,26 @@
 #                         `git -C <fork> status`, clear it, re-run
 #
 #   WHICH OF THESE CAN ACTUALLY HAPPEN is a property of the ENTRY POINT, and it
-#   is not the same for both. On `--from-main` (LEG1-LEG3 skipped) exactly TWO
-#   are reachable — NOT-ANCESTOR and REBASE-GATE — and those are the two this
-#   file still `die`s 5 from. The other seven are the retired landing half's
+#   is not the same for both. On `--from-main` (LEG1-LEG3 skipped) exactly ONE
+#   is reachable — NOT-ANCESTOR — and it is the only one this file still `die`s
+#   5 from on that path (#397). REBASE-GATE is NOT reachable there and the
+#   earlier claim that it was is retracted: `oc-build` branches on `--from-main`
+#   FIRST (oc-build:702) and dies 5 at oc-build:709 with
+#   `OC_DEPLOY_GATE=from-main-not-ancestor`; all four rebase-* rc-5 emitters
+#   (oc-build:737/750/911/922) live in the `elif`/`else` half that arm SKIPS,
+#   closed at oc-build:945. So on this path the rebase arms below are the
+#   branch-chain verb's, not this one's — KEPT, because they are live where
+#   those emitters are. The other seven are the retired landing half's
 #   vocabulary: their die sites went with it on 2026-12-12 (`d85700875`), but
 #   `chain_refusal_class` keeps the label arms and `ship-selftest.sh` pins every
 #   one of them, because a label costs nothing and a wrapped tool's own message
-#   can still arrive carrying one. So do NOT "correct" the list to two and do
+#   can still arrive carrying one. So do NOT "correct" the list to one and do
 #   NOT restore a count: the number was wrong at BOTH ends of that change (it
 #   read EIGHT while NINE dies existed, then EIGHT while two did). The list is a
 #   VOCABULARY, not a census — this file's old rule ("keep the count equal to
 #   `grep -c 'die ".*" 5$'`") was unsatisfiable by construction and is retired
-#   with this note (#391 F-5).
+#   with this note (#391 F-5). What IS worth pinning is REACHABILITY, and that
+#   is a claim about the emitters (above), not about a count of dies here.
 #
 # Re-arms (factory #78) — the classes this tool redoes BY ITSELF; a re-arm `exec`s a
 #   fresh chain from the EXIT handler, so the wake below it is unreachable and the
@@ -3275,6 +3283,36 @@ case "$SHIP_RC" in
     journal "LEG4 carrier RED"
     die "CARRIER-RED: the carrier build concluded RED — read the failure log (gh run view <id> --log-failed), fix, push, re-run the chain" 4 ;;
   5)
+    # rc 5 IS TWO CAUSES, AND THE TOKEN IS THE ONLY DISCRIMINATOR. One is a
+    # lane rebase problem (REBASE-GATE, below); the other is an ANCESTRY
+    # refusal (from-main-not-ancestor, #397). Both keep rc 5 -- neither is a
+    # timeout, and both are lane fixes, so the rc register does not change.
+    #
+    # #397: THE ANCESTRY ARM IS THE ONE A `--from-main` CHAIN CAN ACTUALLY HIT.
+    # oc-build branches on --from-main FIRST (oc-build:702) and dies 5 at
+    # oc-build:709 with `OC_DEPLOY_GATE=from-main-not-ancestor`; all four
+    # rebase-* rc-5 emitters (oc-build:737/750/911/922) sit in the `elif`/`else`
+    # half that arm SKIPS (closed at oc-build:945). This mapping matched only
+    # those two rebase tokens, so the token a from-main chain really produces
+    # matched NOTHING, REBASE_CAUSE stayed empty, and control fell through to
+    # the rc 8 arm below -- reporting "SHIP-WAIT-TIMEOUT ... do NOT re-dispatch
+    # it" for a chain that dispatched nothing, and sending the lane to wait for
+    # a build that does not exist. That is the #384/D2 class: an unread cause
+    # becoming a confident wrong verdict. The remedy is to LAND the sha.
+    #
+    # The die message opens `--from-main:` and says "NOT an ancestor" on
+    # purpose: `chain_refusal_class` (:1179) then classifies it as NOT-ANCESTOR,
+    # the SAME class the chain's own pre-flight refusal carries (:3030). Both
+    # are the flag's assertion failing, so one class, one remedy vocabulary.
+    case "$SHIP_OUT" in
+      *OC_DEPLOY_GATE=from-main-not-ancestor*)
+        journal "LEG4 ship NOT-ANCESTOR (oc-build re-verified --from-main: sha is not contained in fork main)"
+        die "--from-main: $SHA is NOT an ancestor of fork main — oc-build re-verified the flag's assertion and refused (rc 5). Main moved or was rewritten between this chain's own check and oc-build's fetch, so the sha this chain was told had LANDED is not in the trunk. Land it first ('git push origin $SHA:main'), then re-arm: oc-ship --from-main <landed sha>. This is NOT a wait-timeout: nothing was dispatched, so there is no run to poll and nothing to wait for (#397)" 5 ;;
+    esac
+    # The rebase-gate arms are KEPT (#397 asks for exactly that): the mapping is
+    # live for the branch-chain verb, where those emitters ARE reachable. Only
+    # the "also reachable on --from-main" claim was wrong; that claim lived in
+    # this file's header at :182 and is corrected there.
     REBASE_CAUSE=""
     case "$SHIP_OUT" in
       *OC_DEPLOY_GATE=rebase-conflict*)     REBASE_CAUSE="rebase-conflict" ;;

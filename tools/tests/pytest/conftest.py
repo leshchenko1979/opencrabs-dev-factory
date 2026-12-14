@@ -708,8 +708,20 @@ def health_corpus(root, name="default", dirty=False, materialise=True):
     if (base / ".built").is_file():
         return base
 
-    for sub in ("state", "logs", "detached", "tmp", "tmp2", "tmp3", "wt"):
+    for sub in ("state", "logs", "detached", "tmp", "tmp2", "tmp3", "wt", "homes"):
         (base / sub).mkdir(parents=True, exist_ok=True)
+    # CLASS 9 probe_homes (oc-health, #361): the tool reads the PROFILE REGISTRY
+    # to decide what the daemon adopts, and an unreadable registry is a
+    # MEASUREMENT FAILURE (rc 3), not a clean sweep. A corpus that names no
+    # registry at all would therefore redden every leg that drives oc-health for
+    # a reason unrelated to the code under test, and a corpus that inherited the
+    # LIVE registry would report this box's own orphan profiles as findings.
+    # An EMPTY registry with an EMPTY homes/ dir is clean BY CONSTRUCTION: zero
+    # registered profiles, zero homes on disk, nothing adopted, nothing to say.
+    # Written on the GUARD path too — it is one `touch`, no subprocess, so it
+    # costs the guards nothing and keeps them from resolving into live state.
+    (base / "profiles.toml").write_text(
+        "# fixture registry: intentionally EMPTY (class 9 probe_homes)\n")
     if not materialise:
         return base
 
@@ -828,6 +840,18 @@ def health_redirects(root, name="default", dirty=False, materialise=False):
         "OC_HEALTH_TMP2_GLOB": str(base / "tmp2" / "tmp.*"),
         "OC_HEALTH_TMP3_GLOB": str(base / "tmp3" / "tmp.*"),
         "OC_HEALTH_ROTATION_FILE": str(base / "state" / "health-rotation.json"),
+        # CLASS 9 probe_homes (#361). The tool resolves these to
+        # ``${OC_HEALTH_PROFILES_TOML:-$HOME/.opencrabs/profiles.toml}`` and
+        # ``${OC_HEALTH_HOMES_DIR:-$HOME/.opencrabs/profiles}``, so WITHOUT them
+        # the clean-corpus leg measured the LIVE registry: measured 2026-12-14,
+        # a hermetic leg read the box's own ``oc348probe`` entry (registered,
+        # zero enabled crons) and reported ``probe-home-orphan`` — rc 1 on a
+        # corpus whose whole contract is that it is CLEAN. Pinning them to the
+        # corpus (an empty registry, an empty homes/) is what makes class 9
+        # hermetic; the tool's own ``--selftest`` still overrides both with its
+        # per-case fixtures, so no coverage moves.
+        "OC_HEALTH_PROFILES_TOML": str(base / "profiles.toml"),
+        "OC_HEALTH_HOMES_DIR": str(base / "homes"),
         # The disk check reads the LIVE HOST (``df -P /``), so without this the
         # clean arm's rc is a function of how full the box happens to be: at
         # >= 85 % the tool emits ``disk-high``, which is a FINDING, which is

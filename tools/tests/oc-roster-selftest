@@ -427,10 +427,17 @@ chk("#54 threshold moved: no stale disclosure", "NOTE(#54)" not in _pB.stderr,
 #   PL3  no message, session BORN after cutoff     -> TARGETED (source=created)
 #   PL4  no message, born before cutoff            -> EXCLUDED silent
 #   PL5  ONLY a message AFTER upper (the wave's wake) -> EXCLUDED  [leg e]
+#   PL6  message INSIDE the raw --since window but OUTSIDE the one-working-day
+#        cap                                       -> EXCLUDED stale-ack [leg f]
 # PL5 is the discriminating lane: it is excluded SOLELY because of the upper
 # bound, and it flips to TARGETED when the bound moves to NOW. Without it the
 # suite would still pass with the bound silently ignored.
-# Lanes of their own: the shared PL1..PL5 above live in the BASH scope and are
+# PL6 is #396 defect 3's lane: under a `--since` older than one working day its
+# message is admitted by the raw cutoff and removed by the cap, so it must read
+# `stale-ack`; under a `--since` inside the cap the SAME lane is `pre-since`.
+# That pair is what proves the reason is computed against BOTH bounds and not
+# just "this lane was excluded".
+# Lanes of their own: the shared PL1..PL6 above live in the BASH scope and are
 # not handed to this interpreter, and reusing them would couple these legs to
 # the roster fixture's shape.
 PL1 = "b1000000-0000-4000-8000-000000000001"
@@ -438,9 +445,16 @@ PL2 = "b1000000-0000-4000-8000-000000000002"
 PL3 = "b1000000-0000-4000-8000-000000000003"
 PL4 = "b1000000-0000-4000-8000-000000000004"
 PL5 = "b1000000-0000-4000-8000-000000000005"
+PL6 = "b1000000-0000-4000-8000-000000000006"
 _PDB = os.path.join(_T, "pdb.sqlite")
-_PCUT = NOW - 100000
+# _PCUT sits INSIDE one working day of _PUP, so the #396 cap does NOT bind on
+# the cutoff-clause legs below: those legs must keep testing the close-instant
+# cutoff, and a default that silently clamped would leave them testing the cap
+# instead (green for the wrong reason). The cap has its own legs, which set
+# --since explicitly.
+_PCUT = NOW - 80000
 _PUP = NOW - 1000
+_WORKDAY = 86400
 
 def _iso(ep):
     import datetime as _dt
@@ -463,12 +477,16 @@ _c.executescript(
 # clause would target the lane regardless of the bound and leg (e) would
 # pass while testing nothing.
 for _u, _born in ((PL1, NOW - 3600), (PL2, NOW - 3600), (PL3, NOW - 10),
-                  (PL4, NOW - 200000), (PL5, NOW - 200000)):
+                  (PL4, NOW - 200000), (PL5, NOW - 200000),
+                  (PL6, NOW - 200000)):
     _c.execute("INSERT INTO sessions VALUES (?,?,?,?,NULL)",
                (_u, "pt-" + _u[:8], _born, NOW - 3600))
     _c.execute("INSERT INTO session_bindings VALUES (?,?,?,?)", (_u, "telegram", FORUM, 1))
 for _u, _ts in ((PL1, NOW - 50000),      # inside the window
                 (PL2, NOW - 200000),     # the PREVIOUS poll's answer
+                # #396 defect 3: inside a 10-day `--since` window, outside the
+                # one-working-day cap -- the stale wake-and-ack shape.
+                (PL6, NOW - 100000),
                 (PL5, NOW - 5)):         # the CURRENT wave's own wake
     _c.execute("INSERT INTO messages (session_id,role,content,sequence,created_at)"
                " VALUES (?,?,?,?,?)", (_u, "user", "x", 1, _ts))
@@ -507,6 +525,31 @@ chk("pt-(c)-bad-since-rc2", _p.returncode == 2, "rc=%d" % _p.returncode)
 _p = _pt([], upper=_iso(_PCUT - 10))
 chk("pt-(c)-upper-before-cutoff-rc2", _p.returncode == 2, "rc=%d" % _p.returncode)
 
+# leg (f) [#396 defect 2]: --wave-open is REQUIRED. It used to default to NOW,
+# which is right only at build time and silently wrong on any rebuild -- on c32
+# the flag was passed six seconds after the wave's own last delivery and the
+# roster read 36 targeted / 0 excluded. A default here is a value the caller
+# never chose, so its absence must be a usage error, not a silent NOW.
+_p = _pt([], upper=None)
+chk("pt-(f)-missing-wave-open-rc2", _p.returncode == 2, "rc=%d" % _p.returncode)
+chk("pt-(f)-missing-wave-open-explains", "requires --wave-open" in _p.stderr,
+    _p.stderr[:200])
+_p = _pt([], upper="not-a-date")
+chk("pt-(f)-bad-wave-open-rc2", _p.returncode == 2, "rc=%d" % _p.returncode)
+# A bound LATER than the build instant cannot exclude the current wave by
+# construction, which is the c32 failure exactly: refuse it rather than honour
+# a bound that inverts the predicate.
+_p = _pt([], upper=_iso(NOW + 600))
+chk("pt-(f)-wave-open-after-build-rc2", _p.returncode == 2, "rc=%d" % _p.returncode)
+chk("pt-(f)-wave-open-after-build-names-build", "LATER than the targets-build" in _p.stderr,
+    _p.stderr[:300])
+# ...and the boundary is INCLUSIVE-allowed: a bound AT the build instant is the
+# normal case (the list is built in the same turn the wave opens), so refusing
+# it would make the tool unusable at the one instant it is meant for.
+_p = _pt([], upper=_iso(NOW))
+chk("pt-(f)-wave-open-at-build-rc0", _p.returncode == 0,
+    "rc=%d err=%s" % (_p.returncode, _p.stderr[:200]))
+
 # leg (d): --out writes the file, the counts go to stderr, header is line 1
 _p = _pt(["--out", os.path.join(_T, "pt.txt")])
 chk("pt-(d)-rc", _p.returncode == 0, "rc=%d err=%s" % (_p.returncode, _p.stderr[:300]))
@@ -532,11 +575,103 @@ chk("pt-silent-lane-excluded", PL4 not in _targets, repr(_targets))
 # wake, which sits after the bound. Excluded under the bound, TARGETED the
 # moment the bound moves to NOW -- so this leg fails if the bound is ignored.
 chk("pt-(e)-wave-wake-excluded-under-bound", PL5 not in _targets, repr(_targets))
-_pn = _pt([], upper=None)
+# The bound is proved LOAD-BEARING by MOVING it to the build instant, not by
+# omitting it (#396 made the flag required, so "omitted" is now rc 2 and would
+# prove nothing about the predicate). At `upper = NOW` PL5's wake message is
+# inside the window and the lane is targeted -- so a bound the code silently
+# ignored would make this leg fail.
+_pn = _pt([], upper=_iso(NOW))
 _ntext = _targets_of(_pn.stdout)
-chk("pt-(e)-same-lane-targeted-without-bound", PL5 in _ntext, repr(_ntext))
+chk("pt-(e)-same-lane-targeted-at-build-instant", PL5 in _ntext, repr(_ntext))
 chk("pt-(e)-bound-changes-the-answer", (PL5 in _ntext) and (PL5 not in _targets),
-    "with_bound=%r without=%r" % (_targets, _ntext))
+    "at_wave_open=%r at_build=%r" % (_targets, _ntext))
+
+# leg (g) [#396 defect 1]: THE CUTOFF IS CAPPED AT ONE WORKING DAY. `--since`
+# is the previous cycle's CLOSE, which discriminates only while the cadence
+# holds: c31 closed 2026-12-03T19:13:57Z and c32 opened 2026-12-13T10:14:08Z --
+# ten days, because no carrier fires the duty (G-9) -- and the same 36-lane
+# roster read 36 targeted / 0 excluded. Capped, it reads 19 / 17.
+#
+# The fixture instants, with _PUP = NOW-1000 and the cap at _PUP-86400:
+#   PL1 msg NOW-50000   inside the cap                    -> TARGETED both arms
+#   PL6 msg NOW-100000  outside the cap, inside a 10d since -> EXCLUDED
+# The two arms differ only in `--since`, and the point of the pair is that the
+# clamp CHANGES THE REASON, not that it changes the count:
+#   since = _PUP-10d  (older than PL6)  -> raw cutoff admits PL6, cap rejects
+#                                         it => reason=stale-ack, clamped=True
+#   since = _PUP-20h  (newer than PL6)  -> PL6 never entered the raw window
+#                                         => reason=pre-since, clamped=False
+# If the cap is ignored, arm 1 targets PL6. If the cap is applied
+# unconditionally, arm 2's cutoff is silently shortened and `clamped` lies.
+_LONG_SINCE = _iso(_PUP - 10 * 86400)
+_SHORT_SINCE = _iso(_PUP - 20 * 3600)
+_pc = _pt(["--json"], since=_LONG_SINCE)
+_jc = json.loads(_pc.stdout)
+_ct = {r["uuid"] for r in _jc["targets"]}
+_ch = {r["uuid"] for r in _jc["excluded_rows"]}
+chk("pt-(g)-stale-lane-excluded-under-cap", PL6 in _ch, repr(sorted(_ch)))
+chk("pt-(g)-cap-does-not-swallow-fresh-lane", PL1 in _ct, repr(sorted(_ct)))
+chk("pt-(g)-census-records-clamp", _jc.get("clamped") is True, repr(_jc.get("clamped")))
+chk("pt-(g)-census-keeps-raw-since",
+    _jc.get("since") == _LONG_SINCE and _jc.get("since_epoch") == _PUP - 10 * 86400,
+    repr((_jc.get("since"), _jc.get("since_epoch"))))
+chk("pt-(g)-census-records-clamped-cutoff",
+    _jc.get("cutoff_epoch") == _PUP - _WORKDAY,
+    repr((_jc.get("cutoff"), _jc.get("cutoff_epoch"))))
+chk("pt-(g)-clamp-disclosed-on-stderr", "NOTE(#396)" in _pc.stderr, _pc.stderr[:300])
+# The other arm: a `--since` INSIDE the cap must be left EXACTLY as given. A
+# clamp applied unconditionally would shorten this window too -- the silent
+# narrowing the disclosure exists to prevent -- and would move PL6 from
+# pre-since to stale-ack for no reason.
+_ps = _pt(["--json"], since=_SHORT_SINCE)
+_js = json.loads(_ps.stdout)
+_st = {r["uuid"] for r in _js["targets"]}
+chk("pt-(g)-recent-since-still-targets-fresh-lane", PL1 in _st, repr(sorted(_st)))
+chk("pt-(g)-census-says-not-clamped", _js.get("clamped") is False,
+    repr(_js.get("clamped")))
+chk("pt-(g)-no-clamp-note-when-not-clamped", "NOTE(#396)" not in _ps.stderr,
+    _ps.stderr[:300])
+chk("pt-(g)-raw-cutoff-kept-when-not-clamped",
+    _js.get("cutoff_epoch") == _PUP - 20 * 3600,
+    repr((_js.get("cutoff"), _js.get("cutoff_epoch"), _PUP - 20 * 3600)))
+
+# leg (h) [#396 defect 3]: the exclusion REASON is computed against BOTH bounds.
+# A wake-and-ack inside the raw `--since` window but outside the cap is
+# `stale-ack`; the same lane under a `--since` that never reached it is
+# `pre-since`. Without the distinction a reader cannot tell "answered the
+# previous poll and stopped" from "never in this window at all" -- and on c32
+# those 16 lanes are the finding. This recency split is the ONLY signal that
+# separates an ack from work: the ack path calls tools exactly as real work
+# does (measured on c32: 56,930 tool rows across 36 lanes, 0 lanes at zero), so
+# a tool-presence test discriminates nothing.
+def _reasons(text):
+    out = {}
+    for ln in text.splitlines():
+        if ln.startswith("EXCLUDED "):
+            parts = ln.split()
+            for kv in parts:
+                if kv.startswith("reason="):
+                    out[parts[1]] = kv.split("=", 1)[1]
+    return out
+
+_rl = _reasons(_pt([], since=_LONG_SINCE).stderr)
+_rs = _reasons(_pt([], since=_SHORT_SINCE).stderr)
+chk("pt-(h)-stale-ack-labelled", _rl.get(PL6) == "stale-ack", repr(_rl))
+chk("pt-(h)-same-lane-pre-since-when-cutoff-moves", _rs.get(PL6) == "pre-since",
+    repr(_rs))
+chk("pt-(h)-prev-answer-is-stale-ack-under-long-cutoff",
+    _rl.get(PL2) == "stale-ack", repr(_rl))
+chk("pt-(h)-prev-answer-is-pre-since-under-short-cutoff",
+    _rs.get(PL2) == "pre-since", repr(_rs))
+chk("pt-(h)-silent-lane-labelled", _rl.get(PL4) == "silent", repr(_rl))
+chk("pt-(h)-reason-changes-with-the-cutoff",
+    _rl.get(PL6) != _rs.get(PL6), "long=%r short=%r" % (_rl.get(PL6), _rs.get(PL6)))
+# The same fact is machine-readable, so a stored census can be re-audited
+# without scraping stderr.
+_jr = {r["uuid"]: r.get("reason") for r in _jc["excluded_rows"]}
+chk("pt-(h)-reason-carried-in-json", _jr.get(PL6) == "stale-ack", repr(_jr))
+chk("pt-(h)-targeted-rows-carry-no-reason",
+    all("reason" not in r for r in _jc["targets"]), repr(_jc["targets"])[:200])
 
 # --json carries BOTH bounds, so a stored target list can be re-audited
 # without re-deriving the cycle's instants by hand.
