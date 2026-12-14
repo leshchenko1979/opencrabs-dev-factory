@@ -43,6 +43,9 @@
 #
 # Exit: 0 no-drift (proceed under current rules) · 1 DRIFT (re-read required;
 #       ack stamped when --ack) · 2 usage · 3 ledger/skill-dir failure.
+#       A VERDICT IS EMITTED ON EVERY EXIT: 0, 1 and 3 all print it, and 3 (an
+#       --ack that could not write) prints it FIRST and then states the failure.
+#       The comprehension check is not hostage to the ledger write (#363 row 26).
 # Env:  OC_ACTOR, OC_LEDGER, OC_SKILL_DIR (overrides canonical default).
 # =============================================================================
 set -u
@@ -136,22 +139,77 @@ cmd_drift() {
         claimed_bare="${acked#v}" ;;
     esac
   fi
-  # F (fork #447): ADVISORY bump-state lookup — does the ledger carry a
-  # skill-bump event for the version read off disk? It does NOT when an author
-  # has written a new version into frontmatter and not yet synced, and in that
-  # window every lane's ack naming that version reads as "ahead of the ledger"
-  # i.e. as lane misbehaviour (the v0.4.217 misattribution). Lookup shape is
-  # chosen so the THREE rc meanings stay distinguishable — the tool's own rc
-  # contract, read live 2026-09-20:
-  #   rc 0 -> JSON array on stdout (match present or absent, both authoritative)
-  #   rc 1 -> NO-MATCH verdict, empty stdout: no skill-bump events exist at all,
-  #           so the on-disk version provably has none -> absent
-  #   rc 3 -> ledger missing/unparseable -> UNKNOWN, and the note stays SILENT
-  #           (absence of evidence must not be rendered as evidence)
-  # The lookup never touches rc or the verdict; it only decides whether a NOTE
-  # line is printed. `what` is written by oc-ledger sync as "v<version> — <text>"
-  # (tools/state/oc-ledger cmd_sync), so the version is matched as a "v<ver> " PREFIX
-  # rather than a substring — a substring test would let v0.4.2 match v0.4.20.
+  # ---- the --ack arm runs BEFORE the advisories and BEFORE the verdict ------
+  # #363 rows 10 / 26 / 28, one cause seen three ways. The ack used to sit here:
+  #
+  #   if [ "$ack" = "1" ]; then
+  #     ... oc-ledger ack ... || die 3 "ack failed"      # <-- dies FIRST
+  #     echo "ack stamped ..."; claimed_bare="$cur"; no_history=0
+  #   fi
+  #   <verdict echoes>
+  #
+  # Three defects, measured in this tree before the change:
+  #   (a) ROW 26/28 — `die 3` precedes EVERY verdict echo, so a contended ledger
+  #       (the condition the fan-out itself creates: oc-ledger serialises all
+  #       writes under one global flock) turned a comprehension check into rc 3
+  #       with NO VERDICT AT ALL. The lane learned nothing about drift and had
+  #       nothing to quote. Measured in c29 by lane c78e78e0: 49 `--ack` runs
+  #       exited 3 across 21 lanes with zero verdicts emitted.
+  #   (b) ROW 28 — the "ack stamped" confirmation was printed BEFORE the verdict
+  #       it was supposed to be reporting on, so a lane quoting its own output
+  #       read the ack as the finding.
+  #   (c) ROW 10 — both advisories (skill-bump-absent, law-moved) were gated on
+  #       a `no_history` read taken BEFORE the ack cleared it, so the run that
+  #       CREATES a lane's history — the first ack, which is exactly what every
+  #       RELOAD footer prescribes — was the one run that could not report that
+  #       the law on disk had moved past the version it just stamped.
+  #
+  # The ordering that satisfies all three AND #560 is: WRITE (captured, silent),
+  # then VERDICT computed on the state the write leaves, then the confirmation.
+  # #560 is not undone by this: it requires the verdict to describe the state the
+  # command LEAVES, and that is only knowable once the stamp's outcome is known.
+  # Printing a predicted NO-DRIFT before an ack that then FAILS would mint
+  # exactly the false compliance receipt #560 exists to prevent — so the stamp is
+  # performed first and only its OUTPUT is deferred.
+  local ack_ran=0 ack_rc=0 ack_out=""
+  if [ "$ack" = "1" ]; then
+    ack_ran=1
+    # stdout+stderr captured: oc-ledger's own "acked <uuid> at <ver>" line must
+    # not reach the lane ahead of the verdict (b), and a failure must not become
+    # silence (a) — it is re-emitted as a WARN below.
+    ack_out="$(OC_LEDGER="$LEDGER" OC_SKILL_DIR="$SKILL_DIR" "$_OC_DIR/state/oc-ledger" ack "$uuid" "$cur" 2>&1)" && ack_rc=0 || ack_rc=$?
+    if [ "$ack_rc" -eq 0 ]; then
+      # #560: the verdict below must describe the state this command LEAVES. The
+      # stale version and the no-history flag are both superseded by the stamp.
+      claimed_bare="$cur"
+      claimed_src="ack stamped this run"
+      no_history=0
+    fi
+    # On a FAILED ack the state is UNCHANGED, so claimed_bare / no_history keep
+    # the values read from the roster and the verdict describes what is really on
+    # disk. rc 3 (ledger write failed) is returned after the verdict is emitted.
+  fi
+  # ---- advisories: computed on the POST-ack state (row 10) -------------------
+  # factory #47: the law can move WITHOUT a version bump, and then every lane's
+  # NO-DRIFT is a proxy lying about the thing it proxies. The digest has ONE home
+  # (oc-ledger `law-digest`, stamped into the append-only skill-bump row by the
+  # publishing act) — never the frontmatter, which is the field that can be
+  # skipped, and never a second copy of the algorithm here.
+  #
+  # ADVISORY, never the verdict, and that is a considered choice rather than
+  # caution. The remedy this tool prescribes is "re-read the law and ack", but an
+  # ack records the VERSION — so a lane that complied would still read DRIFT on
+  # every later run until someone else bumped. A guard that stays red after its
+  # own prescribed remedy teaches lanes to ignore it, which is how a control
+  # dies. The heal belongs to the bumper (`check-version` reds and names it), so
+  # the lane-facing tool SURFACES the fact without blocking on a state the lane
+  # cannot clear.
+  #
+  # Both blocks are gated on `no_history` as it stands AFTER the ack arm above:
+  # that is what makes a lane's FIRST ack able to report the advisories (#363
+  # row 10). The gate is still needed — a NO-HISTORY verdict has no ack to
+  # compare against, and the skill-bump lookup would be a claim about a version
+  # the lane never claimed.
   local bump_state="unknown"
   if [ "$no_history" = "0" ]; then
     local bj brc
@@ -170,24 +228,9 @@ cmd_drift() {
   if [ "$bump_state" = "absent" ]; then
     bump_note="NOTE: no skill-bump ledger event for $cur — the on-disk version is ahead of the last sync (author window); advisory only, verdict unchanged"
   fi
-  # factory #47: the law can move WITHOUT a version bump, and then every lane's
-  # NO-DRIFT is a proxy lying about the thing it proxies. The digest has ONE home
-  # (oc-ledger `law-digest`, stamped into the append-only skill-bump row by the
-  # publishing act) — never the frontmatter, which is the field that can be
-  # skipped, and never a second copy of the algorithm here.
-  #
-  # ADVISORY, never the verdict, and that is a considered choice rather than
-  # caution. The remedy this tool prescribes is "re-read the law and ack", but an
-  # ack records the VERSION — so a lane that complied would still read DRIFT on
-  # every later run until someone else bumped. A guard that stays red after its
-  # own prescribed remedy teaches lanes to ignore it, which is how a control
-  # dies. The heal belongs to the bumper (`check-version` reds and names it), so
-  # the lane-facing tool SURFACES the fact without blocking on a state the lane
-  # cannot clear.
   local law_note=""
   if [ "$no_history" = "0" ]; then
-    local ldg_rc
-    # 2026-12-02: OC_SKILL_DIR is PASSED THROUGH, exactly as the `ack` call below
+    # 2026-12-02: OC_SKILL_DIR is PASSED THROUGH, exactly as the `ack` call above
     # does. oc-ledger resolves `SKILL_DIR="${OC_SKILL_DIR:-<canonical>}"`, so
     # omitting it made a --skill-dir caller's advisory measure the CANONICAL
     # corpus while the verdict above measured the caller's tree — a verdict about
@@ -196,61 +239,65 @@ cmd_drift() {
     # on a tree with an un-bumped law edit printed no note at all, because the
     # canonical digest still matched its stamp). The two reads must target the
     # same tree; this is the second of them.
+    local ldg_rc
     OC_LEDGER="$LEDGER" OC_SKILL_DIR="$SKILL_DIR" "$_OC_DIR/state/oc-ledger" law-digest >/dev/null 2>&1; ldg_rc=$?
-    if [ "$ldg_rc" -eq 1 ]; then
-      law_note="NOTE: the law files moved AFTER the newest skill-bump stamp (oc-ledger law-digest: DRIFT) — your ack names $cur, but that version no longer describes the law on disk; re-read the changed law now and expect the next bump to publish it"
-    elif [ "$ldg_rc" -ne 0 ]; then
-      # A non-0/1 rc means the advisory was NOT EVALUATED (rc 3 ledger unreadable,
-      # rc 8 flood-guard, rc 2 usage). Silence here read as "clean" and made the
-      # run look tidier than it was — the exact shape of a guard disarmed by the
-      # act of using it (#66 follow-up, toolsmith 2026-11-20: the flood guard
-      # counted law-digest's rc-1 DRIFT verdict as a failure, armed after four
-      # lanes read it, and returned rc 8, which this branch then swallowed).
-      # An unevaluated advisory is stated, never assumed green.
-      law_note="NOTE: law-digest unavailable (rc $ldg_rc) — drift advisory NOT evaluated"
-    fi
+    case "$ldg_rc" in
+      1)
+        law_note="NOTE: the law files moved AFTER the newest skill-bump stamp (oc-ledger law-digest: DRIFT) — your ack names $cur, but that version no longer describes the law on disk; re-read the changed law now and expect the next bump to publish it" ;;
+      0) : ;;
+      *)
+        # A non-0/1 rc means the advisory was NOT EVALUATED (rc 3 ledger
+        # unreadable, rc 8 flood-guard, rc 2 usage). Silence here read as "clean"
+        # and made the run look tidier than it was — the exact shape of a guard
+        # disarmed by the act of using it (#66 follow-up, toolsmith 2026-11-20:
+        # the flood guard counted law-digest's rc-1 DRIFT verdict as a failure,
+        # armed after four lanes read it, and returned rc 8, which this branch
+        # then swallowed). An unevaluated advisory is stated, never assumed green.
+        law_note="NOTE: law-digest unavailable (rc $ldg_rc) — drift advisory NOT evaluated" ;;
+    esac
   fi
-  # --ack stamps on BOTH paths (defect fix 2026-09-11, lanes d18ce16a + a5b34466).
-  # This block used to sit AFTER the no-drift early return, so --ack fired ONLY on
-  # DRIFT — the inverse of the promise in the header and of every RELOAD brief,
-  # which prescribes `oc-drift-check <uuid> <live-version> --ack`. A lane that
-  # complied on a clean tree (the COMMON case) recorded NOTHING: roster last_acked
-  # went stale (two lanes independently observed theirs ~a day behind across
-  # several reloads) and version-compliance reads were unreliable. Mechanical
-  # recording has to cover the invocation the brief actually prescribes.
-  if [ "$ack" = "1" ]; then
-    OC_LEDGER="$LEDGER" OC_SKILL_DIR="$SKILL_DIR" "$_OC_DIR/state/oc-ledger" ack "$uuid" "$cur" || die 3 "ack failed (oc-ledger rc=$?)"
-    echo "ack stamped for $uuid at $cur"
-    # #560: the verdict below must describe the state this command LEAVES, not
-    # the one it found. claimed_bare was read from the roster BEFORE the ack, so
-    # printing it afterwards produced "ack stamped ... at <cur>" immediately
-    # followed by "DRIFT: claimed <old> != live <cur>" in the same run -- a
-    # durable drift claim that the ack had just cleared, and one a lane quoting
-    # its own output would record as fact. Both the stale version AND the
-    # no-history flag are superseded by the ack that just landed.
-    claimed_bare="$cur"
-    claimed_src="ack stamped this run"
-    no_history=0
-  fi
+  # ---- the prescription (row 11) --------------------------------------------
+  # The old text told EVERY lane to re-read "SKILL.md + editor.md". Two measured
+  # defects: (a) editor.md is ONE role's file — SKILL.md:32 names FIVE (editor,
+  # hq, triage, toolsmith, shipper), so five of six readers were sent to another
+  # lane's procedure and never to their own; (b) editor.md:172 defines the reload
+  # set as FOUR files (SKILL.md, editor.md, editor-smoke.md, fleet-directives.md)
+  # and warns that the pair this message named is the pair that loses the
+  # procedure. A message that cannot know the reader's role must ASK for it
+  # rather than guess, and must name the instrument for the rest — a hardcoded
+  # list here would be a second copy of LAW_FILES, which is the drift this file
+  # already refuses to keep for the digest.
+  local rx="re-read SKILL.md IN FULL, YOUR OWN role file IN FULL (editor.md / hq.md / triage.md / toolsmith.md / shipper.md), fleet-directives.md, the appendix your role file declares (an editor also re-reads editor-smoke.md), and every law file the notes below name, before the next phase boundary"
+  # ---- verdict: ONE emission point, computed on the state left (#560) --------
+  local vkind vline vrc
   if [ "$no_history" = "1" ]; then
-    echo "NO-HISTORY: no last_acked recorded for $uuid (claimed side: $claimed_src) — treat as DRIFT, re-read SKILL.md + editor.md IN FULL before next phase boundary"
-    echo "  live side: $cur from $live_src"
-    if [ -n "$bump_note" ]; then echo "$bump_note"; fi
-    if [ -n "$law_note" ]; then echo "$law_note"; fi
-    oc_log_extra verdict NO-HISTORY
-    return 1
+    vkind="NO-HISTORY"; vrc=1
+    vline="NO-HISTORY: no last_acked recorded for $uuid (claimed side: $claimed_src) — treat as DRIFT, $rx"
+  elif [ "$claimed_bare" = "$cur" ]; then
+    vkind="NO-DRIFT"; vrc=0
+    vline="NO-DRIFT: claimed $claimed_bare (claimed side: $claimed_src) == live $cur (live side: $live_src)"
+  else
+    vkind="DRIFT"; vrc=1
+    vline="DRIFT: claimed $claimed_bare (claimed side: $claimed_src) != live $cur (live side: $live_src) — $rx"
   fi
-  if [ "$claimed_bare" = "$cur" ]; then
-    echo "NO-DRIFT: claimed $claimed_bare (claimed side: $claimed_src) == live $cur (live side: $live_src)"
-    if [ -n "$bump_note" ]; then echo "$bump_note"; fi
-    if [ -n "$law_note" ]; then echo "$law_note"; fi
-    oc_log_extra verdict NO-DRIFT; return 0
-  fi
-  echo "DRIFT: claimed $claimed_bare (claimed side: $claimed_src) != live $cur (live side: $live_src) — re-read SKILL.md + editor.md IN FULL before next phase boundary"
+  echo "$vline"
+  [ "$vkind" = "NO-HISTORY" ] && echo "  live side: $cur from $live_src"
   if [ -n "$bump_note" ]; then echo "$bump_note"; fi
   if [ -n "$law_note" ]; then echo "$law_note"; fi
-  oc_log_extra verdict DRIFT
-  return 1
+  # The ack's own confirmation comes AFTER the verdict (row 28), and a FAILED
+  # ack is stated rather than swallowed (row 26): the verdict above already
+  # describes the unchanged state, so the pair is true as printed.
+  if [ "$ack_ran" = "1" ]; then
+    if [ "$ack_rc" -eq 0 ]; then
+      echo "ack stamped for $uuid at $cur"
+    else
+      echo "WARN: ack NOT recorded (oc-ledger rc=$ack_rc) — the verdict above describes the UNCHANGED roster, which still records the claimed side it names; the comprehension check stands, the record does not: retry once at the next phase boundary" >&2
+      [ -n "$ack_out" ] && printf '%s\n' "$ack_out" | tail -2 >&2
+    fi
+  fi
+  oc_log_extra verdict "$vkind"
+  if [ "$ack_ran" = "1" ] && [ "$ack_rc" -ne 0 ]; then return 3; fi
+  return "$vrc"
 }
 
 cmd_selftest() {
@@ -548,6 +595,67 @@ EOF
   # the verdict itself is untouched by the advisory (advisory never the verdict)
   case "$PB" in *"NO-DRIFT"*) NDB=yes ;; *) NDB=no ;; esac
   chk "proof-advisory-does-not-change-verdict" "yes" "$NDB"
+  # ---- #363 rows 10 / 26 / 28: the --ack arm's ORDER and its failure path ----
+  # (a) ROW 10 — the FIRST ack (the invocation every RELOAD footer prescribes,
+  #     and the only run that CREATES a lane's history) could not report the
+  #     law-moved advisory, because both advisories were computed while
+  #     `no_history` was still 1 and the ack that clears it ran later. The
+  #     fixture below is exactly that state: no record, and a stamped digest the
+  #     tree does not match.
+  jq '.workers[0].last_acked = null
+      | .events = [{"n":1,"t":"2026-01-01T00:00:00Z","by":"oc-ledger sync","kind":"skill-bump",
+                    "what":"v0.4.57 — old","law_digest":"deadbeefdeadbeef"}]' \
+    "$T/state-ledger.json" > "$T/l.tmp" && mv "$T/l.tmp" "$T/state-ledger.json"
+  RC=0; OUT1="$(OC_LEDGER="$T/state-ledger.json" OC_DEPLOY_STATE_DIR="$T" bash "$ME" "$AU" --ack --skill-dir "$T/skill" 2>&1)" || RC=$?
+  chk "row10-first-ack-rc0" 0 "$RC"
+  case "$OUT1" in *"law files moved AFTER the newest skill-bump stamp"*) L1=yes ;; *) L1=no ;; esac
+  chk "row10-first-ack-reports-the-law-moved" "yes" "$L1"
+  # the advisory is still an ADVISORY: same run, verdict unchanged
+  case "$OUT1" in *"NO-DRIFT"*) ND1=yes ;; *) ND1=no ;; esac
+  chk "row10-first-ack-verdict-unchanged" "yes" "$ND1"
+  # (b) ROW 28 — the verdict is the FIRST line of output. Before the fix this run
+  #     opened with "ack stamped for <uuid> at <ver>", so a lane quoting its own
+  #     output read the confirmation as the finding. `head -1` is the whole test:
+  #     a substring match cannot distinguish first from anywhere.
+  F1="$(printf '%s\n' "$OUT1" | head -1)"
+  case "$F1" in NO-DRIFT:*|NO-HISTORY:*|DRIFT:*) FV=yes ;; *) FV=no ;; esac
+  chk "row28-verdict-is-the-first-line" "yes" "$FV"
+  # (c) ROW 26 — a FAILED ack must not eat the verdict. `ack` against an
+  #     unparseable ledger returns rc 3 (measured: oc-ledger ack rc=3 on both a
+  #     corrupt and a missing ledger). An explicit claimed version is passed so
+  #     the roster read is not what fails: the leg is about the ACK's rc, and a
+  #     leg that died earlier would prove nothing about the ordering.
+  printf 'not a ledger\n' > "$T/corrupt-ledger.json"
+  RC=0; OUTF="$(OC_LEDGER="$T/corrupt-ledger.json" OC_DEPLOY_STATE_DIR="$T" bash "$ME" "$AU" 0.4.58 --ack --skill-dir "$T/skill" 2>&1)" || RC=$?
+  chk "row26-failed-ack-rc3" 3 "$RC"
+  case "$OUTF" in *"DRIFT:"*|*"NO-DRIFT:"*|*"NO-HISTORY:"*) FVD=yes ;; *) FVD=no ;; esac
+  chk "row26-failed-ack-still-emits-a-verdict" "yes" "$FVD"
+  case "$OUTF" in *"WARN: ack NOT recorded (oc-ledger rc=3)"*) FW=yes ;; *) FW=no ;; esac
+  chk "row26-failed-ack-is-stated" "yes" "$FW"
+  # ... and the WARN is emitted AFTER the verdict, never instead of it. Line
+  # numbers, not presence: both strings are in the output either way, and the
+  # defect was precisely their ORDER.
+  VL="$(printf '%s\n' "$OUTF" | grep -n '^\(NO-DRIFT\|NO-HISTORY\|DRIFT\):' | head -1 | cut -d: -f1)"
+  WL="$(printf '%s\n' "$OUTF" | grep -n 'WARN: ack NOT recorded' | head -1 | cut -d: -f1)"
+  if [ -n "$VL" ] && [ -n "$WL" ] && [ "$VL" -lt "$WL" ]; then ok; else
+    bad "row26-verdict-precedes-the-warn (verdict line='$VL' warn line='$WL')"
+  fi
+  # (d) ROW 11 — the prescription must NOT name one role's file for every lane.
+  #     editor.md is the EDITOR's procedure; SKILL.md:32 names five role files.
+  #     A fixed "SKILL.md + editor.md" sent five of six readers to another lane's
+  #     document and to none of their own (editor.md:172 also warns that exactly
+  #     that pair is the one that loses the procedure).
+  case "$OUT_NA" in *"editor.md IN FULL"*) P1=yes ;; *) P1=no ;; esac
+  chk "row11-prescription-names-no-single-role-file" "no" "$P1"
+  case "$OUT_NA" in *"YOUR OWN role file IN FULL"*) P2=yes ;; *) P2=no ;; esac
+  chk "row11-prescription-names-the-role-slot" "yes" "$P2"
+  # the DRIFT line is the one that carries the prescription, so assert there too
+  case "$OUT_NA" in *"DRIFT: claimed 0.4.57"*"YOUR OWN role file IN FULL"*) P3=yes ;; *) P3=no ;; esac
+  chk "row11-drift-line-carries-the-role-slot" "yes" "$P3"
+  # CONTROL: the prescription must still name the files EVERY lane must read —
+  # a message that dropped SKILL.md entirely would pass the two arms above.
+  case "$OUT_NA" in *"re-read SKILL.md IN FULL"*) P4=yes ;; *) P4=no ;; esac
+  chk "row11-prescription-keeps-skill-md" "yes" "$P4"
   rm -rf "$T/skill-b"
   rm -rf "$T"
   echo "oc-drift-check selftest: PASS=$P FAIL=$F"
