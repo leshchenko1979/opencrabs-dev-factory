@@ -389,19 +389,31 @@ status_run() {
   done
 
   # #404: these reads mirror the REAL writer schema. The only writer of
-  # deployed.meta.json is oc-swap's seq-7 marker write (tools/ship/oc-swap:961-967),
-  # which emits {sha, run_id, artifact_sha256, features, swapped_at, auth, prev_sha}
-  # — there is NO `ts`, NO `stage`, NO `target_host` (census: `target_host` has
-  # zero writers anywhere in tools/, `stage` is never written into the meta at
+  # deployed.meta.json is oc-swap's seq-7 marker write (tools/ship/oc-swap:961-974),
+  # which emits {sha, run_id, artifact_sha256, features, swapped_at, auth, prev_sha,
+  # verified} — there is NO `ts`, NO `stage`, NO `target_host` (census: `target_host`
+  # has zero writers anywhere in tools/, `stage` is never written into the meta at
   # all — the stage column comes from stage()). Reading `.ts` and `.stage`/
   # `.target_host` here made `status` print "unknown" for a timestamp the writer
   # had in fact recorded under another name, and invented two fields.
   local dep_sha="" dep_swapped_at="" dep_features="" dep_run=""
+  # #404 defect A: `verified` is written false at seq 7 (the marker lands before
+  # post-verify can run) and flipped to true by the non-drill GREEN path after
+  # post-verify (oc-swap:1011-1025). Three states:
+  #   key present         -> that bool (false = swap in flight, post-verify pending)
+  #   key absent (legacy) -> true: the key was added without a backfill, and a
+  #                          pre-fix meta was only ever written by a swap that
+  #                          then either completed or rolled back; reading it as
+  #                          unverified would strand every pre-fix deployment.
+  #   meta absent         -> null: the sha fell back to deployed.sha, so there
+  #                          is no verified state to report.
+  local dep_verified=""
   if [ -f "$DEPLOYED_META" ]; then
     dep_sha="$(jq -r '.sha // empty' "$DEPLOYED_META" 2>/dev/null || true)"
     dep_swapped_at="$(jq -r '.swapped_at // empty' "$DEPLOYED_META" 2>/dev/null || true)"
     dep_features="$(jq -r '.features // empty' "$DEPLOYED_META" 2>/dev/null || true)"
     dep_run="$(jq -r '.run_id // empty' "$DEPLOYED_META" 2>/dev/null || true)"
+    dep_verified="$(jq -r 'if has("verified") and .verified != null then (.verified|tostring) else "true" end' "$DEPLOYED_META" 2>/dev/null || true)"
   fi
   if [ -z "$dep_sha" ] && [ -f "$DEPLOYED" ]; then
     dep_sha="$(cat "$DEPLOYED" 2>/dev/null | tr -d ' \n\r\t' || true)"
@@ -450,16 +462,24 @@ status_run() {
       --arg stage "${current_stage:-unknown}" \
       --arg features "${dep_features:-unknown}" \
       --arg run "${dep_run:-unknown}" \
+      --arg verified "${dep_verified}" \
       --arg daemon_status "$daemon_status" \
       --arg daemon_pid "${daemon_pid:-}" \
       --arg daemon_uptime "${daemon_uptime:-}" \
       --arg last_swap_journal "${last_journal:-}" \
       --arg last_swap_step "${last_journal_step:-}" \
       --arg last_swap_verdict "${last_journal_verdict:-}" \
-      '{deployed:{sha:$sha, swapped_at:$swapped_at, stage:$stage, features:$features, run_id:$run}, daemon:{status:$daemon_status, pid:(if $daemon_pid == "" then null else ($daemon_pid|tonumber) end), uptime:$daemon_uptime}, last_swap:{journal:$last_swap_journal, step:$last_swap_step, verdict:$last_swap_verdict}}'
+      '{deployed:{sha:$sha, swapped_at:$swapped_at, stage:$stage, features:$features, run_id:$run, verified:(if $verified == "" then null else ($verified == "true") end)}, daemon:{status:$daemon_status, pid:(if $daemon_pid == "" then null else ($daemon_pid|tonumber) end), uptime:$daemon_uptime}, last_swap:{journal:$last_swap_journal, step:$last_swap_step, verdict:$last_swap_verdict}}'
   else
     echo "DEPLOYMENT STATUS"
-    echo "  Deployed SHA:    ${dep_sha:-unknown}"
+    if [ "$dep_verified" = "false" ]; then
+      # #404 defect A: the marker is written BEFORE post-verify can run (oc-swap
+      # seq 7, deliberate — it closes the 03:11Z crash gap). While `verified` is
+      # false the sha is installed, not confirmed: never present it as done.
+      echo "  Deployed SHA:    ${dep_sha:-unknown} (UNVERIFIED — swap in flight, post-verify pending)"
+    else
+      echo "  Deployed SHA:    ${dep_sha:-unknown}"
+    fi
     echo "  Timestamp:       ${dep_swapped_at:-unknown}"
     echo "  Current Stage:   ${current_stage:-unknown}"
     echo "  Features:        ${dep_features:-unknown}"

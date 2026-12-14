@@ -2473,6 +2473,102 @@ NSTUB2
   fi
   rm -f "$_neuter404b"
 
+  # 20e. #404 defect A — the `verified` STATE ON THE MARKER. The seq-7 write
+  # (oc-swap:961-974) now records `"verified":false`, because the marker is
+  # written BEFORE post-verify can run (deliberate: it closes the 03:11Z crash
+  # gap). The non-drill GREEN path flips it to true after post-verify. Three
+  # reader states, and each has an arm here because they are three DIFFERENT
+  # facts a reader must not collapse:
+  #   A1 verified:false -> the human line SAYS UNVERIFIED, JSON is false. A
+  #      reader that prints the sha alone reports a swap in flight as done.
+  #   A4 key ABSENT (a pre-#404 meta) -> true: legacy metas were only ever
+  #      written complete, and reading them as unverified would strand every
+  #      deployment that predates the field.
+  #   meta absent -> null: the sha fell back to deployed.sha, so there is no
+  #      verified state to report (and rc 1, the unswapped contract).
+  _st_meta_unv="$(printf '{"sha":"1111111111111111111111111111111111111111","run_id":999,"artifact_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","features":"telegram,code-graph","swapped_at":"2026-09-11T12:00:00Z","auth":"auto-swap","prev_sha":"none","verified":false}\n')"
+  printf '%s' "$_st_meta_unv" > "$SD/deployed.meta.json"
+  printf '1111111111111111111111111111111111111111\n' > "$SD/deployed.sha"
+  out="$(OC_DEPLOY_STATE_DIR="$SD" "$STATUS_BIN" status 2>&1)"; rc=$?
+  check_rc "404-a1-human-rc" $rc 0
+  check_has "404-a1-human-says-unverified" "$out" "UNVERIFIED — swap in flight, post-verify pending"
+  out="$(OC_DEPLOY_STATE_DIR="$SD" "$STATUS_BIN" status --json 2>&1)"; rc=$?
+  check_rc "404-a1-json-rc" $rc 0
+  check_has "404-a1-json-verified-false" "$out" '"verified": false'
+  check_lacks "404-a1-json-not-true" "$out" '"verified": true'
+  # A4: the LEGACY meta (no `verified` key) must read TRUE — a compat rule, not
+  # a guess: no pre-#404 writer ever emitted a half-state.
+  printf '%s' "$_st_meta" > "$SD/deployed.meta.json"
+  out="$(OC_DEPLOY_STATE_DIR="$SD" "$STATUS_BIN" status 2>&1)"; rc=$?
+  check_rc "404-a4-human-rc" $rc 0
+  check_lacks "404-a4-legacy-not-unverified" "$out" "UNVERIFIED"
+  out="$(OC_DEPLOY_STATE_DIR="$SD" "$STATUS_BIN" status --json 2>&1)"; rc=$?
+  check_rc "404-a4-json-rc" $rc 0
+  check_has "404-a4-legacy-reads-true" "$out" '"verified": true'
+  # meta absent: the sha comes off deployed.sha alone, so no verified state
+  # exists — null, never a fabricated true.
+  rm -f "$SD/deployed.meta.json"
+  out="$(OC_DEPLOY_STATE_DIR="$SD" "$STATUS_BIN" status --json 2>&1)"; rc=$?
+  check_rc "404-a4b-meta-absent-rc" $rc 1
+  check_has "404-a4b-meta-absent-null" "$out" '"verified": null'
+  # MUTATION CONTROL: neuter the verified read (always "true") => A1 reddens.
+  _neuter404c="$OC_TOOLS_DIR/ship/.oc-status-neuter404c-$$"
+  sed 's@if has("verified") and \.verified != null then (\.verified|tostring) else "true" end@"true"@' \
+    "$STATUS_BIN" > "$_neuter404c" 2>/dev/null || true
+  chmod +x "$_neuter404c"
+  printf '%s' "$_st_meta_unv" > "$SD/deployed.meta.json"
+  printf '1111111111111111111111111111111111111111\n' > "$SD/deployed.sha"
+  if cmp -s "$STATUS_BIN" "$_neuter404c"; then
+    fail=$((fail+1)); echo "SELFTEST FAIL: 404-m3 the sed matched NOTHING (the A1 mutation control is vacuous)"
+  else
+    out="$(OC_DEPLOY_STATE_DIR="$SD" "$_neuter404c" status 2>&1)"; rc=$?
+    check_rc "404-m3-rc" $rc 0
+    check_lacks "404-m3-A1-reddens" "$out" "UNVERIFIED"
+  fi
+  rm -f "$_neuter404c"
+  # restore the matching pair the later legs read
+  printf '%s' "$_st_meta" > "$SD/deployed.meta.json"
+  printf '1111111111111111111111111111111111111111\n' > "$SD/deployed.sha"
+
+  # 20f. #404 A3 — a DRILL never flips the marker. The drill path dies at the
+  # drill-anomaly arm / rolls back, and the rollback restores the PRE-swap meta
+  # from state-backup (oc-swap:1215-1216), so a planted pre-swap meta must come
+  # out BYTE-IDENTICAL: not flipped, not rewritten, and still naming the
+  # previous sha. Without this arm a flip placed above the drill branch would
+  # leave a drill claiming it verified a swap it deliberately undid.
+  local SD404A3="$T/state404a3"
+  rm -rf "$SD404A3"; mkdir -p "$SD404A3/backups"
+  printf 'v1-fake-binary' > "$T/bin/oc-fake"; chmod +x "$T/bin/oc-fake"
+  printf '{"meta":{"oc_deploy_stage":"S2"},"events":[]}' > "$SD404A3/workers-ledger.json"
+  printf 'prev\n' > "$SD404A3/deployed.sha"
+  printf '{"sha":"prev","run_id":41,"artifact_sha256":"aa","features":"telegram","swapped_at":"2026-09-01T00:00:00Z","auth":"auto-swap","prev_sha":"old","verified":true,"verified_at":"2026-09-01T00:00:05Z"}\n' \
+    > "$SD404A3/deployed.meta.json"
+  cp -p "$SD404A3/deployed.meta.json" "$T/state404a3-meta-before"
+  out="$(OC_DEPLOY_STATE_DIR="$SD404A3" OC_SWAP_TARGET="$T/bin/oc-fake" \
+    OC_SWAP_BACKUP_DIR="$SD404A3/backups" OC_SWAP_RESTART_CMD=true \
+    OC_SWAP_ACTIVE_CMD="echo active" OC_SWAP_SKIP_PROC=1 OC_A2A_URL="" \
+    OC_SWAP_SETTLE=0 OC_SWAP_TRIES=1 \
+    OC_DEPLOY_NOTIFY="$SD/notify" \
+    "$SWAP_BIN" swap-execute --sha aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \
+    --run 114 --features telegram --drill 2>&1)"; rc=$?
+  check_rc "404-a3-drill-rc" $rc 0
+  check_has "404-a3-drill-complete" "$out" "DRILL COMPLETE"
+  if cmp -s "$T/state404a3-meta-before" "$SD404A3/deployed.meta.json"; then
+    pass=$((pass+1))
+  else
+    fail=$((fail+1)); echo "SELFTEST FAIL: 404-a3 drill did NOT restore the pre-swap meta byte-for-byte (flipped or rewritten?): $(cat "$SD404A3/deployed.meta.json" 2>/dev/null)"
+  fi
+  jq -e '.sha == "prev" and .verified == true and (.verified_at == "2026-09-01T00:00:05Z")' \
+    "$SD404A3/deployed.meta.json" >/dev/null 2>&1 \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: 404-a3 drill left a meta that is not the pre-swap one (sha/verified/verified_at drifted)"; }
+  # the drill's own journal must carry NO verify-flip row: the flip belongs to
+  # the non-drill GREEN path alone.
+  local _jf404a3; _jf404a3="$(ls -t "$SD404A3/oc-deploy/journal/"swap-*.jsonl 2>/dev/null | head -1 || true)"
+  if [ -n "$_jf404a3" ] && grep -q '"step":"marker-verify-flip"' "$_jf404a3" 2>/dev/null; then
+    fail=$((fail+1)); echo "SELFTEST FAIL: 404-a3 a DRILL journaled marker-verify-flip — the flip must never run on a drill"
+  else
+    pass=$((pass+1))
+  fi
 
   # 20b. #746: the documented rc 1 was UNREACHABLE — status_run() ended in an
   # unconditional `return 0`, so `oc-deploy status || handle-mismatch` could
@@ -4260,6 +4356,62 @@ A2ASTUB
   check_has "swap-lineage-monotonic-complete" "$LOUT" "SWAP COMPLETE"
   [ -z "$(grep '"step":"guard"' "$LJF" 2>/dev/null)" ] && pass=$((pass+1)) \
     || { fail=$((fail+1)); echo "SELFTEST FAIL: monotonic fast path wrote a guard journal row"; }
+  # 21f-404. #404 A2 — the NON-DRILL GREEN path flips the marker's `verified`
+  #   from the seq-7 false to true, and records WHEN. This is the ONLY place the
+  #   flag is earned: the seq-7 write says "installed, not yet confirmed", the
+  #   post-verify match says "confirmed", and the flip joins them. The legs
+  #   above ran a real non-drill swap through the real oc-swap, so the meta on
+  #   disk is the writer's own output — no fixture.
+  jq -e '.verified == true' "$SD6/deployed.meta.json" >/dev/null 2>&1 \
+    && pass=$((pass+1)) \
+    || { fail=$((fail+1)); echo "SELFTEST FAIL: 404-a2 green swap left verified != true: $(cat "$SD6/deployed.meta.json" 2>/dev/null)"; }
+  jq -e '.verified_at | type == "string" and length > 0' "$SD6/deployed.meta.json" >/dev/null 2>&1 \
+    && pass=$((pass+1)) \
+    || { fail=$((fail+1)); echo "SELFTEST FAIL: 404-a2 green swap left no verified_at stamp: $(cat "$SD6/deployed.meta.json" 2>/dev/null)"; }
+  # ...and the flip is JOURNALED, so the moment the flag was earned is on the
+  # record beside the post-verify row it follows.
+  grep -q '"step":"marker-verify-flip","exit":0' "$LJF" 2>/dev/null \
+    && pass=$((pass+1)) \
+    || { fail=$((fail+1)); echo "SELFTEST FAIL: 404-a2 green swap did not journal marker-verify-flip exit=0"; }
+  # the flip must come AFTER the post-verify row: flipping first would claim a
+  # confirmation that had not been measured yet.
+  _v404order="$(jq -r 'select(.step=="post-verify" or .step=="marker-verify-flip") | .step' "$LJF" 2>/dev/null | tr '\n' ' ')"
+  case "$_v404order" in
+    "post-verify marker-verify-flip"*) pass=$((pass+1)) ;;
+    *) fail=$((fail+1)); echo "SELFTEST FAIL: 404-a2 flip order wrong (post-verify must precede the flip): $_v404order" ;;
+  esac
+  # MUTATION CONTROL (A2): neuter the flip write in a COPY of the tool and the
+  # same non-drill swap must leave verified:false — i.e. A2's assertion above is
+  # not vacuous. The copy is the real tool with ONE jq filter replaced.
+  _neuter404d="$OC_TOOLS_DIR/ship/.oc-swap-neuter404d-$$"
+  sed "s@'\\.verified=true | \\.verified_at=\$t'@'.noop=true'@" "$SWAP_BIN" > "$_neuter404d" 2>/dev/null || true
+  chmod +x "$_neuter404d"
+  if cmp -s "$SWAP_BIN" "$_neuter404d"; then
+    fail=$((fail+1)); echo "SELFTEST FAIL: 404-m4 the sed matched NOTHING (the A2 mutation control is vacuous)"
+  else
+    local SD404M4="$T/state404m4"
+    rm -rf "$SD404M4"; mkdir -p "$SD404M4/backups" "$SD404M4/tools/ship"
+    printf '#!/usr/bin/env bash\nexit 0\n' > "$SD404M4/tools/ship/oc-verify-artifact"; chmod +x "$SD404M4/tools/ship/oc-verify-artifact"
+    printf '#!/usr/bin/env bash\nexit 0\n' > "$SD404M4/tools/ship/oc-seal";     chmod +x "$SD404M4/tools/ship/oc-seal"
+    printf '{"meta":{"oc_deploy_stage":"S2"},"events":[]}' > "$SD404M4/workers-ledger.json"
+    printf '%s\n' "$LREW" > "$SD404M4/deployed.sha"
+    printf 'v0-current' > "$T/bin/oc-lin-target"
+    printf 'v1-artifact' > "$T/art/opencrabs"; chmod +x "$T/art/opencrabs"
+    OC_DEPLOY_STATE_DIR="$SD404M4" OC_SWAP_TARGET="$T/bin/oc-lin-target" \
+      OC_SWAP_BACKUP_DIR="$SD404M4/backups" OC_SWAP_RESTART_CMD=true \
+      OC_SWAP_ACTIVE_CMD="echo active" OC_SWAP_SKIP_PROC=1 OC_SWAP_SETTLE=0 OC_SWAP_TRIES=1 \
+      OC_A2A_URL="" OC_DEPLOY_NOTIFY="$SD/notify" OC_DEPLOY_GH="$SD/gh" \
+      OC_DEPLOY_ATTRIB="$SD/tools/attrib-stub" OC_DEPLOY_NOFANOUT=1 \
+      OC_DEPLOY_REPO="$LREPO" OC_DEPLOY_SEAL="$SD404M4/tools/ship/oc-seal" \
+      OC_DEPLOY_ARTVERIFY="$SD404M4/tools/ship/oc-verify-artifact" \
+      "$_neuter404d" swap-execute --sha "$LNEW" --run 780 --features telegram \
+      --artifact-dir "$T/art" >/dev/null 2>&1 || true
+    jq -e '.verified == false' "$SD404M4/deployed.meta.json" >/dev/null 2>&1 \
+      && pass=$((pass+1)) \
+      || { fail=$((fail+1)); echo "SELFTEST FAIL: 404-m4 neutered flip did NOT leave verified=false — the A2 arm cannot redden: $(cat "$SD404M4/deployed.meta.json" 2>/dev/null)"; }
+    rm -rf "$SD404M4"
+  fi
+  rm -f "$_neuter404d"
   # 21g. post-rewrite ACCEPT: deployed sha orphaned, its change preserved under
   #      a new sha in the incoming lineage -> swap proceeds, equivalence journaled
   lin_swap "$LDEP" "$LNEW"

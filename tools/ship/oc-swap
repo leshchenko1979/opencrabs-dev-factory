@@ -959,10 +959,18 @@ swap_execute() {
   fi
 
   # --- 7. marker writes (between seal and restart — the 03:11Z gap) ---
+  # #404: "verified":false records that the marker is written BEFORE the swap
+  # can be verified (post-verify is step 9). The ordering is deliberate — the
+  # marker closes the 03:11Z crash gap, a marker written only after post-verify
+  # would leave a swapped host with NO marker if the process died at the
+  # restart line — so the intermediate state is made LEGIBLE instead of moving
+  # the write: the non-drill GREEN path flips this to true after post-verify
+  # (step 9), and readers (oc-status, oc-ship LEG5, the EXIT traps) refuse to
+  # read the sha as done while it is false.
   printf '%s\n' "$SHA" > "$DEPLOYED.tmp" && mv -f "$DEPLOYED.tmp" "$DEPLOYED" || { jline marker-write 1 "$(jq -cn '{reason:"write-fail"}')"; die 2 "marker write failed"; }
   jq -cn --arg s "$SHA" --arg r "$RUN_ID" --arg a "$EXPECTED" --arg f "$FEATURES" \
      --arg t "$(date -u +%FT%TZ)" --arg p "$PREV_SHA" \
-     '{sha:$s, run_id:$r, artifact_sha256:$a, features:$f, swapped_at:$t, auth:"auto-swap", prev_sha:$p}' \
+     '{sha:$s, run_id:$r, artifact_sha256:$a, features:$f, swapped_at:$t, auth:"auto-swap", prev_sha:$p, verified:false}' \
      > "$DEPLOYED_META.tmp" && mv -f "$DEPLOYED_META.tmp" "$DEPLOYED_META" || { jline marker-write 1 "$(jq -cn '{reason:"meta-write-fail"}')"; die 2 "meta marker write failed"; }
   jline marker-write 0 "$(jq -cn --arg p "$DEPLOYED" --arg s "$SHA" '{deployed_sha_path:$p, deployed_sha:$s, wrote:"deployed.sha+deployed.meta.json"}')"
 
@@ -998,6 +1006,22 @@ swap_execute() {
       jline receipt 1 "$(jq -cn '{note:"drill expected a rollback but verify matched — anomaly"}')"
       ledger_stamp "$BY_LBL" "swap-result DEPLOYED sha=$SHA run=$RUN_ID features=$FEATURES: install(seq5)+post-verify(seq$SEQ match=true)+marker-write; priority=$PRIORITY nice=${PRIORITY_NICE:-?} ioprio=${PRIORITY_IOPRIO:-?}; journal=$JF backup=$BAK auth=auto-swap" "swap-result"
       die 2 "drill anomaly: post-verify matched a deliberately wrong expected sha"
+    fi
+    # #404: the swap is VERIFIED now (post-verify matched, non-drill GREEN) —
+    # flip the marker's verified flag. Atomic tmp+mv so no reader sees a partial
+    # meta. NON-FATAL: a landed swap must not be misreported because a meta
+    # rewrite failed — journal the failure, WARN on stderr, and let the swap
+    # stand; readers fail safe (an unverified marker keeps them waiting rather
+    # than claiming done). Never runs on the drill / drill-anomaly / rollback
+    # paths: those never reach this point (the drill arm above dies first, the
+    # rollback arm is below), and a rollback restores the PRE-swap meta backup,
+    # so a flipped state cannot survive one.
+    if jq -c --arg t "$(date -u +%FT%TZ)" '.verified=true | .verified_at=$t' "$DEPLOYED_META" \
+         > "$DEPLOYED_META.tmp" 2>/dev/null && mv -f "$DEPLOYED_META.tmp" "$DEPLOYED_META" 2>/dev/null; then
+      jline marker-verify-flip 0 "$(jq -cn '{verified:true, meta:"deployed.meta.json"}')"
+    else
+      jline marker-verify-flip 1 "$(jq -cn '{reason:"verified-flip-failed", meta:"deployed.meta.json"}')"
+      echo "$OC_DEPLOY_PROG: WARNING: could not flip verified=true on $DEPLOYED_META — the swap stands; readers treat the marker as unverified until the next swap rewrites it" >&2
     fi
     sidecar_sync "$EXPECTED" "$DRILL"
     # --- ATTRIBUTION BEFORE THE RECEIPT (#223) --------------------------------

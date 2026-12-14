@@ -379,9 +379,15 @@ case "$1" in
         "$(dirname "$0")/write-marker" "$d" || true
         echo "HANDOFF: Phase B transient unit owns the swap (fake) — poll exits pre-bounce by design"
         exit 0 ;;
-  status) # read-only marker view — the same surface the real tool exposes
+  status) # read-only marker view — the same surface the real tool exposes.
+        # #404: the real oc-status emits `deployed.verified` and LEG5 confirms
+        # ONLY on verified==true, so a stub that omits the key models a response
+        # the real tool cannot produce (and every green LEG5 arm would silently
+        # stop confirming). The fixture's swap is complete — write-marker wrote
+        # the meta and nothing here is mid-flight — so the faithful value is
+        # true. The unverified case has its own stub (fake-deploy-unverified).
         d="${OC_DEPLOY_STATE_DIR:-/tmp}"
-        printf '{\n  "deployed": {\n    "sha": "%s"\n  }\n}\n' "$(cat "$d/deployed.sha" 2>/dev/null)" ;;
+        printf '{\n  "deployed": {\n    "sha": "%s",\n    "verified": true\n  }\n}\n' "$(cat "$d/deployed.sha" 2>/dev/null)" ;;
 esac
 exit 9
 EOF
@@ -2509,7 +2515,8 @@ case "$1" in
         echo "HANDOFF: Phase B transient unit owns the swap (fake) — poll exits pre-bounce by design"
         exit 0 ;;
   status) d="${OC_DEPLOY_STATE_DIR:-/tmp}"
-        printf '{\n  "deployed": {\n    "sha": "%s"\n  }\n}\n' "$(cat "$d/deployed.sha" 2>/dev/null)" ;;
+        # #404: oc-status emits `deployed.verified`; LEG5 confirms only on true.
+        printf '{\n  "deployed": {\n    "sha": "%s",\n    "verified": true\n  }\n}\n' "$(cat "$d/deployed.sha" 2>/dev/null)" ;;
 esac
 exit 9
 EOF
@@ -3621,7 +3628,9 @@ case "$1" in
     # window. Real oc-status makes a gh API round trip here; 5 s is conservative.
     sleep 5
     d="${OC_DEPLOY_STATE_DIR:-/tmp}"
-    printf '{\n  "deployed": {\n    "sha": "%s"\n  }\n}\n' "$(cat "$d/deployed.sha" 2>/dev/null)" ;;
+    # #404: the swap this stub models has COMPLETED (write-marker ran in poll),
+    # so the faithful answer is verified:true — LEG5 confirms only on true.
+    printf '{\n  "deployed": {\n    "sha": "%s",\n    "verified": true\n  }\n}\n' "$(cat "$d/deployed.sha" 2>/dev/null)" ;;
   *) exec "$(dirname "$0")/fake-deploy" "$@" ;;
 esac
 SWAPWIN
@@ -4132,7 +4141,10 @@ PROBE359
 #!/usr/bin/env bash
 case "$1" in
   poll)   echo "HANDOFF: Phase B transient unit owns the swap (fake) — poll exits pre-bounce by design"; exit 0 ;;
-  status) printf '{\n  "deployed": {\n    "sha": "%s"\n  }\n}\n' "$(cat "${OC_DEPLOY_STATE_DIR:-/tmp}/deployed.sha" 2>/dev/null)" ;;
+  # #404: this stub never moves the marker, so the leg's subject is the sha not
+  # matching; verified:true keeps the response contract-faithful so the arm still
+  # tests the DEADLINE branch rather than silently falling out on the flag.
+  status) printf '{\n  "deployed": {\n    "sha": "%s",\n    "verified": true\n  }\n}\n' "$(cat "${OC_DEPLOY_STATE_DIR:-/tmp}/deployed.sha" 2>/dev/null)" ;;
   *)      exec "$(dirname "$0")/fake-deploy" "$@" ;;
 esac
 exit 9
@@ -4290,7 +4302,9 @@ case "$1" in
     exit 0 ;;
   status)
     d="${OC_DEPLOY_STATE_DIR:-/tmp}"
-    printf '{\n  "deployed": {\n    "sha": "%s"\n  }\n}\n' "$(cat "$d/deployed.sha" 2>/dev/null)" ;;
+    # #404: verified:true keeps the response contract-faithful (LEG5 confirms
+    # only on true); what this leg asserts is WHICH sha got installed.
+    printf '{\n  "deployed": {\n    "sha": "%s",\n    "verified": true\n  }\n}\n' "$(cat "$d/deployed.sha" 2>/dev/null)" ;;
   *) exec "$(dirname "$0")/fake-deploy" "$@" ;;
 esac
 exit 9
@@ -5127,6 +5141,94 @@ EOF
       bad "retired-landing-verb-dry-run-exempt: the fence caught the blessed --dry-run rehearsal" ;;
     *) ok "retired-landing-verb-dry-run-exempt: --dry-run passes the fence (rc=$RC)" ;;
   esac
+
+  # ---------------------------------------------------------------------
+  # 404. DEFECT A ON THE CONSUMER SIDE: LEG5 must not confirm a swap the marker
+  #      has not verified, and the legacy-compat promise must hold END TO END.
+  #
+  #      The product edits are: oc-swap writes `"verified":false` at seq 7 and
+  #      flips it true after post-verify (non-drill GREEN); oc-status reports
+  #      `deployed.verified`; leg5_read_deployed_sha returns the sha ONLY when
+  #      that bool is true. The three states a reader can meet are DIFFERENT
+  #      FACTS and each has an arm here:
+  #        (a) verified:false -> leg5 prints NOTHING (the swap is in flight: the
+  #            sha is installed but post-verify has not confirmed it, which is
+  #            the whole window #404 is about)
+  #        (b) legacy meta, NO `verified` key -> leg5 DOES confirm. oc-status
+  #            reads a keyless meta as true (no pre-#404 writer ever emitted a
+  #            half-state), and that compat rule is only worth anything if it
+  #            survives the consumer — a reader-side promise leg5 ignores is
+  #            decoration.
+  #        (c) verified:true -> confirms (the positive control: without it, an
+  #            arm that never returns a sha for any input would pass (a)+(b)).
+  #
+  #      This drives the REAL oc-status binary and the REAL leg5_read_deployed_sha
+  #      extracted from the file under test — no re-implemented reader, so a
+  #      regression in either half reddens here. OC_DEPLOY_STATE_DIR is
+  #      fixture-local, so no box state is read.
+  # ---------------------------------------------------------------------
+  sed -n '/^leg5_read_deployed_sha()/,/^}/p' "$SELF" > "$T/d404-l5.sh"
+  if [ ! -s "$T/d404-l5.sh" ]; then
+    bad "404-extract: leg5_read_deployed_sha not found in \$SELF"
+  else
+    cat > "$T/d404-probe.sh" <<'D404PROBE'
+#!/usr/bin/env bash
+# $1 = extracted leg5_read_deployed_sha; reads the fixture state dir from env.
+set -u
+. "$1"
+FORK_REPO="$D404_FORK_REPO"
+STATUS_BIN="$D404_STATUS_BIN"
+leg5_read_deployed_sha
+D404PROBE
+    _d404sha="1111111111111111111111111111111111111111"
+    _d404() { # <arm> <meta-json|""> -> stdout of the real leg5 reader
+      local arm="$1" meta="${2:-}" sd="$T/d404-$1"
+      rm -rf "$sd"; mkdir -p "$sd"
+      printf '%s\n' "$_d404sha" > "$sd/deployed.sha"
+      [ -n "$meta" ] && printf '%s\n' "$meta" > "$sd/deployed.meta.json"
+      D404_FORK_REPO="$T/clone" D404_STATUS_BIN="$TOOLS_DIR/ship/oc-status" \
+        OC_DEPLOY_STATE_DIR="$sd" OC_TOOLS_NOLOG=1 NOTIFY_SESSION= \
+        bash "$T/d404-probe.sh" "$T/d404-l5.sh" 2>/dev/null
+    }
+    _d404_unv='{"sha":"1111111111111111111111111111111111111111","run_id":999,"artifact_sha256":"aa","features":"telegram","swapped_at":"2026-09-11T12:00:00Z","auth":"auto-swap","prev_sha":"none","verified":false}'
+    _d404_legacy='{"sha":"1111111111111111111111111111111111111111","run_id":999,"artifact_sha256":"aa","features":"telegram","swapped_at":"2026-09-11T12:00:00Z","auth":"auto-swap","prev_sha":"none"}'
+    _d404_ver='{"sha":"1111111111111111111111111111111111111111","run_id":999,"artifact_sha256":"aa","features":"telegram","swapped_at":"2026-09-11T12:00:00Z","auth":"auto-swap","prev_sha":"none","verified":true}'
+
+    # (a) unverified: LEG5 must NOT confirm.
+    _got="$(_d404 unv "$_d404_unv")"
+    [ -z "$_got" ] && ok "404-a1-leg5-does-not-confirm-unverified" \
+      || bad "404-a1-leg5-does-not-confirm-unverified: leg5 returned '$_got' for a verified:false meta — the swap is still in flight"
+    # (b) legacy (no `verified` key): the compat rule must survive the consumer.
+    _got="$(_d404 legacy "$_d404_legacy")"
+    [ "$_got" = "$_d404sha" ] && ok "404-a4-legacy-meta-still-confirms-through-leg5" \
+      || bad "404-a4-legacy-meta-still-confirms-through-leg5: got '$_got' — a pre-#404 meta no longer confirms, which strands every existing deployment"
+    # (c) POSITIVE CONTROL: a verified meta confirms. Without this, (a) and (b)
+    #     would both pass on a reader that never returns anything.
+    _got="$(_d404 ver "$_d404_ver")"
+    [ "$_got" = "$_d404sha" ] && ok "404-a2-verified-meta-confirms" \
+      || bad "404-a2-verified-meta-confirms: got '$_got' — the verified path does not confirm, so (a)/(b) prove nothing"
+    # MUTATION CONTROL: neuter the verified gate in a copy of the reader (accept
+    # any sha, as the pre-#404 read did) and (a) must redden — i.e. the arm
+    # above is not vacuous.
+    sed 's@if (\.deployed\.verified == true) then (\.deployed\.sha // empty) else empty end@.deployed.sha // empty@' \
+      "$T/d404-l5.sh" > "$T/d404-l5-neuter.sh" 2>/dev/null || true
+    if cmp -s "$T/d404-l5.sh" "$T/d404-l5-neuter.sh"; then
+      bad "404-m5: the sed matched NOTHING (the leg5 mutation control is vacuous)"
+    else
+      _got="$(D404_FORK_REPO="$T/clone" D404_STATUS_BIN="$TOOLS_DIR/ship/oc-status" \
+        OC_DEPLOY_STATE_DIR="$T/d404-unv" OC_TOOLS_NOLOG=1 NOTIFY_SESSION= \
+        bash "$T/d404-probe.sh" "$T/d404-l5-neuter.sh" 2>/dev/null)"
+      [ "$_got" = "$_d404sha" ] && ok "404-m5-neutered-gate-confirms-unverified (arm (a) reddens)" \
+        || bad "404-m5: neutering the gate did NOT make the reader confirm an unverified meta — arm (a) cannot redden"
+    fi
+    # the fixture must be REACHED: if oc-status emitted no `verified` key at all
+    # the (c) control would already fail, but assert the JSON shape directly so
+    # a reader-side regression names itself instead of surfacing as a leg5 miss.
+    _js="$(OC_DEPLOY_STATE_DIR="$T/d404-unv" OC_TOOLS_NOLOG=1 "$TOOLS_DIR/ship/oc-status" status --json 2>/dev/null)"
+    printf '%s' "$_js" | jq -e '.deployed.verified == false' >/dev/null 2>&1 \
+      && ok "404-a1-oc-status-json-carries-verified-false" \
+      || bad "404-a1-oc-status-json-carries-verified-false: $_js"
+  fi
 
   # #196 Leg 1: SKIP is a THIRD verdict, never folded into PASS. A host-bound
   # truncation must be visible on the summary line so a reader cannot mistake a

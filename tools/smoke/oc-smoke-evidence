@@ -643,6 +643,12 @@ SRC_SHA="$(jq -r '.sha // ""' "$STATE_DIR/deployed.meta.json")"
 ART_SHA="$(jq -r '.artifact_sha256 // ""' "$STATE_DIR/deployed.meta.json")"
 RUN_ID="$(jq -r '.run_id // ""' "$STATE_DIR/deployed.meta.json")"
 SWAP_AT="$(jq -r '.swapped_at // ""' "$STATE_DIR/deployed.meta.json")"
+# #404: a meta written by the seq-7 swap carries "verified":false until the
+# post-verify leg flips it. Absent key = a meta from before #404 = true (that
+# writer never emitted a half-state). Printing only the identity lines let a
+# reader conclude "this is the deployed artifact" while the swap was still in
+# flight, so the row is emitted BESIDE them rather than instead of them.
+VERIFIED="$(jq -r 'if has("verified") then (.verified|tostring) else "true" end' "$STATE_DIR/deployed.meta.json")"
 DEPLOYED_SHA="$(head -1 "$STATE_DIR/deployed.sha" 2>/dev/null || echo '')"
 
 # TSV evidence block
@@ -654,8 +660,14 @@ echo -e "source_sha\t$SRC_SHA"
 echo -e "deployed.sha\t$DEPLOYED_SHA"
 echo -e "run_id\t$RUN_ID"
 echo -e "swapped_at\t$SWAP_AT"
+echo -e "verified\t$VERIFIED"
 
 rc=0
+# #404: SAY it in words too — a bare `verified false` row is easy to read past,
+# and this tool's whole job is to hand a reader an evidence block they can trust.
+if [ "$VERIFIED" = "false" ]; then
+  echo -e "post_verify\tPENDING — swap in flight: this meta is the seq-7 write and the post-verify leg has NOT confirmed it yet"
+fi
 if [ -n "$ART_SHA" ]; then
   if [ "$EXE_SHA" = "$ART_SHA" ]; then
     echo -e "identity\tMATCH (running exe == run $RUN_ID artifact)"

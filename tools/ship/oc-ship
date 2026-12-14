@@ -873,13 +873,28 @@ _chain_exit_handler() {
       # both are guarded for the ERR-EXIT contract of this trap (a failing
       # command substitution here REPLACES the chain's rc — see the `_dep` guard
       # in _chain_wake_arming_lane, which this mirrors).
-      local _sig_dep=""
+      local _sig_dep="" _sig_unv="true" _sig_unv_txt=""
       if [ "${SWAP_DISPATCHED:-0}" = "1" ] && [ -n "${STATE_DIR:-}" ] \
          && [ -r "${STATE_DIR:-}/deployed.sha" ]; then
         _sig_dep="$(cat "${STATE_DIR:-}/deployed.sha" 2>/dev/null)" || _sig_dep=""
       fi
       _sig_dep="$(printf '%s' "$_sig_dep" | tr -d ' \n\r\t')" || _sig_dep=""
-      if [ -n "$_sig_dep" ] && [ "$_sig_dep" = "${SHA:-}" ]; then
+      # #404: THE MARKER ALONE IS NOT A LANDING CLAIM. The seq-7 swap writes the
+      # sha into deployed.sha BEFORE post-verify has confirmed the new binary is
+      # what is running, so a marker read here can describe a swap still in
+      # flight — exactly the window this trap fires in (the chain is killed
+      # between dispatch and the poll's confirmation). deployed.meta.json's
+      # `verified` is what separates the two; a meta WITHOUT the key is a
+      # pre-#404 writer that never emitted a half-state, and a missing meta is
+      # the same (no claim to distrust), so both read as verified.
+      if [ -n "${STATE_DIR:-}" ] && [ -r "${STATE_DIR:-}/deployed.meta.json" ]; then
+        _sig_unv="$(jq -r 'if has("verified") then (.verified|tostring) else "true" end' "${STATE_DIR:-}/deployed.meta.json" 2>/dev/null)" || _sig_unv="true"
+      fi
+      [ -n "$_sig_unv" ] || _sig_unv="true"
+      if [ "$_sig_unv" != "true" ] && [ -n "$_sig_dep" ] && [ "$_sig_dep" = "${SHA:-}" ]; then
+        _sig_unv_txt=" — NOTE: deployed.sha carries this sha but deployed.meta.json has verified=$_sig_unv (the seq-7 write; post-verify has not confirmed it), so the marker is NOT a confirmed landing and this row claims none"
+      fi
+      if [ -n "$_sig_dep" ] && [ "$_sig_dep" = "${SHA:-}" ] && [ "$_sig_unv" = "true" ]; then
         # ---- DEPLOYED: the swap landed after the chain stopped --------------
         # ONE terminal row, and its state is the measured one. The signal is
         # not lost — it stays in this row's prose and in the cancel_class /
@@ -919,9 +934,9 @@ _chain_exit_handler() {
         # indistinguishable from in here. The row now states the measurement
         # (which signal, at which rc, and what the dispatch/marker state was)
         # and says plainly that the ORIGIN is not recorded.
-        journal "CANCELLED rc=$rc signal=${CHAIN_SIGNAL_NAME:-TERM} — terminated by a signal (post-mortem; SIGKILL cannot be trapped)" CANCELLED || true
+        journal "CANCELLED rc=$rc signal=${CHAIN_SIGNAL_NAME:-TERM} — terminated by a signal (post-mortem; SIGKILL cannot be trapped)${_sig_unv_txt}" CANCELLED || true
         manifest_stamp ABANDONED "$SHA" \
-          "manifest ABANDONED for sha=$SHA on branch=$BRANCH: the chain was terminated by ${CHAIN_SIGNAL_NAME:-TERM} (rc=$rc) and no swap of this sha was measured to have landed by it (swap_dispatched=${SWAP_DISPATCHED:-0}, deployed.sha=${_sig_dep:-<absent>}). ABANDONED here means the lane that opened the manifest stopped before an outcome was recorded — nothing REFUSED the orders, which is what separates it from FAILED_* (gate/deploy verdicts). WHO sent the signal is NOT recorded: this chain cannot observe its sender, so this row names none, and it must not be read as one." \
+          "manifest ABANDONED for sha=$SHA on branch=$BRANCH: the chain was terminated by ${CHAIN_SIGNAL_NAME:-TERM} (rc=$rc) and no swap of this sha was measured to have landed by it (swap_dispatched=${SWAP_DISPATCHED:-0}, deployed.sha=${_sig_dep:-<absent>}${_sig_unv_txt}). ABANDONED here means the lane that opened the manifest stopped before an outcome was recorded — nothing REFUSED the orders, which is what separates it from FAILED_* (gate/deploy verdicts). WHO sent the signal is NOT recorded: this chain cannot observe its sender, so this row names none, and it must not be read as one." \
           "" "oc-ship (chain terminated by signal)"
       fi
     elif [ "$rc" -eq 0 ]; then
@@ -955,13 +970,23 @@ _chain_exit_handler() {
       # class where the marker ALREADY carried the sha (or a swap for it was
       # demonstrably still running) and the record still said FAILED. It cannot
       # see the future, and it must not be read as making that class impossible.
-      local _f_dep="" _l5units="" _l5rc=0 _l5one=""
+      local _f_dep="" _l5units="" _l5rc=0 _l5one="" _f_unv="true" _f_unv_txt=""
       if [ "${SWAP_DISPATCHED:-0}" = "1" ] && [ -n "${STATE_DIR:-}" ] \
          && [ -r "${STATE_DIR:-}/deployed.sha" ]; then
         _f_dep="$(cat "${STATE_DIR:-}/deployed.sha" 2>/dev/null)" || _f_dep=""
       fi
       _f_dep="$(printf '%s' "$_f_dep" | tr -d ' \n\r\t')" || _f_dep=""
-      if [ -n "$_f_dep" ] && [ "$_f_dep" = "${SHA:-}" ]; then
+      # #404: same gate as the signal arm above — the marker carries the sha
+      # from the seq-7 write, BEFORE post-verify confirms the new binary is the
+      # running one, so a marker read here is not by itself a landing claim.
+      if [ -n "${STATE_DIR:-}" ] && [ -r "${STATE_DIR:-}/deployed.meta.json" ]; then
+        _f_unv="$(jq -r 'if has("verified") then (.verified|tostring) else "true" end' "${STATE_DIR:-}/deployed.meta.json" 2>/dev/null)" || _f_unv="true"
+      fi
+      [ -n "$_f_unv" ] || _f_unv="true"
+      if [ "$_f_unv" != "true" ] && [ -n "$_f_dep" ] && [ "$_f_dep" = "${SHA:-}" ]; then
+        _f_unv_txt=" — NOTE: deployed.sha carries this sha but deployed.meta.json has verified=$_f_unv (the seq-7 write; post-verify has not confirmed it), so the marker is NOT a confirmed landing and this row claims none"
+      fi
+      if [ -n "$_f_dep" ] && [ "$_f_dep" = "${SHA:-}" ] && [ "$_f_unv" = "true" ]; then
         # ---- 1. SWAPPED-THEN-FAILED: the swap landed despite the rc ---------
         # ONE terminal row, and its state is the measured one. The non-zero rc
         # is NOT lost — it stays in this row's prose and in the refusal_class
@@ -1002,9 +1027,9 @@ _chain_exit_handler() {
           # recorded YET". The unit is NAMED so a reader can re-read the host
           # instead of re-running the chain (a re-run here would double-swap).
           _l5one="$(printf '%s' "$_l5units" | tr '\n' ' ' | sed 's/ *$//')" || _l5one=""
-          journal "FAIL rc=$rc — UNFINISHED measurement: a swap for this sha is STILL IN FLIGHT (unit $_l5one), so this is not a failed ship — re-read with oc-status poll --execute before re-arming" ABANDONED || true
+          journal "FAIL rc=$rc — UNFINISHED measurement: a swap for this sha is STILL IN FLIGHT (unit $_l5one), so this is not a failed ship — re-read with oc-status poll --execute before re-arming${_f_unv_txt}" ABANDONED || true
           manifest_stamp ABANDONED "$SHA" \
-            "manifest ABANDONED for sha=$SHA on branch=$BRANCH: the chain exited rc=$rc and deployed.sha=${_f_dep:-<absent>} does not carry this sha yet, but a swap for this sha is STILL IN FLIGHT (unit $_l5one) — nothing REFUSED this order and nothing failed: the swap has not finished, so no outcome can be recorded yet. Re-read the host with 'oc-status poll --execute' rather than re-running the chain (a re-run would double-swap). Recorded by the chain's EXIT trap at stamp time." \
+            "manifest ABANDONED for sha=$SHA on branch=$BRANCH: the chain exited rc=$rc and deployed.sha=${_f_dep:-<absent>} does not carry this sha yet, but a swap for this sha is STILL IN FLIGHT (unit $_l5one)${_f_unv_txt} — nothing REFUSED this order and nothing failed: the swap has not finished, so no outcome can be recorded yet. Re-read the host with 'oc-status poll --execute' rather than re-running the chain (a re-run would double-swap). Recorded by the chain's EXIT trap at stamp time." \
             "" "oc-ship (swap for this sha still in flight)"
           CHAIN_TERMINAL=1
         elif [ "$_l5rc" -eq 2 ]; then
@@ -1014,9 +1039,9 @@ _chain_exit_handler() {
           # chain did exit non-zero and nothing was measured to have landed) but
           # the row must SAY the state was unreadable, so no reader concludes an
           # absence that was never observed.
-          journal "FAIL rc=$rc — chain exited non-zero; the swap-unit list was UNREADABLE, so this row reports NO absence — it does not claim the swap was not running (deployed.sha=${_f_dep:-<absent>})" FAILED || true
+          journal "FAIL rc=$rc — chain exited non-zero; the swap-unit list was UNREADABLE, so this row reports NO absence — it does not claim the swap was not running (deployed.sha=${_f_dep:-<absent>})${_f_unv_txt}" FAILED || true
         else
-          journal "FAIL rc=$rc — chain exited non-zero" FAILED || true
+          journal "FAIL rc=$rc — chain exited non-zero${_f_unv_txt}" FAILED || true
         fi
       fi
     fi
@@ -3711,15 +3736,21 @@ fi
 # Extracted from the two byte-identical read+sed pairs in the LEG5 poll loop and its
 # deadline re-read. They were the same expression twice, which is a drift hazard: the
 # loop and the deadline verdict must never disagree about what "deployed" means.
-# The sed range scopes the match to the `deployed` OBJECT, so a future sibling sha
-# field cannot satisfy the check by accident. Prints nothing when the marker is
-# absent or unreadable — callers compare against "$SHA" and treat empty as "not yet".
+# #404 defect A: the marker is written BEFORE post-verify can run (oc-swap seq 7,
+# deliberate — it closes the 03:11Z crash gap), so a bare sha read can confirm a swap
+# that is still in flight. `deployed.verified` is the writer's own statement of
+# whether post-verify matched: the sha is returned ONLY when it is true. false or
+# null (no meta / legacy without the key read as true in oc-status) prints nothing,
+# and the caller keeps polling — the in-flight/timeout diagnosis below already
+# handles "not yet" truthfully. jq reads the whole `deployed` object rather than a
+# sed range, so a future sibling sha field cannot satisfy the check by accident.
+# Prints nothing when the marker is absent, unreadable, or unverified.
 leg5_read_deployed_sha() {
   local out
   set +e
   out="$(cd "$FORK_REPO" && OC_TOOLS_NOLOG=1 NOTIFY_SESSION= "$STATUS_BIN" status --json 2>/dev/null)"
   set -e
-  printf '%s\n' "$out" | sed -n '/"deployed"[[:space:]]*:/,/}/s/.*"sha"[[:space:]]*:[[:space:]]*"\([0-9a-f]\{40\}\)".*/\1/p' | head -1
+  printf '%s\n' "$out" | jq -r 'if (.deployed.verified == true) then (.deployed.sha // empty) else empty end' 2>/dev/null | head -1
 }
 
 while [ "$SWAP_WAITED" -lt "$SWAP_WAIT" ]; do
