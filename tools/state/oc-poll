@@ -371,11 +371,35 @@ cmd_open() {
   IFS= read -r _first < "$targets" || _first=""
   case "$_first" in
     "# since="*) : ;;
-    *) die 2 "open: $targets has no provenance header (line 1 must be '# since=<cutoff> wave_open=<build instant> tool=oc-roster-poll-targets') — build the list with 'oc-roster poll-targets --since <prev close> [--wave-open <build>] --out <file>'; a hand-written target list is the defect this refusal exists to remove" ;;
+    *) die 2 "open: $targets has no provenance header (line 1 must be '# since=<cutoff> wave_open=<build instant> tool=oc-roster-poll-targets') — build the list with 'oc-roster poll-targets --since <prev close> --wave-open <build instant> --out <file>'; a hand-written target list is the defect this refusal exists to remove" ;;
   esac
+  # ---- #396: the CUTOFF the predicate actually ran on, not the one claimed ---
+  # The builder writes `since=` (the caller's raw argument) AND `cutoff=` (the
+  # operative instant after the one-working-day cap). Before #396 the census
+  # recorded only `since`, so a capped run was indistinguishable from an uncapped
+  # one: c32's census said `since=2026-12-03T19:13:57Z` while the predicate ran
+  # on a cutoff ten days later. A clamp that a reader cannot see is a silent
+  # rewrite of the caller's argument, so both are frozen here.
+  local _cutoff="" _clamped="" _waveopen="" _hdrsince=""
+  _cutoff="$(printf '%s\n' "$_first" | sed -n 's/.*[[:space:]]cutoff=\([^[:space:]]*\).*/\1/p')"
+  _clamped="$(printf '%s\n' "$_first" | sed -n 's/.*[[:space:]]clamped=\([^[:space:]]*\).*/\1/p')"
+  _waveopen="$(printf '%s\n' "$_first" | sed -n 's/.*[[:space:]]wave_open=\([^[:space:]]*\).*/\1/p')"
+  _hdrsince="$(printf '%s\n' "$_first" | sed -n 's/^#[[:space:]]*since=\([^[:space:]]*\).*/\1/p')"
+  # The header is the BUILDER's record of what the predicate ran on; an explicit
+  # --since is a human's claim about it. Prefer the flag (a caller may be
+  # re-stating a historical window), but fall back to the header rather than
+  # record `null` for a list that plainly names its own cutoff.
+  [ -n "$since" ] || since="$_hdrsince"
+  # A LEGACY header (built before #396) carries neither `cutoff=` nor `clamped=`,
+  # and that is not the same as "unknown": the pre-#396 builder did not cap, so
+  # the predicate ran on `since` itself. Recording `null` there would make every
+  # historical census unreadable; recording `since`/`false` states the fact that
+  # actually held. A header that DOES carry the fields always wins.
+  [ -n "$_cutoff" ] || _cutoff="$since"
+  [ -n "$_clamped" ] || _clamped=0
   mkdir -p "$dir" || die 4 "open: cannot create poll dir: $dir"
   cp "$targets" "$dir/targets.txt" || die 4 "open: cannot copy $targets -> $dir/targets.txt"
-  local n tsha ts since_json
+  local n tsha ts since_json cutoff_json clamped_json waveopen_json
   # Count TARGETS, not lines: the provenance header is a comment, and a
   # denominator that includes it is off by one on every poll.
   n="$(grep -v '^[[:space:]]*#' "$dir/targets.txt" 2>/dev/null | grep -c '[^[:space:]]')" || n=0
@@ -383,6 +407,9 @@ cmd_open() {
   tsha="$(sha "$dir/targets.txt")"; [ -n "$tsha" ] || die 4 "open: cannot hash $dir/targets.txt"
   ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   if [ -n "$since" ]; then since_json="\"$(json_esc "$since")\""; else since_json="null"; fi
+  if [ -n "$_cutoff" ]; then cutoff_json="\"$(json_esc "$_cutoff")\""; else cutoff_json="null"; fi
+  if [ -n "$_waveopen" ]; then waveopen_json="\"$(json_esc "$_waveopen")\""; else waveopen_json="null"; fi
+  case "$_clamped" in 1) clamped_json="true" ;; 0) clamped_json="false" ;; *) clamped_json="null" ;; esac
   # census.json is written ONCE and never rewritten: a reader that finds it
   # unchanged has proof that nothing re-derived the predicate underneath it.
   {
@@ -392,7 +419,10 @@ cmd_open() {
     printf '  "predicate": {\n'
     printf '    "kind": "frozen-target-list",\n'
     printf '    "source": "%s",\n' "$(json_esc "$targets")"
-    printf '    "since": %s\n' "$since_json"
+    printf '    "since": %s,\n' "$since_json"
+    printf '    "cutoff": %s,\n' "$cutoff_json"
+    printf '    "clamped": %s,\n' "$clamped_json"
+    printf '    "wave_open": %s\n' "$waveopen_json"
     printf '  },\n'
     printf '  "targets_file": "targets.txt",\n'
     printf '  "targets_count": %s,\n' "$n"
@@ -1193,6 +1223,30 @@ cmd_selftest() {
   eqv "3-census-untouched-by-status" "$c1" "$(sha1 "$T/p1/census.json")"
   has "$(cat "$T/p1/census.json")" '"since": "2026-11-01T00:00:00Z"' "3-census-records-since"
   has "$(cat "$T/p1/census.json")" '"targets_count": 1' "3-census-records-count"
+  # --- arm 3b [#396]: the census records the RAW since and the CLAMPED cutoff
+  # SEPARATELY, so a reader can tell which one the predicate ran on. A census
+  # that names only `since` cannot distinguish a capped run from an uncapped one:
+  # c32's said `since=2026-12-03T19:13:57Z` while the predicate ran ten days
+  # later. The clamp must be AUDITABLE, never silent.
+  # An uncapped list must say so explicitly (`clamped: false`), not omit it.
+  tlist "$T/t3.txt" "$A"        # the legacy HDR: no cutoff=/clamped= fields
+  bash "$ME" open "$T/p3" --targets "$T/t3.txt" --since "2026-11-01T00:00:00Z" >/dev/null 2>&1
+  chk "3b-open-uncapped" 0 $?
+  has "$(cat "$T/p3/census.json")" '"cutoff": "2026-11-01T00:00:00Z"' "3b-uncapped-cutoff-equals-since"
+  has "$(cat "$T/p3/census.json")" '"clamped": false' "3b-uncapped-says-not-clamped"
+  # A CAPPED list (the #396 shape): the header carries cutoff= later than
+  # since= and clamped=1, and the census must freeze BOTH values plus the flag.
+  printf '%s\n' '# since=2026-12-03T19:13:57Z wave_open=2026-12-13T10:14:08Z cutoff=2026-12-12T10:14:08Z clamped=1 workday_s=86400 tool=oc-roster-poll-targets' "$A" > "$T/t4.txt"
+  bash "$ME" open "$T/p4" --targets "$T/t4.txt" >/dev/null 2>&1
+  chk "3b-open-capped" 0 $?
+  _c4="$(cat "$T/p4/census.json")"
+  has "$_c4" '"since": "2026-12-03T19:13:57Z"' "3b-capped-keeps-raw-since"
+  has "$_c4" '"cutoff": "2026-12-12T10:14:08Z"' "3b-capped-records-cutoff"
+  has "$_c4" '"clamped": true' "3b-capped-records-clamped-flag"
+  has "$_c4" '"wave_open": "2026-12-13T10:14:08Z"' "3b-capped-records-wave-open"
+  # The header is honoured when no --since is passed: the builder's record wins
+  # over recording `null` for a list that plainly names its own cutoff.
+  has "$_c4" '"since": "2026-12-03T19:13:57Z"' "3b-header-since-used-when-flag-absent"
 
   # --- arm 4: one index row, row sha == sha256sum of the answer on disk -------
   printf 'answer body A\n' > "$T/bodyA.md"

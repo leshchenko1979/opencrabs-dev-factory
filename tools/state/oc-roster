@@ -31,15 +31,20 @@
 #                                      (phantom = frankenstein claim authors that were
 #                                       SEEN but never attributed — fork #404)
 #   oc-roster classify [--json]        the roster table; tallies go to stderr
-#   oc-roster poll-targets --since <ISO> [--wave-open <ISO>] [--scope <file>]
+#   oc-roster poll-targets --since <ISO> --wave-open <ISO> [--scope <file>]
 #                          [--out <file>] [--json]
 #                                      THE ONLY sanctioned builder of a Duty-4 poll
 #                                      target list (see the verb's own comment).
 #                                      --since  = PREVIOUS cycle's window CLOSE (rc 2
-#                                                 with no default).
-#                                      --wave-open = upper bound; defaults NOW, correct
-#                                                 only at build time (rc 2 if it
-#                                                 precedes --since).
+#                                                 with no default). CAPPED at one
+#                                                 working day before the build
+#                                                 instant (#396): the operative
+#                                                 cutoff is max(--since,
+#                                                 build - OC_ROSTER_WORKDAY_S).
+#                                      --wave-open = upper bound; REQUIRED (#396),
+#                                                 captured BEFORE the wave delivers
+#                                                 (rc 2 if absent, unparseable, or
+#                                                 LATER than the build instant).
 #                                      --scope  = AUDIT ONLY: judge an explicit past
 #                                                 roster (e.g. a cycle's targets.txt)
 #                                                 under the SAME predicate; narrows the
@@ -75,10 +80,10 @@ usage() { # C-#3: --help/-h answers 0 on STDOUT; a usage error answers 2 on STDE
   local rc="${1:-2}"
   if [ "$rc" = 0 ]; then
     echo "usage: $PROG <live|forum|claims|work|classify> [--detail|--json] | --selftest"
-    echo "       $PROG poll-targets --since <ISO8601> [--wave-open <ISO8601>] [--scope <file>] [--out <file>] [--json]"
+    echo "       $PROG poll-targets --since <ISO8601> --wave-open <ISO8601> [--scope <file>] [--out <file>] [--json]"
   else
     echo "usage: $PROG <live|forum|claims|work|classify> [--detail|--json] | --selftest" >&2
-    echo "       $PROG poll-targets --since <ISO8601> [--wave-open <ISO8601>] [--scope <file>] [--out <file>] [--json]" >&2
+    echo "       $PROG poll-targets --since <ISO8601> --wave-open <ISO8601> [--scope <file>] [--out <file>] [--json]" >&2
   fi
   exit "$rc"
 }
@@ -125,6 +130,18 @@ try:
     STALE_DIRTY_H = float(env("OC_ROSTER_STALE_DIRTY_H", "168"))
 except ValueError:
     STALE_DIRTY_H = 168.0
+#: #396: the CEILING on `poll-targets`' cutoff, in seconds. `--since` is the
+#: previous cycle's window CLOSE, which is right at daily cadence and stops
+#: discriminating the moment the cadence gaps: c31 closed 2026-12-03T19:13:57Z
+#: and c32 opened 2026-12-13T10:14:08Z (10 days, no carrier fires the duty —
+#: G-9), so a close-instant cutoff admitted ten days of anything and the 36-lane
+#: roster read 36 targeted / 0 excluded. One working day is the ceiling; the
+#: operative cutoff is `max(--since, build instant - WORKDAY_S)`. Overridable so
+#: a selftest can move it instead of waiting a day.
+try:
+    WORKDAY_S = int(float(env("OC_ROSTER_WORKDAY_S", "86400")))
+except ValueError:
+    WORKDAY_S = 86400
 
 def die(rc, msg):
     sys.stderr.write("oc-roster: %s\n" % msg)
@@ -417,25 +434,78 @@ if verb == "poll-targets":
             "poll open instant. There is no default: an unbounded list is the "
             "defect this verb exists to remove.\n")
         sys.exit(2)
-    cutoff = _iso_to_epoch(since)
-    if cutoff is None:
+    raw_cutoff = _iso_to_epoch(since)
+    if raw_cutoff is None:
         sys.stderr.write("oc-roster: --since %r is not an ISO-8601 instant\n" % since)
         sys.exit(2)
-    # The upper bound defaults to NOW, which is correct AT BUILD TIME: the list
-    # is built before the wave is sent, so there is nothing yet to exclude. A
-    # rebuild AFTER a wave must pass the wave's open instant, or the wave's own
-    # wake messages read back as every lane's last activity.
-    if wave_open:
-        upper = _iso_to_epoch(wave_open)
-        if upper is None:
-            sys.stderr.write("oc-roster: --wave-open %r is not an ISO-8601 instant\n"
-                             % wave_open)
-            sys.exit(2)
-    else:
-        upper = NOW
+    # ---- #396 defect 2: --wave-open is REQUIRED and cannot postdate the build --
+    # It used to default to NOW, which is right only at build time and silently
+    # wrong on any rebuild. Measured on c32: the bound was passed 10:20:00Z
+    # against the wave's own deliveries at 10:07:56-10:19:54Z, i.e. SIX SECONDS
+    # after the last one, so 13 lanes' only in-window message was the wake that
+    # had just been written into them and the roster read 36 targeted / 0
+    # excluded. A bound at or after the build instant cannot exclude the current
+    # wave by construction, so it is refused rather than honoured: a default
+    # here is a value the caller never chose, and this is the one flag whose
+    # wrong value silently inverts the predicate.
+    if not wave_open:
+        sys.stderr.write(
+            "oc-roster: poll-targets requires --wave-open <ISO8601> -- the "
+            "CURRENT wave's open instant, captured BEFORE the wave delivers. It "
+            "has no default: defaulting to NOW is right only at build time and "
+            "on any rebuild the wave's own wake messages read back as every "
+            "lane's last activity (measured on c32: bound 10:20:00Z against "
+            "deliveries 10:07:56-10:19:54Z gave 36 targeted / 0 excluded).\n")
+        sys.exit(2)
+    upper = _iso_to_epoch(wave_open)
+    if upper is None:
+        sys.stderr.write("oc-roster: --wave-open %r is not an ISO-8601 instant\n"
+                         % wave_open)
+        sys.exit(2)
+    if upper > NOW:
+        sys.stderr.write(
+            "oc-roster: --wave-open %r is LATER than the targets-build instant "
+            "%s; a bound at or after the build cannot exclude the current "
+            "wave's own deliveries, so it is refused rather than honoured\n"
+            % (wave_open,
+               datetime.datetime.fromtimestamp(NOW, datetime.timezone.utc)
+               .strftime("%Y-%m-%dT%H:%M:%SZ")))
+        sys.exit(2)
+    # ---- #396 defect 1: the cutoff is CAPPED at one working day --------------
+    # `--since` is the previous cycle's CLOSE, which discriminates only while the
+    # cadence holds. c31 closed 2026-12-03T19:13:57Z and c32 opened
+    # 2026-12-13T10:14:08Z -- ten days, because no carrier fires the duty (G-9)
+    # -- so a close-instant cutoff admitted ten days of anything and the same
+    # 36-lane roster read 36 targeted / 0 excluded. The cap is anchored to the
+    # window's UPPER bound and never to a fixed hour window, because "active
+    # since the last poll" is a CYCLE-LENGTH question: the window is at most one
+    # working day wide, whatever `--since` says. `upper` IS the poll's OPEN
+    # instant now that the flag is required (above), so this is exactly hq.md
+    # §Duty 4's clause -- `max(previous close, poll_open − 1 day)` -- and
+    # deliberately not `build_instant − 1 day`: when the build lags the wave's
+    # open, a build-anchored cap would silently shrink the window BELOW one
+    # working day for no reason, which is the same silent-narrowing class the
+    # clamp exists to make auditable.
+    #
+    # Capped, the same 36-lane roster reads 19 targeted / 17 excluded, and the
+    # lanes it removes are exactly defect 3's: 16 of them last acted on
+    # 2026-12-09 or earlier, 10 of those inside the 18:37-18:40 release
+    # fan-out band, i.e. lanes whose last act was ACKNOWLEDGING a wake.
+    #
+    # Defect 3 is why this cap is the only honest remedy. `last_activity` reads
+    # `messages`, and a wake-and-ack writes messages exactly as real work does:
+    # all 36 lanes carried tool-execution rows in-window (measured: 56,930 tool
+    # rows, 0 lanes at zero), so a tool-presence test discriminates NOTHING.
+    # Recency relative to cycle length is the signal that separates them, and
+    # the cap is where that signal is applied. Do NOT "fix" defect 3 by
+    # demanding a tool call; it was measured and it does not work.
+    cap_epoch = upper - WORKDAY_S
+    cutoff = max(raw_cutoff, cap_epoch)
+    capped = cutoff != raw_cutoff
     if upper < cutoff:
-        sys.stderr.write("oc-roster: --wave-open %r precedes --since %r; the upper "
-                         "bound cannot be earlier than the cutoff\n" % (wave_open, since))
+        sys.stderr.write(
+            "oc-roster: --wave-open %r precedes --since %r; the upper bound "
+            "cannot be earlier than the cutoff\n" % (wave_open, since))
         sys.exit(2)
 
     scope = set(forum_ids(con))
@@ -463,6 +533,24 @@ if verb == "poll-targets":
     targets, excluded = [], []
     for sid, title, _upd in rows:
         ep, src = last_activity(con, sid, cutoff, upper)
+        # #396 defect 3: a lane's recency is classified against BOTH bounds, not
+        # just the operative one. `stale-ack` is the class this defect is about:
+        # the lane's newest message lies INSIDE the previous cycle's window (so
+        # a close-instant cutoff would have counted it as work) but OUTSIDE the
+        # one-working-day ceiling. On c32 that is 16 lanes, 10 of them in the
+        # 18:37-18:40 release fan-out band -- lanes whose last act was
+        # acknowledging a wake. The label is what makes the clamp auditable
+        # rather than a silent rewrite: without it a reader cannot tell a lane
+        # that predates the previous poll (`pre-since`) from one that answered
+        # it and stopped (`stale-ack`), and those are different findings.
+        if ep is None:
+            reason = "silent"
+        elif ep < raw_cutoff:
+            reason = "pre-since"
+        elif ep < cutoff:
+            reason = "stale-ack"
+        else:
+            reason = None
         rec = {"uuid": sid, "title": (title or ""),
                "last_active_epoch": ep,
                "last_active": (datetime.datetime
@@ -472,9 +560,10 @@ if verb == "poll-targets":
                "source": src}
         # A lane born since the last poll has never been asked; every other
         # lane qualifies only on activity at or after the cutoff.
-        if ep is not None and ep >= cutoff:
+        if reason is None:
             targets.append(rec)
         else:
+            rec["reason"] = reason
             excluded.append(rec)
     targets.sort(key=lambda r: r["last_active_epoch"] or 0, reverse=True)
     excluded.sort(key=lambda r: r["last_active_epoch"] or 0, reverse=True)
@@ -483,11 +572,35 @@ if verb == "poll-targets":
     # derived from, so `oc-poll open` can refuse a hand-written list instead of
     # freezing one. It is a COMMENT, not a target -- a reader that counts lines
     # must skip it (oc-poll does).
-    header = "# since=%s wave_open=%s tool=oc-roster-poll-targets\n" % (
-        since, wave_open or "now")
+    #
+    # #396: it carries the RAW `--since` AND the CLAMPED cutoff separately. The
+    # clamp is a judgement made by this tool (the previous close was too old to
+    # discriminate), and a judgement a reader cannot see is indistinguishable
+    # from a silent rewrite of the caller's argument: c32's header would have
+    # read `since=2026-12-03T19:13:57Z` while the predicate actually ran on
+    # `2026-12-12T10:14:08Z`, a ten-day difference. `cutoff=` is the operative
+    # instant; `clamped=1` says the two differ and by how much.
+    cutoff_iso = datetime.datetime.fromtimestamp(
+        cutoff, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    header = ("# since=%s wave_open=%s cutoff=%s clamped=%d workday_s=%d "
+              "tool=oc-roster-poll-targets\n"
+              % (since, wave_open, cutoff_iso, 1 if capped else 0, WORKDAY_S))
+    # The clamp is DISCLOSED on stderr as well as recorded in the header. The
+    # header is read by oc-poll; a human reading the run's output sees only
+    # stderr, and a cap that shrinks the window is exactly the kind of override
+    # this fleet requires to be named rather than inferred (cf. #54's tree leg).
+    if capped:
+        sys.stderr.write(
+            "NOTE(#396): --since %s is more than one working day (%d s) before "
+            "the build instant; the cutoff is CLAMPED to %s. A close-instant "
+            "cutoff is right only at daily cadence, and a cadence gap is exactly "
+            "when it stops discriminating.\n"
+            % (since, WORKDAY_S, cutoff_iso))
 
     if "--json" in opts:
-        doc = {"since": since, "since_epoch": cutoff,
+        doc = {"since": since, "since_epoch": raw_cutoff,
+               "cutoff": cutoff_iso, "cutoff_epoch": cutoff,
+               "clamped": capped, "workday_s": WORKDAY_S,
                "wave_open": wave_open, "wave_open_epoch": upper,
                "forum_chat": FORUM,
                "targeted": len(targets), "excluded": len(excluded),
@@ -511,10 +624,18 @@ if verb == "poll-targets":
             sys.stdout.write(header + lines)
         # An exclusion a reader cannot see is indistinguishable from a lane
         # nobody knew existed: dormant lanes are RECORDED, never silently dropped.
+        # The instant named is the OPERATIVE cutoff, not `--since`: after #396's
+        # clamp those differ, and a reader comparing `last_active` against the
+        # wrong one would conclude the predicate mis-fired. `reason` names WHICH
+        # clause excluded the lane, so a stale-ack (the #396 class) is legible
+        # without re-deriving the cycle's instants by hand.
         for r in excluded:
-            sys.stderr.write("EXCLUDED %s last_active=%s age_h=%s since=%s\n"
-                             % (r["uuid"], r["last_active"] or "never",
-                                "-" if r["age_h"] is None else r["age_h"], since))
+            sys.stderr.write("EXCLUDED %s reason=%s last_active=%s age_h=%s "
+                             "cutoff=%s%s\n"
+                             % (r["uuid"], r["reason"],
+                                r["last_active"] or "never",
+                                "-" if r["age_h"] is None else r["age_h"],
+                                cutoff_iso, " (since=%s)" % since if capped else ""))
     sys.exit(0)
 
 
