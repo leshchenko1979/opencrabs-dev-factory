@@ -58,6 +58,25 @@ TMP_MAX_AGE_H="${OC_HEALTH_TMP_MAX_AGE_H:-48}"
 # three most recent pre-images of every file.
 SIDECAR_KEEP="${OC_HEALTH_SIDECAR_KEEP:-3}"
 SIDECAR_MAX_AGE_H="${OC_HEALTH_SIDECAR_MAX_AGE_H:-48}"
+# J-F4 (factory #361): the state-gc backstop. `oc-ship` is the ONLY launcher of
+# the state repo's housekeeping (`oc_ship_state_gc`, tools/ship/oc-ship:2705), so
+# a gc happens only as a SIDE EFFECT OF SHIPPING — and nothing observed that.
+# Read off the live log: the GC ran 5x on 12-07 and 3x on 12-08, then NOTHING
+# from 2026-12-08T18:22:18Z to 2026-12-09T20:22:39Z (26h) while loose objects
+# grew to 540,584 KiB; the run that finally fired reclaimed 527 MiB / 1,881
+# objects, 5.5x the largest prior reclaim. The declared monitor had no arm to
+# receive the law's backstop (`grep state-gc tools/state/oc-health` → 0 matches).
+# Cadence 48h is set from the live file, not from taste: 51 `ok` receipts, median
+# gap 5.2h, max 85.2h — so 48h fires on the 26h-class outage before the repo can
+# reach half a gigabyte, and stays quiet on a normal shipping day.
+GC_CADENCE_H="${OC_HEALTH_GC_CADENCE_H:-48}"
+GC_LOOSE_MIB="${OC_HEALTH_GC_LOOSE_MIB:-64}"
+STATE_GC_LOG="${OC_HEALTH_STATE_GC_LOG:-$STATE/state-gc.log}"
+# The CONSEQUENCE half's subject. Same reason OC_HEALTH_DISK_PCT exists: the arm
+# reads a LIVE object database, so without a seam every selftest leg would be
+# asserting this box's state repo. Defaults to $STATE — production behaviour is
+# unchanged and the hook is only ever set by a test.
+GC_STATE="${OC_HEALTH_GC_STATE:-$STATE}"
 # M2-22 (2026-09-12): the second temp class — `mktemp -d` WORKDIRs left behind by
 # oc-deploy's swap path and by the battery's run_selftest. They reached 3.3G and
 # took the root fs to 85%. Distinct glob + distinct age + a SIGNATURE gate: a
@@ -345,6 +364,29 @@ selftest_impl() {
   printf '{"ts":"2026-09-11T00:00:00Z","tool":"oc-demo","args":"","exit":0,"secs":0.1,"extra":{}}\n' > "$T/tools.log"
   echo '{"workers":[{"uuid":"f1c7c0de-0000-4000-8000-000000000149","role":"editor"}],"events":[]}' > "$T/state/workers-ledger.json"
 
+  # J-F4 (#361): a state-gc receipt that is FRESH, so the backstop arm reads a
+  # clean line on the clean fixture. Without it every "clean => rc 0" leg below
+  # would carry a state-gc-unobserved NOTE — harmless for rc, but it moves the
+  # note COUNT, and one leg (schedulers-unset-direction-note) asserts exactly one.
+  # A fixture must be clean BY CONSTRUCTION, not by the arm being blind.
+  # The CONSEQUENCE half's subject: a real (tiny) object database. 2 MiB of
+  # INCOMPRESSIBLE bytes because `count-objects -v`'s `size:` counts LOOSE object
+  # bytes — a repo of three text objects reports 12 KiB, below any honest
+  # threshold, so a "loose" leg built on it could only ever prove the clean
+  # direction. Measured: this blob lands at ~2072 KiB, between the 1 MiB and
+  # 64 MiB thresholds the legs below compare.
+  mkdir -p "$T/gcrepo"   # `git -C <missing dir>` fails SILENTLY; the fixture must exist first
+  git -C "$T/gcrepo" init -q 2>/dev/null
+  git -C "$T/gcrepo" config user.email t@t; git -C "$T/gcrepo" config user.name t
+  echo z > "$T/gcrepo/f"; git -C "$T/gcrepo" add -A >/dev/null 2>&1
+  git -C "$T/gcrepo" commit -qm init >/dev/null 2>&1
+  head -c 2097152 /dev/urandom > "$T/gcrepo/big.bin"
+  git -C "$T/gcrepo" add -A >/dev/null 2>&1
+  git -C "$T/gcrepo" commit -qm big >/dev/null 2>&1
+  gc_fresh_ts="$(date -u -d '-1 hour' +%Y-%m-%dT%H:%M:%SZ)"
+  printf '%s state-gc ok (12s, reclaimed 71 MiB, loose 74000 -> 0 KiB / 210 -> 0 objs; trigger: loose 74000 KiB >= 64 MiB)\n' \
+    "$gc_fresh_ts" > "$T/state-gc.log"
+
   run() {
     OC_HEALTH_STATE="$T/state" OC_HEALTH_TMP_GLOB="$T/tmp/oc-*" OC_HEALTH_TMP2_GLOB="$T/tmp2/tmp.*" OC_HEALTH_TMP3_GLOB="$T/tmp3/tmp.*" OC_HEALTH_DB="$T/db.sqlite" \
     OC_HEALTH_SKILL_DIR="${SKILL_OVERRIDE:-$T/skill}" OC_HEALTH_FORK="${FORK_OVERRIDE:-$T/fork}" OC_HEALTH_WT_PATTERNS="$T/wt/*" \
@@ -352,6 +394,8 @@ selftest_impl() {
     OC_HEALTH_DISK_PCT="${DISK_PCT_OVERRIDE:-10}" \
     OC_HEALTH_ROTATION_FILE="$T/state/health-rotation.json" OC_HEALTH_SKIP_VERSION=1 \
     OC_HEALTH_PROFILES_TOML="${TOML_OVERRIDE:-$T/profiles.toml}" OC_HEALTH_HOMES_DIR="${HOMES_OVERRIDE:-$T/homes}" \
+    OC_HEALTH_STATE_GC_LOG="${GC_LOG_OVERRIDE:-$T/state-gc.log}" \
+    OC_HEALTH_GC_STATE="${GC_STATE_OVERRIDE:-$T/gcrepo}" OC_HEALTH_GC_LOOSE_MIB="${GC_LOOSE_OVERRIDE:-64}" \
       bash "$SELF" "$@"
   }
 
@@ -374,6 +418,62 @@ selftest_impl() {
   chk "disk-90-critical-rc1" 1 "$RC"
   case "$OUT" in *"disk-critical"*) ok ;; *) bad "disk-90-finding: $OUT" ;; esac
   DISK_PCT_OVERRIDE=
+
+  # 1c. J-F4 (#361) — the state-gc backstop, BOTH directions, hermetic through
+  #     OC_HEALTH_STATE_GC_LOG (cadence) and OC_HEALTH_GC_STATE (consequence).
+  #     The clean fixture above plants a receipt 1h old, so the FIRST assertion
+  #     here is that a healthy backstop is quiet — a check that could only ever
+  #     fire would pass this file and tell the owner his fleet is broken.
+  RC=0; OUT="$(run --all 2>&1)" || RC=$?
+  chk "state-gc-fresh-rc0" 0 "$RC"
+  case "$OUT" in *"state-gc: ran"*) ok ;; *) bad "state-gc-fresh-cleanline: $OUT" ;; esac
+  case "$OUT" in *"state-gc-stale"*|*"state-gc-loose"*) bad "state-gc-fresh-no-finding: $OUT" ;; *) ok ;; esac
+  # (a) STALE CADENCE. Rewrite the receipt 100h old (> 48h cadence): the repo
+  #     may be perfectly tidy, and the finding still fires — this is the arm the
+  #     law asked for, and the 26h outage is exactly what it must catch.
+  printf '%s state-gc ok (12s, reclaimed 71 MiB, loose 74000 -> 0 KiB / 210 -> 0 objs; trigger: loose 74000 KiB >= 64 MiB)\n' \
+    "$(date -u -d '-100 hour' +%Y-%m-%dT%H:%M:%SZ)" > "$T/state-gc.log"
+  RC=0; OUT="$(run --all 2>&1)" || RC=$?
+  chk "state-gc-stale-rc1" 1 "$RC"
+  case "$OUT" in *"state-gc-stale"*) ok ;; *) bad "state-gc-stale-finding: $OUT" ;; esac
+  #     The threshold itself: 47h is INSIDE the cadence and must stay quiet, so
+  #     the leg above is not simply "any timestamp at all reddens".
+  printf '%s state-gc ok (12s, reclaimed 71 MiB, loose 74000 -> 0 KiB / 210 -> 0 objs; trigger: loose 74000 KiB >= 64 MiB)\n' \
+    "$(date -u -d '-47 hour' +%Y-%m-%dT%H:%M:%SZ)" > "$T/state-gc.log"
+  RC=0; OUT="$(run --all 2>&1)" || RC=$?
+  chk "state-gc-47h-inside-cadence-rc0" 0 "$RC"
+  # (b) A FAILED receipt is reported as its own slug, not as "stale": the two
+  #     ask different questions and send the owner to different places.
+  printf '%s state-gc FAILED (fatal: unable to read tree)\n' \
+    "$(date -u -d '-1 hour' +%Y-%m-%dT%H:%M:%SZ)" > "$T/state-gc.log"
+  RC=0; OUT="$(run --all 2>&1)" || RC=$?
+  chk "state-gc-failed-rc1" 1 "$RC"
+  case "$OUT" in *"state-gc-failed"*) ok ;; *) bad "state-gc-failed-finding: $OUT" ;; esac
+  # (c) CONSEQUENCE. 8 MiB of loose objects against a 64 MiB threshold: clean.
+  #     Then the SAME repo with the threshold dropped to 1 MiB: red. The bytes
+  #     are identical in both runs — only the declared threshold moves — so the
+  #     leg proves the comparison, not the fixture.
+  gc_loose_mib() { du -sm "$T/gcrepo/.git" 2>/dev/null | awk '{print $1}'; }
+  printf '%s state-gc ok (12s, reclaimed 71 MiB, loose 74000 -> 0 KiB / 210 -> 0 objs; trigger: loose 74000 KiB >= 64 MiB)\n' \
+    "$(date -u -d '-1 hour' +%Y-%m-%dT%H:%M:%SZ)" > "$T/state-gc.log"
+  GC_LOOSE_OVERRIDE=64; RC=0; OUT="$(run --all 2>&1)" || RC=$?
+  chk "state-gc-loose-under-threshold-rc0" 0 "$RC"
+  case "$OUT" in *"state-gc-loose"*) bad "state-gc-loose-under-threshold-no-finding: $OUT" ;; *) ok ;; esac
+  GC_LOOSE_OVERRIDE=1; RC=0; OUT="$(run --all 2>&1)" || RC=$?
+  chk "state-gc-loose-over-threshold-rc1" 1 "$RC"
+  case "$OUT" in *"state-gc-loose"*) ok ;; *) bad "state-gc-loose-over-threshold-finding: $OUT" ;; esac
+  GC_LOOSE_OVERRIDE=
+  # (d) ABSENT log is a NOTE, never a finding: a profile that has never shipped
+  #     has no receipts, and reporting that as a defect would be the "unset
+  #     direction" mistake #426 names. rc stays 0, the note count moves.
+  rm -f "$T/state-gc.log"
+  RC=0; OUT="$(run --all --json 2>&1)" || RC=$?
+  chk "state-gc-absent-log-rc0" 0 "$RC"
+  case "$OUT" in *'"slug":"state-gc-unobserved"'*) ok ;; *) bad "state-gc-absent-log-note: $OUT" ;; esac
+  case "$OUT" in *'"slug":"state-gc-stale"'*|*'"slug":"state-gc-loose"'*) bad "state-gc-absent-log-no-finding: $OUT" ;; *) ok ;; esac
+  # restore the fresh receipt for the legs below
+  printf '%s state-gc ok (12s, reclaimed 71 MiB, loose 74000 -> 0 KiB / 210 -> 0 objs; trigger: loose 74000 KiB >= 64 MiB)\n' \
+    "$(date -u -d '-1 hour' +%Y-%m-%dT%H:%M:%SZ)" > "$T/state-gc.log"
 
   # 2. Rotation state creation and advance
   run >/dev/null 2>&1
@@ -484,6 +584,60 @@ selftest_impl() {
   [ -e "$T/state/pacemakers-off" ] && ok || bad "sidecar-reap-marker-survived"
   case "$OUT" in *"sidecar-untracked-source"*) ok ;; *) bad "sidecar-untracked-reported: $OUT" ;; esac
   rm -f "$T/state"/tracked-state.md.*.bak "$T/state"/untracked-state.md.*.bak "$T/state/pacemakers-off"
+
+  # 7b2. D1 (#361) — ROTATION reaps the persistence class, and ONLY there ------
+  # The defect D1 names is not a wrong reaper, it is a reaper NOTHING RUNS: the
+  # SAFE class was gated behind `--reap`, and the one caller that passed it is a
+  # cron that is currently disabled. Measured on the live profile: 893 generated
+  # sidecars / 21.1 MB, 46 already prune-eligible, none pruned. These four legs
+  # pin the whole boundary of the fix, because "rotation reaps" is one word away
+  # from "every invocation reaps" and that would be a data-loss regression:
+  #   (i)   rotation landing on persistence PRUNES (the fix);
+  #   (ii)  an explicit `--class persistence` stays a PURE READ (a named class is
+  #         a question, not a standing order);
+  #   (iii) `--all` stays a PURE READ (a full sweep is a census);
+  #   (iv)  OC_HEALTH_ROTATION_REAP=0 restores the old read-only rotation.
+  # Each leg re-plants 4 prune-eligible sidecars of a TRACKED source so the
+  # observation is independent of what the previous leg left behind.
+  sc_plant() {
+    rm -f "$T/state"/tracked-state.md.*.bak
+    for i in 1 2 3 4; do
+      ts="$(date -u -d "-${i} day" +%Y-%m-%dT%H%M%S)"
+      printf 'x' > "$T/state/tracked-state.md.${ts}Z.bak"
+      touch -d "$i days ago" "$T/state/tracked-state.md.${ts}Z.bak"
+    done
+  }
+  sc_count() { ls -1 "$T/state"/tracked-state.md.*.bak 2>/dev/null | wc -l; }
+  # (i) rotation ON persistence -> 4 becomes 3 (keep newest 3, prune the 4th)
+  sc_plant
+  printf '{"next_class":"persistence","cycle_count":0}\n' > "$T/state/health-rotation.json"
+  RC=0; OUT="$(run 2>&1)" || RC=$?
+  chk "d1-rotation-persistence-prunes" 3 "$(sc_count)"
+  case "$OUT" in *"pruned 1 generated sidecar"*) ok ;; *) bad "d1-rotation-persistence-receipt: $OUT" ;; esac
+  # (ii) an EXPLICIT class must NOT reap, even with rotation state on disk
+  sc_plant
+  printf '{"next_class":"persistence","cycle_count":0}\n' > "$T/state/health-rotation.json"
+  RC=0; OUT="$(run --class persistence 2>&1)" || RC=$?
+  chk "d1-explicit-class-is-a-pure-read" 4 "$(sc_count)"
+  # (iii) --all must NOT reap: a full sweep is a census, not a cleanup
+  sc_plant
+  printf '{"next_class":"persistence","cycle_count":0}\n' > "$T/state/health-rotation.json"
+  RC=0; OUT="$(run --all 2>&1)" || RC=$?
+  chk "d1-all-is-a-pure-read" 4 "$(sc_count)"
+  # (iv) the documented opt-out restores the old behaviour exactly
+  sc_plant
+  printf '{"next_class":"persistence","cycle_count":0}\n' > "$T/state/health-rotation.json"
+  RC=0; OUT="$(OC_HEALTH_ROTATION_REAP=0 run 2>&1)" || RC=$?
+  chk "d1-rotation-reap-optout-is-a-pure-read" 4 "$(sc_count)"
+  # (v) rotation on a NON-persistence class must not reap either — the class
+  #     gate is what keeps this from becoming "rotation reaps everything".
+  sc_plant
+  printf '{"next_class":"git_vcs","cycle_count":0}\n' > "$T/state/health-rotation.json"
+  RC=0; OUT="$(run 2>&1)" || RC=$?
+  chk "d1-rotation-other-class-does-not-reap" 4 "$(sc_count)"
+  rm -f "$T/state"/tracked-state.md.*.bak
+  # leave the pointer where the rotation legs expect it (filesystem next)
+  printf '{"next_class":"filesystem","cycle_count":0}\n' > "$T/state/health-rotation.json"
 
   # 7c. Class: persistence — PROFILE-WIDE sidecar root (#251) ------------------
   # The pre-#251 reaper walked ONLY the state dir, while writers leave
@@ -688,6 +842,7 @@ print(m.group(1) if m else "none")
     OC_HEALTH_SKILL_DIR="$T/skillvt" OC_HEALTH_FORK="$T/fork" OC_HEALTH_WT_PATTERNS="$T/wt/*" \
     OC_HEALTH_LOG="$T/tools.log" OC_HEALTH_DAEMON_LOG_DIR="$T/logs" OC_HEALTH_DETACHED_DIR="$T/detached" \
     OC_HEALTH_DISK_PCT=10 OC_HEALTH_ROTATION_FILE="$T/state/health-rotation.json" OC_HEALTH_SKIP_VERSION=1 \
+    OC_HEALTH_STATE_GC_LOG="${GC_LOG_OVERRIDE:-$T/state-gc.log}" \
       bash "$SELF" "$@"
   }
   # 9f-i. In sync -> the class reports no tools-live finding.
@@ -951,6 +1106,7 @@ print(m.group(1) if m else "none")
     MRC=0; MOUT="$(OC_HEALTH_STATE="$T/state" OC_HEALTH_DB="$T/db.sqlite" OC_HEALTH_LOG="$T/tools.log" \
       OC_HEALTH_PROFILES_TOML="$PH/profiles.toml" OC_HEALTH_HOMES_DIR="$PH/homes" \
       OC_HEALTH_DISK_PCT=10 OC_HEALTH_ROTATION_FILE="$T/state/health-rotation.json" OC_HEALTH_SKIP_VERSION=1 \
+      OC_HEALTH_STATE_GC_LOG="$T/state-gc.log" \
       bash "$MUT" --class probe_homes 2>&1)" || MRC=$?
     rm -f "$MUT"
     chk "CONTROL: neutered orphan arm reports rc 0" 0 "$MRC"
@@ -958,6 +1114,51 @@ print(m.group(1) if m else "none")
     rm -f "$MUT"
     bad "CONTROL: could not neuter the probe-home orphan arm"
   fi
+
+  # CONTROL (J-F4, #361): neuter BOTH state-gc findings and the fixture legs must
+  # flip. Without this the legs above would pass on a tool where the arm is dead
+  # code that happens to print the right strings — the exact vacuous green the
+  # rest of this file's controls exist to prevent. Two mutations, one per half,
+  # because a single mutation only proves the half it touches: the cadence arm
+  # and the consequence arm read DIFFERENT subjects and can rot independently.
+  MUT="$TOOLS_DIR/state/.mutant-health-gc-$$"
+  if sed -e 's/add_finding 0 REPORT state-gc-stale/add_note state-gc-stale/' \
+         -e 's/add_finding 0 REPORT state-gc-loose/add_note state-gc-loose/' \
+         "$SELF" > "$MUT" 2>/dev/null \
+     && ! grep -qF 'add_finding 0 REPORT state-gc-stale' "$MUT" \
+     && ! grep -qF 'add_finding 0 REPORT state-gc-loose' "$MUT"; then
+    # The STALE scenario on disk (100h receipt) is the one that must go quiet.
+    # tools.log is restored too: leg 11 plants a malformed line in it ON PURPOSE,
+    # and a control that inherits that fixture reddens on check 11 rather than on
+    # the arm under test (measured: `11 QUIRK toolslog-malformed`, rc 1, which
+    # reads as "the mutation did not take"). The control's subject is the state-gc
+    # arm and nothing else, so it starts from the same clean fixture run() does.
+    printf '{"ts":"2026-09-11T00:00:00Z","tool":"oc-demo","args":"","exit":0,"secs":0.1,"extra":{}}\n' > "$T/tools.log"
+    printf '%s state-gc ok (12s, reclaimed 71 MiB, loose 74000 -> 0 KiB / 210 -> 0 objs; trigger: x)\n' \
+      "$(date -u -d '-100 hour' +%Y-%m-%dT%H:%M:%SZ)" > "$T/state-gc.log"
+    # The env is run()'s, MUTANT included: an unredirected mutant leg reports this
+    # box's own residue (measured: orphan-worktrees, db-size, daemon-error-spike)
+    # and reads rc 1, "proving" the mutation failed. Same trap the probe-home
+    # control hit. And `--class logs`, not `--all`: the state-gc arm is a BASE
+    # invariant so ANY class reaches it, while `--all` would also pick up the
+    # tmp3 leak fixtures the legs above planted and redden for an unrelated
+    # reason (measured: stale-tmp3-unknown).
+    MRC=0; MOUT="$(OC_HEALTH_STATE="$T/state" OC_HEALTH_TMP_GLOB="$T/tmp/oc-*" OC_HEALTH_TMP2_GLOB="$T/tmp2/tmp.*" OC_HEALTH_TMP3_GLOB="$T/tmp3/tmp.*" OC_HEALTH_DB="$T/db.sqlite" \
+      OC_HEALTH_SKILL_DIR="$T/skill" OC_HEALTH_FORK="$T/fork" OC_HEALTH_WT_PATTERNS="$T/wt/*" \
+      OC_HEALTH_LOG="$T/tools.log" OC_HEALTH_DAEMON_LOG_DIR="$T/logs" OC_HEALTH_DETACHED_DIR="$T/detached" \
+      OC_HEALTH_DISK_PCT=10 OC_HEALTH_ROTATION_FILE="$T/state/health-rotation.json" OC_HEALTH_SKIP_VERSION=1 \
+      OC_HEALTH_PROFILES_TOML="$T/profiles.toml" OC_HEALTH_HOMES_DIR="$T/homes" \
+      OC_HEALTH_STATE_GC_LOG="$T/state-gc.log" OC_HEALTH_GC_STATE="$T/gcrepo" OC_HEALTH_GC_LOOSE_MIB=1 \
+      bash "$MUT" --class logs 2>&1)" || MRC=$?
+    rm -f "$MUT"
+    chk "CONTROL: neutered state-gc arms report rc 0 on a stale 100h receipt AND a 1 MiB threshold" 0 "$MRC"
+  else
+    rm -f "$MUT"
+    bad "CONTROL: could not neuter the state-gc arms"
+  fi
+  # restore the fresh receipt the later legs expect
+  printf '%s state-gc ok (12s, reclaimed 71 MiB, loose 74000 -> 0 KiB / 210 -> 0 objs; trigger: x)\n' \
+    "$(date -u -d '-1 hour' +%Y-%m-%dT%H:%M:%SZ)" > "$T/state-gc.log"
 
   echo "oc-health selftest: PASS=$P FAIL=$F"
   [ "$F" -eq 0 ]
@@ -1035,6 +1236,38 @@ else
   ACTIVE_CLASSES=("$CURRENT_ROTATION_CLASS")
 fi
 
+# D1 (factory #361): ROTATION REAPS THE PERSISTENCE CLASS.
+# The defect is not that the sidecar reaper is wrong -- it is that NOTHING RUNS
+# IT. `--reap` is opt-in, and the only caller that passes it is the hourly cron,
+# which is currently DISABLED (cron_jobs: oc-health-hourly en=0; its rotation
+# history's last_run is 2026-12-01). So the SAFE class has been a report nobody
+# reads: measured on the live profile, 893 generated sidecars / 21.1 MB with 46
+# already prune-eligible and none being pruned. A cleanup that requires an
+# operator to remember a flag is a cleanup that does not happen.
+#
+# Scope is deliberately ONE class, not "rotation now reaps":
+#  - persistence is where the unbounded growth is (sidecars + ledger backups);
+#    both are PRE-IMAGES, i.e. copies of a file that still exists, so pruning
+#    them loses nothing a reader can reconstruct from the source.
+#  - the filesystem class's stale locks and /tmp classes stay OPT-IN. A lock
+#    reaped under a live lane is a worse outcome than a stale lock, and nothing
+#    about the growth defect requires that risk.
+#  - an EXPLICIT `--class persistence` stays a pure read. A named class is a
+#    question ("show me persistence"), not a standing order to remediate; only
+#    the rotation DEFAULT -- the path the cron and every bare invocation take --
+#    acquires the standing order.
+# OC_HEALTH_ROTATION_REAP=0 restores the old read-only rotation for anyone who
+# wants the pure read, and the selftest pins BOTH directions.
+# The condition is ROTATION MODE, not the `--rotate` FLAG: `--rotate` only sets a
+# variable, while the rotation branch is the DEFAULT one (a bare `oc-health` takes
+# it too, oc-health:1150). Gating on the flag would exempt exactly the invocation
+# the cron does not use and leave the defect in place.
+if [ "${OC_HEALTH_ROTATION_REAP:-1}" = "1" ] \
+   && [ "$DO_ALL" = "0" ] && [ -z "$TARGET_CLASS" ] \
+   && [ "$CURRENT_ROTATION_CLASS" = "persistence" ]; then
+  REAP=1
+fi
+
 FINDINGS=0        # count of warn-class findings
 REAPED=0          # count of remediations applied
 FAILED=0          # measurement failures
@@ -1099,6 +1332,85 @@ elif [ "${disk_pct:-0}" -ge 85 ]; then
   add_finding 5 WARN disk-high "root filesystem ${disk_pct}% (warn at 85)"
 else
   clean_line "disk: ${disk_pct}% (headroom OK)"
+fi
+
+# =============================================================================
+# BASE INVARIANT (J-F4, factory #361): the state repo's housekeeping is RUNNING
+# =============================================================================
+# `oc-ship` is the only launcher of `oc_ship_state_gc` (tools/ship/oc-ship:2705),
+# so housekeeping is a side effect of shipping and NOTHING observed whether it
+# happened. That is the whole defect: the law declared this monitor the backstop
+# and the monitor had no arm to receive it. Two independent measurements, because
+# neither alone can answer the question:
+#
+#   (a) CADENCE — did the backstop fire recently? Read off `state-gc.log`, whose
+#       receipt grammar is `state-gc ok|skipped|FAILED`. Measured on the live log
+#       (51 `ok` receipts): median gap 5.2h, max 85.2h, and one 26h hole
+#       (2026-12-08T18:22Z -> 2026-12-09T20:22Z) in which loose objects reached
+#       540,584 KiB and the run that finally fired reclaimed 527 MiB / 1,881
+#       objs — 5.5x the largest prior reclaim. 48h fires on that class of outage
+#       and stays quiet on a normal shipping day.
+#   (b) CONSEQUENCE — is the repo fat RIGHT NOW? `git count-objects -v` on the
+#       state repo, the same read the actuator gates on. This arm exists because
+#       the log CANNOT answer it: every receipt's `loose A -> B KiB` is the value
+#       AT THE TIME OF THAT RUN, and after a successful gc it is 0 — so a log
+#       whose newest line is a month old reports 0 KiB loose and a repo that has
+#       since grown half a gigabyte reads clean. The monitor measures the object
+#       database, not the memory of measuring it.
+#
+# Both are rc-bearing REPORT findings (the tool's rc 1 class): a stale backstop is
+# a real defect, not an observation. An ABSENT log is a note, never a finding — a
+# profile that has never shipped has no receipts and that is not a defect.
+if [ -d "$STATE" ]; then
+  # (a) cadence
+  if [ -r "$STATE_GC_LOG" ]; then
+    # tail -1 of the receipt lines: the log is append-only and the runner stamps
+    # each receipt as it finishes, so the last match IS the newest.
+    gc_last="$(grep -E ' state-gc (ok|skipped|FAILED)' "$STATE_GC_LOG" 2>/dev/null | tail -1)"
+    if [ -z "$gc_last" ]; then
+      add_note state-gc-unobserved "state-gc.log exists but carries no receipt line — the backstop's own record cannot answer whether it ran"
+    else
+      gc_ts="${gc_last%% *}"
+      gc_epoch="$(date -u -d "$gc_ts" +%s 2>/dev/null || echo "")"
+      case "$gc_last" in
+        *" state-gc FAILED"*)
+          add_finding 0 REPORT state-gc-failed "newest state-gc receipt is a FAILURE (${gc_ts}): $(printf '%s' "$gc_last" | cut -c1-160)"
+          ;;
+      esac
+      if [ -z "$gc_epoch" ]; then
+        add_note state-gc-unobserved "newest state-gc receipt has an unparseable timestamp (${gc_ts}) — cadence cannot be measured from it"
+      else
+        gc_age_h=$(( ( $(date +%s) - gc_epoch ) / 3600 ))
+        if [ "$gc_age_h" -ge "$GC_CADENCE_H" ]; then
+          add_finding 0 REPORT state-gc-stale "state-gc last ran ${gc_age_h}h ago (${gc_ts}), cadence ${GC_CADENCE_H}h — housekeeping is a side effect of shipping, so no chain has shipped in that window; the state repo grows unwatched"
+        else
+          clean_line "state-gc: ran ${gc_age_h}h ago (cadence ${GC_CADENCE_H}h)"
+        fi
+      fi
+    fi
+  else
+    add_note state-gc-unobserved "no state-gc.log at ${STATE_GC_LOG} — this profile has never shipped, so there is no backstop receipt to judge"
+  fi
+  # (b) consequence — only when STATE is a git repo, i.e. when there is an object
+  # database to measure. A fixture state dir is not one, and that is not a failure.
+  if [ -d "$GC_STATE/.git" ]; then
+    gc_co="$(git -C "$GC_STATE" count-objects -v 2>/dev/null)"
+    if [ -z "$gc_co" ]; then
+      FAILED=$((FAILED + 1))
+      echo "oc-health: state-gc: 'git count-objects -v' failed in $GC_STATE — the object database could not be measured" >&2
+    else
+      gc_loose_kib="$(printf '%s\n' "$gc_co" | awk '/^size:/{print $2}')"
+      gc_loose_n="$(printf '%s\n' "$gc_co" | awk '/^count:/{print $2}')"
+      [ -n "$gc_loose_kib" ] || gc_loose_kib=0
+      [ -n "$gc_loose_n" ] || gc_loose_n=0
+      gc_min_kib=$(( GC_LOOSE_MIB * 1024 ))
+      if [ "$gc_loose_kib" -ge "$gc_min_kib" ]; then
+        add_finding 0 REPORT state-gc-loose "state repo holds ${gc_loose_kib} KiB in ${gc_loose_n} loose object(s) (threshold ${GC_LOOSE_MIB} MiB) — the byte-aware trigger has not fired, so the backstop is not keeping up"
+      else
+        clean_line "state-gc: ${gc_loose_n} loose obj(s) / ${gc_loose_kib} KiB (threshold ${GC_LOOSE_MIB} MiB)"
+      fi
+    fi
+  fi
 fi
 
 # =============================================================================

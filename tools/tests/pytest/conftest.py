@@ -796,6 +796,18 @@ def health_corpus(root, name="default", dirty=False, materialise=True):
     (base / "state" / "tools.log").write_text(
         '{"ts":"2026-01-01T00:00:00Z","tool":"oc-demo","args":"",'
         '"exit":0,"secs":0.1,"extra":{}}\n')
+    # A state-gc receipt, for the J-F4 backstop arm (#361) — and for the same
+    # reason as tools.log above: the arm's ABSENT branch is a clean line too, so
+    # a corpus without one would exercise no parsing at all. The timestamp is
+    # written as NOW rather than a fixed literal because the arm measures
+    # CADENCE: a hardcoded 2026-01-01 receipt would age past the 48 h threshold
+    # and turn every clean-corpus leg red on the calendar, not on a code change.
+    # The CONSEQUENCE half needs no fixture: ``state/`` here is not a git repo,
+    # so ``git count-objects`` has no subject and the arm skips it.
+    (base / "state" / "state-gc.log").write_text(
+        time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()) +
+        " state-gc ok (12s, reclaimed 71 MiB, loose 74000 -> 0 KiB / "
+        "210 -> 0 objs; trigger: loose 74000 KiB >= 64 MiB)\n")
 
     (base / ".built").write_text("")
     return base
