@@ -694,8 +694,18 @@ def _law_surface():
             out.append((p, rel))
     return out
 
-def _iter_tables(text):
-    """Yield each table as [(lineno, unescaped_pipe_count, raw_line), ...]."""
+def _walk_tables(text):
+    """Yield ``(table, terminator)`` for every table in ``text``.
+
+    ``table`` is the list ``_iter_tables`` yields. ``terminator`` is
+    ``(lineno, raw_line)`` of the first NON-BLANK line that did not start with
+    a pipe after the table began, or ``None`` when the table ran to EOF or was
+    ended by a blank line.
+
+    A terminator is what a row split across physical lines looks like from
+    outside: the continuation lines carry no leading pipe, so a pipe counter
+    never sees them at all (#399).
+    """
     tables, cur, fence = [], [], None
     for i, ln in enumerate(text.split("\n"), 1):
         s = ln.strip()
@@ -707,7 +717,7 @@ def _iter_tables(text):
             elif run[0] == fence[0] and len(run) >= fence[1]:
                 fence = None
             if cur:
-                tables.append(cur)
+                tables.append((cur, (i, ln)))
                 cur = []
             continue
         if fence is not None:
@@ -715,11 +725,16 @@ def _iter_tables(text):
         if s.startswith(PIPE):
             cur.append((i, len(_BARE_PIPE_RE.findall(ln)), ln))
         elif cur:
-            tables.append(cur)
+            # A blank line ends a table CLEANLY — it is not a terminator.
+            tables.append((cur, (i, ln) if s else None))
             cur = []
     if cur:
-        tables.append(cur)
+        tables.append((cur, None))
     return tables
+
+def _iter_tables(text):
+    """Yield each table as [(lineno, unescaped_pipe_count, raw_line), ...]."""
+    return [rows for rows, _term in _walk_tables(text)]
 
 def _scan_tables(text, rel="<fixture>"):
     """[(rel, lineno, header_lineno, want, got, stripped_line)]; [] is clean.
@@ -737,6 +752,62 @@ def _scan_tables(text, rel="<fixture>"):
             if got != want:
                 bad.append((rel, lineno, table[0][0], want, got, raw.strip()))
     return bad
+
+def _scan_terminators(text, rel="<fixture>"):
+    """[(rel, term_lineno, row_lineno, want, got, term_text, row_text)]; [] clean.
+
+    A table whose LAST row is PIPE-SHORT and is immediately followed by a
+    non-blank, non-row line is a row SPLIT across physical lines: the row's tail
+    became an orphan paragraph below the table (#399). A pipe counter reports
+    that as a generic one-pipe shortfall and cannot say the content still exists
+    on the next line; this names the terminator, which is the actionable half.
+
+    The shortfall is what makes it a defect rather than a benign missing blank
+    line: a COMPLETE last row followed by a paragraph is a formatting nit and is
+    deliberately NOT flagged.
+    """
+    bad = []
+    for table, term in _walk_tables(text):
+        if term is None or len(table) < 2:
+            continue
+        want = table[0][1]
+        lineno, got, raw = table[-1]
+        if got != want:
+            bad.append((rel, term[0], lineno, want, got,
+                        term[1].strip(), raw.strip()))
+    return bad
+
+def _scan_surface_terminators():
+    """Every split row in the live law surface, plus the population it walked.
+
+    The population is TABLES WALKED, not terminators: a terminator is a rare
+    shape by design (a well-formed table is followed by a blank line), so
+    counting terminators would give a floor near zero and prove no reach at all.
+    The tables are what the walker must see.
+    """
+    bad, tables = [], 0
+    for path, rel in _law_surface():
+        text = path.read_text(encoding="utf-8", errors="replace")
+        tables += len(_iter_tables(text))
+        bad.extend(_scan_terminators(text, rel))
+    return bad, tables
+
+def _fmt_terminators(bad):
+    return "\n".join(
+        "%s:%d (row@%d) bare=%d want=%d ends %r"
+        % (rel, tln, rln, got, want, (row[-40:] if len(row) > 40 else row))
+        for rel, tln, rln, want, got, _ttxt, row in bad)
+
+
+    bad, files, tables, rows = [], 0, 0, 0
+    for path, rel in _law_surface():
+        files += 1
+        text = path.read_text(encoding="utf-8", errors="replace")
+        found = _iter_tables(text)
+        tables += len(found)
+        rows += sum(len(t) for t in found)
+        bad.extend(_scan_tables(text, rel))
+    return bad, files, tables, rows
 
 def _scan_surface():
     """Every inconsistency in the live law surface, plus the population sizes."""
@@ -924,3 +995,96 @@ def test_fenced_block_is_not_a_table():
     reddened = text + "\n%s b %s 1 %s 2 %s" % (PIPE, PIPE, PIPE, PIPE)
     assert _scan_tables(reddened), \
         "the table AFTER the fence is not being scanned — the fence skip ate it"
+
+# =============================================================================
+# §52 — a row SPLIT across physical lines (#399)
+# =============================================================================
+# §48 counts pipes per row. That catches an INTRA-row stray pipe and is
+# structurally blind to the opposite shape: a row broken across physical lines,
+# where the continuation carries no leading `|` and is therefore not a row at
+# all. Measured at `d53650bbb`: `reference-tools.md:43` ended `named explicitly:`
+# and four continuation lines held the rest of the cell, rendering as an orphan
+# paragraph below the table while the bytes sat intact. HQ joined it in
+# `132446ee1`; this section is the guard that keeps it joined.
+
+def test_no_split_row_in_the_law_surface():
+    """THE ASSERTION: no table's last row may be pipe-short when a non-blank
+    line follows it. That shape is a row split across physical lines, whose tail
+    GFM renders as an orphan paragraph outside the table (#399).
+
+    A COMPLETE last row followed by a paragraph is a formatting nit and is not
+    flagged — the shortfall is what makes the split a defect.
+    """
+    bad, _seen = _scan_surface_terminators()
+    assert not bad, (
+        "%d table row(s) end PIPE-SHORT with a non-blank line after them — the "
+        "row is split across physical lines and its tail renders OUTSIDE the "
+        "table (§52). Join the continuation into the row:\n  %s"
+        % (len(bad), _fmt_terminators(bad).replace("\n", "\n  ")))
+
+def test_terminator_scan_population():
+    """FLOOR: a scanner that walked nothing reports a perfect score.
+
+    The population is TABLES, not terminators — a terminator is a rare shape by
+    design, so its count proves no reach. Measured 2026-12-14: 47 tables on the
+    law surface (the §48 population test's own figure); the floor sits far under
+    that so ordinary editing cannot trip it.
+    """
+    _bad, tables = _scan_surface_terminators()
+    assert tables >= 40, (
+        "only %d table(s) walked (floor 40) — the walker is not reaching the "
+        "tables, so the assertion above passes on nothing" % tables)
+
+def test_incident_split_row_reddens():
+    """MUTATION CONTROL — THE ACCEPTANCE CRITERION for #399.
+
+    The ACTUAL incident, replayed: a 3-pipe row whose text is cut mid-sentence
+    and continued on the next physical line, with the table then followed by
+    prose. §48's pipe counter sees only a generic shortfall; THIS leg must name
+    the terminator. If it does not redden, the leg is decoration.
+    """
+    header = "%s Tool %s Slot %s" % (PIPE, PIPE, PIPE)
+    sep = "%s---%s---%s" % (PIPE, PIPE, PIPE)
+    short = "%s oc-smoke %s unified 4-leg, named explicitly:" % (PIPE, PIPE)
+    cont = "`oc-smoke` refuses when the probe is ambiguous, and that is the default"
+    text = "\n".join([header, sep, short, cont])
+    # The counter DOES see this one (2 != 3) — that half was never the gap.
+    assert _scan_tables(text, "reference-tools.md"), \
+        "the fixture does not reproduce the pipe shortfall"
+    bad = _scan_terminators(text, "reference-tools.md")
+    assert bad, (
+        "a row split across physical lines went unseen — the guard cannot tell "
+        "a split row from a table that simply ended: %r" % (bad,))
+    rel, tln, rln, want, got, ttxt, _rtxt = bad[0]
+    assert (rel, tln, rln, want, got) == ("reference-tools.md", 4, 3, 3, 2), \
+        "the finding does not name the terminator line and both counts: %r" % (bad,)
+    assert ttxt.startswith("`oc-smoke` refuses"), \
+        "the finding does not quote the orphaned continuation: %r" % ttxt
+    assert "ends" in _fmt_terminators(bad), \
+        "the report is not actionable: %r" % _fmt_terminators(bad)
+
+def test_joined_row_and_benign_shapes_do_not_redden():
+    """POSITIVE control — the three shapes that must stay GREEN, or the leg
+    above reddens on ordinary prose and gets muted.
+
+    (a) the row JOINED (the fixed state); (b) a COMPLETE last row followed by a
+    paragraph — the `SKILL.md:89-90` shape, a bullet list after a table, which
+    the issue explicitly says must not be flagged; (c) a table ended by a blank
+    line, which is not a terminator at all.
+    """
+    header = "%s Tool %s Slot %s" % (PIPE, PIPE, PIPE)
+    sep = "%s---%s---%s" % (PIPE, PIPE, PIPE)
+    joined = "%s oc-smoke %s unified 4-leg, named explicitly and then continued here %s" % (
+        PIPE, PIPE, PIPE)
+    assert not _scan_terminators("\n".join([header, sep, joined, "Prose after."])), \
+        "a JOINED row followed by prose was flagged as split"
+
+    complete = "%s oc-x %s a complete cell %s" % (PIPE, PIPE, PIPE)
+    benign = "\n".join([header, sep, complete, "- a bullet", "- another bullet"])
+    assert not _scan_terminators(benign), (
+        "a COMPLETE last row followed by a bullet list was flagged — that is the "
+        "benign SKILL.md shape the issue says must not redden")
+
+    blank_ended = "\n".join([header, sep, complete, "", "Prose after a blank."])
+    assert not _scan_terminators(blank_ended), \
+        "a table ended by a BLANK line was treated as terminated mid-row"
