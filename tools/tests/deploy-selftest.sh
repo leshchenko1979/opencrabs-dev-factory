@@ -2354,8 +2354,25 @@ NSTUB2
   echo stray > "$T/repo/f-stray"; git -C "$T/repo" add f-stray; git -C "$T/repo" commit -qm stray
   git -C "$T/repo" push -q "$T/remote.git" HEAD:refs/heads/main
   # 20. status subcommand: read-only deployment / daemon summary
-  printf '{"sha":"1111111111111111111111111111111111111111","ts":"2026-09-11T12:00:00Z","stage":"S3","features":"telegram,code-graph","run_id":999,"target_host":"local"}\n' > "$SD/deployed.meta.json"
+  # #404: the fixture is the REAL writer schema — oc-swap's seq-7 marker write
+  # (tools/ship/oc-swap:961-967) emits exactly {sha, run_id, artifact_sha256,
+  # features, swapped_at, auth, prev_sha}. The old fixture here was a schema the
+  # writer NEVER produces (`ts`, `stage`, `target_host`), so it agreed with the
+  # reader's identical mistakes and the pair stayed green while a real meta
+  # rendered "Timestamp: unknown" and two invented fields.
+  _st_meta="$(printf '{"sha":"1111111111111111111111111111111111111111","run_id":999,"artifact_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","features":"telegram,code-graph","swapped_at":"2026-09-11T12:00:00Z","auth":"auto-swap","prev_sha":"none"}\n')"
+  printf '%s' "$_st_meta" > "$SD/deployed.meta.json"
   printf '1111111111111111111111111111111111111111\n' > "$SD/deployed.sha"
+  # the swap journal the LAST SWAP block reads (jline schema {ts,seq,step,exit},
+  # tools/lib/oc-deploy-lib.sh:374-381). status_run picks the newest swap-*.jsonl.
+  mkdir -p "$SD/oc-deploy/journal"
+  _st_jf="$SD/oc-deploy/journal/swap-1111-1757592000-4242.jsonl"
+  printf '%s\n' '{"ts":"2026-09-11T11:59:00Z","seq":16,"step":"seal","exit":0}' \
+                '{"ts":"2026-09-11T12:00:00Z","seq":17,"step":"publish","exit":0}' > "$_st_jf"
+  # `ls -t` picks the newest mtime: the drill legs above wrote their own swap-*
+  # journals in this same second, so pin this one into the future to make the
+  # selection deterministic instead of a same-second tie.
+  touch -t 203001010000 "$_st_jf"
   out="$(OC_DEPLOY_STATE_DIR="$SD" "$STATUS_BIN" status 2>&1)"; rc=$?
   check_rc "status-text-rc" $rc 0
   check_has "status-text-sha" "$out" "Deployed SHA:    1111111111111111111111111111111111111111"
@@ -2387,6 +2404,76 @@ NSTUB2
   out="$(OC_DEPLOY_STATE_DIR="$SD" OC_SWAP_PID_CMD="echo 0" "$STATUS_BIN" status --json 2>&1)"; rc=$?
   check_has "status-json-pid-zero-null" "$out" '"pid": null'
 
+  # 20c. #404 — the reader must match the REAL writer schema, not a schema
+  # nobody writes. Three arms, each pinning one field the old reader got wrong:
+  #   B1 the timestamp: the writer emits `swapped_at` (oc-swap:961-967); the
+  #      reader asked for `.ts` and printed "Timestamp: unknown" for a value it
+  #      had. The fixture meta above is the real shape, so this is the real path.
+  #   B2 the journal verdict: jline emits {ts,seq,step,exit} (oc-deploy-lib:374);
+  #      the reader asked for `.status`, which no journal line ever carries, so
+  #      the verdict column was blank on every real journal.
+  #   B3 no invented fields: `target_host` has ZERO writers in tools/ and `stage`
+  #      is never written to the meta (the stage column comes from stage()), so
+  #      both must be gone from the JSON and the human block.
+  out="$(OC_DEPLOY_STATE_DIR="$SD" "$STATUS_BIN" status 2>&1)"; rc=$?
+  check_rc "status-b1-rc" $rc 0
+  check_has "status-b1-timestamp-swapped_at" "$out" "Timestamp:       2026-09-11T12:00:00Z"
+  check_lacks "status-b1-timestamp-not-unknown" "$out" "Timestamp:       unknown"
+  check_has "status-b1-verdict-ok" "$out" "publish / ok"
+  check_lacks "status-b1-verdict-not-blank" "$out" "publish / unknown"
+  check_lacks "status-b3-no-target-host-human" "$out" "Target Host"
+  out="$(OC_DEPLOY_STATE_DIR="$SD" "$STATUS_BIN" status --json 2>&1)"; rc=$?
+  check_rc "status-b1-json-rc" $rc 0
+  check_has "status-b1-json-swapped_at" "$out" '"swapped_at": "2026-09-11T12:00:00Z"'
+  check_lacks "status-b1-json-no-ts-key" "$out" '"ts": "2026-09-11T12:00:00Z"'
+  check_has "status-b2-json-verdict-ok" "$out" '"verdict": "ok"'
+  check_lacks "status-b3-no-target-host-json" "$out" '"target_host"'
+  # B2b: a NON-ZERO journal exit must read as `exit=<n>`, not as `ok` — a
+  # verdict that collapses both to one word is the confident-zero shape.
+  _st_jf_bad="$SD/oc-deploy/journal/swap-1111-1757592001-4243.jsonl"
+  printf '%s\n' '{"ts":"2026-09-11T12:05:00Z","seq":18,"step":"post-verify","exit":7}' > "$_st_jf_bad"
+  touch -t 203001020000 "$_st_jf_bad"   # newer than $_st_jf — status_run picks via `ls -t`
+  out="$(OC_DEPLOY_STATE_DIR="$SD" "$STATUS_BIN" status 2>&1)"; rc=$?
+  check_rc "status-b2b-rc" $rc 0
+  check_has "status-b2b-verdict-exit" "$out" "post-verify / exit=7"
+  check_lacks "status-b2b-not-ok" "$out" "post-verify / ok"
+  out="$(OC_DEPLOY_STATE_DIR="$SD" "$STATUS_BIN" status --json 2>&1)"; rc=$?
+  check_has "status-b2b-json-verdict-exit" "$out" '"verdict": "exit=7"'
+  rm -f "$_st_jf_bad"
+
+  # 20d. MUTATION CONTROLS for B1 and B2. A green arm that no plausible
+  # regression can redden is decoration: these two copies of the reader revert
+  # exactly ONE read each, and the arm it targets must go red.
+  #   M1: `swapped_at` -> `.ts` (the pre-#404 read) => Timestamp: unknown again.
+  #   M2: the `.exit` read -> `.status` (the pre-#404 read) => verdict unknown.
+  _neuter404a="$OC_TOOLS_DIR/ship/.oc-status-neuter404a-$$"
+  sed 's|\.swapped_at // empty|.ts // empty|' "$STATUS_BIN" > "$_neuter404a" 2>/dev/null || true
+  chmod +x "$_neuter404a"
+  if cmp -s "$STATUS_BIN" "$_neuter404a"; then
+    fail=$((fail+1)); echo "SELFTEST FAIL: 404-m1 the sed matched NOTHING (the B1 mutation control is vacuous)"
+  else
+    out="$(OC_DEPLOY_STATE_DIR="$SD" "$_neuter404a" status 2>&1)"; rc=$?
+    check_rc "404-m1-rc" $rc 0
+    check_has "404-m1-B1-reddens" "$out" "Timestamp:       unknown"
+    check_lacks "404-m1-timestamp-gone" "$out" "Timestamp:       2026-09-11T12:00:00Z"
+  fi
+  rm -f "$_neuter404a"
+
+  _neuter404b="$OC_TOOLS_DIR/ship/.oc-status-neuter404b-$$"
+  sed 's@if has("exit") and \.exit != null then (\.exit|tostring) else empty end@.status // empty@' \
+    "$STATUS_BIN" > "$_neuter404b" 2>/dev/null || true
+  chmod +x "$_neuter404b"
+  if cmp -s "$STATUS_BIN" "$_neuter404b"; then
+    fail=$((fail+1)); echo "SELFTEST FAIL: 404-m2 the sed matched NOTHING (the B2 mutation control is vacuous)"
+  else
+    out="$(OC_DEPLOY_STATE_DIR="$SD" "$_neuter404b" status 2>&1)"; rc=$?
+    check_rc "404-m2-rc" $rc 0
+    check_has "404-m2-B2-reddens" "$out" "publish / unknown"
+    check_lacks "404-m2-verdict-gone" "$out" "publish / ok"
+  fi
+  rm -f "$_neuter404b"
+
+
   # 20b. #746: the documented rc 1 was UNREACHABLE — status_run() ended in an
   # unconditional `return 0`, so `oc-deploy status || handle-mismatch` could
   # never fire. Four discriminating legs: a marker/meta sha DISAGREEMENT (a
@@ -2395,7 +2482,9 @@ NSTUB2
   # to contradict -> rc 0), and the usage error (rc 2). The rc-0 MATCHING pair
   # is the section-20 control above, so a leg that always returned 1 would
   # redden there.
-  printf '{"sha":"2222222222222222222222222222222222222222","stage":"S3"}\n' > "$SD/deployed.meta.json"
+  # #404: real writer shape (oc-swap:961-967) — no `ts`, no `stage`, no
+  # `target_host`; the sha is the only field this leg needs.
+  printf '{"sha":"2222222222222222222222222222222222222222","run_id":998,"artifact_sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","features":"telegram","swapped_at":"2026-09-11T12:30:00Z","auth":"auto-swap","prev_sha":"none"}\n' > "$SD/deployed.meta.json"
   printf '3333333333333333333333333333333333333333\n' > "$SD/deployed.sha"
   out="$(OC_DEPLOY_STATE_DIR="$SD" "$STATUS_BIN" status 2>&1)"; rc=$?
   check_rc "status-mismatch-rc" $rc 1
@@ -2412,7 +2501,7 @@ NSTUB2
   out="$(OC_DEPLOY_STATE_DIR="$SD" "$STATUS_BIN" status --bogus 2>&1)"; rc=$?
   check_rc "status-unknown-arg-rc" $rc 2
   # restore the matching pair the later watch legs read
-  printf '{"sha":"1111111111111111111111111111111111111111","ts":"2026-09-11T12:00:00Z","stage":"S3","features":"telegram,code-graph","run_id":999,"target_host":"local"}\n' > "$SD/deployed.meta.json"
+  printf '%s' "$_st_meta" > "$SD/deployed.meta.json"
   printf '1111111111111111111111111111111111111111\n' > "$SD/deployed.sha"
 
   out="$(OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_REMOTE="$T/remote.git" OC_DEPLOY_GH="$SD/gh" "$STATUS_BIN" watch 2>&1)"; rc=$?

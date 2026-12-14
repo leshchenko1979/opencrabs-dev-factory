@@ -388,14 +388,20 @@ status_run() {
     shift || true
   done
 
-  local dep_sha="" dep_ts="" dep_stage="" dep_features="" dep_run="" dep_target=""
+  # #404: these reads mirror the REAL writer schema. The only writer of
+  # deployed.meta.json is oc-swap's seq-7 marker write (tools/ship/oc-swap:961-967),
+  # which emits {sha, run_id, artifact_sha256, features, swapped_at, auth, prev_sha}
+  # — there is NO `ts`, NO `stage`, NO `target_host` (census: `target_host` has
+  # zero writers anywhere in tools/, `stage` is never written into the meta at
+  # all — the stage column comes from stage()). Reading `.ts` and `.stage`/
+  # `.target_host` here made `status` print "unknown" for a timestamp the writer
+  # had in fact recorded under another name, and invented two fields.
+  local dep_sha="" dep_swapped_at="" dep_features="" dep_run=""
   if [ -f "$DEPLOYED_META" ]; then
     dep_sha="$(jq -r '.sha // empty' "$DEPLOYED_META" 2>/dev/null || true)"
-    dep_ts="$(jq -r '.ts // empty' "$DEPLOYED_META" 2>/dev/null || true)"
-    dep_stage="$(jq -r '.stage // empty' "$DEPLOYED_META" 2>/dev/null || true)"
+    dep_swapped_at="$(jq -r '.swapped_at // empty' "$DEPLOYED_META" 2>/dev/null || true)"
     dep_features="$(jq -r '.features // empty' "$DEPLOYED_META" 2>/dev/null || true)"
     dep_run="$(jq -r '.run_id // empty' "$DEPLOYED_META" 2>/dev/null || true)"
-    dep_target="$(jq -r '.target_host // empty' "$DEPLOYED_META" 2>/dev/null || true)"
   fi
   if [ -z "$dep_sha" ] && [ -f "$DEPLOYED" ]; then
     dep_sha="$(cat "$DEPLOYED" 2>/dev/null | tr -d ' \n\r\t' || true)"
@@ -423,33 +429,41 @@ status_run() {
     last_journal="$(ls -t "$STATE_DIR/oc-deploy/journal"/swap-*.jsonl 2>/dev/null | head -1 || true)"
     if [ -n "$last_journal" ] && [ -f "$last_journal" ]; then
       last_journal_step="$(tail -1 "$last_journal" | jq -r '.step // empty' 2>/dev/null || true)"
-      last_journal_verdict="$(tail -1 "$last_journal" | jq -r '.status // empty' 2>/dev/null || true)"
+      # #404: the journal line schema is {ts, seq, step, exit} (jline,
+      # tools/lib/oc-deploy-lib.sh:374-381). There is NO `.status` key — reading
+      # it yielded "" on every real journal, so the verdict column was always
+      # blank. Read `.exit`: 0 reads as `ok`, anything else as `exit=<n>`.
+      local last_journal_exit=""
+      last_journal_exit="$(tail -1 "$last_journal" | jq -r 'if has("exit") and .exit != null then (.exit|tostring) else empty end' 2>/dev/null || true)"
+      case "$last_journal_exit" in
+        '') last_journal_verdict="" ;;
+        0)  last_journal_verdict="ok" ;;
+        *)  last_journal_verdict="exit=$last_journal_exit" ;;
+      esac
     fi
   fi
 
   if [ "$json_out" = 1 ]; then
     jq -n \
       --arg sha "${dep_sha:-unknown}" \
-      --arg ts "${dep_ts:-unknown}" \
+      --arg swapped_at "${dep_swapped_at:-unknown}" \
       --arg stage "${current_stage:-unknown}" \
       --arg features "${dep_features:-unknown}" \
       --arg run "${dep_run:-unknown}" \
-      --arg target "${dep_target:-unknown}" \
       --arg daemon_status "$daemon_status" \
       --arg daemon_pid "${daemon_pid:-}" \
       --arg daemon_uptime "${daemon_uptime:-}" \
       --arg last_swap_journal "${last_journal:-}" \
       --arg last_swap_step "${last_journal_step:-}" \
       --arg last_swap_verdict "${last_journal_verdict:-}" \
-      '{deployed:{sha:$sha, ts:$ts, stage:$stage, features:$features, run_id:$run, target_host:$target}, daemon:{status:$daemon_status, pid:(if $daemon_pid == "" then null else ($daemon_pid|tonumber) end), uptime:$daemon_uptime}, last_swap:{journal:$last_swap_journal, step:$last_swap_step, verdict:$last_swap_verdict}}'
+      '{deployed:{sha:$sha, swapped_at:$swapped_at, stage:$stage, features:$features, run_id:$run}, daemon:{status:$daemon_status, pid:(if $daemon_pid == "" then null else ($daemon_pid|tonumber) end), uptime:$daemon_uptime}, last_swap:{journal:$last_swap_journal, step:$last_swap_step, verdict:$last_swap_verdict}}'
   else
     echo "DEPLOYMENT STATUS"
     echo "  Deployed SHA:    ${dep_sha:-unknown}"
-    echo "  Timestamp:       ${dep_ts:-unknown}"
+    echo "  Timestamp:       ${dep_swapped_at:-unknown}"
     echo "  Current Stage:   ${current_stage:-unknown}"
     echo "  Features:        ${dep_features:-unknown}"
     echo "  Carrier Run:     ${dep_run:-unknown}"
-    echo "  Target Host:     ${dep_target:-unknown}"
     echo "DAEMON"
     echo "  Status:          $daemon_status"
     if [ "$daemon_status" = "running" ]; then
