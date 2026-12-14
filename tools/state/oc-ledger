@@ -2773,6 +2773,62 @@ cmd_sync() {
     if ! _gap="$(git -C "$SKILL_DIR" rev-list "${gsha}..HEAD" 2>/dev/null)"; then
       die 5 "sync: battery gate — cannot resolve head_sha ${gsha} in $SKILL_DIR (range ${gsha:0:12}..HEAD unreadable), so there is no way to prove the graded tree contains this bump — re-run the battery at HEAD"
     fi
+    # factory #401: an ORPHAN receipt — a commit that EXISTS as an object but is
+    # reachable from NO ref — passes the read above, because `rev-list X..HEAD`
+    # needs X only to be a valid commit, not a referenced one. It then fell into
+    # the loop below, which reported the commits HEAD has and the orphan does not
+    # as "lands code above the graded tree". That cause is CONFIDENTLY WRONG: it
+    # sends a lane to audit (or revert) innocent commits. Measured 2026-12-14 on
+    # `6f9763e1f` — a commit object, `for-each-ref --contains` EMPTY, 51 commits of
+    # range — and the #302 loop blamed 15 of them, naming a legitimate merge.
+    #
+    # The true fact is stronger and different in kind: the receipt grades a tree
+    # this repo does not carry, so the count is not merely stale, it is
+    # un-auditable in perpetuity and `git gc` will eventually delete the object.
+    # That is the #234 principle (a count must travel with the tree it graded)
+    # defeated one level up, and it is exactly what a battery run in a WORKTREE
+    # leaves behind when its branch is rebased away (the receipt rides into main
+    # still naming the discarded sha — the shape this arm was filed for).
+    #
+    # Reachability is tested against EVERY ref, not HEAD-ancestry: a sha carried by
+    # a lane branch or a tag but absent from HEAD is a REACHABLE-but-stale receipt,
+    # which is the #302 case the loop below owns and must keep owning. The two arms
+    # are distinguished by ref-reachability, never by message or author.
+    #
+    # Fail-CLOSED, like every gate in this family: an UNREADABLE `for-each-ref` is a
+    # refusal, never a skip. "I could not tell whether a ref carries this" must not
+    # resolve to "so assume it is reachable and blame the range" — that would
+    # restore the very defect this arm exists to remove.
+    local _orefs _ghead _gobj
+    if ! _orefs="$(git -C "$SKILL_DIR" for-each-ref --contains "$gsha" --format='%(refname)' 2>/dev/null)"; then
+      die 5 "sync: battery gate — cannot enumerate the refs containing head_sha ${gsha:0:12} in $SKILL_DIR (git for-each-ref --contains failed), so whether any ref carries the graded tree is UNPROVABLE — re-run the battery at HEAD and sync again"
+    fi
+    # "On no ref" is NOT yet "orphaned", and getting that distinction wrong would
+    # trade one wrong cause for another. HEAD is an ANCHOR, not a ref: a battery run
+    # in a worktree checks out DETACHED, so the graded sha sits in no `refs/` entry
+    # while being entirely present, auditable and un-collectable — and the receipt is
+    # then committed on top, leaving the graded sha as a non-ref ANCESTOR of HEAD.
+    # That shape must keep syncing (it is the normal worktree path), so the arm asks
+    # the only question that actually distinguishes an orphan from a live tree:
+    # is this commit reachable from a ref, or at least from HEAD?
+    #
+    # A sha absent from the repo entirely must also not land here — it already died
+    # at the `rev-list` arm above with its own, different, correct cause
+    # (`sync302-unresolvable-*`), and `^{commit}` keeps a tree/blob sha out for the
+    # same reason: only a commit can be a graded tree.
+    _ghead="$(git -C "$SKILL_DIR" rev-parse -q --verify HEAD 2>/dev/null)"
+    _gobj="$(git -C "$SKILL_DIR" rev-parse -q --verify "${gsha}^{commit}" 2>/dev/null)"
+    if [ -z "$_orefs" ] && [ -n "$_gobj" ] && [ -n "$_ghead" ]; then
+      # 0 = ancestor (in HEAD's history, so LIVE), 1 = genuinely unreachable, and
+      # anything else is git failing to answer — fail CLOSED on that, like every
+      # other gate here: an unanswerable reachability question is a refusal.
+      git -C "$SKILL_DIR" merge-base --is-ancestor "$_gobj" "$_ghead" 2>/dev/null
+      case $? in
+        0) : ;;
+        1) die 5 "sync: battery gate — orphan-sha: ${gsha:0:12} is on no ref; it is not in this repo's history at all. The receipt grades a commit no branch, tag or HEAD carries (typically a battery run in a worktree whose branch was later rebased away), so the tree behind this pass count can no longer be reached, audited or re-graded — and git gc may delete it (#234 one level up). This is NOT code above the graded tree: no commit in ${gsha:0:12}..HEAD is at fault, so do not audit them. Re-run the battery at HEAD and sync again" ;;
+        *) die 5 "sync: battery gate — cannot decide whether head_sha ${gsha:0:12} is reachable from HEAD in $SKILL_DIR (git merge-base --is-ancestor failed), so whether the receipt's graded tree still exists is UNPROVABLE — re-run the battery at HEAD and sync again" ;;
+      esac
+    fi
     for _c in $_gap; do
       case "$_c" in ''|*[!0-9a-f]*) continue ;; esac
       # Containment is decided by the DIFF, never by the message: a bump's code
@@ -4308,6 +4364,109 @@ PAYLOAD
   _302sync "$H302" --version 0.4.2 --why "302 unresolvable sha refused" >/dev/null 2>"$H302/err"
   chk "sync302-unresolvable-sha-refused" 5 $?
   grep -q 'cannot resolve head_sha' "$H302/err" && ok || bad "sync302-unresolvable-sha-names-the-defect"
+
+  # (h2) ORPHAN head_sha — the #401 shape: a commit OBJECT that exists but that NO
+  #      ref carries. It passes the `rev-list` arm above (rev-list needs a valid
+  #      commit, not a referenced one), so before #401 it fell into the code-above
+  #      loop and was refused as "lands code above the graded tree" — naming the
+  #      fixture's own innocent payload commit. The verdict was right and the CAUSE
+  #      was wrong, which is the defect: a lane reading it audits (or reverts) a
+  #      legitimate commit instead of re-running the battery.
+  #
+  #      The fixture is the real-world generator, not an invention: a battery run in
+  #      a WORKTREE grades that worktree's HEAD, and a branch rebased away afterwards
+  #      leaves those commits as objects on no ref (measured 2026-12-14: `6f9763e1f`,
+  #      receipt PASS 932, on no ref, 51 commits of range, 15 blamed).
+  O401="$(_302mk o)"
+  git -C "$O401/skill" checkout -q -b throwaway
+  printf 'graded tree\n' > "$O401/skill/graded.txt"
+  git -C "$O401/skill" add -A
+  git -C "$O401/skill" commit -q -m "graded tree (rebased away later)"
+  _orphan="$(git -C "$O401/skill" rev-parse HEAD)"
+  git -C "$O401/skill" checkout -q -
+  git -C "$O401/skill" branch -D throwaway >/dev/null 2>&1
+  printf '{"verdict":"PASS","fail":0,"pass":499,"ts":"%s","head_sha":"%s","run_id":"401-orphan"}\n' \
+    "$(now_iso)" "$_orphan" > "$O401/skill/tools/tests/battery-last.json"
+  printf 'payload\n' > "$O401/skill/tools/impl.sh"
+  git -C "$O401/skill" add -A
+  git -C "$O401/skill" commit -q -m "fix(tools): #401 payload above the orphan"
+  # ANTI-VACUITY: prove the fixture IS an orphan before asserting how sync answers.
+  # `branch -D` can fail to free the object on some git versions, and a fixture that
+  # is secretly reachable would test the #302 arm while claiming to test this one.
+  chk "sync401-fixture-is-a-commit-object" "commit" "$(git -C "$O401/skill" cat-file -t "$_orphan" 2>/dev/null)"
+  chk "sync401-fixture-is-on-no-ref" "" "$(git -C "$O401/skill" for-each-ref --contains "$_orphan" --format='%(refname)' 2>/dev/null)"
+  _302sync "$O401" --version 0.4.2 --why "401 orphan receipt refused" >/dev/null 2>"$O401/err"
+  chk "sync401-orphan-sha-refused" 5 $?
+  # The CAUSE is the assertion, not the rc: both arms exit 5, so an rc-only leg
+  # cannot tell the fix from the defect it fixes.
+  grep -q 'orphan-sha' "$O401/err" && ok || bad "sync401-orphan-refusal-names-the-defect"
+  grep -q 'is on no ref' "$O401/err" && ok || bad "sync401-orphan-refusal-names-the-orphan-cause"
+  # NEGATIVE HALF, and the one that reddens if the arm is disabled: the old,
+  # misleading cause must be ABSENT. Without this leg a fix that merely APPENDED
+  # its sentence to the old one would pass.
+  grep -q 'lands code above the graded tree' "$O401/err" && bad "sync401-orphan-refusal-drops-the-wrong-cause" || ok
+  # and a refused orphan bump leaves NO drift, exactly like every other refusal.
+  chk "sync401-orphan-refusal-writes-no-event" "0" "$(_302bumps "$O401")"
+  chk "sync401-orphan-refusal-leaves-the-registry" "0.4.1" \
+    "$(jq -r '.current_skill_version' "$O401/state/workers-ledger.json")"
+
+  # (h3) REACHABLE-BUT-STALE — the arm #401 must NOT swallow. Same shape as (h2) but
+  #      the graded commit stays on a LIVE branch, so a ref does carry it and the
+  #      receipt is genuinely auditable: the true cause IS #302 (code landed above a
+  #      receipt that graded a real tree), and it must keep saying so. A ref-test
+  #      that keyed on HEAD-ancestry alone would misreport this as an orphan — the
+  #      opposite error, and the reason the arm tests EVERY ref.
+  P401="$(_302mk p)"
+  git -C "$P401/skill" checkout -q -b lane
+  printf 'graded tree\n' > "$P401/skill/graded.txt"
+  git -C "$P401/skill" add -A
+  git -C "$P401/skill" commit -q -m "graded tree on a live lane"
+  _lanesha="$(git -C "$P401/skill" rev-parse HEAD)"
+  git -C "$P401/skill" checkout -q -
+  printf '{"verdict":"PASS","fail":0,"pass":499,"ts":"%s","head_sha":"%s","run_id":"401-reachable"}\n' \
+    "$(now_iso)" "$_lanesha" > "$P401/skill/tools/tests/battery-last.json"
+  printf 'payload\n' > "$P401/skill/tools/impl.sh"
+  git -C "$P401/skill" add -A
+  git -C "$P401/skill" commit -q -m "fix(tools): #401 payload above a reachable receipt"
+  # ANTI-VACUITY: the lane ref DOES carry it, so this leg cannot be passing by
+  # accident of the fixture being an orphan after all.
+  [ -n "$(git -C "$P401/skill" for-each-ref --contains "$_lanesha" --format='%(refname)' 2>/dev/null)" ] \
+    && ok || bad "sync401-reachable-fixture-is-carried-by-a-ref"
+  _302sync "$P401" --version 0.4.2 --why "401 reachable stale receipt" >/dev/null 2>"$P401/err"
+  chk "sync401-reachable-stale-receipt-still-refused" 5 $?
+  grep -q 'lands code above the graded tree' "$P401/err" && ok || bad "sync401-reachable-stale-keeps-the-302-cause"
+  grep -q 'orphan-sha' "$P401/err" && bad "sync401-reachable-stale-is-not-called-an-orphan" || ok
+
+  # (h4) DETACHED HEAD — the arm must not newly refuse a tree the repo is STANDING
+  #      ON. A worktree mid-battery checks out detached, so its graded sha appears in
+  #      no `refs/` entry; the range is EMPTY, the containment question is answered,
+  #      and pre-#401 this synced. An orphan test written as "no ref carries it" alone
+  #      would turn that green path into a refusal — a regression this leg pins.
+  Q401="$(_302mk q)"
+  git -C "$Q401/skill" checkout -q --detach
+  # Commit WHILE detached, so the graded sha is on no ref — the exact state a
+  # worktree is in when the battery grades it. Merely detaching at a branch tip
+  # leaves HEAD on refs/heads/* and the leg would prove nothing (measured: the
+  # first cut of this arm stayed GREEN under a mutant that called every no-ref sha
+  # an orphan, because the fixture's "detached" HEAD was still the branch tip).
+  printf 'graded tree
+' > "$Q401/skill/graded.txt"
+  git -C "$Q401/skill" add -A
+  git -C "$Q401/skill" commit -q -m "graded tree at a detached HEAD"
+  mkrcpt "$Q401/skill/tools/tests/battery-last.json" "$Q401/skill"
+  git -C "$Q401/skill" add -A
+  git -C "$Q401/skill" commit -q -m "chore(receipt): receipt committed above the detached grade"
+  # ANTI-VACUITY, both halves: the graded sha must be a commit object (or the arm
+  # is untested), carried by no ref (or the #302 arm answers instead), AND an
+  # ancestor of HEAD (or the fixture is a genuine orphan, not a live tree).
+  _qsha="$(jq -r '.head_sha' "$Q401/skill/tools/tests/battery-last.json")"
+  chk "sync401-detached-fixture-is-a-commit-object" "commit" "$(git -C "$Q401/skill" cat-file -t "$_qsha" 2>/dev/null)"
+  chk "sync401-detached-fixture-is-on-no-ref" "" "$(git -C "$Q401/skill" for-each-ref --contains "$_qsha" --format='%(refname)' 2>/dev/null)"
+  git -C "$Q401/skill" merge-base --is-ancestor "$_qsha" HEAD 2>/dev/null
+  chk "sync401-detached-fixture-is-an-ancestor-of-head" 0 $?
+  _302sync "$Q401" --version 0.4.2 --why "401 detached head still syncs" >/dev/null 2>"$Q401/err"
+  chk "sync401-detached-head-syncs" 0 $?
+  grep -q 'orphan-sha' "$Q401/err" && bad "sync401-detached-head-is-not-called-an-orphan" || ok
 
   # (i) NON-GIT SKILL_DIR — the leg SKIPS, and the skip is DISCLOSED. A silent
   #     skip is a guard nobody can audit; the tool must say it did not check, so a
