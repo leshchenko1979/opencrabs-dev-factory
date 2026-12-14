@@ -233,14 +233,27 @@ add() { # $1=file $2=line $3=class $4=tool $5=token $6=detail
 # legal file — the one failure this linter cannot afford (see the flag predicate
 # above for the same trade). The cost is a miss: a file quoting the exact header
 # inside a fence would be exempted.
+#
+# ONE ARCHIVE PATH IS NOT THE WHOLE LAW (c32 D-6, 2026-12-13). The predicate
+# below used to admit exactly ONE `<archive-path>`, so a rotation split across
+# two archives — the shape CHANGELOG.md's own live header has carried since
+# v0.4.379 — scored FILE-OVERSIZE: a lawful, DECLARED rotation read as an
+# undeclared oversize, which is exactly the false accusation this block says the
+# linter cannot afford. Isolated to the path COUNT with a three-fixture control
+# (three 607-line fixtures, identical body, only the header varies): one path →
+# rc 0, two paths → rc 1, no header → rc 1. The fix accepts one-or-more paths
+# joined by ` and ` — the live header's own spelling — and nothing looser, so
+# the malformed-header legs keep failing as they did.
 LINES_CAP=500
 BYTES_CAP=32768
 
 # has_rotation_header <file> — rc 0 when the file DECLARES its own rotation.
-# `<date>` and `<archive-path>` must both be non-empty tokens; nothing after the
-# closing `-->` is allowed, so the declaration is a line of its own.
+# `<date>` must be a non-empty token and at least one `<archive-path>` must
+# follow, optionally extended by further ` and <archive-path>` pairs (a rotation
+# that needs two archives). Nothing after the closing `-->` is allowed, so the
+# declaration is a line of its own.
 has_rotation_header() {
-  grep -qE '^[[:space:]]*<!--[[:space:]]*rotation:[[:space:]]*entries older than [^[:space:]]+ are in [^[:space:]]+[[:space:]]*-->[[:space:]]*$' "$1" 2>/dev/null
+  grep -qE '^[[:space:]]*<!--[[:space:]]*rotation:[[:space:]]*entries older than [^[:space:]]+ are in [^[:space:]]+( and [^[:space:]]+)*[[:space:]]*-->[[:space:]]*$' "$1" 2>/dev/null
 }
 
 # check_size <path> — one FILE-OVERSIZE finding when <path> is over a cap and
@@ -921,6 +934,16 @@ PFEOF
     _long "$T/.body" 600; cat "$T/.body"; } > "$T/size-rot-nopath.md"
   { printf '<!-- rotation: this file is exempt -->\n'
     _long "$T/.body" 600; cat "$T/.body"; } > "$T/size-rot-filename.md"
+  # c32 D-6: a rotation that needed TWO archives. The live CHANGELOG.md:1 header
+  # has this shape (since v0.4.379) and the predicate admitted exactly ONE path,
+  # so a lawful declared rotation scored FILE-OVERSIZE. Same 600-line body as
+  # every other fixture here, so the header is the only variable.
+  { printf '<!-- rotation: entries older than v0.4.379 are in tools/docs/archive/CHANGELOG-v0.4.354-v0.4.378.md and tools/docs/archive/CHANGELOG-pre-v0.4.354.md -->\n'
+    _long "$T/.body" 600; cat "$T/.body"; } > "$T/size-rot-two.md"
+  # ...and the two-path arm must not degrade into "any line with ` and `": a
+  # trailing conjunction names no second archive.
+  { printf '<!-- rotation: entries older than v0.4.379 are in tools/docs/archive/CHANGELOG-old.md and -->\n'
+    _long "$T/.body" 600; cat "$T/.body"; } > "$T/size-rot-dangling.md"
   rm -f "$T/.body"
 
   run "$T/size-lines-501.md"
@@ -939,6 +962,12 @@ PFEOF
   chk "MALFORMED rotation (no archive path) exempts nothing" 1 "FILE-OVERSIZE"
   run "$T/size-rot-filename.md"
   chk "a FILENAME-style exemption claim is not a rotation header" 1 "FILE-OVERSIZE"
+  # D-6: the path COUNT is the discriminator. Two-path header exempts; a header
+  # whose second path is missing does not (so the fix is not "any ` and `").
+  run "$T/size-rot-two.md"
+  chk "a TWO-archive rotation header exempts (c32 D-6)" 0 "" "FILE-OVERSIZE"
+  run "$T/size-rot-dangling.md"
+  chk "a DANGLING ' and ' names no second archive -> still a finding" 1 "FILE-OVERSIZE"
 
   # The finding must carry the MEASUREMENT — it is the rotation campaign's work
   # order, and "too big" without a number cannot be scheduled.
