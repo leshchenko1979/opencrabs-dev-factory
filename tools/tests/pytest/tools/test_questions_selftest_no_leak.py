@@ -23,6 +23,17 @@ that made the old leak inevitable) and asserts the two-sided contract:
     selftest measured 16m22s at 2026-11-30 — far past any sane leg bound), OR
   - a run that is TERM'd at the bound exits 143 with ZERO survivors and ZERO
     ``/tmp/questions-selftest-*`` roots left behind.
+
+SCOPE OF "SURVIVOR" (factory #402). This leg must not red on anything it did
+not spawn, and the first version did exactly that: its survivor test was "the
+cmdline mentions this checkout AND pgid != pid", which matched the harness's
+own ``bash -c 'cd <repo> && python3 -m pytest …'`` wrapper — a bystander whose
+cmdline merely NAMES the path, and which is or is not a process-group leader
+depending on how the harness happened to spawn it. The result was a leg that
+flaked with ``survivors=[<the harness's shell>]``. The test is now ANCESTRY: a
+survivor is a pid in the selftest's own ppid tree (snapshotted while the parent
+was still alive, see ``_descendants``), or a pid still carrying this run's own
+``mkdtemp`` root in its environment (see ``_env_pids``).
 """
 from __future__ import annotations
 
@@ -48,33 +59,196 @@ TERM_AT = 25
 DRAIN = 8
 
 
-def _leak_scan(selftest_pgid=None):
-    """Return (survivors, roots) for THIS run only.
+def _proc_stat(pid):
+    """(state, ppid, pgid, starttime) for ``pid``, or None if it vanished.
 
-    Scope discipline (rule 23 in reverse): ``pgrep -f render.mjs`` matches
-    ANY tree's renderer — a peer lane (measured: the miidas factory runs its
-    own ``render.mjs`` from /root/miidas) is not this run's leak. A survivor
-    is therefore a pid whose cmdline carries THIS checkout's path AND whose
-    pgid is not its own pid (a bare-run child of the dead selftest — the
-    selftest itself and its start_new_session children lead their OWN group).
+    Field 5 of ``/proc/<pid>/stat`` is pgrp and field 22 is starttime (clock
+    ticks since boot); the comm field (field 2) may hold spaces and parens, so
+    everything is split from the LAST ``)``. starttime is carried because a
+    bare pid is NOT an identity: a pid in the snapshot that died and was
+    REUSED would otherwise be reported as a survivor of a run it never joined.
     """
-    survivors = []
-    me_path = str(cf.REPO_ROOT)
+    try:
+        with open("/proc/%s/stat" % pid, "rb") as fh:
+            fields = fh.read().rsplit(b")", 1)[1].split()
+        return (fields[0].decode("ascii", "replace"),
+                int(fields[1]), int(fields[2]), int(fields[19]))
+    except (OSError, ValueError, IndexError):
+        return None
+
+def _own_roots(pids):
+    """The ``questions-selftest-*`` roots THIS run is using, from ``pids``.
+
+    EXACT ATTRIBUTION, and the reason ``_env_pids`` can be trusted (factory
+    #402). The tempting way to learn "which root is this run's" is
+    ``glob('/tmp/questions-selftest-*') - pre_roots``, but that is a RACE with
+    every peer lane: a lane that starts its own selftest inside our 25s window
+    mints a root that lands in that difference, and every process of ITS tree
+    then carries a root we believe is ours.
+
+    It must be read from the DESCENDANTS, never from the selftest itself.
+    ``/proc/<pid>/environ`` is the environment the process was EXEC'd with, and
+    ``oc-questions --selftest`` sets ``OC_QUESTIONS_DIR`` with an in-process
+    ``os.environ`` assignment — which the kernel never records. Measured on
+    this box: the string is absent from the selftest's own environ and present
+    in every child it spawns (those get it via an explicit ``env=``). So the
+    tool's children are the only place the root is readable, which is also
+    exactly the set that would leak: a child is what carries the root forward.
+
+    The child's ``cwd`` is checked as well as its environ, because a child that
+    re-execs with a scrubbed environment still stands in the tree it is writing
+    to. Only ``cwd`` — not the fd table — because this runs once a second for
+    25 seconds and a per-fd readlink sweep would make the leg a load source on
+    the box it is timing.
+    """
+    found = set()
+    for pid in pids:
+        try:
+            with open("/proc/%s/environ" % pid, "rb") as fh:
+                env = fh.read()
+        except OSError:
+            env = b""
+        for entry in env.split(b"\0"):
+            if entry.startswith(b"OC_QUESTIONS_DIR="):
+                root = os.path.dirname(
+                    entry.split(b"=", 1)[1].decode("utf-8", "replace"))
+                if os.path.basename(root).startswith("questions-selftest-"):
+                    found.add(root)
+        try:
+            head = os.readlink("/proc/%s/cwd" % pid).split(os.sep)[:3]
+        except OSError:
+            continue
+        if len(head) == 3 and head[2].startswith("questions-selftest-"):
+            found.add(os.sep.join(head))
+    return found
+
+def _descendants(root_pid):
+    """Every live pid whose ppid chain reaches ``root_pid``.
+
+    THIS IS THE TREE-MEMBERSHIP TEST (factory #402). The predicate it replaces
+    was "the cmdline mentions this checkout AND pgid != pid", and BOTH halves
+    are wrong as a statement about what the selftest spawned:
+
+      - The CMDLINE half matches any process that merely NAMES the path. The
+        harness launches this leg as ``bash -c 'cd <repo> && python3 -m
+        pytest …'``, and that wrapper's own cmdline carries the path. Measured
+        on this box: the leg reddened 4/4 runs with
+        ``survivors=[2365907]``, whose cmdline was the invoking ``bash -c``
+        and whose ppid was the harness — not a descendant of the selftest at
+        all. A peer lane's ``cd <repo>`` shell, an editor, a grep: same class.
+      - The ``pgid != pid`` half makes the verdict depend on whether that
+        UNRELATED process happens to be a process-GROUP LEADER, which is a
+        property of how the harness spawned it (measured: ``bash -c`` here
+        gets pid 2428877, pgid 2428857), not of anything the selftest did.
+        That is exactly why the leg FLAKED rather than failing outright: the
+        same bystander was a "survivor" on one run and invisible on the next.
+
+    Ancestry is the property that actually holds: ``start_new_session=True``
+    changes a child's session and pgid, NOT its ppid, so every bare
+    ``subprocess.run`` probe, every concurrent-ask Popen and every
+    ``node render.mjs`` grandchild stays in the ppid tree until the parent
+    dies. Snapshotting that tree WHILE the parent is alive is the only way to
+    know afterwards which pids this run created — once the selftest exits, its
+    orphans are reparented to init and the link is gone.
+    """
+    kids = {}
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        st = _proc_stat(entry)
+        if st is not None:
+            kids.setdefault(st[1], []).append((int(entry), st[3]))
+    # pid -> starttime. The STARTTIME is the identity, not the pid: it is what
+    # `_leak_scan` compares against, so a pid that died and was recycled by an
+    # unrelated process between the snapshot and the verdict cannot be
+    # mistaken for the child we saw (PID_MAX is 4194304 on this box, so reuse
+    # inside one 25s leg is unlikely but not something a gate should bet on).
+    found, frontier = {}, [root_pid]
+    while frontier:
+        for kid, start in kids.get(frontier.pop(), ()):
+            if kid not in found:
+                found[kid] = start
+                frontier.append(kid)
+    return found
+
+
+def _env_pids(roots):
+    """Live pids whose ENVIRONMENT still names one of ``roots``.
+
+    The second, INDEPENDENT detector. ``_descendants`` can only report a child
+    it managed to snapshot while the parent lived; a process that outlived the
+    sweep while carrying this run's own ``mkdtemp`` root in
+    ``OC_QUESTIONS_DIR`` is unambiguously ours even if the snapshot missed it.
+    No other tree can carry this run's random root, so rule 23's peer-lane
+    scoping is kept WITHOUT naming the checkout at all — the path-based match
+    that caused #402 is gone rather than narrowed.
+
+    The roots passed in must come from ``_own_roots``, never from a ``glob``
+    difference: see that function for why the glob is a peer-lane race.
+    """
+    wanted = [r.encode() for r in roots]
+    if not wanted:
+        return set()
+    out = set()
     for entry in os.listdir("/proc"):
         if not entry.isdigit():
             continue
         try:
-            cmd = open("/proc/%s/cmdline" % entry, "rb").read().replace(b"\0", b" ")
-            if me_path.encode() not in cmd:
-                continue  # another tree's process — not ours
-            with open("/proc/%s/stat" % entry, "rb") as fh:
-                pgrp = int(fh.read().rsplit(b")", 1)[1].split()[2])
-        except (OSError, ValueError, IndexError):
-            continue  # died between listdir and read — fine
-        if pgrp != int(entry):
-            survivors.append(int(entry))
-    roots = glob.glob("/tmp/questions-selftest-*")
-    return survivors, roots
+            with open("/proc/%s/environ" % entry, "rb") as fh:
+                env = fh.read()
+        except OSError:
+            continue  # gone, or not readable — not a leak this scan can see
+        if any(w in env for w in wanted):
+            out.add(int(entry))
+    return out
+
+
+def _leak_scan(tree, pre_roots, my_roots):
+    """Return (survivors, leftover_roots) for THIS run only.
+
+    ``tree`` maps pid -> starttime for the descendant snapshot taken while the
+    selftest was alive; ``pre_roots`` is the /tmp baseline from before it was
+    spawned; ``my_roots`` is the set of roots this run actually created (see
+    ``_own_roots`` — normally at most one).
+
+    TWO THINGS ARE NOT SURVIVORS, and both are about not measuring the kernel's
+    bookkeeping instead of the trap's behaviour:
+
+      - a ZOMBIE: it holds no fd and writes nothing, and init reaps it. A
+        process still in its exit path when the DRAIN poll ends would otherwise
+        red the leg for being slow to be collected.
+      - a RECYCLED PID: the snapshot's pid now belongs to a different process
+        (starttime differs), so it is not the child we saw. Comparing starttime
+        is what makes that distinction possible at all.
+    """
+    survivors = []
+    for pid, start in tree.items():
+        st = _proc_stat(pid)
+        if st is None or st[0] == "Z" or st[3] != start:
+            continue
+        survivors.append(pid)
+    # The env detector adds anything the snapshot missed. Its pids need the same
+    # zombie screen but NOT the starttime one: it matched the environment of the
+    # LIVE process, so whatever it found is that process, right now.
+    for pid in _env_pids(my_roots) - set(tree):
+        st = _proc_stat(pid)
+        if st is None or st[0] == "Z":
+            continue
+        survivors.append(pid)
+    # THE ROOTS ARM, attributed the same way (#402). The original fix narrowed
+    # this from "any root in /tmp" to "a root that appeared during this run",
+    # which is correct against a HISTORICAL orphan but still racy against a
+    # CONCURRENT peer lane: a lane that mints its root inside our window lands
+    # in the difference and reddens us for its directory. When our own root is
+    # known, only THAT root is judged. When it is not (the selftest died before
+    # the environment could be read), the glob difference is the conservative
+    # fallback — it can over-report, but it cannot silently pass a leak.
+    if my_roots:
+        leftover_roots = sorted(r for r in my_roots if os.path.isdir(r))
+    else:
+        leftover_roots = sorted(
+            set(glob.glob("/tmp/questions-selftest-*")) - pre_roots)
+    return sorted(survivors), leftover_roots
 
 
 @pytest.mark.slow
@@ -99,6 +273,11 @@ def test_oc_questions_selftest_no_leak_on_term(tmp_path):
     # residue cannot outlive the test. The directory name is preserved (the
     # selftest reads nothing from it; it is a scratch sink), so behaviour is
     # unchanged.
+    # Snapshot the roots that ALREADY exist (factory #402). ``_leak_scan``'s
+    # roots arm is a GLOBAL glob, so without this baseline a single historical
+    # orphan reddens the leg forever and its red says nothing about the trap --
+    # the assertion would be measuring /tmp's history, not this run's behaviour.
+    pre_roots = set(glob.glob("/tmp/questions-selftest-*"))
     env = dict(os.environ)
     sd = tmp_path / "st-oc-questions"
     sd.mkdir(parents=True, exist_ok=True)
@@ -111,7 +290,32 @@ def test_oc_questions_selftest_no_leak_on_term(tmp_path):
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         env=env, start_new_session=True,
     )
-    time.sleep(TERM_AT)
+    # SAMPLE THE TREE WHILE IT IS STILL A TREE (factory #402). Ancestry is only
+    # readable while the parent lives: the moment the selftest exits, its
+    # orphans are reparented to init and every link to this run is gone, so a
+    # scan taken only at the end can prove nothing about who spawned what. The
+    # union over the whole run is the set of pids this run ever owned.
+    #
+    # The root is learned from the selftest's own DESCENDANTS (``_own_roots``),
+    # and it has to be learned now: the trap rmtree's it on the way out, so
+    # before the TERM is the only moment its random name is readable. Reading
+    # it from the tree, rather than from a glob difference, is what keeps a
+    # peer lane's concurrently-minted root out of this run's evidence.
+    tree, my_roots = {}, set()
+    deadline = time.monotonic() + TERM_AT
+    while time.monotonic() < deadline:
+        tree.update(_descendants(p.pid))
+        my_roots |= _own_roots(tree)
+        if p.poll() is not None:
+            break       # finished inside the window: rc 0 is a legal outcome
+        # ONE sample a second, not ten: each sample is a full /proc walk, and a
+        # leg that adds load to the box it is timing is measuring itself. The
+        # sample that MATTERS is the one immediately before the TERM, below;
+        # the loop's job is to catch children spawned earlier and already gone.
+        time.sleep(1.0)
+    # The decisive snapshot: everything alive at the instant the TERM lands.
+    tree.update(_descendants(p.pid))
+    my_roots |= _own_roots(tree)
     try:
         os.kill(p.pid, signal.SIGTERM)
     except ProcessLookupError:
@@ -127,9 +331,12 @@ def test_oc_questions_selftest_no_leak_on_term(tmp_path):
         p.wait(timeout=5)
         pytest.fail("oc-questions --selftest survived TERM+KILL after %ds" % DRAIN)
 
-    survivors, roots = _leak_scan()
-    assert not survivors and not roots, (
-        "#271 leak: survivors=%s roots=%s" % (survivors, roots))
+    # Final sweep: anything the tree snapshot missed but that still carries
+    # this run's own root in its environment is ours regardless.
+    survivors, new_roots = _leak_scan(tree, pre_roots, my_roots)
+    assert not survivors and not new_roots, (
+        "#271 leak: survivors=%s new_roots=%s (pre-existing, ignored: %s)"
+        % (survivors, new_roots, sorted(pre_roots)))
     # rc must be 0 (finished early) or 143 (trap ran). Anything else is a
     # mid-flight crash the selftest itself would have printed.
     assert p.returncode in (0, 143), (
