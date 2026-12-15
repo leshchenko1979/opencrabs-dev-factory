@@ -68,10 +68,10 @@ UNTESTABLE HERE BY DESIGN (and why, so nobody "fixes" them into a red gate)
 * the real ``systemctl --user restart opencrabs-ops.service`` bounce and the
   sidecar fan-out (real units) — ``OC_SWAP_RESTART_CMD`` / ``OC_SWAP_ACTIVE_CMD``
   are stubs, and the sidecar lister is stubbed EMPTY (``OC_SWAP_SIDECAR_LISTER``
-  -> a no-op), so the fan-out has no candidates. It is NOT empty because of any
-  gate: since factory#345 there is no opt-in and no per-target carve-out — a
-  green swap syncs every sibling daemon, and the stubs above are what keep that
-  from reaching this box's real units.
+  -> a no-op), so the fan-out has no candidates. Since factory#405 the fan-out is
+  OPT-IN again (``OC_SWAP_SIDECARS`` unset/0 -> skip), so a green swap would not
+  reach the sibling daemons at all; the empty lister is a second, independent
+  floor — an opted-in leg that forgot its own stubs still cannot touch this box.
 * ``systemd-run`` cgroup detach — ``OC_SWAP_IN_UNIT_CGROUP=0`` disables it.
 * publishing the fork release — ``OC_DEPLOY_NOPUBLISH=1``.
 * the live ledger write — ``OC_LEDGER`` resolves inside the scratch state dir.
@@ -163,16 +163,18 @@ class SwapBox:
             "OC_DEPLOY_KILL_FILE": str(self.root / "no-such-kill-file"),
             "OC_SWAP_RESTART_CMD": str(self.shims / "restart"),
             "OC_SWAP_ACTIVE_CMD": str(self.shims / "active"),
-            # (#345) THE SIDECAR FAN-OUT IS LIVE BY DEFAULT NOW. The
-            # OC_SWAP_SIDECARS opt-in is gone, so every green swap reaches
-            # sidecar_sync, whose production defaults are the REAL
-            # `systemctl --user` on this box's units plus a REAL
+            # (#405) THE SIDECAR FAN-OUT IS OPT-IN AGAIN. The OC_SWAP_SIDECARS
+            # gate is back (unset/0 -> skip, =1 prod-only, =2 force), so a green
+            # swap no longer reaches sidecar_sync's sibling loop by default. The
+            # four redirects stay as an independent floor: a leg that opts the
+            # fan-out in (=2) without arming its own stubs would otherwise drive
+            # the REAL `systemctl --user` on this box's units plus a REAL
             # `systemctl --user restart` on each whose MainPID exe sha differs
-            # from the artifact's — which it always does here. Without these
-            # four redirects a green LEG would bounce the operator's
-            # opencrabs.service and opencrabs-family.service. The empty lister
-            # is the documented seam and means "no candidates": the fan-out is
-            # inert, and a leg that wants to exercise it sets these itself.
+            # from the artifact's — which it always does here — and bounce the
+            # operator's opencrabs.service and opencrabs-family.service. The
+            # empty lister is the documented seam and means "no candidates": the
+            # fan-out is inert, and a leg that wants to exercise it sets these
+            # itself.
             "OC_SWAP_SIDECAR_LISTER": str(self.shims / "no-units"),
             "OC_SWAP_SIDECAR_ACTIVE": str(self.shims / "active"),
             "OC_SWAP_SIDECAR_SHOW": str(self.shims / "no-pid"),
@@ -336,7 +338,7 @@ def swap_box(scratch, git_repo):
             "artverify-fail": "exit 7",
             "seal": "exit 0",
             "seal-fail": "exit 3",
-            # (#345) the sidecar fan-out's inert default: no candidate units,
+            # the sidecar fan-out's inert default: no candidate units,
             # and no pid for any unit asked about.
             "no-units": "exit 0",
             "no-pid": "echo 0",
