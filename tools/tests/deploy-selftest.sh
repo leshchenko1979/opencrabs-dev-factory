@@ -3436,6 +3436,102 @@ NSTUB3
   _tg_abs_n="$(printf '%s' "$TG_EV" | jq -r '[.[] | select(.state=="FAILED_TRUNK_RED")] | length' 2>/dev/null || echo 0)"
   [ "${_tg_abs_n:-1}" = "0" ] && pass=$((pass+1)) \
     || { fail=$((fail+1)); echo "SELFTEST FAIL: an ABSENT trunk verdict stamped FAILED_TRUNK_RED (${_tg_abs_n:-?} rows) — 'never measured' was recorded as 'measured red'"; }
+  # ---- factory #403: THE ABSENCE THAT IS FINAL SAYS SO ----------------------
+  #
+  # MEASURED (issue #403, 2026-12-14, PID 773383, CHAIN-900a753e): 144 swap
+  # hand-offs in 56 minutes on ONE sha, 74 of them this `absent` refusal, on a
+  # sha that had become an ANCESTOR of trunk and could never be the tip again.
+  # The refusal itself is right (rc 4, deployed.sha does not advance) — what was
+  # missing is the DISCRIMINATOR. `absent` covers two different facts:
+  #   (1) the read SUCCEEDED and the API answered that no run names this sha
+  #       with nothing in flight -> FINAL. Waiting cannot change it, and a
+  #       caller that re-arms re-measures the same answer forever.
+  #   (2) the read failed, timed out, returned garbage, or a run is still in
+  #       flight -> a MISSING measurement (#327/#1162). Waiting CAN change it
+  #       and the caller must keep retrying.
+  # The shadow reason is now the discriminator: `trunk-gate-absent-terminal` for
+  # (1), the plain `trunk-gate-absent` for (2). These legs assert BOTH halves —
+  # a fixture that wrote the terminal token on every absent path would pass the
+  # positive arms below and turn every legitimate retry into a dead end, so the
+  # negative arms are the ones that make the positive arms mean anything.
+  grep -q 'trunk-gate-absent-terminal' "$SDTG/oc-deploy-shadow.log" 2>/dev/null && pass=$((pass+1)) \
+    || { fail=$((fail+1)); echo "SELFTEST FAIL: a FINAL absent trunk verdict wrote no trunk-gate-absent-terminal row (shadow: $(tail -2 "$SDTG/oc-deploy-shadow.log" 2>/dev/null | tr '\n' '|'))"; }
+  check_has "trunkgate-absent-terminal-says-final" "$TGERR" "this absence is FINAL"
+  # 17t3d. THE MEASUREMENT IS IN THE MESSAGE, NOT ASSUMED. The sha above is not
+  #        in any repo, so the behind-tip note must be ABSENT — the tool may only
+  #        claim "can never be the tip" when git proves it. An unconditional
+  #        "behind trunk" sentence in the refusal would be a lie for every sha
+  #        that is simply not the tip yet, so this arm is the anti-vacuity
+  #        control for the arm that follows.
+  case "$TGERR" in *"is an ANCESTOR of origin/main"*) { fail=$((fail+1)); echo "SELFTEST FAIL: the refusal claimed the sha is behind the trunk tip with no repo to measure it in"; } ;;
+                  *) pass=$((pass+1)) ;; esac
+  # 17t3e. CANCELLED-ONLY IS FINAL TOO. Same absence, other shape: every run
+  #        this sha ever had was cancelled by the concurrency rule and nothing is
+  #        in flight. That is decided, not pending — a caller that re-arms it
+  #        spins exactly as #403 measured.
+  export OC_TEST_TRUNK_CONCL=cancelled
+  tg_swap
+  unset OC_TEST_TRUNK_CONCL
+  check_rc "trunkgate-cancelled-terminal-rc" $TGRC 4
+  grep -q 'trunk-gate-absent-terminal' "$SDTG/oc-deploy-shadow.log" 2>/dev/null && pass=$((pass+1)) \
+    || { fail=$((fail+1)); echo "SELFTEST FAIL: a cancelled-only absent verdict (measured, nothing in flight) wrote no trunk-gate-absent-terminal row"; }
+  check_has "trunkgate-cancelled-terminal-says-final" "$TGERR" "this absence is FINAL"
+  # 17t3f. NOT FINAL: a run STILL IN FLIGHT. This is #1162's class and the whole
+  #        reason the token exists — the sha's gate is going, so waiting WILL
+  #        change the answer and the caller must keep retrying. The plain token
+  #        must be written and the terminal one must NOT.
+  export OC_TEST_TRUNK_CONCL=in_progress OC_SWAP_TRUNK_POLL=1 OC_SWAP_TRUNK_WAIT=2
+  tg_swap
+  unset OC_TEST_TRUNK_CONCL OC_SWAP_TRUNK_POLL OC_SWAP_TRUNK_WAIT
+  check_rc "trunkgate-inflight-not-terminal-rc" $TGRC 4
+  grep -q 'trunk-gate-absent-terminal' "$SDTG/oc-deploy-shadow.log" 2>/dev/null \
+    && { fail=$((fail+1)); echo "SELFTEST FAIL: a run STILL IN FLIGHT was recorded as a FINAL absence — every retry for a live gate would now be refused as decided"; } \
+    || pass=$((pass+1))
+  grep -q 'trunk-gate-absent' "$SDTG/oc-deploy-shadow.log" 2>/dev/null && pass=$((pass+1)) \
+    || { fail=$((fail+1)); echo "SELFTEST FAIL: the in-flight absence wrote no shadow row at all"; }
+  # 17t3g. NOT FINAL: the READ ITSELF FAILED (#327's class). "I could not ask"
+  #        is a missing measurement, never a decided one.
+  export OC_TEST_TRUNK_FAIL=1
+  tg_swap
+  unset OC_TEST_TRUNK_FAIL
+  grep -q 'trunk-gate-absent-terminal' "$SDTG/oc-deploy-shadow.log" 2>/dev/null \
+    && { fail=$((fail+1)); echo "SELFTEST FAIL: a FAILED trunk-gate read was recorded as a FINAL absence"; } \
+    || pass=$((pass+1))
+  # 17t3h. NOT FINAL: the read returned garbage (parse fail). Same rule.
+  export OC_TEST_TRUNK_GARBAGE=1
+  tg_swap
+  unset OC_TEST_TRUNK_GARBAGE
+  grep -q 'trunk-gate-absent-terminal' "$SDTG/oc-deploy-shadow.log" 2>/dev/null \
+    && { fail=$((fail+1)); echo "SELFTEST FAIL: an unparseable trunk-gate read was recorded as a FINAL absence"; } \
+    || pass=$((pass+1))
+  # 17t3i. THE BEHIND-TIP MEASUREMENT, POSITIVE CONTROL. #403's own case: the sha
+  #        is an ANCESTOR of origin/main, so it can never be the tip again. The
+  #        refusal must SAY SO — and say so only on git's proof (a positive
+  #        `merge-base --is-ancestor`), which is what the control above pins.
+  #        Fixture: a real two-commit repo, the sha under test is the FIRST
+  #        commit and origin/main is the second.
+  if command -v git >/dev/null 2>&1; then
+    _tg_repo="$T/tg-behind-repo"
+    rm -rf "$_tg_repo"; mkdir -p "$_tg_repo"
+    git init -q "$_tg_repo"
+    git -C "$_tg_repo" config user.email t@t; git -C "$_tg_repo" config user.name t
+    echo one > "$_tg_repo/f.txt"; git -C "$_tg_repo" add -A
+    git -C "$_tg_repo" commit -qm 'behind'
+    _tg_behind_sha="$(git -C "$_tg_repo" rev-parse HEAD)"
+    echo two >> "$_tg_repo/f.txt"; git -C "$_tg_repo" add -A
+    git -C "$_tg_repo" commit -qm 'tip'
+    git -C "$_tg_repo" update-ref refs/remotes/origin/main "$(git -C "$_tg_repo" rev-parse HEAD)"
+    _tg_sha_save="$TGSHA"; TGSHA="$_tg_behind_sha"
+    export OC_TEST_TRUNK_EMPTY=1 OC_DEPLOY_REPO="$_tg_repo"
+    tg_swap
+    unset OC_TEST_TRUNK_EMPTY OC_DEPLOY_REPO
+    TGSHA="$_tg_sha_save"
+    check_has "trunkgate-terminal-names-behind-tip" "$TGERR" "is an ANCESTOR of origin/main"
+    check_has "trunkgate-terminal-names-remedy" "$TGERR" "land and ship the newer trunk tip"
+    grep -q 'trunk-gate-absent-terminal' "$SDTG/oc-deploy-shadow.log" 2>/dev/null && pass=$((pass+1)) \
+      || { fail=$((fail+1)); echo "SELFTEST FAIL: the behind-tip refusal wrote no trunk-gate-absent-terminal row"; }
+  fi
+
   # 17t4. STILL RUNNING is NOT green — an in-flight trunk run must not ship.
   #       #1162 changed only WHEN this answer arrives: the gate now WAITS for a
   #       run that is still in flight (bounded by OC_SWAP_TRUNK_WAIT) instead of

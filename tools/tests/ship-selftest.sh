@@ -4250,6 +4250,160 @@ EOF
     && ok "323-budget-malformed-seam-guarded" \
     || bad "323-budget-malformed-seam-guarded: no ''|*[!0-9]*|0 fallback beside the seam"
 
+  # ---- factory #403: LEG5 MUST NOT RE-ARM A DETERMINISTIC REFUSAL ----------
+  #
+  # MEASURED (issue #403, 2026-12-14, PID 773383, CHAIN-900a753e): 144 swap
+  # hand-offs in 56 minutes on ONE sha, 74 of them refusing `trunk-gate-absent`,
+  # on a sha that had become an ANCESTOR of trunk and could never be the tip
+  # again. The loop above runs `oc-status poll --execute --sha $SHA` every 10 s;
+  # each call arms a FRESH oc-swap unit when none is in flight, and the swap
+  # answers the same way every time. The leg could not end: it re-measured the
+  # same absence until SWAP_WAIT ran out.
+  #
+  # THE SIGNAL UNDER TEST IS THE SWAP'S OWN WRITE. oc-swap now records
+  # `trunk-gate-absent-terminal` in the shadow log on its FINAL-absence arm (and
+  # only there — the plain `trunk-gate-absent` of a failed/unknown read keeps
+  # retrying, which is #327's class). These arms drive the real LEG5 block: the
+  # fixture's `poll` stub WRITES THAT ROW, the way the real oc-swap does, and the
+  # chain must stop on the FIRST poll that produces one, name the attempt count
+  # and quote the swap's own row — without sleeping out the budget.
+  #
+  # The row shape is the production one (oc-deploy-lib.sh:325):
+  #   <ts>TAB<op>TAB<sha>TAB<features>TAB<result>TABstage=<stage>
+  # so $3 is the sha and $5 is the reason. A fixture that wrote the reason in the
+  # wrong field would pass a sloppy grep and prove nothing; the arms below assert
+  # the sha-scoped read the tool actually performs.
+  cat > "$T/fake-deploy-terminal" <<'EOF'
+#!/usr/bin/env bash
+# #403 fixture: `poll` behaves like the real oc-swap on a FINAL-absent trunk
+# gate — it records `trunk-gate-absent-terminal` in the shadow log for the sha
+# it was asked about and never moves the marker.
+case "$1" in
+  poll)
+    d="${OC_DEPLOY_STATE_DIR:-/tmp}"; mkdir -p "$d" 2>/dev/null || true
+    want=""
+    shift
+    while [ $# -gt 0 ]; do
+      case "$1" in --sha) want="${2:-}"; shift 2 ;; *) shift ;; esac
+    done
+    printf '%s\t%s\t%s\t%s\t%s\tstage=S3\n' \
+      "$(date -u +%FT%TZ)" swap "${want:--}" "-" "trunk-gate-absent-terminal" \
+      >> "$d/oc-deploy-shadow.log" 2>/dev/null || true
+    echo "HANDOFF: Phase B transient unit owns the swap (fake #403 terminal)"
+    exit 0 ;;
+  status) printf '{\n  "deployed": {\n    "sha": "%s",\n    "verified": true\n  }\n}\n' "$(cat "${OC_DEPLOY_STATE_DIR:-/tmp}/deployed.sha" 2>/dev/null)" ;;
+  *)      exec "$(dirname "$0")/fake-deploy" "$@" ;;
+esac
+exit 9
+EOF
+  chmod +x "$T/fake-deploy-terminal"
+  # A #403 chain: same fixture as _swap_chain but the poll writes the terminal
+  # row. The budget is deliberately LARGE (600 s = 60 polls): if the leg still
+  # slept out its budget the arm would take ten minutes, so the wall clock is
+  # part of the assertion — a leg that re-arms forever is a leg that hangs.
+  _swap_chain_terminal() { # $1 = OC_SWAP_INFLIGHT_LISTER path ('' = unset)
+    OC_SHIPCHAIN_IMPL=0 OC_PRCHECKS_BIN="$T/fake-prchecks" OC_DEPLOY_BIN="$T/fake-deploy-terminal" \
+    OC_ISSUELOG_BIN="$T/fake-issuelog" OC_FORK_REPO="$T/clone" \
+    OC_TOOLS_NOLOG=1 OC_SHIPCHAIN_NO_ISSUE_PROBE=1 OC_SHIPCHAIN_LEDGER="$T/journal.log" \
+    OC_SHIPCHAIN_FREEZE_OVERRIDE=1 OC_DEPLOY_STATE_DIR="$T/state" \
+    OC_SWAP_TARGET="$T/fake-swapped" OC_SHIPCHAIN_IN_UNIT_CGROUP=0 \
+    OC_SHIPCHAIN_SWAP_WAIT=600 OC_SWAP_INFLIGHT_LISTER="$1" \
+      bash "$SELF" --sha "$_S323SHA" --branch "$_S323BR" --wait 5
+  }
+  # (a) THE BUG ITSELF: nothing in flight, the swap writes the terminal row, and
+  #     the chain must END on that evidence. rc 6 (unchanged vocabulary), the
+  #     message names the poll it stopped on, the swap's own row, and the fact
+  #     that re-arming cannot help. Wall clock < 30 s proves it did not sleep out
+  #     the 600 s budget (the old behaviour: 60 polls, ~10 min).
+  _L="$(_swap_lister "exit 0")"          # rc 0, empty list => nothing in flight
+  rm -f "$T/journal.log" "$T/state/deployed.sha" "$T/state/oc-deploy-shadow.log"
+  git -C "$T/clone" checkout -q main; git -C "$T/clone" reset -q --hard origin/main
+  _t0="$(date +%s)"
+  RC=0; OUT="$(_swap_chain_terminal "$_L" 2>&1)" || RC=$?
+  _t1="$(date +%s)"
+  check_rc "403-terminal-absent-rc6" "$RC" 6
+  case "$OUT" in *"swap REFUSED DETERMINISTICALLY for"*) ok "403-terminal-absent-emits-deterministic" ;;
+                 *) bad "403-terminal-absent-emits-deterministic: $OUT" ;; esac
+  case "$OUT" in *"on poll 1 of this chain"*) ok "403-terminal-absent-names-the-poll" ;;
+                 *) bad "403-terminal-absent-names-the-poll: the message does not say which poll ended the loop: $OUT" ;; esac
+  case "$OUT" in *"trunk-gate-absent-terminal"*) ok "403-terminal-absent-quotes-the-swaps-own-row" ;;
+                 *) bad "403-terminal-absent-quotes-the-swaps-own-row: the swap's own shadow row was not quoted: $OUT" ;; esac
+  case "$OUT" in *"swap not confirmed after"*) bad "403-terminal-absent-collapsed-to-not-confirmed: a decided refusal was reported as an undecided deadline" ;;
+                 *) ok "403-terminal-absent-is-not-a-deadline-verdict" ;; esac
+  [ "$((_t1 - _t0))" -lt 30 ] && ok "403-terminal-absent-does-not-sleep-out-the-budget ($((_t1 - _t0))s of a 600s budget)" \
+    || bad "403-terminal-absent-does-not-sleep-out-the-budget: took $((_t1 - _t0))s — the loop is still re-arming"
+  grep -q "LEG5 swap REFUSED DETERMINISTICALLY on poll" "$T/journal.log" && ok "403-terminal-absent-journaled" \
+    || bad "403-terminal-absent-journaled"
+
+  # (b) ANTI-VACUITY / TRANSIENT CONTROL: the same chain with a poll that writes
+  #     NO terminal row (the plain `trunk-gate-absent` of a failed read — #327's
+  #     class) must NOT take the deterministic exit. Without this arm, an edit
+  #     that made LEG5 die on ANY absent shadow row would pass (a) while breaking
+  #     every legitimate retry.
+  rm -f "$T/journal.log" "$T/state/deployed.sha" "$T/state/oc-deploy-shadow.log"
+  git -C "$T/clone" checkout -q main; git -C "$T/clone" reset -q --hard origin/main
+  _L="$(_swap_lister "exit 0")"
+  RC=0; OUT="$(_swap_chain "$_L" 2>&1)" || RC=$?
+  check_rc "403-transient-still-reaches-the-deadline-rc6" "$RC" 6
+  case "$OUT" in *"swap REFUSED DETERMINISTICALLY"*) bad "403-transient-not-classified-deterministic: a poll that wrote NO terminal row was still called deterministic" ;;
+                 *) ok "403-transient-not-classified-deterministic" ;; esac
+  case "$OUT" in *"swap not confirmed after"*) ok "403-transient-keeps-its-deadline-verdict" ;;
+                 *) bad "403-transient-keeps-its-deadline-verdict: $OUT" ;; esac
+
+  # (c) SHA SCOPE: a terminal row for a DIFFERENT sha is not evidence about this
+  #     one. The read is sha8-scoped in the tool ($3 starts with the sha8), so a
+  #     fixture row for another sha must leave the loop alone.
+  rm -f "$T/journal.log" "$T/state/deployed.sha"
+  printf '%s\t%s\t%s\t%s\t%s\tstage=S3\n' "$(date -u +%FT%TZ)" swap \
+    0000000000000000000000000000000000000000 "-" "trunk-gate-absent-terminal" \
+    > "$T/state/oc-deploy-shadow.log"
+  git -C "$T/clone" checkout -q main; git -C "$T/clone" reset -q --hard origin/main
+  _L="$(_swap_lister "exit 0")"
+  RC=0; OUT="$(_swap_chain "$_L" 2>&1)" || RC=$?
+  case "$OUT" in *"swap REFUSED DETERMINISTICALLY"*) bad "403-terminal-row-for-another-sha-is-not-ours: a foreign sha's refusal ended this chain" ;;
+                 *) ok "403-terminal-row-for-another-sha-is-not-ours" ;; esac
+
+  # (d) BASELINE: a terminal row that was ALREADY in the log before this chain
+  #     started (an earlier chain's refusal for the same sha) must not end this
+  #     run on poll 1 with a claim it produced. The baseline is taken before the
+  #     loop, so only refusals THIS chain's polls wrote count. Asserted by the
+  #     count arithmetic in the message: 0 rows above baseline is not > baseline.
+  rm -f "$T/journal.log" "$T/state/deployed.sha"
+  printf '%s\t%s\t%s\t%s\t%s\tstage=S3\n' "$(date -u +%FT%TZ)" swap \
+    "$_S323SHA" "-" "trunk-gate-absent-terminal" > "$T/state/oc-deploy-shadow.log"
+  git -C "$T/clone" checkout -q main; git -C "$T/clone" reset -q --hard origin/main
+  _L="$(_swap_lister "exit 0")"
+  RC=0; OUT="$(_swap_chain "$_L" 2>&1)" || RC=$?
+  case "$OUT" in *"swap not confirmed after"*) ok "403-pre-existing-row-is-a-baseline-not-a-verdict" ;;
+                 *) bad "403-pre-existing-row-is-a-baseline-not-a-verdict: an old row for this sha was counted as this chain's evidence: $OUT" ;; esac
+
+  # (e) THE ARM COUNTER COUNTS ARMS, NOT POLLS. A healthy swap spends up to
+  #     OC_SWAP_TRUNK_WAIT (default 2700 s) inside its own trunk gate with its
+  #     unit ACTIVE the whole time, so counting every iteration would cap a
+  #     healthy ship at 12 x 10 s and re-create the #323 defect this loop exists
+  #     to fix. Asserted on the production text: the increment lives in the
+  #     `1) ` arm of the inflight `case` (nothing in flight), NOT beside the
+  #     sleep where it would count waits.
+  _sw403_inc="$(grep -n 'SWAP_ATTEMPTS=$((SWAP_ATTEMPTS + 1))' "$SELF" 2>/dev/null | head -1)"
+  case "$_sw403_inc" in
+    '') bad "403-attempts-count-arms-not-polls: no SWAP_ATTEMPTS increment in \$SELF" ;;
+    *)  _sw403_line="${_sw403_inc%%:*}"
+        if sed -n "$((_sw403_line - 3)),$((_sw403_line))p" "$SELF" 2>/dev/null | grep -q '1) SWAP_ATTEMPTS='; then
+          ok "403-attempts-count-arms-not-polls"
+        else
+          bad "403-attempts-count-arms-not-polls: the increment is not in the 'nothing in flight' (rc 1) arm: $(sed -n "${_sw403_line}p" "$SELF")"
+        fi ;;
+  esac
+  # (f) THE BACKSTOP NAMES THE COUNT AND THE LAST REASON. #403's complaint was a
+  #     loop that never said how many times it had tried; a cap that dies silently
+  #     would repeat that defect one layer down.
+  grep -qF 'OC_SHIPCHAIN_SWAP_ATTEMPTS' "$SELF" 2>/dev/null \
+    && ok "403-attempt-cap-seam-exists" \
+    || bad "403-attempt-cap-seam-exists: no OC_SHIPCHAIN_SWAP_ATTEMPTS backstop in \$SELF"
+  grep -qF 'swap re-armed ${SWAP_ATTEMPTS} time(s)' "$SELF" 2>/dev/null \
+    && ok "403-attempt-cap-names-the-count" \
+    || bad "403-attempt-cap-names-the-count: the cap's message does not name how many times it re-armed"
+
   # ---- factory #332: LEG5 POLLS BY IDENTITY --------------------------------
   #
   # LEG5 is the leg that INSTALLS a binary, and it used to hand the swap leg a

@@ -308,10 +308,19 @@ post_verify() { # $1=expected_sha  $2=expected_marker_sha  $3=expect_meta(0/1) ;
 # (the gh binary and repo slug every other read in this tool already uses).
 # The two bounded-wait seams (OC_SWAP_TRUNK_POLL, OC_SWAP_TRUNK_WAIT) are read
 # by the CALLER — the gate arm in swap_execute — not here.
-trunk_gate_read() { # $1 = sha (40-hex) ; sets TG_VERDICT green|red|absent, TG_RUN_ID, TG_WHY, TG_PENDING_ID, TG_READ_FAILED
+trunk_gate_read() { # $1 = sha (40-hex) ; sets TG_VERDICT green|red|absent, TG_RUN_ID, TG_WHY, TG_PENDING_ID, TG_READ_FAILED, TG_ABSENT_FINAL
   local sha="$1" secs="${OC_SWAP_TRUNK_TIMEOUT:-60}" wf="${OC_SWAP_TRUNK_WORKFLOW:-quick-build-linux.yml}"
   local out rc n runs
   TG_VERDICT="absent"; TG_RUN_ID=""; TG_WHY=""; TG_PENDING_ID=""; TG_READ_FAILED=0
+  # #403: TG_ABSENT_FINAL is the caller's discriminator between "absent because
+  # nothing could be measured" (a failed or unparseable read, a run still in
+  # flight) and "absent because the API ANSWERED that no completed run names
+  # this sha and nothing is in flight". Only the second is terminal: waiting
+  # cannot change it, and re-running the swap re-measures the same fact. It is
+  # set ONLY on the two arms that actually measured the absence (see below) and
+  # never on the read-failure / garbage / parse-fail arms, which are a MISSING
+  # measurement and must not be reported as a final answer.
+  TG_ABSENT_FINAL=0; TG_ABSENT_CLASS=""
   # The argv is built as an ARRAY so a gh path carrying spaces (a fixture
   # stub under a tmpdir) is not word-split into a different command.
   local -a argv
@@ -367,6 +376,12 @@ trunk_gate_read() { # $1 = sha (40-hex) ; sets TG_VERDICT green|red|absent, TG_R
   if [ "$n" -eq 0 ]; then
     TG_WHY="NO completed run of '$wf' names head sha $sha (absent)"
     TG_VERDICT="absent"
+    # #403: MEASURED absence — the read SUCCEEDED and answered that not one run
+    # (completed or not) names this sha, with nothing in flight. The API
+    # answered, so this is final: waiting cannot change it, and a re-run of the
+    # swap re-measures the same fact (measured: 144 swap hand-offs in 56 min on
+    # a sha that was behind the trunk tip and could never become it again).
+    TG_ABSENT_FINAL=1; TG_ABSENT_CLASS="no-run"
     return 0
   fi
   # A green RE-RUN re-proves the tree, so any completed success wins; otherwise
@@ -438,6 +453,11 @@ trunk_gate_read() { # $1 = sha (40-hex) ; sets TG_VERDICT green|red|absent, TG_R
       # the difference is only that the record tells the truth and the message
       # names the cancelled ids so a human can see the cause.
       TG_WHY="the only completed run(s) of '$wf' naming head sha $sha were CANCELLED by the workflow's concurrency rule (group quick-build-linux-<push|run_id>, cancel-in-progress for a push) — cancelled run(s) ${cancelled_ids} — and NO run for this sha is in flight. A cancelled run measured nothing, so this is absent, not red. Re-gate this sha (gh run rerun ${cancelled_ids%%,*}) or push a newer tip and let its gate finish green, then re-run the swap"
+      # #403: MEASURED absence, shape 2 — the read succeeded, every run this sha
+      # ever had was cancelled by the concurrency rule, and NOTHING is in
+      # flight. Same finality as the n=0 arm above: no run will conclude for
+      # this sha unless a human re-gates it or a newer tip lands.
+      TG_ABSENT_FINAL=1; TG_ABSENT_CLASS="cancelled-only"
     fi
     return 0
   fi
@@ -782,6 +802,40 @@ swap_execute() {
         shadow_log swap "$SHA" "$FEATURES" \
           "trunk-gate-${TG_VERDICT}-override actor=${RW_ACTOR:-unknown} justification=${RED_TRUNK_JUSTIFY:--}"
         echo "$OC_DEPLOY_PROG: WARNING — trunk gate OVERRIDDEN via --allow-red-trunk (verdict=$TG_VERDICT run=${TG_RUN_ID:-none} actor=${RW_ACTOR:-unknown}): ${RED_TRUNK_JUSTIFY:-}" >&2
+      elif [ "$TG_VERDICT" = "absent" ] && [ "${TG_ABSENT_FINAL:-0}" = "1" ] && [ -z "${TG_PENDING_ID:-}" ]; then
+        # ---- factory #403: THE FINAL-ABSENT REFUSAL, NAMED AS FINAL ---------
+        # The read SUCCEEDED and the API answered that no run of the carrier
+        # workflow names this sha with a verdict and NOTHING is in flight
+        # (TG_ABSENT_FINAL, set in trunk_gate_read on exactly those two arms).
+        # That is a different fact from "I could not ask" (#327) and from "a
+        # run is still going" (#1162), and the difference matters to the
+        # CALLER: waiting cannot change this answer and re-running the swap
+        # re-measures the same thing, so a caller that re-arms on it spins
+        # forever — measured 2026-12-14 on PID 773383, CHAIN-900a753e:
+        # 144 swap hand-offs in 56 minutes, 74 of them refusing
+        # `trunk-gate-absent`, on a sha that had become an ancestor of trunk
+        # (900a753e6 behind 3b545cae8) and could never be the tip again.
+        #
+        # The shadow reason is its OWN token so a caller can tell this refusal
+        # from the plain `trunk-gate-absent` of a missing measurement, and so
+        # the census can count terminal refusals separately. rc stays 4: the
+        # host keeps the last good sha either way, and the rc vocabulary does
+        # not move.
+        shadow_log swap "$SHA" "$FEATURES" "trunk-gate-absent-terminal"
+        # MEASURE, do not assume, whether the sha is behind the trunk tip. The
+        # claim "it can never become the tip" is only made when git proves it
+        # (a positive `merge-base --is-ancestor` against origin/main in the
+        # deploy repo). An unreadable repo, a missing object or a sha that IS
+        # the tip all leave the note empty — the message then says what was
+        # observed (no run, nothing in flight) and claims nothing more.
+        local _tg_repo="${OC_DEPLOY_REPO:-${HOME:-/root}/opencrabs}" _tg_behind="" _tg_tip=""
+        if [ -n "$_tg_repo" ] && git -C "$_tg_repo" cat-file -e "$SHA^{commit}" 2>/dev/null \
+           && _tg_tip="$(git -C "$_tg_repo" rev-parse --verify --quiet origin/main 2>/dev/null)" \
+           && [ -n "$_tg_tip" ] && [ "$_tg_tip" != "$SHA" ] \
+           && git -C "$_tg_repo" merge-base --is-ancestor "$SHA" origin/main 2>/dev/null; then
+          _tg_behind=" MEASURED: $SHA is an ANCESTOR of origin/main ${_tg_tip} in ${_tg_repo} — it is BEHIND the trunk tip, so it can never become the tip again and no gate run for it can ever conclude green."
+        fi
+        die 4 "OC_DEPLOY_GATE=red-trunk: trunk gate (ship ontology Phase 4): the post-merge verdict for $SHA is absent — and this absence is FINAL, not a measurement still in flight and not a failed read. $TG_WHY. The trunk-gate read SUCCEEDED, it named no run of ${OC_SWAP_TRUNK_WORKFLOW:-quick-build-linux.yml} for this sha with a verdict, and NOTHING is in flight for it: waiting cannot change this answer and re-running the swap re-measures the same fact.${_tg_behind} The host keeps the last good sha; deployed.sha does NOT advance. Read it with: gh run list --repo $FORK --workflow ${OC_SWAP_TRUNK_WORKFLOW:-quick-build-linux.yml} --commit $SHA. What CAN change it: land and ship the newer trunk tip (a tip's own gate concludes green), or re-gate THIS sha deliberately — gh run rerun <cancelled id>, or a fresh push whose gate finishes — and only then re-run the swap. If the GATE ITSELF is broken and you mean to ship anyway, say so on the record: --allow-red-trunk \"<justification>\"."
       else
         shadow_log swap "$SHA" "$FEATURES" "trunk-gate-${TG_VERDICT}"
         # Ship-ontology terminal, RED ONLY (see trunk_red_terminal above): a

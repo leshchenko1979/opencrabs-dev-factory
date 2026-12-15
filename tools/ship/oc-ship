@@ -3699,6 +3699,66 @@ case "$SWAP_WAIT" in ''|*[!0-9]*|0) SWAP_WAIT=$((WAIT + 600)) ;; esac
 SWAP_POLL_EVERY=10
 SWAP_WAITED=0
 
+# ---- factory #403: CLASSIFY THE REFUSAL BEFORE RE-ARMING -------------------
+# Each iteration of the poll loop below arms a FRESH `oc-swap` unit (oc-status's
+# `poll --execute` hands off to `oc-swap-<sha8>-<epoch>` whenever none is in
+# flight). That loop IS the re-arm, and it used to treat EVERY non-zero swap rc
+# as retryable — which is right for the transient classes (#323 budget, #327
+# failed read, #85 api blip, #292 concurrency-cancelled) and WRONG for a
+# refusal the swap has already decided: oc-swap refuses a sha whose trunk gate
+# has NO verdict and nothing in flight (rc 4), and re-measuring that answer
+# produces the identical answer. Measured 2026-12-14 on PID 773383,
+# CHAIN-900a753e: 144 swap hand-offs in 56 minutes, 74 of them
+# `trunk-gate-absent`, on 900a753e6 which had become an ANCESTOR of trunk
+# 3b545cae8 — a sha that can never be the tip again, so the swap it kept
+# requesting was unsatisfiable the moment the trunk moved.
+#
+# THE SIGNAL IS THE SWAP'S OWN RECORD, NOT A GUESS: `oc-swap` writes a
+# `trunk-gate-absent-terminal` row into the shadow log for a MEASURED final
+# absence (and only for that — a failed read is `trunk-gate-read-failed-*`, an
+# in-flight expiry is `trunk-gate-absent-wait-expired`). The rows are scoped to
+# THIS sha8: a refusal for a different sha is not evidence about this one, the
+# same rule `leg5_swap_inflight` applies to unit names. The count is a BASELINE
+# taken before the loop, so only refusals THIS chain's polls produced are
+# counted — an old row from an earlier chain for the same sha cannot end this
+# run before it starts.
+#
+# TERMINAL HERE MEANS "STOP ARMING", not "the ship is broken": the chain exits
+# rc 6 (the documented code for "LEG5 cannot tell you the swap landed"), names
+# the condition, the number of attempts and the swap's own last refusal line,
+# so the exit is diagnosable without reading the shadow log.
+SWAP_ATTEMPTS=0
+SWAP_POLLS=0
+SWAP_TERMINAL_ABSENT=0
+SWAP_TERMINAL_LAST=""
+SWAP_ABSENT_BASE=0
+_leg5_shadow_path() { printf '%s' "${STATE_DIR:-}/oc-deploy-shadow.log"; }
+# Count of `trunk-gate-absent-terminal` rows for this sha8 in the shadow log.
+# Never fatal: an unreadable or missing log is 0 (no evidence either way), and
+# that keeps the poll loop's retry behaviour exactly as it was for every chain
+# that cannot read the file.
+_leg5_terminal_absent_rows() { # $1 = sha8 -> prints the count (0 on any read failure)
+  local _f
+  _f="$(_leg5_shadow_path)"
+  [ -n "${STATE_DIR:-}" ] && [ -r "$_f" ] || { printf '0'; return 0; }
+  # A row is <ts>TABswapTAB<full sha>TAB<features>TAB<result>TABstage=.. .
+  # The sha FIELD must START with this sha8 (so a row for another sha cannot be
+  # counted as ours) and the result FIELD must be exactly this reason (so the
+  # plain `trunk-gate-absent` of a failed read is not counted as terminal).
+  awk -F'\t' -v s="${1:-}" 'index($3, s) == 1 && $5 == "trunk-gate-absent-terminal" {c++} END{print c+0}' "$_f" 2>/dev/null || printf '0'
+}
+# The last terminal-absent row for this sha8, so the terminal message can quote
+# the row the swap itself wrote (the same evidence the census reads).
+_leg5_terminal_absent_last() { # $1 = sha8
+  local _f
+  _f="$(_leg5_shadow_path)"
+  [ -n "${STATE_DIR:-}" ] && [ -r "$_f" ] || return 0
+  awk -F'\t' -v s="${1:-}" 'index($3, s) == 1 && $5 == "trunk-gate-absent-terminal" {l=$0} END{if (l != "") print l}' "$_f" 2>/dev/null || true
+}
+_SHA8_LEG5="$(printf '%s' "$SHA" | cut -c1-8)"
+SWAP_ABSENT_BASE="$(_leg5_terminal_absent_rows "$_SHA8_LEG5")"
+case "$SWAP_ABSENT_BASE" in ''|*[!0-9]*) SWAP_ABSENT_BASE=0 ;; esac
+
 # ---- factory #332: LEG5 POLLS BY IDENTITY, AND REFUSES TO POLL WITHOUT ONE --
 # THIS LEG IS THE ONE THAT INSTALLS. LEG4 verified the build identity of ONE
 # specific run (`oc-verify-job`, which can refuse BUILD-IDENTITY-UNBOUND), and
@@ -3754,6 +3814,7 @@ leg5_read_deployed_sha() {
 }
 
 while [ "$SWAP_WAITED" -lt "$SWAP_WAIT" ]; do
+  SWAP_POLLS=$((SWAP_POLLS + 1))
   set +e
   # #332: --sha is what makes this a poll about THIS CHAIN's build rather than a
   # poll about the newest green thing on the trunk. oc-status ranks by identity
@@ -3799,8 +3860,53 @@ while [ "$SWAP_WAITED" -lt "$SWAP_WAIT" ]; do
   # sibling sha field cannot satisfy the check by accident.
   CUR_DEPLOYED="$(leg5_read_deployed_sha)"
   if [ "$CUR_DEPLOYED" = "$SHA" ]; then SWAPPED=1; break; fi
+  # ---- factory #403: THE POLL JUST RE-ARMED A DETERMINISTIC REFUSAL ---------
+  # MEASURED (issue #403): 144 swap hand-offs in 56 minutes on ONE sha. Every
+  # iteration of this loop runs `oc-status poll --execute --sha $SHA`, which
+  # arms a fresh oc-swap-<sha8>-<epoch> unit whenever none is in flight — and
+  # when the trunk gate holds NO verdict for this sha (the sha sits behind the
+  # trunk tip, so the gate never ran on it), oc-swap refuses in the same
+  # deterministic way every single time. This loop read that refusal as "not
+  # confirmed yet" and re-armed, so the chain could not end: it burned the whole
+  # SWAP_WAIT budget proving the same answer 144 times.
+  #
+  # The classification seam is the SWAP'S OWN WRITE, not a guess: oc-swap now
+  # records `trunk-gate-absent-terminal` in its shadow log, from its die-4 arm
+  # and ONLY on the measured-absence paths — the plain `trunk-gate-absent` of an
+  # unreadable or unknown gate is NOT terminal and must keep retrying. A row for
+  # THIS sha appearing above our baseline means the swap answered definitively,
+  # and re-arming can only produce the identical row. Stop, and quote the swap's
+  # own words rather than paraphrasing them.
+  SWAP_TERMINAL_ABSENT="$(_leg5_terminal_absent_rows "$_SHA8_LEG5")"
+  case "$SWAP_TERMINAL_ABSENT" in ''|*[!0-9]*) SWAP_TERMINAL_ABSENT=$SWAP_ABSENT_BASE ;; esac
+  if [ "$SWAP_TERMINAL_ABSENT" -gt "$SWAP_ABSENT_BASE" ]; then
+    SWAP_TERMINAL_LAST="$(_leg5_terminal_absent_last "$_SHA8_LEG5")"
+    journal "LEG5 swap REFUSED DETERMINISTICALLY on poll ${SWAP_POLLS} (re-arms=${SWAP_ATTEMPTS}) — oc-swap wrote trunk-gate-absent-terminal for sha=$SHA: ${SWAP_TERMINAL_LAST}"
+    die "swap REFUSED DETERMINISTICALLY for $SHA on poll ${SWAP_POLLS} of this chain (prior re-arms: ${SWAP_ATTEMPTS}) — the trunk gate holds NO verdict for this sha, and oc-swap has said so in its own shadow log $((SWAP_TERMINAL_ABSENT - SWAP_ABSENT_BASE)) time(s). Re-arming cannot help: nothing was in flight (deployed.sha is ${CUR_DEPLOYED:-none}) and the next poll re-measures the same absence — that is how #403 measured 144 hand-offs in 56 minutes on one sha. THIS IS NOT the transient class: #323 (no run yet), #327 (gate still pending) and #85 (poll cause) keep their retries. oc-swap's own row: ${SWAP_TERMINAL_LAST:-none}. The next step is NOT a re-run: land and ship the newer trunk tip, or deliberately re-gate THIS sha (gh run rerun <the cancelled run>) and only then re-run the chain. Read the swap's full reasoning in ${STATE_DIR:-$HOME/.opencrabs}/oc-deploy-shadow.log. — $(leg5_host_state)" 6
+  fi
   sleep "$SWAP_POLL_EVERY"
   SWAP_WAITED=$((SWAP_WAITED + SWAP_POLL_EVERY))
+  # AN ARM, NOT A POLL. A healthy swap spends up to OC_SWAP_TRUNK_WAIT (default
+  # 2700 s) inside its own trunk gate with its unit ACTIVE the whole time, so
+  # counting iterations would cap healthy ships at 12 x 10 s and re-create the
+  # #323 defect this loop exists to fix. Only an iteration that found NOTHING in
+  # flight is a hand-off: that is the thing #403 counted 144 of. A failed read
+  # (rc 2) is neither — it is not evidence of an arm.
+  SWAP_INFLIGHT_RC=0
+  leg5_swap_inflight "$SHA" >/dev/null 2>&1 || SWAP_INFLIGHT_RC=$?
+  case "$SWAP_INFLIGHT_RC" in
+    0) : ;;                                          # swap running: a wait, not an arm
+    1) SWAP_ATTEMPTS=$((SWAP_ATTEMPTS + 1)) ;;       # nothing in flight: this poll armed
+    *) : ;;                                          # unreadable: claim nothing
+  esac
+  # BACKSTOP: a swap re-armed this many times without ever reaching the terminal
+  # row (an unknown gate flavour, or a shadow log this chain cannot read) still
+  # must not hand off forever. Naming the count and the last reason is the point
+  # — #403's complaint was a loop that never said how many times it had tried.
+  if [ "$SWAP_ATTEMPTS" -ge "${OC_SHIPCHAIN_SWAP_ATTEMPTS:-12}" ]; then
+    journal "LEG5 swap attempt cap hit after ${SWAP_ATTEMPTS} re-arm(s) (deployed=${CUR_DEPLOYED:-none} expected=$SHA)"
+    die "swap re-armed ${SWAP_ATTEMPTS} time(s) (OC_SHIPCHAIN_SWAP_ATTEMPTS=${OC_SHIPCHAIN_SWAP_ATTEMPTS:-12}) and deployed.sha is still ${CUR_DEPLOYED:-none} — this chain REFUSES to hand off forever. Nothing was in flight for $SHA on any of them, so each poll re-armed the same measurement. Last reason oc-swap recorded: ${SWAP_TERMINAL_LAST:-none} (no trunk-gate-absent-terminal row for this sha in ${STATE_DIR:-$HOME/.opencrabs}/oc-deploy-shadow.log, so the swap's refusal class was not one this chain can call deterministic — read that log before choosing). Raise OC_SHIPCHAIN_SWAP_ATTEMPTS only if the swap legitimately needs more hand-offs. — $(leg5_host_state)" 6
+  fi
 done
 if [ "$SWAPPED" != "1" ]; then
   # THE LAST READ IS A READ, NOT A SLEEP (the loop exits on a sleep). Re-read
