@@ -1,5 +1,50 @@
 <!-- rotation: entries older than v0.4.379 are in tools/docs/archive/CHANGELOG-v0.4.354-v0.4.378.md and tools/docs/archive/CHANGELOG-pre-v0.4.354.md -->
 
+## v0.4.400 — 34 commits after the v0.4.399 stamp: class 9 health, oc-ship --status, the orphan receipt, and the c32 review rows
+
+Found by the `oc-version-heartbeat` cron on 2026-12-15T02:14:32Z: `check-version` MISMATCH, `UNBUMPED-LAW`. All four version fields read `0.4.399` — SKILL.md frontmatter, the newest CHANGELOG heading, the `v0.4.399` tag on `88f0da592`, and the ledger — while the law digest on the tree (`00975ac6…`) disagreed with the newest skill-bump stamp (`587d1ea1…`). Three law files had moved since the stamp: `reference-tools.md`, `tools/docs/HEALTH-CLASSES.md`, `toolsmith.md` (42 / −16), carried by `f56bcdad0`, `63d06319d` and `c9108b26c`.
+
+| | |
+|---|---|
+| range | `v0.4.399..HEAD` (`88f0da592..d6418d0d6`) |
+| non-merge commits | 34 |
+| files | 31, +4,219 / −359 |
+| law (`*.md`) | 5 files, +111 / −44 (3 law-digest files: +42 / −16) |
+
+### Law
+
+- **`tools/docs/HEALTH-CLASSES.md`** (`63d06319d`) — the 8-class catalog becomes 9: class 9 `probe_homes` audits the profile registry against the homes on disk (`profiles.toml` is the switch, not the disk), so the full rotation period moves 8h → 9h. Declaration file `$OC_HEALTH_STATE/rigs-declared`.
+- **`toolsmith.md`** (`f56bcdad0`) — item 2 now prescribes `oc-lint-laws --consumers oc-<tool>` instead of `grep -rn 'oc-<tool>' tools/ tools/*.md`, which cannot see the law corpus at the skill-repo root (c30 J-F3).
+- **`reference-tools.md`** (`f56bcdad0`, `c9108b26c`) — the `oc-review-persist` row gains the `census` verb and `--allow-loose` (unreceipted is fatal by default), and the `oc-lint-laws --consumers` row is registered.
+- **`tools/docs/RC-CONTRACT.md`** — the rc register follows the tools: `oc-ship --status`, `oc-status` shape change, `oc-review-persist`, `oc-ledger` orphan arm, `oc-log` JSONL census.
+
+### Tools
+
+| sha | what it did |
+|---|---|
+| `23ca5c942` / `f7b758cb0` | `oc-ship` / `oc-status` `#404`: the deployed marker now carries `verified:false` until post-verify flips it true (A: swap-in-flight readers — `oc-status`, `oc-ship` leg5, both EXIT traps, `oc-smoke-evidence` — no longer claim a landing); `oc-status` reads the real meta/journal schema (`.swapped_at`, `.exit`; dropped the never-written `.ts`/`.stage`/`.target_host`/`.status`). |
+| `6862be157` | `oc-ship --status`: a composer over `oc-ship-watch --json` and `oc-ship-reconcile --json`, one answer instead of four tools in three dialects; read-only as a hard property; rc 2 names which reader failed. |
+| `fbf7fd07b` | `oc-health`: J-F4 `state-gc` backstop arm (cadence off `state-gc.log`, consequence off `git count-objects -v`), and D1 — rotation landing on `persistence` now sets `REAP=1` for the sidecar pre-image class. |
+| `9004cc12a` | `oc-ledger sync`: an orphan receipt (a `head_sha` reachable from no ref) is refused as `orphan-sha`, not blamed on commits above the graded tree (#401). |
+| `0a31befce` / `597874dee` | `oc-drift-check`: `--ack` no longer rewrites the compared version to `$cur` (both drift verdicts were unreachable), and the verdict survives the ack and speaks to every role (#363 rows 2, 10/11/26/28). |
+| `f7b4bd1b4` | `oc-ledger`: `CORPUS-CHANGED` is distinguished from `DRIFT` — a LAW_FILES membership edit is not the law moving (#363 rows 12/15). |
+| `a07b84f3e` | `oc-ledger`: the UNBUMPED-LAW remedy names the commit step and the battery now EXECUTES the prescribed sequence (row 16). |
+| `4e12f16b8` | `oc-ship-watch`: a wake line reports the source identity the tick was taken from (row 7). |
+| `588c0c2d2` | `oc-notify-fanout`: the RELOAD footer prescribes the READ, never `--ack` (row 25). |
+| `589b123cd` / `e946eb2db` | `oc-gate`: dispatch wait default 600 → 2700 s and an explicit `--wait` is honoured (row 13); the receipt's blocking predicate is split into `failed` + `gate_blocking`. |
+| `63d06319d` | `oc-health`: class 9 `probe_homes` (registry vs disk, six slugs). |
+| `f56bcdad0` | `oc-lint-laws --consumers`: the consumer sweep that can see the law corpus. |
+| `c9108b26c` / `ed4e04ea9` / `2018564d1` / `ddfa2257c` | `oc-review-persist`: an unreceipted report is fatal by default (`--allow-loose` restores report-only); new `census` verb; `LENSES` resolves against the catalog; state-root fallback pinned. |
+| `33242ee1d` / `341b918b8` / `5885d5820` | Seven unlogged tools wired through the unified log; the register→executable→log-lib bijection guarded; the zero-log census derived, not remembered. |
+| `b7c9aad38` | `oc-wt`: the raw `rm -rf` remedy is quoted, `--`-guarded and inspected first. |
+| `b05d6c079` | `oc-log`: the JSONL census survives prose rows (row 17). |
+| `f3b1ba056` | `test_rc_contract`: a register row split across physical lines is pinned (#399). |
+| `1e3ea1889` / `1164f6af9` | tests: the #402 survivor test checks ancestry, not cmdline+pgid; the questions no-leak leg writes scratch to `tmp_path`. |
+| `d6418d0d6` | battery receipt: 959 passed / 0 failed at `23ca5c942`. |
+
+Battery re-run at the bump: 959 passed, 2 skipped (the two pre-existing ontology skips, #285), 0 failed at `d6418d0d6`.
+
+
 ## v0.4.399 — 26 commits moved the law and the tools after the v0.4.398 stamp, and the battery receipt named an orphan
 
 Found by the `oc-version-heartbeat` cron on 2026-12-14T02:15:04Z: `check-version` MISMATCH, `UNBUMPED-LAW`. All four published fields read `0.4.398` — SKILL.md frontmatter, the newest CHANGELOG heading, the `v0.4.398` tag on `21895b1ba`, and the ledger row — so nothing contradicted itself. What moved was the law digest: `d099338e…` on the tree against `f520294a…` on the newest skill-bump stamp. 26 non-merge commits landed after the stamp and no version act followed them.
