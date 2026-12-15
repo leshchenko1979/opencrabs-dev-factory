@@ -1,5 +1,23 @@
 <!-- rotation: entries older than v0.4.379 are in tools/docs/archive/CHANGELOG-v0.4.354-v0.4.378.md and tools/docs/archive/CHANGELOG-pre-v0.4.354.md -->
 
+## v0.4.401 — sidecar fan-out is OPT-IN again: owner order 2026-12-15 reverses the 2026-12-09 order
+
+Owner order 2026-12-15 (Telegram, Ship topic): **"No, I don't want the other profiles to restart with every swap."** That reverses the 2026-12-09 "yes, simplify it all" order that retired ruling 1273 and landed as factory#345 (`fbfa93b83`). Factory issue: [#405](https://github.com/leshchenko1979/opencrabs-dev-factory/issues/405) — law half here, code half TOOLSMITH's.
+
+| | |
+|---|---|
+| range | `v0.4.400..HEAD` (`9d76fcb83..0fd47d673`) |
+| non-merge commits | 1 |
+| files | 3, +27 / −22 |
+| law (`*.md`) | 3 files, +27 / −22 |
+
+### Law
+
+- **`SKILL.md:302`** — the restart-scope bullet: a green ops swap restarts `opencrabs-ops` ONLY by default; the sibling fan-out is OPT-IN (`OC_SWAP_SIDECARS`), so `opencrabs.service` + `opencrabs-family.service` sit stale until an explicit restart.
+- **`reference-fleet-ops.md:50`** §Daemon sync — the heading no longer reads "ruling 1273 SUPERSEDED". The gate is stated in full: `OC_SWAP_SIDECARS` unset/0 → skip, journal `{"skipped":"drill-or-sandbox-or-disabled"}`; `=1` → sync only when `SWAP_TARGET = /usr/local/bin/opencrabs` (prod); `=2` → force (selftest/sandbox); `DRILL=1` → always off. The lister glob widening from #345 (`opencrabs*.service`) is KEPT — a genuine bugfix. The tradeoff is stated plainly: with the fan-out off the pair sits on the old binary until an explicit restart (measured cost 2026-12-09: 11 landed commits behind), owner accepted. Also records that until factory#405 lands the binary still runs the un-gated fan-out.
+- **`s2-swap-journal-spec.md:51-52`** — the `sidecar-unit` / `sidecar-sync` rows: the DEFAULT `sidecar-sync` row is the skip `{"skipped":"drill-or-sandbox-or-disabled"}`; the per-unit bounce happens only when the fan-out was opted in.
+- `fleet-directives.md:5` — pointer checked, still reads true ("Daemon sync is a fleet-wide fact restated in the always-loaded `SKILL.md` §Restart scope"); no edit.
+
 ## v0.4.400 — 34 commits after the v0.4.399 stamp: class 9 health, oc-ship --status, the orphan receipt, and the c32 review rows
 
 Found by the `oc-version-heartbeat` cron on 2026-12-15T02:14:32Z: `check-version` MISMATCH, `UNBUMPED-LAW`. All four version fields read `0.4.399` — SKILL.md frontmatter, the newest CHANGELOG heading, the `v0.4.399` tag on `88f0da592`, and the ledger — while the law digest on the tree (`00975ac6…`) disagreed with the newest skill-bump stamp (`587d1ea1…`). Three law files had moved since the stamp: `reference-tools.md`, `tools/docs/HEALTH-CLASSES.md`, `toolsmith.md` (42 / −16), carried by `f56bcdad0`, `63d06319d` and `c9108b26c`.
