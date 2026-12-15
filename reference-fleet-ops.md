@@ -47,25 +47,30 @@ Filed by Infra as fork #448; the property a backstop must test is therefore not 
 
 **Dispatched, not absorbed (HQ does not execute lane work):** the reap-or-declare call goes to the rig's OWNER lane in the same turn it is found; a mechanical backstop for orphan probe homes belongs in `oc-health` and is the Toolsmith's design call.
 
-## Daemon sync — ruling 1273 SUPERSEDED (owner, 2026-12-09)
+## Daemon sync — opt-in fan-out (owner, 2026-12-15; reverses 2026-12-09)
 
-A green ops swap brings **every** daemon to the deployed binary: `opencrabs-ops`,
-`opencrabs-family` and the default-profile `opencrabs.service` all run the same sha
-afterwards. No opt-in switch, no per-unit carve-out, no "expected to be stale" clause.
+A green ops swap restarts `opencrabs-ops` **only** by default. The sibling fan-out
+(`opencrabs.service` default-profile + `opencrabs-family.service`) is OPT-IN again:
+`OC_SWAP_SIDECARS` unset/0 → skip, journal `{"skipped":"drill-or-sandbox-or-disabled"}`;
+`=1` → sync only when `SWAP_TARGET = /usr/local/bin/opencrabs` (prod); `=2` → force
+(selftest/sandbox); `DRILL=1` → always off. The lister glob stays
+`opencrabs*.service` — the hyphen-less `opencrabs.service` is a candidate when the
+fan-out is opted in.
 
-The retired ruling (1273, 2026-09-03) held that a swap restarts `opencrabs-ops` ONLY
-and that a stale default/family pair is EXPECTED. Its cost was measured on 2026-12-09:
-the pair sat on a Dec-8 binary through 11 landed commits — including a whole subagent
-feature — and every landing produced a manual step that needed the owner's word. Three
-pieces of machinery existed to protect that state (the `OC_SWAP_SIDECARS` opt-in, the
-"stale is expected" clause, and the journal-sequence sidecar exception); their only
-product was the manual step.
+**The tradeoff, stated plainly:** with the fan-out off, `opencrabs.service` and
+`opencrabs-family.service` sit on the old binary until an explicit restart. That is
+the state ruling 1273 (2026-09-03) described as EXPECTED, and its measured cost on
+2026-12-09 was the pair sitting through 11 landed commits (including the subagent
+feature) while `opencrabs-ops` ran current. The owner ACCEPTED that cost when
+reversing the 2026-12-09 order.
 
-**The code half landed 2026-12-09** (factory#345, `fbfa93b83`, TOOLSMITH's surface):
-`sidecar_sync()` in `tools/ship/oc-swap` runs on every non-`DRILL` swap with no
-opt-in, and its lister glob is `opencrabs*.service` — the hyphen-less
-`opencrabs.service` is now a candidate. The fan-out is live; this section is
-DESCRIPTION, not aspiration.
+**History.** Owner order 2026-12-09 ("yes, simplify it all") retired ruling 1273 and
+landed as factory#345 (`fbfa93b83`): `OC_SWAP_SIDECARS` deleted, every non-`DRILL`
+green swap syncing every sibling. Owner order 2026-12-15 ("No, I don't want the other
+profiles to restart with every swap") reverses that: the opt-in gate returns, and the
+glob widening from #345 is KEPT (a genuine bugfix). Code half: factory#405,
+TOOLSMITH's surface. **Until #405 lands the binary still runs the un-gated fan-out** —
+the law is the target state, not a description of the swap on disk.
 
 ## telegram_send addressing rule (owner ruling 2026-09-07, telegram_send error audit) — AS-IS law [LANE]
 
