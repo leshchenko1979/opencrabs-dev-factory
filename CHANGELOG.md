@@ -1,5 +1,22 @@
 <!-- rotation: entries older than v0.4.379 are in tools/docs/archive/CHANGELOG-v0.4.354-v0.4.378.md and tools/docs/archive/CHANGELOG-pre-v0.4.354.md -->
 
+## v0.4.402 — the heartbeat's own bump: sidecar gate (#405 code half), LEG5 terminal absence (#403), and a digest that drifted from an out-of-repo AGENTS.md
+
+Found by `oc-version-heartbeat` on 2026-12-16T02:17Z: the cron died at 503 (no capable provider) before doing any work, and the tree it was to check was red — `check-version` MISMATCH, `CAUSE UNBUMPED-LAW`. No `.md` inside the skill repo moved after the v0.4.401 stamp; the digest moved because the DEFAULT-profile brain file `~/.opencrabs/AGENTS.md`, a member of the derived AGENTS population since factory#377, was edited three times on 2026-12-15 between 22:39Z and 22:58Z, ending at 24,109 B (pre-images captured at 29,957 B and 22,650 B). That file sits outside this repo and outside the ops profile: recorded here, not edited.
+
+| | |
+|---|---|
+| range | `v0.4.401..HEAD` (`9bc26c91e..cadedfab8`) |
+| non-merge commits | 4 |
+| files | 6, +575 / −126 |
+| law (`*.md`) | 0 files — the digest moved by the out-of-repo AGENTS.md above |
+
+### Tools
+
+- **`tools/ship/oc-swap`** (`7a19ee1d3`) — the opt-in `OC_SWAP_SIDECARS` gate restored on `sidecar_sync`; the `opencrabs*.service` lister glob from #345 kept. Code half of factory#405; the law half landed at v0.4.401 (`0fd47d673`). `deploy-selftest` legs 17o/17o-bis invert to assert the default skip, 17n runs opted in at `=2`.
+- **`tools/ship/oc-ship`** (`ab48ce115`) — LEG5 stops re-arming a deterministic swap refusal: `oc-swap` writes `trunk-gate-absent-terminal` for a MEASURED final trunk-gate absence, LEG5 takes a baseline count before its poll loop and exits rc 6 naming the swap's own row and the attempt count; a backstop `OC_SHIPCHAIN_SWAP_ATTEMPTS` arm-cap (default 12) counts hand-offs, not polls. Factory#403.
+- **battery** — 959 passed, 0 failed, 2 pre-existing ontology skips; receipt `cadedfab8` grades `ab48ce115` and nothing but the receipt commit sits above it.
+
 ## v0.4.401 — sidecar fan-out is OPT-IN again: owner order 2026-12-15 reverses the 2026-12-09 order
 
 Owner order 2026-12-15 (Telegram, Ship topic): **"No, I don't want the other profiles to restart with every swap."** That reverses the 2026-12-09 "yes, simplify it all" order that retired ruling 1273 and landed as factory#345 (`fbfa93b83`). Factory issue: [#405](https://github.com/leshchenko1979/opencrabs-dev-factory/issues/405) — law half here, code half TOOLSMITH's.
