@@ -1,5 +1,30 @@
 <!-- rotation: entries older than v0.4.379 are in tools/docs/archive/CHANGELOG-v0.4.354-v0.4.378.md and tools/docs/archive/CHANGELOG-pre-v0.4.354.md -->
 
+## v0.4.403 — heartbeat bump: two out-of-repo AGENTS.md movers, one of them a throwaway probe profile
+
+Found by `oc-version-heartbeat` on 2026-12-17T02:18Z: the cron died on a provider 503 (38055 of 38056 offers out of quota) before doing any work, and the tree it was to check was red — `check-version` rc 1, `CAUSE UNBUMPED-LAW`. No `.md` inside the skill repo moved after the v0.4.402 stamp; the digest moved because two members of the **derived** AGENTS population changed on disk:
+
+- `~/.opencrabs/profiles/oc1263probe/AGENTS.md` created 08:09:20Z — a throwaway probe profile (mock provider) whose AGENTS.md is byte-identical to the ops one. Its mere existence changes the hash. Filed as factory[#406](https://github.com/leshchenko1979/opencrabs-dev-factory/issues/406).
+- `~/.opencrabs/AGENTS.md` edited 14:25:23Z (24,109 → 24,302 B, one draft-sending rule line extended) — the same file that caused the v0.4.402 bump.
+
+Both files sit outside this repo and outside the ops profile: recorded here, not edited.
+
+| | |
+|---|---|
+| range | `v0.4.402..HEAD` (`384461a3c..993b2ab8b`) |
+| non-merge commits | 1 |
+| files | 1, +54 / −54 (the battery receipt only) |
+| law (`*.md`) | 0 files — the digest moved by the two out-of-repo AGENTS.md files above |
+
+### Tools
+
+- none — the range carries no tool change.
+
+### Battery
+
+959 passed, 0 failed, 2 pre-existing ontology skips, at this commit.
+
+
 ## v0.4.402 — the heartbeat's own bump: sidecar gate (#405 code half), LEG5 terminal absence (#403), and a digest that drifted from an out-of-repo AGENTS.md
 
 Found by `oc-version-heartbeat` on 2026-12-16T02:17Z: the cron died at 503 (no capable provider) before doing any work, and the tree it was to check was red — `check-version` MISMATCH, `CAUSE UNBUMPED-LAW`. No `.md` inside the skill repo moved after the v0.4.401 stamp; the digest moved because the DEFAULT-profile brain file `~/.opencrabs/AGENTS.md`, a member of the derived AGENTS population since factory#377, was edited three times on 2026-12-15 between 22:39Z and 22:58Z, ending at 24,109 B (pre-images captured at 29,957 B and 22,650 B). That file sits outside this repo and outside the ops profile: recorded here, not edited.
