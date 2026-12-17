@@ -52,6 +52,8 @@ set -o pipefail   # F7 (lens F, v0.4.72): pipeline failures are never masked
 _oc_r="$(cd "$(dirname "$0")" 2>/dev/null && pwd)" || _oc_r="."; _oc_d="$_oc_r"; while [ "$_oc_r" != "/" ] && [ "$_oc_r" != "." ] && ! { [ -f "$_oc_r/lib/oc-root.sh" ] && [ ! -L "$_oc_r/lib" ]; } && [ "$(basename "$_oc_r")" != "tools" ]; do _oc_r="$(dirname "$_oc_r")"; done
 if [ "$(basename "$_oc_r")" = "tools" ]; then _oc_d="$_oc_r"; fi
 if [ -f "$_oc_r/lib/oc-root.sh" ] && [ ! -L "$_oc_r/lib" ]; then . "$_oc_r/lib/oc-root.sh"; else OC_TOOLS_DIR="$(cd "$_oc_d" && pwd)"; fi
+_OC_WFCOMPAT_LIB="$OC_TOOLS_DIR/lib/oc-workflow-compat.sh"   # factory #411: the fork CI rename
+[ -f "$_OC_WFCOMPAT_LIB" ] && . "$_OC_WFCOMPAT_LIB"
 _OC_LIB="$OC_TOOLS_DIR/lib/oc-log.sh"   # unified tools log (D0, 2026-08-28)
 if [ -f "$_OC_LIB" ]; then source "$_OC_LIB"; oc_log_init "oc-features" "$@"; else oc_log_init() { :; }; oc_log_extra() { :; }; oc_log_finish() { :; }; oc_log_scan() { return 4; }; oc_log_rotate() { :; }; oc_log_flood_guard() { :; }; fi
 trap 'oc_log_finish $?' EXIT
@@ -146,8 +148,17 @@ read_carrier() { # -> yml on stdout, rc 3 on failure (never a fallback read)
   local slug out rc
   slug="$(carrier_slug)" \
     || { echo "$PROG: cannot derive owner/repo from the origin remote of $REPO — carrier yml unreadable (rc 3)" >&2; return 3; }
+  # factory #411 (COMPAT): the carrier workflow file is being renamed
+  # (quick-build-linux.yml -> ship-linux.yml). The listing decides which name
+  # this repo@REF carries NOW, new first and the old one kept when the new is
+  # absent — a fenced read of the new name could not tell "renamed" from "wrong
+  # ref", and a repo that has not renamed must keep working unchanged.
+  local wf=quick-build-linux.yml
+  if command -v oc_wf_resolve >/dev/null 2>&1; then
+    wf="$(oc_wf_resolve "$GH_BIN" "$slug" "$REF" quick-build-linux.yml ship-linux.yml)"
+  fi
   out="$("$GH_BIN" api -H 'Accept: application/vnd.github.raw' \
-    "repos/$slug/contents/.github/workflows/quick-build-linux.yml?ref=$REF" 2>/dev/null)"; rc=$?
+    "repos/$slug/contents/.github/workflows/$wf?ref=$REF" 2>/dev/null)"; rc=$?
   [ "$rc" -eq 0 ] \
     || { echo "$PROG: carrier yml unreadable at $slug@$REF ($GH_BIN api rc=$rc) — no fallback read (rc 3)" >&2; return 3; }
   printf '%s\n' "$out"

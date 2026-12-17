@@ -114,6 +114,12 @@ SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 ORIG_ARGS=("$@")
 _OC_PATCH_LIB="$OC_TOOLS_DIR/lib/oc-patch.sh"   # #631: oc_job_sha for the adoption sha pin
 [ -f "$_OC_PATCH_LIB" ] && . "$_OC_PATCH_LIB"
+# factory #411: the fork CI rename (pr-checks.yml -> gate.yml) is resolved in ONE
+# place, NEW name first and the OLD one kept when the new is absent. The lib is
+# sourced best-effort: a tree without it keeps reading the old name, which is
+# today's behaviour, rather than dying mid-dispatch.
+_OC_WFCOMPAT_LIB="$OC_TOOLS_DIR/lib/oc-workflow-compat.sh"
+[ -f "$_OC_WFCOMPAT_LIB" ] && . "$_OC_WFCOMPAT_LIB"
 # Exit-honesty guard (n=1725 A, Triage verdict n=1721; field tools.log:3190,
 # 2026-09-06T18:22:17Z): a harness budget-kill of an in-flight watch journaled
 # exit 0 with NO verdict and NO signal extras — a success-shaped row for an
@@ -2887,6 +2893,16 @@ case "$REPO" in
      oc_log_extra "fork_lane_gate" "refused:$REPO"
      exit 2 ;;
 esac
+# factory #411: which FILE is the gate workflow on this carrier ref, NOW. The
+# listing decides (new name preferred, old name still accepted when the new is
+# absent) — a fenced read of the new name could not tell "renamed" from "wrong
+# ref"; see lib/oc-workflow-compat.sh for the whole argument. Undefined lib =>
+# the old name, i.e. exactly what this tool read before the rename existed.
+GATE_WF="pr-checks.yml"
+if command -v oc_wf_resolve >/dev/null 2>&1; then
+  GATE_WF="$(oc_wf_resolve "$GH_BIN" "$REPO" "$CARRIER" pr-checks.yml gate.yml)"
+fi
+oc_log_extra "gate_wf" "$GATE_WF"
 # ---------- RESUME branch (#74 H2): re-attach to a witnessed run -------------
 # Skips shape gate / yml check / dispatch / dispatch-lock / adoption entirely —
 # the caller witnessed this run-id (rc-5 stdout "run=<id>" / journal
@@ -2951,9 +2967,9 @@ oc_log_extra "ref_is_sha" "$REF_IS_SHA"
 # dispatch died rc 4. A tool flag is not a workflow input: the yml is the
 # contract, so it is probed, never assumed. Ordering-immune: the flag
 # self-activates the moment HQ lands the input on the carrier, no tool change.
-YML_RAW="$("$GH_BIN" api "repos/$REPO/contents/.github/workflows/pr-checks.yml?ref=$CARRIER" -H "Accept: application/vnd.github.raw" 2>/dev/null)" || YML_RAW=""
+YML_RAW="$("$GH_BIN" api "repos/$REPO/contents/.github/workflows/$GATE_WF?ref=$CARRIER" -H "Accept: application/vnd.github.raw" 2>/dev/null)" || YML_RAW=""
 if [ -z "$YML_RAW" ]; then
-  echo "$PROG: pr-checks.yml NOT FOUND on carrier '$CARRIER' — dispatch would silently no-op" >&2
+  echo "$PROG: $GATE_WF NOT FOUND on carrier '$CARRIER' — dispatch would silently no-op" >&2
   oc_log_extra "yml_check" "missing"
   exit 4
 fi
@@ -3179,7 +3195,7 @@ DISPATCH_ATTEMPT=0
 _dispatch_try() { # $@ = the -f pairs; sets DISPATCH_RC/DISPATCH_ERR, logs the attempt
   DISPATCH_ATTEMPT=$((DISPATCH_ATTEMPT+1))
   set +e
-  DISPATCH_ERR="$("$GH_BIN" workflow run pr-checks.yml --repo "$REPO" --ref "$CARRIER" "$@" 2>&1 >/dev/null)"
+  DISPATCH_ERR="$("$GH_BIN" workflow run "$GATE_WF" --repo "$REPO" --ref "$CARRIER" "$@" 2>&1 >/dev/null)"
   DISPATCH_RC=$?
   set -e
   oc_log_extra "dispatch_attempt${DISPATCH_ATTEMPT}_rc" "$DISPATCH_RC"
@@ -3260,7 +3276,7 @@ CARRIER_HEAD="$("$GH_BIN" api "repos/$REPO/git/ref/heads/$CARRIER" --jq '.object
 TS_FLOOR="$(date -u -d "$DISPATCH_TS -5 seconds" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || printf '%s' "$DISPATCH_TS")"
 deadline=$(( $(date +%s) + RESOLVE_WAIT ))
 while [ -z "$RUN_ID" ]; do
-  LIST="$(gh_retry run list --workflow pr-checks.yml --repo "$REPO" --limit 30 \
+  LIST="$(gh_retry run list --workflow "$GATE_WF" --repo "$REPO" --limit 30 \
     --json databaseId,createdAt,event,headBranch,headSha)" || LIST="[]"
   RUN_ID="$(printf '%s' "$LIST" | jq -r --arg br "$CARRIER" --arg ch "${CARRIER_HEAD:-}" --arg ft "$TS_FLOOR" \
     '[.[] | select(.event=="workflow_dispatch" and .headBranch==$br and ($ch=="" or .headSha==$ch) and .createdAt >= $ft)] | sort_by(.createdAt) | .[-1].databaseId // empty' 2>/dev/null)"
@@ -3575,7 +3591,7 @@ case "$CONCLUSION" in
     if [ "$CANCEL_CLASS" = "NOT-ESTABLISHED" ] && command -v oc_job_sha >/dev/null 2>&1; then
       _sup_mine="$(oc_job_sha "$("$GH_BIN" run view "$RUN_ID" --repo "$REPO" --json jobs --jq '[.jobs[].name]|join(" ")' 2>/dev/null || true)" || true)"
       if [ -n "$_sup_mine" ]; then
-        _sup_cands="$("$GH_BIN" run list --workflow pr-checks.yml --repo "$REPO" --branch "$CARRIER" --limit 10 \
+        _sup_cands="$("$GH_BIN" run list --workflow "$GATE_WF" --repo "$REPO" --branch "$CARRIER" --limit 10 \
           --json databaseId,createdAt 2>/dev/null | jq -r --arg rid "$RUN_ID" --arg since "$RUN_CREATED_AT" --argjson n "${OC_PRCHECKS_SUP_TRIES:-3}" \
           '[.[] | select(.databaseId != ($rid|tonumber) and .createdAt >= $since)] | sort_by(.createdAt) | reverse | .[0:$n] | .[].databaseId' 2>/dev/null || true)"
         for _sup_cid in $_sup_cands; do

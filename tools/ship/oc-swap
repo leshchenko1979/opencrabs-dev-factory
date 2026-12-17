@@ -309,7 +309,12 @@ post_verify() { # $1=expected_sha  $2=expected_marker_sha  $3=expect_meta(0/1) ;
 # The two bounded-wait seams (OC_SWAP_TRUNK_POLL, OC_SWAP_TRUNK_WAIT) are read
 # by the CALLER — the gate arm in swap_execute — not here.
 trunk_gate_read() { # $1 = sha (40-hex) ; sets TG_VERDICT green|red|absent, TG_RUN_ID, TG_WHY, TG_PENDING_ID, TG_READ_FAILED, TG_ABSENT_FINAL
-  local sha="$1" secs="${OC_SWAP_TRUNK_TIMEOUT:-60}" wf="${OC_SWAP_TRUNK_WORKFLOW:-quick-build-linux.yml}"
+  local sha="$1" secs="${OC_SWAP_TRUNK_TIMEOUT:-60}" wf="${OC_SWAP_TRUNK_WORKFLOW:-}"
+  # factory #411 (COMPAT): the carrier workflow file is being renamed
+  # (quick-build-linux.yml -> ship-linux.yml). An EXPLICIT OC_SWAP_TRUNK_WORKFLOW
+  # is honoured verbatim (the test seam); otherwise the name is RESOLVED from
+  # the repo's workflow listing — new name when present, the old one otherwise.
+  [ -n "$wf" ] || wf="$(oc_deploy_wf)"
   local out rc n runs
   TG_VERDICT="absent"; TG_RUN_ID=""; TG_WHY=""; TG_PENDING_ID=""; TG_READ_FAILED=0
   # #403: TG_ABSENT_FINAL is the caller's discriminator between "absent because

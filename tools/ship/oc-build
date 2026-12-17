@@ -169,7 +169,17 @@ adoptable_push_run_for_sha() { # $1=repo $2=sha
     case "$id" in *[!0-9]*) malformed=1; continue ;; esac   # a row we cannot trust
     [ "$hs" = "$sha" ] || continue        # EXACT 40-hex identity, never a prefix
     base="${path##*/}"                    # `.github/workflows/quick-build-linux.yml`
-    [ "$base" = "$WF" ] || continue       # a DIFFERENT workflow's run is not this build
+    # factory #411: the carrier workflow FILE is being renamed
+    # (quick-build-linux.yml -> ship-linux.yml). A run of EITHER name is this
+    # build: the rename is not a different workflow, and a literal compare
+    # would silently stop adopting the runs it adopts today the day the file
+    # moves — cutting a duplicate build for every ship. oc_wf_same collapses
+    # both generations onto one family; without the lib, the old literal.
+    if command -v oc_wf_same >/dev/null 2>&1; then
+      oc_wf_same "$base" "$WF" || continue   # a DIFFERENT workflow's run is not this build
+    else
+      [ "$base" = "$WF" ] || continue        # a DIFFERENT workflow's run is not this build
+    fi
     case "$status/$concl" in
       completed/success)
         ADOPT_RID="$id"
@@ -295,7 +305,7 @@ shipwait_superseder_for_sha() { # $1=sha $2=the cancelled run id -> echo superse
   # concurrency group can cancel. An unreadable listing is rc 1 (no superseder
   # FOUND) rather than a claim either way — the caller's CANCELLED-UNKNOWN
   # message says the canceller was not established, which is exactly true then.
-  json="$("$GH" api "repos/$FORK/actions/workflows/$WF/runs?branch=main&per_page=30" 2>/dev/null)" || return 1
+  json="$("$GH" api "repos/$FORK/actions/workflows/$(oc_deploy_wf)/runs?branch=main&per_page=30" 2>/dev/null)" || return 1
   rows="$(printf '%s' "$json" | jq -r '.workflow_runs[]? | select(.event=="push") | "\(.id)\t\(.head_sha // "")"' 2>/dev/null)" || return 1
   while IFS="$TAB" read -r id hs; do
     [ -n "$id" ] || continue
@@ -349,7 +359,7 @@ pin_dispatched_carrier_run() { # $1=repo $2=sha $3=dispatch instant -> ADOPT_WAI
   [ "${#sha}" -eq 40 ] || { echo "pin: '$sha' is not 40 hex characters — cannot pin" >&2; return 1; }
   while [ "$n" -lt "$tries" ]; do
     n=$((n + 1))
-    json="$("$GH" api "repos/$repo/actions/workflows/$WF/runs?event=workflow_dispatch&branch=$CARRIER_REF&per_page=20" 2>/dev/null || true)"
+    json="$("$GH" api "repos/$repo/actions/workflows/$(oc_deploy_wf)/runs?event=workflow_dispatch&branch=$CARRIER_REF&per_page=20" 2>/dev/null || true)"
     rows="$(printf '%s' "$json" | jq -r '.workflow_runs[]? | "\(.id)\t\(.created_at // "")"' 2>/dev/null || true)"
     # Here-string, NOT a pipe: ADOPT_WAIT_RID must survive the loop body. A
     # pipe would run the assignment in a subshell and pin nothing while the
@@ -1038,7 +1048,7 @@ case "$MODE" in
         # recency order says. Taken BEFORE the dispatch call so a run GitHub
         # creates milliseconds later can never read as "older than the ship".
         _DISPATCH_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-        "$GH" workflow run "$WF" --repo "$FORK" --ref "$CARRIER_REF" \
+        "$GH" workflow run "$(oc_deploy_wf)" --repo "$FORK" --ref "$CARRIER_REF" \
           -f source_repository="$FORK" -f source_ref="$SHA" -f features="$FEATURES" \
           ${FV_ARGS[@]+"${FV_ARGS[@]}"} \
           || { shadow_log ship "$SHA" "$FEATURES" "dispatch-fail"; die 2 "carrier dispatch failed"; }
@@ -1109,7 +1119,7 @@ case "$MODE" in
           #     fallback: on a workflow_dispatch carrier run head_sha is the
           #     CARRIER BRANCH TIP, identical for every run on that branch, and
           #     the ancestry test below would then admit any of them.
-          for CANDID in $(RUNS_JSON="$("$GH" api "repos/$FORK/actions/workflows/$WF/runs?event=workflow_dispatch&branch=$CARRIER_REF&per_page=20" 2>/dev/null)" \
+          for CANDID in $(RUNS_JSON="$("$GH" api "repos/$FORK/actions/workflows/$(oc_deploy_wf)/runs?event=workflow_dispatch&branch=$CARRIER_REF&per_page=20" 2>/dev/null)" \
             && printf '%s' "$RUNS_JSON" | jq -r '.workflow_runs[].id // empty' 2>/dev/null); do
             # #331: the instant filter. `created_at` is read per candidate; a
             # listing that omits it is NOT a rejection (shipwait_run_at_or_after
@@ -1262,7 +1272,7 @@ case "$MODE" in
             plan "would: REFUSE — the push-triggered carrier run for $SHA already concluded $ADOPT_LAST_CONCL; no gh workflow run issued (the owning editor fixes the tree and re-lands, #1167)"
           fi
         else
-          plan "would: $GH workflow run $WF --repo $FORK --ref $CARRIER_REF -f source_ref=$SHA -f features=$FEATURES -f fork_version=$(_fork_release_name "$SHA" 1) (only if the carrier declares the input, #72)"
+          plan "would: $GH workflow run $(oc_deploy_wf) --repo $FORK --ref $CARRIER_REF -f source_ref=$SHA -f features=$FEATURES -f fork_version=$(_fork_release_name "$SHA" 1) (only if the carrier declares the input, #72)"
         fi
       fi
       plan "would: shadow journal appended; fanout notifies contributors on swap"

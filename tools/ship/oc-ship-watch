@@ -160,6 +160,12 @@ SELF="${BASH_SOURCE[0]}"
 # failure", a signal an unlogged tool has no channel to send. Sourced BEFORE the
 # argument parse so oc_log_init sees the real argv; degrades to no-ops, never to
 # a failure, because telemetry must not change this tool's rc.
+# factory #411 (COMPAT): the carrier workflow file is being renamed
+# (quick-build-linux.yml -> ship-linux.yml). Sourced best-effort so a tree
+# without this lib — or a fixture copy that does not carry it — keeps the old
+# behaviour instead of failing here.
+_OC_WFCOMPAT_LIB="$(cd "$(dirname "$SELF")/.." 2>/dev/null && pwd)/lib/oc-workflow-compat.sh"
+[ -f "$_OC_WFCOMPAT_LIB" ] && . "$_OC_WFCOMPAT_LIB"
 _OC_LOG_LIB="$(cd "$(dirname "$SELF")/.." 2>/dev/null && pwd)/lib/oc-log.sh"
 if [ -f "$_OC_LOG_LIB" ]; then
   . "$_OC_LOG_LIB"; oc_log_init "oc-ship-watch" "$@"
@@ -1315,8 +1321,17 @@ ship_watch_red_trunk_line() { # $1=n_stale $2=n_running -> ONE line | rc 1
   # trusted together with the sha match asserted here).
   local gh wf slug out rc=0
   gh="${OC_WATCH_GH:-gh}"
-  wf="${OC_WATCH_TRUNK_WORKFLOW:-quick-build-linux.yml}"
   slug="${OC_WATCH_FORK_SLUG:-${OC_DEPLOY_FORK:-leshchenko1979/opencrabs}}"
+  wf="${OC_WATCH_TRUNK_WORKFLOW:-}"
+  # factory #411: an EXPLICIT seam wins verbatim; otherwise the name is
+  # RESOLVED from the repo's own workflow listing (new name when it is there,
+  # the old one otherwise) — see lib/oc-workflow-compat.sh.
+  if [ -z "$wf" ]; then
+    wf="quick-build-linux.yml"
+    if command -v oc_wf_resolve >/dev/null 2>&1; then
+      wf="$(oc_wf_resolve "$gh" "$slug" "" quick-build-linux.yml ship-linux.yml)"
+    fi
+  fi
   out="$("$gh" run list --repo "$slug" --workflow "$wf" --commit "$tip" --limit 1 \
           --json conclusion,status,databaseId,url,headSha 2>/dev/null)" || rc=$?
   [ "$rc" -eq 0 ] || return 1
