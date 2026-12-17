@@ -2,12 +2,12 @@
 name: opencrabs-dev
 description: >
   OpenCrabs source ops (~/opencrabs): roles EDITOR (fork issues, per-task
-  worktrees, CI gate (pr-checks), signed commits, push + sha hand-off, smoke-test-on-notify),
+  worktrees, CI gate (gate.yml), signed commits, push + sha hand-off, smoke-test-on-notify),
   SHIPPER (the trunk: landing → DEPLOYED — arms `oc-ship --from-main`, reads reds, stamps COVERED), HQ (skill set + worker ledger),
   TRIAGE (interrupt lane: fix routing, enforcement),
   TOOLSMITH (CLI tool lane: owns tools/ — makes and fixes the CLI tools every other role uses);
   HARVEST and Compiler roles RETIRED 2026-12-09 and 2026-08-28).
-  Use when editing/fixing OpenCrabs Rust code, debugging quick-build-linux carrier or other CI runs, fetching CI artifacts, or swapping /usr/local/bin/opencrabs.
+  Use when editing/fixing OpenCrabs Rust code, debugging ship-linux.yml build runs or other CI runs, fetching CI artifacts, or swapping /usr/local/bin/opencrabs.
   (/opencrabs-dev)
 globs:
   - ~/opencrabs/**
@@ -15,7 +15,7 @@ globs:
   - ~/opencrabs-wt/**
   - ~/oc-wt/**
   - ~/.opencrabs/profiles/*/projects/opencrabs-dev/**
-version: 0.4.408
+version: 0.4.409
 author: leshchenko1979
 metadata:
   tags: [opencrabs, rust, ci, quick-build, binary-swap, worktree, session-notify]
@@ -73,7 +73,7 @@ Roles **DO NOT intersect**:
 
 - The Editor NEVER installs/swaps binaries, NEVER restarts daemons, NEVER dispatches
   BUILD runs, and NEVER arms a ship chain. Build triggers: §Hard rules
-  (A3 ruling 2026-08-29); the CI gate (`pr-checks.yml`, `editor.md §Phase 5`) is a lint/test gate,
+  (A3 ruling 2026-08-29); the CI gate (`gate.yml`, `editor.md §Phase 5`) is a lint/test gate,
   not a build trigger.
 - **Hand-off point — one, and it is the push:** the Editor's work ends when the gated sha
   is on fork `main` (branch pushed, gate green, ff-merged, shas reported). The **SHIPPER**
@@ -185,8 +185,8 @@ to another session, another role's topic, the forum General area, an unrelated c
 |---|---|---|---|
 | Answers | does my feature WORK for a user right now? | is the code correct by analysis standards? | is the feature actually INSIDE the artifact we are about to deploy? |
 | What | behavioral drive of ONE shipped feature | compile/run verification: cargo fmt, clippy, cargo test | static markers: binary strings/symbols, sha256 identity vs artifact, source-tree grep |
-| Where | live `opencrabs-ops` unit, its real surfaces (Telegram, cron, MCP) | GitHub Actions ONLY — the CI gate (`pr-checks.yml`). Carrier build COMPILES the artifact but runs NO test leg (removed 2026-08-31, `e71dba58`) | this box, against the DOWNLOADED artifact + its source tree — nothing running |
-| When | after a swap notify (`editor-smoke.md`) | pre-flight gate before landing on `main` (`editor.md §Phase 5` beat 2) — `pr-checks.yml` is the ONLY CODE-TESTS locus | pre-swap, every cycle — inside the SHIPPER's chain (`oc-swap` swap path) |
+| Where | live `opencrabs-ops` unit, its real surfaces (Telegram, cron, MCP) | GitHub Actions ONLY — the CI gate (`gate.yml`). Carrier build COMPILES the artifact but runs NO test leg (removed 2026-08-31, `e71dba58`) | this box, against the DOWNLOADED artifact + its source tree — nothing running |
+| When | after a swap notify (`editor-smoke.md`) | pre-flight gate before landing on `main` (`editor.md §Phase 5` beat 2) — `gate.yml` is the ONLY CODE-TESTS locus | pre-swap, every cycle — inside the SHIPPER's chain (`oc-swap` swap path) |
 | Who | owning Editor | Editor dispatches the gate and reads conclusions; `oc-build` reads build conclusions | nobody in this factory: the SHIPPER's `oc-ship --from-main` runs it |
 | Toolchain | none — local cargo FORBIDDEN in any form (binaries disabled 2026-08-28; editor.md §Box law) | CI's own — never local | `grep -a` (**NOT `strings`**: it drops multi-byte UTF-8, so every emoji-prefixed card marker reads ABSENT), `sha256sum`, `git grep` — none compile anything |
 | Evidence | one line: drove X, observed Y (+ run id / sha) | job/step conclusions read via API | marker found/not-found + checksum line in baseline.json |
@@ -210,8 +210,8 @@ HQ in RED triage. No second copy here.
 
 **Full text: `environment.md`** — the skill glob gate's matching semantics, branch namespaces,
 the dispatch/feature-set rules, **which workflow files exist (fork CI is ONE ref — `main` —
-since the owner's 2026-12-17 "simplify all CI" order; the `ci/quick-build-linux` carrier is
-being retired)**, the daemon facts, the cargo ban and actor attribution. It carries 17 `## ` sections, so cite the one you need
+since the owner's 2026-12-17 "simplify all CI" order; the `ci/quick-build-linux` carrier
+is RETIRED)**, the daemon facts, the cargo ban and actor attribution. It carries 18 `## ` sections, so cite the one you need
 (`grep -n '^## ' environment.md`) instead of reading the whole file. One fact is inlined, because
 no §Hard rules bullet carries it:
 
@@ -294,7 +294,7 @@ HARVEST role is RETIRED. Fork branch lifecycle is still Triage's
 - ONE formal SMOKE verdict per editor-feature lane: exactly one PASS/FAIL;
   duplicate confirmations are noise (#1227 lane double-report, 2026-08-26).
 - SMOKE-EVIDENCE PRECEDENCE (v0.4.18): prefer smoke tests verifiable from LOGS over those requiring human verification. A machine-checkable verdict — CI run conclusion via API, parsed build/test logs, captured runtime or endpoint output — outranks "a human said it passed"; request human confirmation ONLY where logs genuinely cannot cover the claim (visual rendering, interactive UX), and then name EXACTLY what to observe. Design smoke captures to be self-sufficient: every claim cites run id + sha + step evidence, so any verdict is re-derivable from logs alone. Source-precedence ranks EVIDENCE quality only — it never conflates kinds: a green CI/build log stays CODE-TEST/build evidence and substitutes nothing for a behavioral SMOKE pass.
-- **CI GATE (v0.4.22, re-scoped 2026-12-09): no commit leaves a lane for `main` until its worktree passed the CI gate** — and CI is the only executor, never local (Box law; local cargo in ANY form is a violation; Compiler role RETIRED 2026-08-28). The evidence is the GREEN `pr-checks.yml` run on the head branch. One red = fix cycle, not a landing. Gate covers shipworthiness only; the SMOKE pass remains a required condition, and the editor closes the fork issue on it (§PR SHIPMENT LAW). **The triad's flags, the `pr-gates` / `pr-gates-nextest` split and the DELETED `--all-features` test leg are `editor.md`'s** — one copy, there.
+- **CI GATE (v0.4.22, re-scoped 2026-12-09): no commit leaves a lane for `main` until its worktree passed the CI gate** — and CI is the only executor, never local (Box law; local cargo in ANY form is a violation; Compiler role RETIRED 2026-08-28). The evidence is the GREEN `gate.yml` run on the head branch. One red = fix cycle, not a landing. Gate covers shipworthiness only; the SMOKE pass remains a required condition, and the editor closes the fork issue on it (§PR SHIPMENT LAW). **The triad's flags, the `lint` / `rust-tests` split and the DELETED `--all-features` test leg are `editor.md`'s** — one copy, there.
 - Issue-first, no exceptions (2026-08-25; routing revised 2026-10-09): a DISCOVERED problem gets its issue FILED before any fix work starts — tracker per ISSUE ROUTING above (our own two trackers). Discoverer files it (symptom + evidence) after the duplicate sweep above; fixer claims per the ISSUE ROUTING claiming row above (assignment + `Issue-Ref` trailer + ledger `claim` row); sanctioned carve-outs are named there. Covers task starts (`editor.md` Phase 1) AND mid-loop finds: red-build bugs, failed smoke tests, defects in another editor's feature.
 - Continuous Issue Relationship Linking (owner 2026-09-16; creation gate 2026-09-25; `--root` 2026-09-26): whenever a parent subsystem relationship, blocker dependency, or child sub-issue is established or discovered at ANY point in the lifecycle, the lane identifying it MUST establish native links in the same turn via `gh issue edit <issue> --parent <parent-issue>` and/or `--add-blocked-by <blocker-issue>`.
   **CREATION-TIME PARENT GATE (three legs) — `triage.md` §Duty T5 owns the duty and its predicates; `reference-backstops.md` carries the legs. This is the LAW, the table is the sweep:** a `fix(`/`bug(`-titled issue MUST declare its origin, its assignee and (where one exists) its native parent ON or IMMEDIATELY AFTER the creating command. **A DECLARED root or orphan is legal; a SILENT one is the violation.** A `--root` object must RESOLVE, or the flag is `--no-parent` in better clothes; and a lane that delegates the ARGUMENT to the tool still owns the VERIFICATION — read the created issue back and confirm the assignee and the native parent actually landed (`gh issue view <N> --json assignees,parent`), because a no-op that returns rc 0 is exactly the failure the assignment leg exists to catch.

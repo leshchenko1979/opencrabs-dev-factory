@@ -59,7 +59,7 @@ Highlights:
 
 - `oc-build` — ship; `oc-status` — poll (fused `--wait N` bounded poll, v0.4.100) / status / watch / recover-receipt; `oc-swap` — swap-execute; `oc-fanout` — fanout (the old `oc-deploy` dispatcher is DELETED, #168 cut 5)
 - `oc-ledger` — worker ledger: claims, `claims` verb, sync, version stamps, cadence
-- `oc-gate` — CI-wait on `pr-checks.yml` (poll, resume-before-dispatch, lane gates; `--notify` is RETIRED)
+- `oc-gate` — CI-wait on `gate.yml` (poll, resume-before-dispatch, lane gates; `--notify` is RETIRED)
 - `oc-notify.sh` (tools/lib) — shared wake/notify contract (sourced by the deploy stage tools; also an executable CLI wrapper for cross-session chaining)
 - `oc-attrib` — Session-Id attribution; `--contributors` is the single contributors shape (the old `oc-deploy contributors` verb was retired v0.4.90 and deleted #168 cut 5)
 - `oc-commit` / `oc-issue-log` — signed commits + tracked-issue receipts

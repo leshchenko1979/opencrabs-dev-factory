@@ -9,7 +9,7 @@
   and must not carry this token: tool output prints `cadence: N/5 FIRE`, which is the
   threshold verdict, never a release window.
 - **carrier** — RETIRED 2026-12-17 (owner order "standalone fork, simplify all CI"). The former
-  single build lane: branch `ci/quick-build-linux` + its `quick-build-linux.yml` + dispatches
+  single build lane: the retired `ci/quick-build-linux` branch + its `ship-linux.yml` + dispatches on `main`
   from it. Fork CI is now ONE ref (`main`), and every dispatch uses `--ref main`. The historical
   fact that still governs reads: a workflow_dispatch run records the DISPATCHED ref/head, never
   the `-f ref` input, so the gated/built sha lives in the JOB NAME. The yml on `main` is the
@@ -58,8 +58,8 @@
   it is gone), so `$STATE_DIR/ship.lock`, `SHIP_LOCK_TIMEOUT`, `OC_SHIPCHAIN_LOCK_WAIT` and
   `rc 9 SHIP-LOCK-TIMEOUT` all went with it — do not raise either env var, and do not read rc 9
   as a queue condition. `RC-CONTRACT.md` keeps the rc-9 row as history only.
-- **CI gate** — the `pr-checks.yml` dispatch on a worktree/PR head branch: four jobs —
-  `fmt` (soft-fail) + `clippy --all-features` + the blocking verdict `pr-gates-nextest`
+- **CI gate** — the `gate.yml` dispatch on a worktree/PR head branch: four jobs —
+  `fmt` (soft-fail) + `clippy --all-features` + the blocking verdict `rust-tests`
   (`cargo nextest run --cargo-profile ci --features <shipped set>`) + a SEPARATE
   `cargo test --doc` step, because nextest never runs doctests. The ONLY code-test locus,
   and it gates the way IN to a landing. Legacy synonyms "CI lint gate" / "lint gate" mean

@@ -87,12 +87,12 @@ build/carrier surface, and the daemon facts.
 
 - **A `--branch` filter and a `headSha` scan are BLIND to a PR-lane sha BY
   CONSTRUCTION (editor lane 95bec69b + triage, 2026-09-27 — three lanes, one day,
-  two of them reaching the same false "never gated").** `pr-checks.yml` is
+  two of them reaching the same false "never gated").** `gate.yml` (was `pr-checks.yml`) is
   `workflow_dispatch`, so on EVERY run `headBranch` is the DISPATCHED ref (the carrier
   branch historically; `main` once the 2026-12-17 rewire lands) and `headSha` is that
   ref's head — never the `-f ref=` input. The gated sha lives in the **JOB NAME ONLY**:
   `gh run view <id> --json jobs --jq '.jobs[].name'` →
-  `gate / PR-lane gates (64b906b274aecfeba6803564f3a49740cbf883f1)`.
+  `gate / Gate (64b906b274aecfeba6803564f3a49740cbf883f1)`.
   **A zero from either blind query is NOT evidence the ref was never gated** — it is
   an instrument that cannot register the class. Read the job name. `oc-gate`
   self-documents the caveat (`headSha is the carrier head, not the dispatch input`),
@@ -148,7 +148,7 @@ build/carrier surface, and the daemon facts.
   files) — see `editor.md §Box law`. **A `pre-commit` hook auto-formats the `.rs` files a
   commit stages and restages them** (v0.4.316, source of record `hooks/pre-commit`); it
   refuses partial staging and otherwise fails open — full terms in
-  `editor.md §Phase 4`. Compiling/testing remains CI-only; `pr-checks.yml`
+  `editor.md §Phase 4`. Compiling/testing remains CI-only; `gate.yml`
   runs fmt as a **soft-fail** leg whose step reads `success` while printing diffs, so
   never cite it as proof; **cosmetic diffs it reports on
   CI-green code are KEPT AS-IS, not applied — fix only formatting artifacts you
@@ -200,112 +200,112 @@ codegen-units=16 — carrier yml since fork 8994be14)*. Feature subsets compile 
 ## Carrier ORDER gate 3 — containment
 
 - **Carrier ORDER gate 3 (CONTAINMENT) builds only shas already on `main`** —
-  `ci-lane-impl.yml` runs `git merge-base --is-ancestor
-  <source_ref> refs/remotes/origin/main` and FAILS the run otherwise (carrier copy `:260`).
+  `ci-shared.yml` runs `git merge-base --is-ancestor
+  <source_ref> refs/remotes/origin/main` and FAILS the run otherwise.
   So the carrier CAN gate `main` content (a full sha is a valid `source_ref`), but it can
   never build a feature-branch sha before that sha lands on `main`. Gates in dispatch order:
   SHAPE (40-hex) · EXISTENCE (`rev-parse --verify`) · CONTAINMENT
   (`git merge-base --is-ancestor … refs/remotes/origin/main`) · SIGNATURE (`^Session-Id:`
-  trailer). A dispatch build is green-capable on hosted runners, unlike `main`'s `ci.yml`
+  trailer). A dispatch build is green-capable on hosted runners, unlike the retired `ci.yml`
   (see below).
-- **`ci-lane-impl.yml` exists on TWO refs today, and they are NOT interchangeable** (measured
-  2026-12-17). It moved onto fork `main` at `ee0b037ac` (2026-12-01, "move pr-checks onto
-  main and gate every feature-branch push") and stayed on `ci/quick-build-linux`
-  (moved OFF `main` 2026-08-26, Alexey's call). `quick-build-linux.yml` is
-  `uses: ./.github/workflows/ci-lane-impl.yml`, so **a dispatch resolves the LOCAL copy on
-  the ref it runs on** — there is no shared body.
-  **Measured 2026-12-17 against `origin/`: `main`'s copy is 2155 lines with 10 `forge test`
-  invocations; the carrier copy is 1526 lines with ZERO.** The carrier copy predates the
-  Forge migration (`dbdbb4987`) and builds with plain `cargo build --locked --profile ci`,
-  and the branch itself is **2879 commits behind `origin/main`**. So a dispatch build
-  (`--ref ci/quick-build-linux`) compiles with cargo and tests nothing, while a
-  push-triggered run on `main` ships the Forge build — **same sha, two different build
-  paths.** Never read one copy's pins, jobs or steps as evidence about the other; read the
-  copy on the ref that will run.
-  **RETIREMENT IN FLIGHT (owner order 2026-12-17, "standalone fork, simplify all CI"):** the
-  carrier ref is being collapsed to `main`, which DISSOLVES this split rather than merging it
-  — main has already absorbed every carrier-only CI commit, and both of main's shells
-  (`quick-build-linux.yml`, `pr-checks.yml`) already carry `workflow_dispatch` plus their full
-  input set, so `--ref main` is a complete replacement. Until the branch is deleted, the
-  divergence above is LIVE and this bullet binds. On a dispatch the run object's
-  `headSha` reports the DISPATCHED ref's tip, and the built commit is verified via the JOB
-  NAME, which embeds `(source_ref, features)`. Carrier branches NEVER merge to `main`.
-## Fork CI — ONE ref, `main`
+- **ONE copy of the shared body, ONE ref (owner order 2026-12-17, measured 2026-12-17).**
+  The two-copy split that used to live here is GONE: `ci/quick-build-linux` is retired and
+  every dispatch uses `--ref main`, where `ship-linux.yml` and `gate.yml` both
+  `uses: ./.github/workflows/ci-shared.yml`. A dispatch resolves the LOCAL copy on the ref it
+  runs on, so with one ref there is exactly one body. **Never publish a behind-count as law:**
+  the branch's distance from `main` was a moving target (2,128 on 2026-11-20, 2,879 then 2,882
+  on 2026-12-17, all correct when measured and stale within hours). A behind-count is a
+  MEASUREMENT, never a constant — embed the command instead:
+  `gh api repos/leshchenko1979/opencrabs/compare/main...<ref> --jq '.behind_by, .ahead_by'`.
 
-- **The "only on the carrier" rule is DEAD, and so is the carrier (owner order 2026-12-17,
-  "standalone fork, simplify all CI"; measured 2026-12-17).** Fork CI is `main`'s alone.
-  `origin/main`'s tree carries **seven** workflow files today: `auto-assign.yml`,
-  `cache-sweep.yml`, `ci-lane-impl.yml`, `pr-checks.yml`, `prerelease.yml`,
-  `quick-build-linux.yml`, `release.yml` — of which the fork-own, live set is
-  `quick-build-linux.yml` (build), `pr-checks.yml` (PR-lane gate), `ci-lane-impl.yml` (the
-  shared body both call) and `cache-sweep.yml`. `ci/quick-build-linux` carries the same three
-  lane names at an older revision and is **2879 commits behind `origin/main`**; it is being
-  RETIRED, and the ref every dispatch uses is **`main`**.
-  **`auto-assign.yml`, `prerelease.yml` and `release.yml` are being DELETED** — all three are
-  `disabled_manually`, `prerelease.yml` and `release.yml` have **zero runs on record**, and
-  fork releases come from `publish_fork_release()` in `oc-deploy-lib.sh` as `fork-<sha7>`
-  tags, never from `release.yml`. `auto-assign.yml` assigns to `adolfousier`, who is not an
-  assignable member. **Until that PR merges, the tree still shows seven files — read the tree,
-  not this sentence, and never read a pending deletion as a live gate.**
-  Live workflow states (`gh api repos/…/actions/workflows`, 2026-12-17): `ci.yml` 279870630
-  **active**, `pr-checks.yml` 344154562 active, `quick-build-linux.yml` 341600970 active,
-  `ci-lane-impl.yml` 423766783 active, `cache-sweep.yml` 446666605 active,
-  `x-pr-checks.yml` ("X probe gates") active; `auto-assign.yml` 279870629, `release.yml`
-  279870631, `prerelease.yml` 340793217, `lock-regen.yml` 344261038, `verify-anchor.yml`
-  406520527 all `disabled_manually`. **`fork-fmt-net.yml` no longer exists in the workflow list
-  at all** — a path in the tree is not an active workflow.
-  **DISABLE, never EDIT, a main-resident workflow you are not changing on purpose:** disabling
-  leaves the blob untouched and adds no divergence to absorb; editing one does.
-  **`main`'s `ci.yml` no longer exists** — it was DELETED at `8ea3f74b6` (2026-12-01,
-  "delete the retired ci.yml and fold fork-fmt-net into the trunk gate"), the same commit that
-  removed `fork-fmt-net.yml`. Its workflow OBJECT (279870630) still reads `active` in the API,
-  which is exactly the trap: **a workflow object with no file is a residue, not a running gate**
-  — trust the tree (`git ls-tree origin/main .github/workflows/`) over the API's `active` flag.
-  The trunk gate that briefly absorbed fork-fmt-net was itself RETIRED at `e8b0c7d4b`
-  (2026-12-07), so today `main` has no audit/fmt net of its own.
-  **RESIDUE IS PERMANENT, NOT CLEARABLE (measured 2026-12-17):** `DELETE
-  /repos/<owner>/<repo>/actions/workflows/<id>` returns **404** for a workflow object whose file
-  is gone from the tree, so the 16 leftover objects (`v1`–`v8`, `t-*`, `x-*`, `ci`,
-  `lock-regen`, `verify-anchor`) **cannot** be removed with that call even with `repo` +
-  `workflow` scopes. An object only clears when a file of that name exists again and is then
-  deleted through a normal git deletion. **`git ls-tree` stays the only trustworthy inventory.**
-  While `ci.yml` DID run (fork-edited blob `628b6957e`, edited at `2cc9f9123` 2026-11-02 to run
-  lint/test/audit on `ubuntu-latest` because the fork has **0 registered self-hosted runners** —
-  every `self-hosted` job sat `queued` until `concurrency` cancelled it) its red was Cargo Audit,
-  never a compile failure: measured 2026-11-17 over the last 300 runs (2026-09-16 → 2026-11-17)
-  — **0 success · 233 cancelled · 67 failed**, 292 of the 300 firing on `main` pushes
-  (~5 merges/day, each run cancelling the previous via `concurrency`).
-  **CONSEQUENCE — fork `main`'s post-merge net is the CARRIER'S OWN RUN (owner order 2026-12-07):**
-  `quick-build-linux.yml` fires on `push: branches: [main]` as well as on dispatch, so a landing
-  triggers a run that BUILDS AND TESTS the landed sha (`linux-amd64`'s blocking forge-test step).
-  That run's conclusion IS the post-merge verdict. The separate `fork-trunk-gate.yml` (2026-11-30,
-  ship-ontology Phase 0) was RETIRED with it: it re-ran lint + the shipped feature set over a tree
-  the carrier had just built, i.e. a second read where the carrier gives a strictly stronger one.
-  Main's clippy/fmt coverage is not lost — `pr-checks.yml`'s `lint` job runs
-  `cargo fmt --all -- --check` and `cargo clippy … -D warnings` on the PR head, and `oc-land`
-  carries that verdict across a content-neutral rebase (a per-commit patch-id RANGE audit), so
-  the merged content is exactly the linted content.
-  **The post-merge verdict is read, not remembered.** `oc-swap`'s `trunk_gate_read()`
-  (`tools/ship/oc-swap:295`) queries a COMPLETED run of `quick-build-linux.yml` at the sha and
-  sets `TG_VERDICT=green|red|absent` — bounded by `OC_SWAP_TRUNK_TIMEOUT` (60 s default), so it
-  never hangs. It also exports `TG_PENDING_ID` (the in-flight run id, empty when nothing is
-  running), because `absent` has two shapes: **a FINAL absent** (no run ever finished for this
-  sha — including the #292 cancelled-only case, which refuses IMMEDIATELY) and an
-  **UNFINISHED measurement** (a run is still in flight). #1162 (2026-12-02): the second shape
-  is WAITED on — re-reading every `OC_SWAP_TRUNK_POLL` (30 s) for up to `OC_SWAP_TRUNK_WAIT`
-  (2700 s) — instead of refused, because a chain once died on 12 `trunk-gate-absent` polls
-  while run 46784506389 concluded green for that same sha 26 min later. Expiry is still rc 4
-  and still holds the swap. A non-green verdict holds the SWAP (`:660`), and the `red` arm stamps the
-  ship-ontology terminal `FAILED_TRUNK_RED`; `absent` stamps nothing, because "never measured"
-  is not "measured red". The PRE-merge PR-lane gate (`oc-ship` LEG1) remains the substantive
-  gate on the way IN; the carrier's run for the landed sha is what proves the MERGED tree.
-  **Never read `main`'s workflow files as evidence about the fork's CI** — and never read the
-  carrier's push-run green as "main is healthy" in general: it proves the shipped feature set
-  compiles and its tests pass on that one tree, nothing about the carrier matrix as a whole.
-  **AND `ci.yml` was never that gate:** `ci-lane-impl.yml` has four jobs — `order-gates`,
-  `linux-amd64`, `lint`, `pr-gates-nextest` — and **no audit job at all** (the only `audit`
-  strings in it name the `oc-audit-ship` TOOL). So a red Cargo Audit in `ci.yml` never blocked a
-  lane's merge; asserting otherwise is a measured error.
+  **The feature-set read is the one place the rename needed compatibility, and it is
+  deliberate:** `ci-shared.yml`'s `Resolve shipped feature set` step resolves the filename
+  new-then-old (`ship-linux.yml` then `quick-build-linux.yml`) across refs `main` then
+  `main`, because on a PUSH the set is read from `main` and never from the tree under test —
+  otherwise a branch could declare the feature set it is gated against. While
+  `main` held only the old name, a single-filename read deadlocked every branch: the gate
+  could not go green until the new file reached `main`, and the file could not reach `main`
+  without a green gate (measured: run 50125150733 failed with
+  `cannot read ship-linux.yml from 'main' or 'main'`). The old arm is deletable once no
+  branch predating the rename can still be gated.
+- **On a dispatch the run object's `headSha` reports the DISPATCHED ref's tip, and the built
+  commit is verified via the JOB NAME**, which embeds `(source_ref, features)`. Carrier
+  branches NEVER merge to `main`.
+
+## Fork CI — ONE ref, `main`, FOUR workflows
+
+- **Fork CI is `main`'s alone, and it is FOUR files (owner order 2026-12-17 "standalone fork,
+  simplify all CI"; measured against `origin/main` = `923b64e82`).** The tree carries exactly
+  `cache-sweep.yml`, `ci-shared.yml`, `gate.yml`, `ship-linux.yml`. **Read the tree, never this
+  sentence:** `git ls-tree --name-only origin/main .github/workflows/`.
+- **The rename map — an old name in a doc, script or dispatch is a 404, not a synonym:**
+  `quick-build-linux.yml` → `ship-linux.yml` (`Ship binary (Linux amd64)`);
+  `pr-checks.yml` → `gate.yml` (`Gate (commit)`); `ci-lane-impl.yml` → `ci-shared.yml`
+  (`CI shared body (build + gate)`); `cache-sweep.yml` unchanged. Both shells are thin callers
+  of `./.github/workflows/ci-shared.yml` (`mode: build` / `mode: gate`), so the body lives in
+  ONE file and must never be forked into a caller.
+- **Job names changed with the files, and three of them are load-bearing:**
+  `ci-shared.yml` carries `order-gates` (display `Order gates (<source_ref>)`),
+  `linux-amd64`, `lint` (display `Gate (<sha-or-ref>)` + mode suffix), and `rust-tests`
+  (display `Rust tests (blocking verdict)` — it was `pr-gates-nextest` / `PR-lane nextest`
+  before the rename). `gate.yml` carries job `gate`; `ship-linux.yml` carries job `ship`,
+  display `build`.
+  **`oc-audit-ship` excludes the ORDER job by matching `ORDER gates` through jq `contains`,
+  which is CASE-SENSITIVE:** the display is now `Order gates`, so that exclusion silently stops
+  firing unless the match is case-insensitive — and the ORDER job embeds the same sha as the
+  build, so it would be read AS the build verdict. Wrong verdict, no crash. Tools own that fix
+  (`oc-audit-ship:271`); never let the rename land without it.
+- **Triggers and concurrency, as measured:** `ship-linux.yml` fires on `push: branches: [main]`
+  plus dispatch, under `concurrency: group: ship-linux-<push|run_id>` — the group name no
+  longer says `quick-build-linux`, so never read the group as a branch.
+  `gate.yml` fires on `push` to every branch EXCEPT `main`, plus dispatch, under
+  `gate-<ref>` (push) / `prchecks-<ref>` (dispatch). Both carry a docs-only `paths:` skip that
+  mirrors `shipchain_docs_only()`; a compiled `.md` path re-includes, so a compiled markdown
+  change still gates and still builds.
+- **Three files were DELETED, not disabled** (`09cefa023`, 821 lines removed): `auto-assign.yml`
+  (its `assignees: [adolfousier]` is not an assignable member; last run 2026-11-17),
+  `prerelease.yml` and `release.yml` (both `disabled_manually`, zero runs on record — fork
+  releases are `publish_fork_release()` in `oc-deploy-lib.sh`, `fork-<sha7>` / `fork-latest`
+  tags, never a workflow). **`release.yml` WAS read by a test:** `rtk_autodownload_test.rs`
+  reads it under `cfg(feature = "rtk")`, which the gate's feature set excludes (so CI never
+  compiled it) but `default` includes (so a bare local `cargo test` would panic on the missing
+  file). The test and its `mod.rs` declaration were deleted with the file.
+- **`main`'s post-merge net is `ship-linux.yml`'s own push run (owner order 2026-12-07).** A
+  landing fires it, and its `linux-amd64` job runs the blocking tests, so that run's conclusion
+  IS the post-merge verdict. The separate `fork-trunk-gate.yml` it replaced is RETIRED, and the
+  old `ci.yml` net is gone entirely.
+- **The post-merge verdict is READ, not remembered.** `oc-swap`'s `trunk_gate_read()` resolves
+  the ship workflow's name (new-then-old while the compat window is open), queries a COMPLETED
+  run for the sha and sets `TG_VERDICT=green|red|absent`, bounded by `OC_SWAP_TRUNK_TIMEOUT`
+  (60 s). It exports `TG_PENDING_ID` because `absent` has two shapes: a **FINAL absent** (no run
+  ever finished — the #292 cancelled-only case refuses immediately) and an **UNFINISHED
+  measurement** (still in flight), which is WAITED on (#1162: re-read every
+  `OC_SWAP_TRUNK_POLL` 30 s, up to `OC_SWAP_TRUNK_WAIT` 2700 s) instead of refused. A non-green
+  verdict HOLDS the swap; `red` stamps `FAILED_TRUNK_RED`, `absent` stamps nothing because
+  "never measured" is not "measured red".
+  **Never read the ship run's green as "main is healthy" in general** — it proves the shipped
+  feature set compiles and its tests pass on that one tree, nothing about any other workflow.
+- **`ci-shared.yml` has NO audit job** (the only `audit` strings in it name the `oc-audit-ship`
+  TOOL), so a red Cargo Audit in the old `ci.yml` never blocked a lane's merge; asserting
+  otherwise is a measured error.
+- **DISABLE, never EDIT, a main-resident workflow you are not changing on purpose:** disabling
+  leaves the blob untouched and adds no divergence to absorb.
+- **WORKFLOW OBJECTS ARE NOT THE TREE — and `active` is not evidence of a file.**
+  Measured 2026-12-17: the four new paths got fresh objects (`cache-sweep` 446666605,
+  `ci-shared` 458347171, `gate` 458306672, `ship-linux` 458347176), while the renamed-away
+  objects read `state: deleted` by id (`pr-checks` 344154562, `quick-build-linux` 341600970,
+  `ci-lane-impl` 423766783, `auto-assign` 279870629) and `release.yml` 279870631 /
+  `prerelease.yml` 340793217 return **404**. **This FALSIFIES the blanket "residue is permanent
+  and not clearable" claim written here at v0.4.408:** a normal git deletion DID retire those
+  objects, while twelve older objects (`ci` 279870630, `t-*`, `v1`–`v8`, `x-*`,
+  `exp-strip-ab`, `lock-regen`, `verify-anchor`) still read `active` with **no file in
+  `main`'s tree**. Two mechanisms coexist and this lane has not measured what separates them —
+  so state neither as law. **`git ls-tree origin/main .github/workflows/` is the only
+  trustworthy inventory**; the API answers about an OBJECT, never about whether a file exists,
+  and a `DELETE /actions/workflows/<id>` returning 404 says the object is gone, not the reverse.
+  `ci.yml`'s object still reads `active` even though the file was deleted from `main` at
+  `8ea3f74b6` (2026-12-01) — and that file still EXISTS on 979 remote branches, so a branch
+  tip can keep an object visible. Never infer a live gate from either surface alone.
 
 ## EAGAIN in a gate is box saturation
 
