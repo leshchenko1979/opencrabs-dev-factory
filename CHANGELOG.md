@@ -1,5 +1,30 @@
 <!-- rotation: entries older than v0.4.379 are in tools/docs/archive/CHANGELOG-v0.4.354-v0.4.378.md and tools/docs/archive/CHANGELOG-pre-v0.4.354.md -->
 
+## v0.4.405 — #407 script half: worktree defaults re-pointed at the profile root (bump owed by the two law files it moved)
+
+`fc95f2549` (#407) edited two declared `LAW_FILES` — `tools/docs/HEALTH-CHECKS.md` and `tools/docs/HEALTH-CLASSES.md` — and no bump followed, so `oc-ledger check-version` read rc 1 `CAUSE UNBUMPED-LAW`: all four version fields agreed at 0.4.404 while the law digest had moved (`e95a8a8b…` on the tree against `ff4223f8…` on the newest skill-bump stamp). This entry is that bump; it adds no law text of its own.
+
+| | |
+|---|---|
+| range | `v0.4.404..HEAD` (`4051aa1a8..047368796`) |
+| non-merge commits | 3 |
+| files | 9, +187 / −68 |
+| law (`*.md`) | 3 files, +4 / −4 (2 of them digest-declared: `HEALTH-CHECKS.md`, `HEALTH-CLASSES.md`) |
+
+### Tools
+
+- `tools/lib/oc-wt-resolve.sh` (`fc95f2549`) — `oc_wt_base()` default is `$HOME/.opencrabs/profiles/${OC_PROFILE:-ops}/worktrees`; an explicit `OC_WT_BASE` still wins.
+- `tools/state/oc-health` — `WT_PATTERNS` ADDS the profile root; the three legacy roots stay so the stragglers stay visible. The orphan check was blind to every relocated tree before this ("1 dir(s) (1 on disk vs 144 registered)").
+- `tools/ship/oc-ship-watch` — `ship_watch_source_identity` classifies a `*/.opencrabs/profiles/*/worktrees/*` copy as `WT`; the `oc-wt/` and `opencrabs-wt/` arms and the PUB arm are untouched.
+- `tools/git/oc-wt` / `tools/git/oc-start` — selftest fixtures moved to the new root, plus 6 new #407 legs each; oc-wt 46/46, oc-start 14/14, oc-health PASS=158 FAIL=0, oc-ship-watch 268/268.
+- `tools/docs/HEALTH-CHECKS.md`, `HEALTH-CLASSES.md`, `RC-CONTRACT.md` — name the new root alongside the legacy ones.
+- factory[#407](https://github.com/leshchenko1979/opencrabs-dev-factory/issues/407) closed on its own live-tree receipt: `oc-wt add` into the new root with no env override, `oc-health` 154 on disk vs 145 registered, 0 measure failures.
+
+### Battery
+
+959 passed, 0 failed, 2 pre-existing ontology skips; receipt `047368796` grades `70bc0d5f0` and nothing but the receipt commit sits above it.
+
+
 ## v0.4.404 — worktree roots re-pointed at the profile home after the move
 
 The owner moved all 148 linked worktrees to `/root/.opencrabs/profiles/ops/worktrees/` (8 stale registrations pruned). Law sites still naming the old roots re-pointed so the next `oc-wt add` and every git recipe target the new root:
