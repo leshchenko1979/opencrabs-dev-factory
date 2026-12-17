@@ -1,5 +1,15 @@
 <!-- rotation: entries older than v0.4.379 are in tools/docs/archive/CHANGELOG-v0.4.354-v0.4.378.md and tools/docs/archive/CHANGELOG-pre-v0.4.354.md -->
 
+## v0.4.406 — rustfmt and the CI toolchain repinned to 1.100.1
+
+The CI `lint` job carried a job-level `RUSTUP_TOOLCHAIN: "1.100.0"` override so `cargo fmt` stayed byte-identical to the box's `/opt/rustfmt-1.100.0`, while every forge job ran `1.100.1`. The two releases emit identical rustfmt output on this tree — measured over all 2015 `*.rs` files of `origin/main` (`d8f1eecae`), 0 differing — so the override is dropped and the box repinned to `/opt/rustfmt-1.100.1` (commit `20ddd01716`). Output parity holds only when both move together.
+
+- `editor.md` — the box-law pin reads `1.100.1` / `20ddd01716` at `/opt/rustfmt-1.100.1`, with the old pin and the reason it moved.
+- `environment.md` — the pointer names the new pin.
+- `tools/git/oc-fmt` — header comment names the new pin (comment only; the tool reads the pin from `/usr/local/bin/rustfmt` at runtime).
+- The workflow half landed on the fork as `92acc404f` (factory #408).
+
+
 ## v0.4.405 — #407 script half: worktree defaults re-pointed at the profile root (bump owed by the two law files it moved)
 
 `fc95f2549` (#407) edited two declared `LAW_FILES` — `tools/docs/HEALTH-CHECKS.md` and `tools/docs/HEALTH-CLASSES.md` — and no bump followed, so `oc-ledger check-version` read rc 1 `CAUSE UNBUMPED-LAW`: all four version fields agreed at 0.4.404 while the law digest had moved (`e95a8a8b…` on the tree against `ff4223f8…` on the newest skill-bump stamp). This entry is that bump; it adds no law text of its own.

@@ -6,7 +6,7 @@
 # branch, so lanes format THEIR OWN work and nothing else.
 #
 # The formatter is /usr/local/bin/rustfmt, pinned to the exact release CI
-# installs (Rust 1.100.0 / commit 0ef1bc3860) and verified on every call.
+# installs (Rust 1.100.1 / commit 20ddd01716) and verified on every call.
 #
 # Usage:
 #   oc-fmt                  format files changed vs the merge-base with origin/main

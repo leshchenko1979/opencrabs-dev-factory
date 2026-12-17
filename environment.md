@@ -143,7 +143,7 @@ build/carrier surface, and the daemon facts.
   violation. **Canonical full law (ban list, fmt/lint evidence): `editor.md §Box law — no local cargo, ever`**
   (Duty-6 c25 A-8: one home, pointers everywhere else). `/root/.rustup` is gone, but
   **`rustfmt` is back as the ONE sanctioned local tool (v0.4.315)**: pinned to the gate's
-  own release (Rust 1.100.0 / `0ef1bc3860`), installed under `/opt` with no compiler, and
+  own release (Rust 1.100.1 / `20ddd01716`, repinned from 1.100.0 at v0.4.406), installed under `/opt` with no compiler, and
   driven through **`oc-fmt`** (`--check` reports, plain applies, scoped to your changed
   files) — see `editor.md §Box law`. **A `pre-commit` hook auto-formats the `.rs` files a
   commit stages and restages them** (v0.4.316, source of record `hooks/pre-commit`); it
