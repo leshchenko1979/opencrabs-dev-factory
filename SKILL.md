@@ -11,10 +11,11 @@ description: >
   (/opencrabs-dev)
 globs:
   - ~/opencrabs/**
+  - ~/.opencrabs/profiles/ops/worktrees/**
   - ~/opencrabs-wt/**
   - ~/oc-wt/**
   - ~/.opencrabs/profiles/*/projects/opencrabs-dev/**
-version: 0.4.403
+version: 0.4.404
 author: leshchenko1979
 metadata:
   tags: [opencrabs, rust, ci, quick-build, binary-swap, worktree, session-notify]

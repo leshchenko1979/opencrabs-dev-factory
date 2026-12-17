@@ -1,5 +1,20 @@
 <!-- rotation: entries older than v0.4.379 are in tools/docs/archive/CHANGELOG-v0.4.354-v0.4.378.md and tools/docs/archive/CHANGELOG-pre-v0.4.354.md -->
 
+## v0.4.404 — worktree roots re-pointed at the profile home after the move
+
+The owner moved all 148 linked worktrees to `/root/.opencrabs/profiles/ops/worktrees/` (8 stale registrations pruned). Law sites still naming the old roots re-pointed so the next `oc-wt add` and every git recipe target the new root:
+
+- `SKILL.md:14-17` — `globs:` gains `~/.opencrabs/profiles/ops/worktrees/**`; the two legacy roots stay (`~/opencrabs-wt/1138-notify-churn` is still a standalone clone there).
+- `editor.md` — four `~/opencrabs-wt/<task>` references → `~/.opencrabs/profiles/ops/worktrees/<task>`.
+- `reference-ship-traps.md` — seven `~/opencrabs-wt/<task>` references plus the `ship-main` path at line 55 → the new root.
+
+Tool defaults (`tools/lib/oc-wt-resolve.sh:51` `oc_wt_base()`, `tools/state/oc-health:46` `WT_PATTERNS`) are the Toolsmith's surface — filed as factory[#407](https://github.com/leshchenko1979/opencrabs-dev-factory/issues/407), not edited here.
+
+### Battery
+
+959 passed, 0 failed, 2 pre-existing ontology skips.
+
+
 ## v0.4.403 — heartbeat bump: two out-of-repo AGENTS.md movers, one of them a throwaway probe profile
 
 Found by `oc-version-heartbeat` on 2026-12-17T02:18Z: the cron died on a provider 503 (38055 of 38056 offers out of quota) before doing any work, and the tree it was to check was red — `check-version` rc 1, `CAUSE UNBUMPED-LAW`. No `.md` inside the skill repo moved after the v0.4.402 stamp; the digest moved because two members of the **derived** AGENTS population changed on disk:

@@ -52,7 +52,7 @@ Failures and interruptions follow the mechanical automation vs. manual resolutio
   common case on a shared box. **Do not repair it by checking out `main` in `/root/opencrabs`**: another
   lane may hold uncommitted work there (measured 2026-12-01: 3 uncommitted files from a different
   lane). `oc-ship` resolves the `main` worktree itself — keep a clean one under a durable path
-  (`/root/oc-wt/ship-main`); `/tmp` paths are reaped mid-cycle.
+  (`/root/.opencrabs/profiles/ops/worktrees/ship-main`); `/tmp` paths are reaped mid-cycle.
   **And the fork's linear-history rule is NOT the order gate's merge-commit arms:** linear history is a
   property of what reaches `main`, the order gate inspects the branch. A rebase can satisfy the gate and
   still land non-fast-forward; a merge commit satisfies neither. Name the rule your receipt enforced.
@@ -65,7 +65,7 @@ Failures and interruptions follow the mechanical automation vs. manual resolutio
   **A manual `oc-gate <sha> --wait` prints `VERDICT GREEN` and writes no receipt at all**, so it can
   never authorize `--gated-run`: omit the flag and let LEG1 gate. Do not re-dispatch, do not hand-write.
 - **Exit 5 — NON-FF / MERGE CONFLICT · TIP-MOVED · REBASE-GATE:** rc 5's vocabulary is a LIST, not a census: `oc-ship`'s header carries it, no count is stable (measured 9, then 2), and its old "keep the count equal to `grep -c 'die ".*" 5$'`" rule is retired — that command now returns 2. Nine names: NOT-ANCESTOR, NON-FF, STALE-BASE, TIP-MOVED, REBASE-GATE, ALREADY-LANDED, LOCAL-MAIN-DIVERGED, LOCAL-MAIN-AHEAD, STALE-LOCAL-MAIN; register: `tools/docs/RC-CONTRACT.md`. Three are detailed below; the rest name themselves, except **NOT-ANCESTOR** — the commit is NOT in origin/main: land it, never re-gate. **(a) NON-FF / MERGE CONFLICT** — LEG3 ran `git merge --ff-only` and refused. A **clean** non-FF and a **conflicted** one are the SAME code from the chain's side: the chain performs **no rebase of its own**, so the LANE rebases `$BRANCH` onto fork main and force-pushes first; a **semantic conflict** needs hand adjudication. (Cause **(c)** is `oc-build`'s own auto-rebase — do not wait for one the chain never runs.)
-  `git -C ~/opencrabs-wt/<task> fetch origin && git -C ~/opencrabs-wt/<task> rebase origin/main` → hand-resolve → `git -C ~/opencrabs-wt/<task> push --force-with-lease origin <branch>`
+  `git -C ~/.opencrabs/profiles/ops/worktrees/<task> fetch origin && git -C ~/.opencrabs/profiles/ops/worktrees/<task> rebase origin/main` → hand-resolve → `git -C ~/.opencrabs/profiles/ops/worktrees/<task> push --force-with-lease origin <branch>`
   ⚠️ **`oc-rebase-safety` is NOT the rebase engine** — a READ-ONLY safety auditor (`audit` / `overlap`). Use standard git commands to resolve conflicts, verify zero lost edits with `oc-rebase-safety audit`, then land with `tools/ship/oc-land --sha <sha> --run <gate-run>` (it runs the same audit and lands on the carried verdict). Do not re-run `oc-ship` — that verb is the shipper's, and `--from-main` never reaches this leg.
   - **(b) TIP-MOVED** — the branch was force-pushed mid-gate, so `$TIP != $SHA`: LEG3 refuses rather than fast-forwarding fork main onto a tip NO GATE VALIDATED. Recovery: re-run the chain against the new tip — do NOT land the ungated tip.
   - **(c) REBASE-GATE** — `oc-build`'s in-tool auto-rebase refused the push (`OC_DEPLOY_GATE=rebase-conflict` / `rebase-audit-failed`). Recovery: rebase `$BRANCH` onto fork main yourself, verify with `oc-rebase-safety audit`, then re-run.
@@ -83,10 +83,10 @@ Failures and interruptions follow the mechanical automation vs. manual resolutio
 **Pre-LEG3 ancestor re-check — a LANE owes this on a branch-chain call (finding `127429e6`, cycle `20260919-c21`; re-scoped 2026-12-13 when the landing lock was deleted):** LEG3 is a bare `git merge --ff-only` with **no rebase of its own**, so any lane landing on fork `main` between your gate and your merge makes your branch a non-fast-forward and LEG3 dies `rc 5` (cause **(a)** above). **No lock serializes you against that window** and nothing re-checks for you. Before merging, re-check ancestry against the CURRENT remote tip:
 
 ```bash
-git -C ~/opencrabs-wt/<task> fetch origin
-git -C ~/opencrabs-wt/<task> merge-base --is-ancestor <branch> origin/main || {
-  git -C ~/opencrabs-wt/<task> rebase origin/main      # hand-resolve any conflicts
-  git -C ~/opencrabs-wt/<task> push --force-with-lease origin <branch>
+git -C ~/.opencrabs/profiles/ops/worktrees/<task> fetch origin
+git -C ~/.opencrabs/profiles/ops/worktrees/<task> merge-base --is-ancestor <branch> origin/main || {
+  git -C ~/.opencrabs/profiles/ops/worktrees/<task> rebase origin/main      # hand-resolve any conflicts
+  git -C ~/.opencrabs/profiles/ops/worktrees/<task> push --force-with-lease origin <branch>
 }
 ```
 

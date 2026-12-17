@@ -189,7 +189,7 @@ Fetch the remote: `git -C ~/opencrabs fetch origin`.
    ```bash
    tools/git/oc-start <issue-N> --branch <type>/<slug>
    ```
-   `oc-start` executes the uniqueness check + ledger claim (`oc-ledger claim`), the clean branch off fresh `origin/main`, and the worktree mount at `~/opencrabs-wt/<task>`.
+   `oc-start` executes the uniqueness check + ledger claim (`oc-ledger claim`), the clean branch off fresh `origin/main`, and the worktree mount at `~/.opencrabs/profiles/ops/worktrees/<task>`.
    *(Manual fallback `oc-wt add <task> <branch>` is reserved only for raw non-issue worktrees).*
    - **A ledger write returning rc=4 is not retried with a longer budget and not retried in a loop**
      (2026-11-19, Duty-4 4b4463d5 P3). Identify the holder first — `fuser -v <lock>`, then
@@ -199,11 +199,11 @@ Fetch the remote: `git -C ~/opencrabs fetch origin`.
      boundary. A lane that blocks its turn on a contended lock loses the turn to a peer's I/O.
    - **ZERO-ACK ON DISPATCH (owner order 2026-09-13)**: When receiving a task dispatch (`[ISSUE DISPATCH: #N]`), **NEVER reply with a `session_notify` ack**. Running `oc-start` or stamping `oc-ledger claim` is the sole required action.
 
-- **Checkable Completion Formula**: DONE = Issue verified/filed, atomically claimed on ledger, and clean worktree mounted at `~/opencrabs-wt/<task>` on branch `<type>/<slug>` tracking fresh `origin/main`.
+- **Checkable Completion Formula**: DONE = Issue verified/filed, atomically claimed on ledger, and clean worktree mounted at `~/.opencrabs/profiles/ops/worktrees/<task>` on branch `<type>/<slug>` tracking fresh `origin/main`.
 
 ## Phase 2 — Worktree Lifecycle & Isolation
 
-- **Exclusivity**: ALL edits happen in `~/opencrabs-wt/<task>`, NEVER in the shared checkout. Parallel agents share the repository.
+- **Exclusivity**: ALL edits happen in `~/.opencrabs/profiles/ops/worktrees/<task>`, NEVER in the shared checkout. Parallel agents share the repository.
 - **Before editing, establish that the worktree is YOURS.** A shared box has one checkout per lane, and
   a lane that edits a tree another lane holds uncommitted work in destroys work that is not its own.
   The check is `git status --porcelain` plus the worktree's owner from the lane record — never the
@@ -213,7 +213,7 @@ Fetch the remote: `git -C ~/opencrabs fetch origin`.
   ```bash
   tools/git/oc-wt remove <task>
   ```
-- **Checkable Completion Formula**: DONE = Worktree exclusivity maintained, edits isolated to `~/opencrabs-wt/<task>`.
+- **Checkable Completion Formula**: DONE = Worktree exclusivity maintained, edits isolated to `~/.opencrabs/profiles/ops/worktrees/<task>`.
 
 ## Phase 3 — Explore before writing (Imperative `index_search` & DRY Gate)
 
