@@ -2599,8 +2599,9 @@ fi
 # `CARRIER` now defaults to `main`. The guard refused a positional ref equal to
 # CARRIER (and equal to the carrier TIP sha) because gating the carrier's own
 # tree meant gating a tree thousands of commits behind main against the yml
-# that lives on the carrier -- measured 2026-11-20: 2128 behind origin/main, no
-# `code-graph` feature, RED for a reason unrelated to the caller's change.
+# that lives on the carrier -- no `code-graph` feature, RED for a reason
+# unrelated to the caller's change. (No behind-count is quoted: it is a moving
+# target, re-derivable with `gh api repos/<slug>/compare/main...<ref>`.)
 #
 # With CARRIER==main that refusal would refuse `oc-gate main`, the ordinary
 # gate, so the guard and its `--gate-carrier-tree` escape were DELETED here.

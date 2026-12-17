@@ -12,8 +12,8 @@
 # #410 (2026-12-17, owner order): the `ci/quick-build-linux` carrier is RETIRED —
 # fork CI is ONE ref, `main`, so the default ref is now `main`. Every workflow
 # file the tools dispatch already resolves there; the retired branch had been
-# 2879 commits behind, and once deleted this default would have been a hard
-# failure at rc 3 rather than a slow read.
+# far behind (a moving count, never quoted as a constant), and once deleted this
+# default would have been a hard failure at rc 3 rather than a slow read.
 #
 # Usage:
 #   ./tools/ship/oc-features [--repo ~/opencrabs] [--ref main]

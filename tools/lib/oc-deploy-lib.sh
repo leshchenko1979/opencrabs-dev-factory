@@ -94,8 +94,8 @@ REMOTE="${OC_DEPLOY_REMOTE:-https://github.com/leshchenko1979/opencrabs.git}"
 FORK="${OC_DEPLOY_FORK:-leshchenko1979/opencrabs}"
 CARRIER_REF="main"   # #410 (2026-12-17, owner order): `ci/quick-build-linux` is RETIRED —
 # fork CI is ONE ref, `main`. Every dispatch target ($WF, pr-checks.yml) already
-# resolves on main; the carrier was 2879 commits behind with zero `forge test` in
-# its ci-lane-impl.yml, and nothing merges FROM it.
+# resolves on main; the carrier was far behind (a moving count, never quoted as a
+# constant) with zero `forge test` in its ci-lane-impl.yml, and nothing merges FROM it.
 WF="quick-build-linux.yml"
 # factory #411 (TOOLSMITH step 1, COMPAT): the fork's carrier workflow file is
 # being renamed quick-build-linux.yml -> ship-linux.yml. $WF stays the OLD name
