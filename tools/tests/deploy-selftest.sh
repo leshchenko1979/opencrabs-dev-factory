@@ -892,7 +892,9 @@ CYML
   # 5d-f. #704: the fork-main tip is read from refs/oc-deploy/main — the DEDICATED
   #   ref this tool's own fetch writes — NEVER from FETCH_HEAD, which is ONE shared
   #   mutable file per repo that ANY concurrent fetch rewrites (oc-gate fetches
-  #   ci/quick-build-linux, harvest lanes fetch upstream). Measured 2026-09-29
+  #   the carrier ref — `ci/quick-build-linux` when this was measured 2026-09-29;
+  #   `main` since the carrier was retired 2026-12-17, #410 — harvest lanes fetch
+  #   upstream). Measured 2026-09-29
   #   08:33Z, chain oc-ship-702-082945: FETCH_HEAD held ci/quick-build-linux, the
   #   tip read was upstream main, and a clean FF was auto-rebased onto the wrong
   #   base (four files the commit never touched conflicted; rc 5 was the GOOD

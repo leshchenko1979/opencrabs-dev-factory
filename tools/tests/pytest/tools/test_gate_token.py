@@ -20,10 +20,11 @@ a missing file).
 #291 — THE CARRIER SEAM. That "no network" claim was FALSE, and the legs were
 green by luck. `oc-build ship` resolves an omitted `--features` through
 `oc-features`, whose defaults are `OC_CARRIER_REPO` and `OC_CARRIER_GH`
-(tools/ship/oc-features:68, :131) — neither of which this module pinned, so
-`ship` (no `--sha`) reached the real `gh api` against
-`leshchenko1979/opencrabs@ci/quick-build-linux` BEFORE the missing-sha gate
-could fire::
+(tools/ship/oc-features:74, :137) — neither of which this module pinned, so
+`ship` (no `--sha`) reached the real `gh api` against the fork ref — then the
+carrier branch `leshchenko1979/opencrabs@ci/quick-build-linux`, `main` since
+#410 retired the carrier (2026-12-17) — BEFORE the missing-sha gate could
+fire::
 
     oc-features: carrier yml unreadable at leshchenko1979/opencrabs@ci/quick-build-linux
                  (gh api rc=1) — no fallback read (rc 3)

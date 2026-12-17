@@ -38,13 +38,14 @@ THE SECOND SEAM (#291). ``OC_DEPLOY_GH`` is not the only remote read in this
 chain. ``oc-build ship`` resolves an omitted ``--features`` through
 ``oc-features``, which binds its OWN two seams::
 
-    tools/ship/oc-features:68    REPO="${OC_CARRIER_REPO:-$HOME/opencrabs}"
-    tools/ship/oc-features:131   GH_BIN="${OC_CARRIER_GH:-gh}"
+    tools/ship/oc-features:74    REPO="${OC_CARRIER_REPO:-$HOME/opencrabs}"
+    tools/ship/oc-features:137   GH_BIN="${OC_CARRIER_GH:-gh}"
 
 Pinning only the ``OC_DEPLOY_*`` family left the feature resolution falling
-through to the real ``gh`` against the real
-``leshchenko1979/opencrabs@ci/quick-build-linux`` — a LIVE ``gh api`` call on
-every leg. The failure it produced was about the carrier, never about the gate::
+through to the real ``gh`` against the real fork ref — then the carrier branch
+``leshchenko1979/opencrabs@ci/quick-build-linux``, now ``main`` since the
+carrier was retired 2026-12-17 (#410) — a LIVE ``gh api`` call on every leg.
+The failure it produced was about the carrier, never about the gate::
 
     oc-features: carrier yml unreadable at leshchenko1979/opencrabs@ci/quick-build-linux
                  (gh api rc=1) — no fallback read (rc 3)

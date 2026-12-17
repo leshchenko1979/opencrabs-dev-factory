@@ -38,13 +38,24 @@
 # DISPATCH and it is false of this arm — measured, not assumed:
 # `oc-build:704-711` ADOPTS the push-triggered carrier run for the sha
 # ("no gh workflow run issued"), and the sole dispatch site (`oc-build:765`)
-# is reached only on `--ref "$CARRIER_REF"` = `ci/quick-build-linux`
-# (tools/lib/oc-deploy-lib.sh:95), a NON-trunk ref. Arming therefore cannot
-# cancel the trunk gate it is waiting for, and this tool still never
+# dispatches quick-build-linux.yml, whose concurrency group is
+# `quick-build-linux-${{ github.event_name == 'push' && 'push' || github.run_id }}`
+# with `cancel-in-progress: ${{ github.event_name == 'push' }}` — a dispatch
+# gets its OWN group, so it cannot cancel anything, while the pr-checks gate
+# (group `prchecks-live`) is a different workflow entirely. Arming therefore
+# cannot cancel the trunk gate it is waiting for, and this tool still never
 # dispatches a workflow itself. The forbidden-token scan in the selftest stays
 # ABSOLUTE (no widened pattern, no skipped function): the new call is inside
 # the ceiling and spells its literals in halves, exactly like the arm text in
 # ship_watch_action_block.
+#
+# #410 (2026-12-17) RETIRED THE OLD PREMISE for this paragraph: it read "the
+# sole dispatch site is reached only on `--ref "$CARRIER_REF"` =
+# `ci/quick-build-linux`, a NON-trunk ref". The carrier is gone and CARRIER_REF
+# is now `main` — a TRUNK ref — so that wording is no longer a safety argument
+# at all. The CONCLUSION survives on the yml's own concurrency group above,
+# which is what the arg always leaned on (a per-`run_id` group), and it would
+# have been wrong to keep the trunk/non-trunk sentence as if it still held.
 #
 # WHY A DEAD PID IS THE ONLY STAMPABLE CLASS. `--in-flight` reports UNKNOWN for
 # a chain row that carries no pid, and measured 2026-12-01: 0 of 571 shipchain

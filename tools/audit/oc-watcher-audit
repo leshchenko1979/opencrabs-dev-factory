@@ -811,7 +811,8 @@ def branch_issue(branch):
     """Issue number named by a branch, or None. Conservative: an explicit #N
     first, else a digit run delimited as its own path/name segment, so
     `leshchenko1979/fix/487-image-title-caption` -> 487 while a branch with no
-    issue in it (ci/quick-build-linux) yields None rather than a stray match."""
+    issue in it (the carrier ref; `ci/quick-build-linux` before #410) yields None
+    rather than a stray match."""
     b = str(branch or "")
     m = re.search(r'#(\d{1,6})', b)
     if m:

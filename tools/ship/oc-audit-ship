@@ -258,7 +258,7 @@ jq -r --arg since "$SINCE_ISO" 'select((.tool=="oc-build" or .tool=="oc-deploy")
       # so no swap could ever exist: the dispatch is DISCHARGED, not
       # orphaned -- and the build's own conclusion IS outcome evidence.
       # The dispatched sha is carried ONLY by the JOB NAME: the run object's
-      # head_sha is the carrier branch tip (ci/quick-build-linux), never the
+      # head_sha is the carrier branch tip (`main` since #410), never the
       # built sha, and the workflow declares no run-name.  So: one bounded
       # list call, then one view call per candidate, OLDEST first -- the
       # build is created seconds after the ship row, so the first candidate

@@ -31,7 +31,8 @@
 #   oc-gate [<branch-or-sha> | resume <run-id> | wait <ref>] [--wait N] [--budget N] [--poll S] [--repo SLUG-or-PATH] [--carrier C] [--test-threads N] [--no-log]
 #   oc-gate --selftest          offline, gh-shim injected (zero network)
 #
-# Defaults: --repo leshchenko1979/opencrabs, --carrier ci/quick-build-linux,
+# Defaults: --repo leshchenko1979/opencrabs, --carrier main (2026-12-17, #410:
+# the `ci/quick-build-linux` carrier is RETIRED — fork CI is ONE ref, `main`),
 # --wait 2700 (30s poll; builds measure 15-30+ min, so a 10-minute budget gave up
 # on every normal build and made "resume" the expected path — #363 row 13).
 # An explicit --wait N is honoured exactly as given. Env: OC_GH (gh shim), OC_PRCHECKS_POLL,
@@ -210,7 +211,7 @@ gh_retry() {
   done
 }
 REPO="leshchenko1979/opencrabs"
-CARRIER="ci/quick-build-linux"
+CARRIER="main"
 # #363 row 13: the DISPATCH budget defaulted to 600s (10 min) while this tool's
 # own dedup comment two thousand lines down measures builds at "15-30+ min" —
 # so the DEFAULT invocation gave up on every normal build and printed
@@ -464,20 +465,16 @@ usage() { # [reason] — C-#1: prints WHY before the usage block. A repeat of th
   printf '%s %s %s\n' "$_now" "$_h" "$_cnt" > "$_cf" 2>/dev/null || :
   [ "$_cnt" -gt 1 ] && sleep $(( _cnt * 2 < 10 ? _cnt * 2 : 10 ))
   cat >&2 <<EOS
-Usage: $PROG [<branch-or-sha> | resume <run-id> | wait <ref> | find --sha <40hex>] [--fast] [--wait N] [--budget N] [--poll S] [--repo SLUG-or-PATH] [--carrier C] [--fault-scope PR] [--test-threads N] [--gate-carrier-tree] [--no-log]
+Usage: $PROG [<branch-or-sha> | resume <run-id> | wait <ref> | find --sha <40hex>] [--fast] [--wait N] [--budget N] [--poll S] [--repo SLUG-or-PATH] [--carrier C] [--fault-scope PR] [--test-threads N] [--no-log]
   <branch-or-sha>  the TREE to gate. A full 40-hex sha is preferred and is what the
                    carrier inputs require: a short sha is REFUSED (carrier inputs are
                    FULL-sha-bound). The workflow yml always comes from --carrier, so
-                   pass the tree you mean (a main or PR-branch sha), NOT the carrier
-                   name — passing the carrier gates the carrier's own, much older tree
-                   and can go RED for a reason that has nothing to do with your change
-                   (#121: refused with rc 2, see --gate-carrier-tree).
+                   pass the tree you mean (a main or PR-branch sha). Since #410 the
+                   carrier is retired and --carrier defaults to `main`, so gating
+                   `main`'s own tree is the ORDINARY gate, not a footgun.
   --fast           fast gate (fmt + clippy only, skip tests on carrier) — the
                    same meaning as in --help; --full/--no-fast opts into the
                    full suite
-  --gate-carrier-tree  acknowledge that gating the CARRIER'S OWN TREE is intended
-                   (the escape from the #121 refusal; not the default, because the
-                   silent wrong-tree gate is the expensive direction)
   resume <run-id>  re-attach to a run this lane WITNESSED (rc-5 stdout / journal extra.run_id);
                    skips shape gate / yml check / dispatch / lock / adoption, goes straight to watch+verdict
   wait <ref>       single-invocation wait/watch loop with budget (default 2700s, poll 30s) — Cycle 5 C-1
@@ -702,7 +699,7 @@ YEOF
   *"run list"*)
     case "\$S" in
       resolve_timeout)
-        printf '[{"databaseId":333,"event":"push","headBranch":"ci/quick-build-linux","headSha":"ffffffffffffffffffffffffffffffffffffffff","createdAt":"%s"},{"databaseId":555,"event":"workflow_dispatch","headBranch":"ci/quick-build-linux","headSha":"ffffffffffffffffffffffffffffffffffffffff","createdAt":"%s"}]\n' \
+        printf '[{"databaseId":333,"event":"push","headBranch":"main","headSha":"ffffffffffffffffffffffffffffffffffffffff","createdAt":"%s"},{"databaseId":555,"event":"workflow_dispatch","headBranch":"main","headSha":"ffffffffffffffffffffffffffffffffffffffff","createdAt":"%s"}]\n' \
           "\$(date -u -d '+5 seconds' +%Y-%m-%dT%H:%M:%SZ)" "\$(date -u -d '-60 seconds' +%Y-%m-%dT%H:%M:%SZ)" ;;
       supersede_pins|supersede_nopin)
         # #703 fixture. 900001 = MY cancelled run; 900003 = a NEWER peer pinning a
@@ -710,14 +707,14 @@ YEOF
         # mine); 900002 = a peer pinning MY sha (same group - the real superseder).
         # supersede_nopin drops 900002, so no candidate shares the group.
         if [ "\$S" = "supersede_nopin" ]; then
-          printf '[{"databaseId":900001,"event":"workflow_dispatch","headBranch":"ci/quick-build-linux","headSha":"ffffffffffffffffffffffffffffffffffffffff","createdAt":"%s"},{"databaseId":900003,"event":"workflow_dispatch","headBranch":"ci/quick-build-linux","headSha":"ffffffffffffffffffffffffffffffffffffffff","createdAt":"%s"}]\n' \
+          printf '[{"databaseId":900001,"event":"workflow_dispatch","headBranch":"main","headSha":"ffffffffffffffffffffffffffffffffffffffff","createdAt":"%s"},{"databaseId":900003,"event":"workflow_dispatch","headBranch":"main","headSha":"ffffffffffffffffffffffffffffffffffffffff","createdAt":"%s"}]\n' \
             "\$(date -u -d '-40 seconds' +%Y-%m-%dT%H:%M:%SZ)" "\$(date -u -d '-2 seconds' +%Y-%m-%dT%H:%M:%SZ)"
         else
-          printf '[{"databaseId":900001,"event":"workflow_dispatch","headBranch":"ci/quick-build-linux","headSha":"ffffffffffffffffffffffffffffffffffffffff","createdAt":"%s"},{"databaseId":900002,"event":"workflow_dispatch","headBranch":"ci/quick-build-linux","headSha":"ffffffffffffffffffffffffffffffffffffffff","createdAt":"%s"},{"databaseId":900003,"event":"workflow_dispatch","headBranch":"ci/quick-build-linux","headSha":"ffffffffffffffffffffffffffffffffffffffff","createdAt":"%s"}]\n' \
+          printf '[{"databaseId":900001,"event":"workflow_dispatch","headBranch":"main","headSha":"ffffffffffffffffffffffffffffffffffffffff","createdAt":"%s"},{"databaseId":900002,"event":"workflow_dispatch","headBranch":"main","headSha":"ffffffffffffffffffffffffffffffffffffffff","createdAt":"%s"},{"databaseId":900003,"event":"workflow_dispatch","headBranch":"main","headSha":"ffffffffffffffffffffffffffffffffffffffff","createdAt":"%s"}]\n' \
             "\$(date -u -d '-40 seconds' +%Y-%m-%dT%H:%M:%SZ)" "\$(date -u -d '-5 seconds' +%Y-%m-%dT%H:%M:%SZ)" "\$(date -u -d '-2 seconds' +%Y-%m-%dT%H:%M:%SZ)"
         fi ;;
       *)
-        printf '[{"databaseId":222,"event":"workflow_dispatch","headBranch":"ci/quick-build-linux","headSha":"ffffffffffffffffffffffffffffffffffffffff","createdAt":"%s"},{"databaseId":111,"event":"workflow_dispatch","headBranch":"ci/quick-build-linux","headSha":"ffffffffffffffffffffffffffffffffffffffff","createdAt":"%s"},{"databaseId":333,"event":"push","headBranch":"ci/quick-build-linux","headSha":"ffffffffffffffffffffffffffffffffffffffff","createdAt":"%s"},{"databaseId":444,"event":"workflow_dispatch","headBranch":"main","headSha":"ffffffffffffffffffffffffffffffffffffffff","createdAt":"%s"},{"databaseId":555,"event":"workflow_dispatch","headBranch":"ci/quick-build-linux","headSha":"ffffffffffffffffffffffffffffffffffffffff","createdAt":"%s"}]\n' \
+        printf '[{"databaseId":222,"event":"workflow_dispatch","headBranch":"main","headSha":"ffffffffffffffffffffffffffffffffffffffff","createdAt":"%s"},{"databaseId":111,"event":"workflow_dispatch","headBranch":"main","headSha":"ffffffffffffffffffffffffffffffffffffffff","createdAt":"%s"},{"databaseId":333,"event":"push","headBranch":"main","headSha":"ffffffffffffffffffffffffffffffffffffffff","createdAt":"%s"},{"databaseId":444,"event":"workflow_dispatch","headBranch":"feature/other-branch","headSha":"ffffffffffffffffffffffffffffffffffffffff","createdAt":"%s"},{"databaseId":555,"event":"workflow_dispatch","headBranch":"main","headSha":"ffffffffffffffffffffffffffffffffffffffff","createdAt":"%s"}]\n' \
           "\$(date -u -d '+9 seconds' +%Y-%m-%dT%H:%M:%SZ)" "\$(date -u -d '+5 seconds' +%Y-%m-%dT%H:%M:%SZ)" "\$(date -u -d '+5 seconds' +%Y-%m-%dT%H:%M:%SZ)" "\$(date -u -d '+5 seconds' +%Y-%m-%dT%H:%M:%SZ)" "\$(date -u -d '-30 seconds' +%Y-%m-%dT%H:%M:%SZ)" ;;
     esac ;;
   *"run view"*"--json jobs"*)
@@ -820,20 +817,20 @@ YEOF
         exit 0 ;;
     esac
     case "\$S" in
-      inflight)       printf '{"status":"in_progress","conclusion":null,"headBranch":"ci/quick-build-linux","event":"workflow_dispatch","headSha":"ffffffffffffffffffffffffffffffffffffffff"}\n' && exit 0 ;;
-      cancelled|cancelled_timeout|cancelled_short|cancelled_self|cancelled_bot|cancelled_annfail|cancelled_group) printf '{"status":"completed","conclusion":"cancelled","headBranch":"ci/quick-build-linux","event":"workflow_dispatch","createdAt":"%s","headSha":"ffffffffffffffffffffffffffffffffffffffff"}\n' "\$(date -u -d '-60 seconds' +%Y-%m-%dT%H:%M:%SZ)" ;;
-      supersede_*)    printf '{"status":"completed","conclusion":"cancelled","headBranch":"ci/quick-build-linux","event":"workflow_dispatch","createdAt":"%s","headSha":"ffffffffffffffffffffffffffffffffffffffff"}\n' "\$(date -u -d '-60 seconds' +%Y-%m-%dT%H:%M:%SZ)" ;;
-      run_failed|receipt_red) printf '{"status":"completed","conclusion":"failure","headBranch":"ci/quick-build-linux","event":"workflow_dispatch","headSha":"ffffffffffffffffffffffffffffffffffffffff"}\n' ;;
-      red_logged)     printf '{"status":"completed","conclusion":"failure","headBranch":"ci/quick-build-linux","event":"workflow_dispatch","headSha":"ffffffffffffffffffffffffffffffffffffffff"}\n' ;;
-      red_nomarker)   printf '{"status":"completed","conclusion":"failure","headBranch":"ci/quick-build-linux","event":"workflow_dispatch","headSha":"ffffffffffffffffffffffffffffffffffffffff"}\n' ;;
-      red_logfail)    printf '{"status":"completed","conclusion":"failure","headBranch":"ci/quick-build-linux","event":"workflow_dispatch","headSha":"ffffffffffffffffffffffffffffffffffffffff"}\n' ;;
-      nullconclusion) printf '{"status":"completed","conclusion":null,"headBranch":"ci/quick-build-linux","event":"workflow_dispatch","headSha":"ffffffffffffffffffffffffffffffffffffffff"}\n' ;;
+      inflight)       printf '{"status":"in_progress","conclusion":null,"headBranch":"main","event":"workflow_dispatch","headSha":"ffffffffffffffffffffffffffffffffffffffff"}\n' && exit 0 ;;
+      cancelled|cancelled_timeout|cancelled_short|cancelled_self|cancelled_bot|cancelled_annfail|cancelled_group) printf '{"status":"completed","conclusion":"cancelled","headBranch":"main","event":"workflow_dispatch","createdAt":"%s","headSha":"ffffffffffffffffffffffffffffffffffffffff"}\n' "\$(date -u -d '-60 seconds' +%Y-%m-%dT%H:%M:%SZ)" ;;
+      supersede_*)    printf '{"status":"completed","conclusion":"cancelled","headBranch":"main","event":"workflow_dispatch","createdAt":"%s","headSha":"ffffffffffffffffffffffffffffffffffffffff"}\n' "\$(date -u -d '-60 seconds' +%Y-%m-%dT%H:%M:%SZ)" ;;
+      run_failed|receipt_red) printf '{"status":"completed","conclusion":"failure","headBranch":"main","event":"workflow_dispatch","headSha":"ffffffffffffffffffffffffffffffffffffffff"}\n' ;;
+      red_logged)     printf '{"status":"completed","conclusion":"failure","headBranch":"main","event":"workflow_dispatch","headSha":"ffffffffffffffffffffffffffffffffffffffff"}\n' ;;
+      red_nomarker)   printf '{"status":"completed","conclusion":"failure","headBranch":"main","event":"workflow_dispatch","headSha":"ffffffffffffffffffffffffffffffffffffffff"}\n' ;;
+      red_logfail)    printf '{"status":"completed","conclusion":"failure","headBranch":"main","event":"workflow_dispatch","headSha":"ffffffffffffffffffffffffffffffffffffffff"}\n' ;;
+      nullconclusion) printf '{"status":"completed","conclusion":null,"headBranch":"main","event":"workflow_dispatch","headSha":"ffffffffffffffffffffffffffffffffffffffff"}\n' ;;
       run_view_fail)  exit 1 ;;
       run_view_die)   exit 1 ;;
       rate_limited)
         _cf="\$0.count"; _nn="\$(cat "\$_cf" 2>/dev/null || echo 0)"; _nn=\$((_nn+1)); printf '%s' "\$_nn" > "\$_cf";
         if [ "\$_nn" -le 2 ]; then echo "gh: API rate limit exceeded (403 secondary rate limit, abuse detection)" >&2; exit 1; fi;
-        printf '{"status":"completed","conclusion":"success","headBranch":"ci/quick-build-linux","event":"workflow_dispatch","headSha":"ffffffffffffffffffffffffffffffffffffffff"}\n' ;;
+        printf '{"status":"completed","conclusion":"success","headBranch":"main","event":"workflow_dispatch","headSha":"ffffffffffffffffffffffffffffffffffffffff"}\n' ;;
       transport_blip)
         # factory #206: the LIVE failure shape, verbatim from oc-gate's own log
         # (/tmp/oc-gate-detached-334000.log): \`failed to get run: Post
@@ -842,7 +839,7 @@ YEOF
         # watcher exited 4 and wrote no receipt.
         _cf="\$0.count"; _nn="\$(cat "\$_cf" 2>/dev/null || echo 0)"; _nn=\$((_nn+1)); printf '%s' "\$_nn" > "\$_cf";
         if [ "\$_nn" -le 2 ]; then echo 'failed to get run: Post "https://api.github.com/graphql": net/http: TLS handshake timeout' >&2; exit 1; fi;
-        printf '{"status":"completed","conclusion":"success","headBranch":"ci/quick-build-linux","event":"workflow_dispatch","headSha":"ffffffffffffffffffffffffffffffffffffffff"}\n' ;;
+        printf '{"status":"completed","conclusion":"success","headBranch":"main","event":"workflow_dispatch","headSha":"ffffffffffffffffffffffffffffffffffffffff"}\n' ;;
       transport_dead)
         # CONTROL: a transport error that NEVER recovers must still fail, and must
         # fail on the transport budget rather than hanging the watch loop forever.
@@ -853,17 +850,12 @@ YEOF
         # first attempt — the narrow-pattern arm must not swallow real errors.
         _cf="\$0.tref"; _nn="\$(cat "\$_cf" 2>/dev/null || echo 0)"; _nn=\$((_nn+1)); printf '%s' "\$_nn" > "\$_cf";
         echo 'HTTP 404: Not Found (https://api.github.com/repos/x/y)' >&2; exit 1 ;;
-      adopt_mismatch) printf '{"status":"completed","conclusion":"success","headBranch":"main","event":"workflow_dispatch","headSha":"ffffffffffffffffffffffffffffffffffffffff"}\n' ;;
-      *)              printf '{"status":"completed","conclusion":"success","headBranch":"ci/quick-build-linux","event":"workflow_dispatch","headSha":"ffffffffffffffffffffffffffffffffffffffff"}\n' ;;
+      adopt_mismatch) printf '{"status":"completed","conclusion":"success","headBranch":"feature/foreign-branch","event":"workflow_dispatch","headSha":"ffffffffffffffffffffffffffffffffffffffff"}\n' ;;
+      *)              printf '{"status":"completed","conclusion":"success","headBranch":"main","event":"workflow_dispatch","headSha":"ffffffffffffffffffffffffffffffffffffffff"}\n' ;;
     esac ;;
-  *"api repos/"*"/compare/"*)
-    # #121: the carrier-tree refusal quotes how far behind main the carrier is.
-    # Only the carrier_tree scenario has a meaningful number; everything else gets
-    # 0, so a leg can assert the figure came from THIS call and not from a default.
-    case "\$S" in
-      carrier_tree) printf '5827\n' ;;
-      *)            printf '0\n' ;;
-    esac ;;
+  # (The /compare/ arm is GONE with the #121 carrier-tree guard -- RETIRED
+  # 2026-12-17 (#410). Its only consumer was the refusal message's behind_by
+  # count; a fixture arm no live code path calls is a stub that answers nothing.)
   *) printf '{}\n' ;;
 esac
 EOS
@@ -964,79 +956,18 @@ do_selftest() {
   [ "$T_RC" -eq 2 ] && case "$T_OUT" in *"--fast"*) t_ok "usage-error block names --fast (#247)";; *) t_bad "usage-error block omits --fast (out=$T_OUT)";; esac
   case "$T_OUT" in *"[--fast]"*) t_ok "usage-error synopsis carries [--fast] (#247)";; *) t_bad "usage-error synopsis omits [--fast]";; esac
 
-  # -- #121: the carrier-tree guard. Three legs, and they are a SET: the two
-  # refusals prove the guard FIRES on both shapes (the carrier's name and the
-  # carrier's tip sha), and the escape proves it is not absolute — without the
-  # third, a tool that refused EVERY ref would pass the first two and be useless.
-  # The 5827 is the fixture's compare/behind_by, so its presence in the message
-  # proves the count was COMPUTED and carried into the refusal rather than left
-  # out; HQ's ask was that the message be actionable, not merely a refusal.
-  #
-  # `firstline` exists because T_OUT here is a multi-line remedy block: inlining it
-  # raw pushed each leg's own name to the END of a wall of tool output, so a red
-  # leg read as a fragment of the tool's message (measured while mutation-testing
-  # this very block — the FAIL was there, but the leg name was not findable).
-  firstline() { printf '%s' "$1" | head -1; }
-  run_t carrier_tree ci/quick-build-linux
-  if [ "$T_RC" -ne 2 ]; then
-    t_bad "#121 carrier name NOT refused (rc=$T_RC out=$(firstline "$T_OUT"))"
-  else
-    case "$T_OUT" in
-      *"positional ref == --carrier"*)
-        case "$T_OUT" in
-          *"5827 commits behind main"*) t_ok "#121 carrier name refused with the commit count";;
-          *) t_bad "#121 refusal omits the behind_by count (out=$(firstline "$T_OUT"))";; esac ;;
-      *) t_bad "#121 refusal names the wrong reason (out=$(firstline "$T_OUT"))";;
-    esac
-  fi
-
-  # The tip-sha shape: a lane that edited the carrier yml naturally runs
-  # `git rev-parse ci/quick-build-linux` and passes that sha. Same wrong tree,
-  # so it must be caught too — and caught by a DIFFERENT branch of the guard
-  # (the shim answers ffff... for every git/ref read).
-  run_t carrier_tree ffffffffffffffffffffffffffffffffffffffff
-  if [ "$T_RC" -ne 2 ]; then
-    t_bad "#121 carrier tip sha NOT refused (rc=$T_RC out=$(firstline "$T_OUT"))"
-  else
-    case "$T_OUT" in
-      *"positional ref is the --carrier TIP sha"*) t_ok "#121 carrier TIP sha refused";;
-      *) t_bad "#121 tip sha refused for the wrong reason (out=$(firstline "$T_OUT"))";; esac
-  fi
-
-  # The escape. Asserted as the ABSENCE of the refusal rather than a specific rc:
-  # the point of the leg is that the guard stands aside, and pinning rc here would
-  # couple it to whatever the dispatch path happens to return in this fixture.
-  run_t carrier_tree ci/quick-build-linux --gate-carrier-tree
-  case "$T_OUT" in
-    *"positional ref == --carrier"*) t_bad "#121 --gate-carrier-tree did NOT stand the guard aside (rc=$T_RC)";;
-    *) [ "$T_RC" -ne 2 ] && t_ok "#121 --gate-carrier-tree is honoured (rc=$T_RC)" || t_bad "#121 escape still exits 2 (out=$(firstline "$T_OUT"))";; esac
-
-  # --help must NAME the escape. This leg exists because the criterion failed in
-  # review: the tool grew a second usage block (`--help` at the top of the file)
-  # that the guard's own usage() never touched, so the refusal documented the
-  # escape while the command a caller actually types to learn the flags did not.
-  # #121's acceptance names this, and an acceptance criterion nothing tests is
-  # the one that rots — measured: it had already rotted by the time the issue
-  # was written.
-  #
-  # TWO assertions, because a bare substring test is satisfied by PROSE: the
-  # `<branch-or-sha>` paragraph cross-references "--gate-carrier-tree" even when
-  # the option is undocumented (measured: a mutant with the option line and the
-  # synopsis flag removed still matched a `*--gate-carrier-tree*` glob and passed
-  # 110/110). So the synopsis must list it as a flag AND the option must carry
-  # its explanation — naming a flag in passing is not documenting it.
-  T_OUT="$("$SELF" --help 2>&1)" && T_RC=0 || T_RC=$?
-  if [ "$T_RC" -ne 0 ]; then
-    t_bad "#121 --help did not exit 0 (rc=$T_RC)"
-  else
-    case "$T_OUT" in
-      *"[--gate-carrier-tree]"*)
-        case "$T_OUT" in
-          *"--gate-carrier-tree  acknowledge"*) t_ok "#121 --help lists --gate-carrier-tree as a flag AND documents it";;
-          *) t_bad "#121 --help lists the flag but never documents it (prose mention only)";; esac ;;
-      *) t_bad "#121 --help omits --gate-carrier-tree from the synopsis (the escape is undiscoverable)";;
-    esac
-  fi
+  # -- #121: the carrier-tree guard SELFTEST legs -- RETIRED 2026-12-17 (#410).
+  # The guard refused a positional ref equal to CARRIER (its name and its tip
+  # sha) because the carrier's own tree was thousands of commits behind main and
+  # went RED for a reason unrelated to the caller's change. The carrier is
+  # retired and CARRIER is now `main`, so the same refusal would refuse
+  # `oc-gate main` -- the ordinary gate, and the very ref a cutover wants gated
+  # with no_cancel. Guard and legs both deleted; the four legs (name, tip sha,
+  # escape, --help documents the escape) went with the machinery they tested,
+  # because a leg whose subject is gone can only stay green by testing nothing.
+  # The #121 FOOTGUN is instead unreachable by construction: the retired name
+  # resolves to nothing, and the `unknown ref -> 2` leg above pins that a
+  # positional ref the API cannot resolve dies LOUD at the shape gate.
   printf '#!/usr/bin/env bash\necho "FAULT-SCOPE SHIM IN-SCOPE"\nexit 0\n' > "$D/fault-in"; chmod +x "$D/fault-in"
   mk_shim "$D/gh" run_failed
   # set -e survival: this call EXPECTS rc 3 (RED triggers fault-scope auto-run)
@@ -1559,7 +1490,7 @@ do_selftest() {
   # explicit message — a zero-hit search is a RESULT, never silence.
   rm -rf "$D/state/oc-deploy"; mkdir -p "$D/state/oc-deploy/journal"
   jq -n --arg s "$SHA" '{schema:"oc-gate-receipt/1", state:"adopted", requested_sha:$s,
-      tested_sha:$s, carrier_ref:"ci/quick-build-linux", carrier_head:$s, run_id:"777",
+      tested_sha:$s, carrier_ref:"main", carrier_head:$s, run_id:"777",
       run_url:"", jobs:[], ts:"2026-11-28T00:00:00Z"}' \
     > "$D/state/oc-deploy/journal/gate-777.json"
   jq -n --arg s "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" '{schema:"oc-gate-receipt/1",
@@ -1608,12 +1539,12 @@ do_selftest() {
   # real state dir and the arm reads a file nothing touched (measured: it failed
   # exactly that way on the first run).
   jq -n --arg s "$SHA" '{schema:"oc-gate-receipt/1", state:"verdict", requested_sha:$s,
-      tested_sha:$s, carrier_ref:"ci/quick-build-linux", carrier_head:$s, run_id:"777",
+      tested_sha:$s, carrier_ref:"main", carrier_head:$s, run_id:"777",
       run_url:"", jobs:[], verdict:"GREEN", reason:"", ts:"2026-11-28T00:00:00Z"}' \
     > "$D/state/oc-deploy/journal/gate-777.json"
   _saved_lock_dir="${LOCK_DIR:-}"
   LOCK_DIR="$D/state"
-  RUN_ID=777 SHA="$SHA" CARRIER="ci/quick-build-linux" CARRIER_HEAD="$SHA" \
+  RUN_ID=777 SHA="$SHA" CARRIER="main" CARRIER_HEAD="$SHA" \
     _pr_write_gate_receipt "" "" "$SHA" "adopted" 2>/dev/null || true
   LOCK_DIR="$_saved_lock_dir"
   if [ "$(jq -r '.verdict // empty' "$D/state/oc-deploy/journal/gate-777.json" 2>/dev/null)" = "GREEN" ] \
@@ -1626,7 +1557,7 @@ do_selftest() {
   rm -f "$D/state/oc-deploy/journal/gate-778.json"
   _saved_lock_dir="${LOCK_DIR:-}"
   LOCK_DIR="$D/state"
-  RUN_ID=778 SHA="$SHA" CARRIER="ci/quick-build-linux" CARRIER_HEAD="$SHA" \
+  RUN_ID=778 SHA="$SHA" CARRIER="main" CARRIER_HEAD="$SHA" \
     _pr_write_gate_receipt "" "" "$SHA" "adopted" 2>/dev/null || true
   LOCK_DIR="$_saved_lock_dir"
   if [ "$(jq -r '.state // empty' "$D/state/oc-deploy/journal/gate-778.json" 2>/dev/null)" = "adopted" ]; then
@@ -1671,7 +1602,12 @@ do_selftest() {
   # grabbed while the carrier dispatch never materialized) hard-fails rc 4.
   rm -f "$D/tools.log"
   run_t adopt_mismatch "$SHA"
-  if [ "$T_RC" -eq 4 ] && case "$T_OUT" in *"ADOPTION IDENTITY MISMATCH"*"branch=main"*) true ;; *) false ;; esac; then
+  # #410: the decoy branch was `main` while the carrier was ci/quick-build-linux.
+  # With CARRIER==main the decoy had to move or the pin would fire on the
+  # EXPECTED branch; it is now feature/foreign-branch, and the message names both
+  # the adopted branch and the expected one — asserted together so a pin that
+  # forgot which ref it expects cannot pass on the first half alone.
+  if [ "$T_RC" -eq 4 ] && case "$T_OUT" in *"ADOPTION IDENTITY MISMATCH"*"branch=feature/foreign-branch (expected workflow_dispatch on main)"*) true ;; *) false ;; esac; then
     t_ok "adoption pin: adopted run on foreign branch -> rc 4, never watched (extra.adoption_pin=mismatch)"
   else t_bad "adoption pin mismatch (rc=$T_RC out=$T_OUT)"; fi
   # --- #631: the adopted run must carry OUR sha in its job name -------------
@@ -2557,17 +2493,13 @@ FDV
 }
 if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
   cat <<'EOH'
-Usage: oc-gate [<branch-or-sha> | resume <run-id> | wait <ref> | find --sha <40hex>] [--fast] [--wait N] [--budget N] [--poll S] [--repo SLUG-or-PATH] [--carrier C] [--fault-scope PR] [--test-threads N] [--gate-carrier-tree] [--no-log]
+Usage: oc-gate [<branch-or-sha> | resume <run-id> | wait <ref> | find --sha <40hex>] [--fast] [--wait N] [--budget N] [--poll S] [--repo SLUG-or-PATH] [--carrier C] [--fault-scope PR] [--test-threads N] [--no-log]
   <branch-or-sha>  the TREE to gate. A full 40-hex sha is preferred and is what the
                    carrier inputs require: a short sha is REFUSED (carrier inputs are
                    FULL-sha-bound). The workflow yml always comes from --carrier, so
-                   pass the tree you mean (a main or PR-branch sha), NOT the carrier
-                   name — passing the carrier gates the carrier's own, much older tree
-                   and can go RED for a reason that has nothing to do with your change
-                   (#121: refused with rc 2, see --gate-carrier-tree).
-  --gate-carrier-tree  acknowledge that gating the CARRIER'S OWN TREE is intended
-                   (the escape from the #121 refusal; not the default, because the
-                   silent wrong-tree gate is the expensive direction)
+                   pass the tree you mean (a main or PR-branch sha). Since #410 the
+                   carrier is retired and --carrier defaults to `main`, so gating
+                   `main`'s own tree is the ORDINARY gate, not a footgun.
   resume <run-id>  re-attach to a witnessed run (no dispatch, no adoption) — #74 H2
   wait <ref>       single-invocation wait/watch loop with budget (default 2700s, poll 30s) — Cycle 5 C-1
   find --sha <40hex>  print every gate RECEIPT whose tested_sha is that sha — run id, state
@@ -2605,11 +2537,6 @@ FIND_SHA=""
 # A BRANCH ref keeps today's supersede semantics: a moved head genuinely
 # invalidates the old verdict. Set in the shape gate below.
 REF_IS_SHA=0
-# Carrier-tree guard escape (#121): set by --gate-carrier-tree, read by the
-# refusal block below. Kept as an explicit ACKNOWLEDGEMENT rather than an opt-in,
-# because the default must be the safe direction: the footgun is silent, and a
-# caller who genuinely means to gate the carrier tree knows they mean it.
-GATE_CARRIER_TREE=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --wait)    shift; WAIT_SECS="${1:-}"; case "$WAIT_SECS" in ''|*[!0-9]*) usage "--wait needs an integer (got '$WAIT_SECS')" ;; esac ;;
@@ -2622,7 +2549,6 @@ while [ $# -gt 0 ]; do
     --sha)     shift; FIND_SHA="${1:-}"; [ -n "$FIND_SHA" ] || usage "--sha needs a value" ;;
     --repo)    shift; REPO="${1:-}"; [ -n "$REPO" ] || usage "--repo needs a value" ;;
     --carrier) shift; CARRIER="${1:-}"; [ -n "$CARRIER" ] || usage "--carrier needs a value" ;;
-    --gate-carrier-tree) GATE_CARRIER_TREE=1 ;;   # #121: acknowledge gating the CARRIER'S OWN TREE
     --fault-scope) shift; FAULT_PR="${1:-}"; [ -n "$FAULT_PR" ] || usage "--fault-scope needs a PR number" ;;   # E5 (v0.4.78)
     --fast)    FAST_MODE=1 ;;
     --test-threads) shift; TEST_THREADS="${1:-}"; case "$TEST_THREADS" in ''|*[!0-9]*) usage "--test-threads needs a non-negative integer (got '$TEST_THREADS')" ;; esac ;;
@@ -2668,74 +2594,20 @@ if [ "$RESUME_MODE" -eq 1 ]; then   # #74 H2: positional is a NUMERIC run id, no
   case "$REF" in ''|*[!0-9]*) usage "resume needs a numeric run id (got '$REF')" ;; esac
 fi
 
-# ---------- #121: CARRIER-TREE guard ---------------------------------------
-# `oc-gate ci/quick-build-linux --wait 2400` is the obvious-looking way to
-# gate a carrier yml change, and it is wrong in a way that produces a MISLEADING
-# RED. The positional ref becomes the dispatch's `-f ref=` — the gated SOURCE
-# TREE — while the yml ALWAYS comes from --carrier. So that invocation gates the
-# carrier branch's own tree against the carrier's yml: a tree thousands of
-# commits behind main, which can predate the very Cargo features the yml's
-# defaults require. Measured 2026-11-20: ci/quick-build-linux is 2128 commits
-# behind origin/main (`compare/main...ci/quick-build-linux` -> behind_by, read at
-# 18:06Z; the report that prompted this guard said 5827, taken from a stale local
-# carrier checkout — the API is the authority for a distance) and carries no
-# `code-graph` feature (0 occurrences in its Cargo.toml; the feature is at
-# `Cargo.toml:276` on main), so the gate went
-# RED with "the package 'opencrabs' does not contain this feature: code-graph" —
-# a FEATURE error that reads exactly like the caller's workflow edit broke the
-# feature set, and cost a diagnosis pass on an innocent change.
+# ---------- #121: CARRIER-TREE guard -- RETIRED 2026-12-17 (#410) -----------
+# The carrier `ci/quick-build-linux` is RETIRED: fork CI is ONE ref, `main`, and
+# `CARRIER` now defaults to `main`. The guard refused a positional ref equal to
+# CARRIER (and equal to the carrier TIP sha) because gating the carrier's own
+# tree meant gating a tree thousands of commits behind main against the yml
+# that lives on the carrier -- measured 2026-11-20: 2128 behind origin/main, no
+# `code-graph` feature, RED for a reason unrelated to the caller's change.
 #
-# Refuse (rc 2, usage) rather than warn: the refusal must reach whoever typed the
-# command, and a warning printed at dispatch time is what a backgrounded watch
-# buries. `--gate-carrier-tree` acknowledges that gating the carrier's own tree IS
-# what was meant — the escape exists, it just is not the default, because the
-# silent-wrong-answer direction is the one that burns a gate and can get a bug
-# filed against an innocent change.
-#
-# Both shapes are caught: the carrier's NAME, and the carrier's current TIP SHA (a
-# lane that just edited the carrier yml naturally resolves `git rev-parse
-# ci/quick-build-linux` and passes that sha — same wrong tree, same red). The tip
-# lookup is one API call and only for a 40-hex ref; if it cannot be read the guard
-# SAYS SO and proceeds, because a guard's own blindness must never block a
-# legitimate gate.
-#
-# Placed BEFORE the cgroup detach (#727) on purpose: a refusal emitted by a
-# detached child lands in a log file nobody opens, which would reproduce the
-# silent-failure class this guard exists to remove.
-if [ "$GATE_CARRIER_TREE" -eq 0 ] && [ "$RESUME_MODE" -eq 0 ] && [ "$WAIT_SUBCOMMAND" -eq 0 ]; then
-  CT_REASON=""
-  if [ "$REF" = "$CARRIER" ]; then
-    CT_REASON="positional ref == --carrier"
-  else
-    case "$REF" in
-      *[!0-9a-fA-F]*) : ;;   # not pure hex -> a branch name, already compared above
-      *)
-        if [ "${#REF}" -eq 40 ]; then
-          CT_TIP="$("$GH_BIN" api "repos/$REPO/git/ref/heads/$CARRIER" --jq '.object.sha' 2>/dev/null || true)"
-          if [ -n "$CT_TIP" ]; then
-            if [ "$CT_TIP" = "$(printf '%s' "$REF" | tr 'A-F' 'a-f')" ]; then
-              CT_REASON="positional ref is the --carrier TIP sha"
-            fi
-          else
-            echo "$PROG: carrier-tree guard: carrier tip unreadable — cannot rule out that '$REF' is the carrier tree; proceeding" >&2
-          fi
-        fi ;;
-    esac
-  fi
-  if [ -n "$CT_REASON" ]; then
-    CT_BEHIND="$("$GH_BIN" api "repos/$REPO/compare/main...$CARRIER" --jq '.behind_by' 2>/dev/null || true)"
-    case "$CT_BEHIND" in ''|*[!0-9]*) CT_BEHIND="" ;; esac
-    {
-      echo "$PROG: $CT_REASON ($CARRIER)."
-      echo "$PROG:   The gated TREE would be the CARRIER BRANCH${CT_BEHIND:+ ($CT_BEHIND commits behind main)}, NOT your change."
-      echo "$PROG:   The yml always comes from --carrier, so gate the tree you mean with a FULL 40-hex sha:"
-      echo "$PROG:     $PROG <full-40-hex-sha-of-main-or-pr-branch> --wait N"
-      echo "$PROG:   To gate the carrier's own tree on purpose, re-run with --gate-carrier-tree."
-    } >&2
-    oc_log_extra "carrier_tree_guard" "refused:$CARRIER"
-    exit 2
-  fi
-fi
+# With CARRIER==main that refusal would refuse `oc-gate main`, the ordinary
+# gate, so the guard and its `--gate-carrier-tree` escape were DELETED here.
+# The footgun it named cannot recur while main is the carrier: the tree gated
+# and the yml's own home are the same ref by construction. The measurement
+# history above is kept because a future carrier move must re-derive it -- a
+# behind-count is a measurement, never a constant.
 
 # ---------- cgroup-safe detach for long waits (#727) --------------------------
 # opencrabs-ops.service runs KillMode=control-group, so a daemon restart SIGTERMs

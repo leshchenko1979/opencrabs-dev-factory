@@ -14,8 +14,10 @@ NOTHING) over its own **47654042689**, and reported a verdict about a tree it
 never shipped.
 
 The admission hole was the ``head_sha`` fallback. A carrier run is
-``workflow_dispatch`` on ``ci/quick-build-linux``, so its ``head_sha`` is the
-CARRIER BRANCH TIP — one value shared by every run on that branch — and that
+``workflow_dispatch`` on the carrier ref (``ci/quick-build-linux`` when this was
+measured 2026-12-06; ``main`` since the carrier was retired 2026-12-17, #410),
+so its ``head_sha`` is the CARRIER BRANCH TIP — one value shared by every run on
+that branch — and that
 tip contains every landed sha as an ancestor. ``merge-base --is-ancestor $SHA
 <head_sha>`` therefore admitted EVERY carrier run, including runs that died
 before building anything. ``head_sha`` is not a statement about what a run

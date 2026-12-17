@@ -92,7 +92,10 @@ SEAL="${OC_DEPLOY_SEAL:-$TOOLS_DIR/ship/oc-seal}"
 ATTRIB="${OC_DEPLOY_ATTRIB:-$TOOLS_DIR/state/oc-attrib}"   # issue #24 D1: contributors/fanout backend
 REMOTE="${OC_DEPLOY_REMOTE:-https://github.com/leshchenko1979/opencrabs.git}"
 FORK="${OC_DEPLOY_FORK:-leshchenko1979/opencrabs}"
-CARRIER_REF="ci/quick-build-linux"
+CARRIER_REF="main"   # #410 (2026-12-17, owner order): `ci/quick-build-linux` is RETIRED —
+# fork CI is ONE ref, `main`. Every dispatch target ($WF, pr-checks.yml) already
+# resolves on main; the carrier was 2879 commits behind with zero `forge test` in
+# its ci-lane-impl.yml, and nothing merges FROM it.
 WF="quick-build-linux.yml"
 # factory #411 (TOOLSMITH step 1, COMPAT): the fork's carrier workflow file is
 # being renamed quick-build-linux.yml -> ship-linux.yml. $WF stays the OLD name
@@ -360,7 +363,8 @@ shadow_log() { # <op> <sha> <features> <result>
 # Resolve the fork-main tip from the DEDICATED ref this tool's own fetch writes
 # (`+refs/heads/main:refs/oc-deploy/main`), and only fall back to FETCH_HEAD.
 # FETCH_HEAD is ONE shared, mutable file per repository, rewritten by EVERY
-# `git fetch` in that repo — oc-gate fetches ci/quick-build-linux, harvest
+# `git fetch` in that repo — oc-gate fetches the carrier ref (`main` since #410),
+# harvest
 # lanes fetch adolfousier/upstream — so a concurrent fetch landing in the ~2 s
 # window between our fetch and this read silently substituted another remote's
 # tip. Measured 2026-09-29 08:33Z (chain oc-ship-702-082945, sha 2a39b676): the

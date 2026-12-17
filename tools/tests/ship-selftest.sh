@@ -197,7 +197,7 @@ if [ "${FAKE_GATE_NO_RECEIPT:-0}" != "1" ] && [ "${1:-}" != "resume" ]; then
   _d="${OC_DEPLOY_STATE_DIR:-/tmp}/oc-deploy/journal"; mkdir -p "$_d" 2>/dev/null || true
   jq -n --arg schema "oc-gate-receipt/1" \
      --arg requested_sha "$1" --arg tested_sha "${FAKE_GATE_RCPT_SHA:-$1}" \
-     --arg carrier_ref "${FAKE_GATE_RCPT_CARRIER-ci/quick-build-linux}" \
+     --arg carrier_ref "${FAKE_GATE_RCPT_CARRIER-main}" \
      --arg carrier_head "$1" --arg run_id "$_RID" --arg run_url "" \
      --arg verdict "${FAKE_GATE_RCPT_VERDICT:-GREEN}" --arg reason "" \
      --arg ts "${FAKE_GATE_RCPT_TS:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}" \
@@ -230,7 +230,7 @@ EOF
 _d="${OC_DEPLOY_STATE_DIR:-/tmp}/oc-deploy/journal"; mkdir -p "$_d" 2>/dev/null || true
 jq -n --arg schema "oc-gate-receipt/1" \
    --arg requested_sha "$2" --arg tested_sha "${RCPT_SHA-$2}" \
-   --arg carrier_ref "${3:-ci/quick-build-linux}" \
+   --arg carrier_ref "${3:-main}" \
    --arg carrier_head "$2" --arg run_id "$1" --arg run_url "" \
    --arg verdict "${4:-GREEN}" --arg reason "" \
    --arg ts "${RCPT_TS-$(date -u +%Y-%m-%dT%H:%M:%SZ)}" \

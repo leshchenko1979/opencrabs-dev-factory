@@ -2,15 +2,21 @@
 # =============================================================================
 # oc-features — print the carrier workflow's `features:` default set.
 #
-# KERNEL batch D1 (C1, 2026-08-28). The carrier branch ci/quick-build-linux
-# owns the ONLY quick-build-linux.yml; its workflow_dispatch `features:` input
+# KERNEL batch D1 (C1, 2026-08-28). The carrier branch owns the ONLY
+# quick-build-linux.yml; its workflow_dispatch `features:` input
 # default IS the canonical feature set (owner build-lane directive: prod
 # builds carry the set the carrier defines). Replaces hand `grep -A2` of the
 # yml at 4 sites; oc-build ship resolves its --features default through this
 # tool and ABORTS on read failure (never a silent fallback set).
 #
+# #410 (2026-12-17, owner order): the `ci/quick-build-linux` carrier is RETIRED —
+# fork CI is ONE ref, `main`, so the default ref is now `main`. Every workflow
+# file the tools dispatch already resolves there; the retired branch had been
+# 2879 commits behind, and once deleted this default would have been a hard
+# failure at rc 3 rather than a slow read.
+#
 # Usage:
-#   ./tools/ship/oc-features [--repo ~/opencrabs] [--ref ci/quick-build-linux]
+#   ./tools/ship/oc-features [--repo ~/opencrabs] [--ref main]
 #   ./tools/ship/oc-features --selftest
 #
 # Exit codes: 0 set printed · 2 usage · 3 carrier yml unreadable ·
@@ -67,7 +73,7 @@ help()   { echo "usage: oc-build features [--repo <path>] [--ref <branch>]"; ech
 # fixture repo and OC_CARRIER_GH to a stub, so feature resolution never touches
 # the live repo or the network. Explicit --repo/--ref flags still win over both
 # env and default.
-REPO="${OC_CARRIER_REPO:-$HOME/opencrabs}"; REF="${OC_CARRIER_REF:-ci/quick-build-linux}"; SELFTEST=0
+REPO="${OC_CARRIER_REPO:-$HOME/opencrabs}"; REF="${OC_CARRIER_REF:-main}"; SELFTEST=0   # #410: default ref is main (carrier retired)
 REPO_EXPLICIT=0
 while [ $# -gt 0 ]; do
   case "$1" in

@@ -3257,14 +3257,19 @@ if [ "$FROM_MAIN" = "1" ]; then
       fi
       _dr_rid="$_dr_id"; break
     done <<< "$_dr_rows"
+    # #410 (2026-12-17): the dispatch ref is `main` — the `ci/quick-build-linux`
+    # carrier is RETIRED. The REAL dispatch happens in oc-build, which reads
+    # CARRIER_REF from lib/oc-deploy-lib.sh (= main); this rehearsal line is a
+    # literal echo so a reader sees the exact command, and the selftest pins the
+    # two spellings together so they cannot drift apart silently.
     if [ -n "$_dr_rid" ]; then
       echo "DRY-RUN $CHAIN: would: adopt existing push-triggered carrier run $_dr_rid for $SHA — no gh workflow run issued"
     elif [ "$_dr_malformed" = "1" ]; then
       echo "DRY-RUN $CHAIN: would: NOTE — the run list carried a row this probe could not parse; the dispatch line below assumes no push run exists (#290 fail-closed)"
-      echo "DRY-RUN $CHAIN: would: gh workflow run quick-build-linux.yml --repo ${REPO:-${OC_DEPLOY_FORK:-leshchenko1979/opencrabs}} --ref ci/quick-build-linux -f source_ref=$SHA"
+      echo "DRY-RUN $CHAIN: would: gh workflow run quick-build-linux.yml --repo ${REPO:-${OC_DEPLOY_FORK:-leshchenko1979/opencrabs}} --ref main -f source_ref=$SHA"
     else
       echo "DRY-RUN $CHAIN: would: no completed-success push run of quick-build-linux.yml names $SHA — LEG4 would DISPATCH a carrier run"
-      echo "DRY-RUN $CHAIN: would: gh workflow run quick-build-linux.yml --repo ${REPO:-${OC_DEPLOY_FORK:-leshchenko1979/opencrabs}} --ref ci/quick-build-linux -f source_ref=$SHA"
+      echo "DRY-RUN $CHAIN: would: gh workflow run quick-build-linux.yml --repo ${REPO:-${OC_DEPLOY_FORK:-leshchenko1979/opencrabs}} --ref main -f source_ref=$SHA"
     fi
     exit 0
   fi

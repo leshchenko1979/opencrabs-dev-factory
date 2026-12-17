@@ -29,10 +29,13 @@ Ref VALUES: plain `main` is fine; pinning a commit requires the FULL 40-char sha
 Short shas are invalid input — actions/checkout fetches a branch literally named
 `<sha>*` (war story: SKILL.md §Shared war stories).
 
-DISPATCH CONTRACT RITUAL (v0.4.5): before composing ANY dispatch, re-read
-`.github/workflows/quick-build-linux.yml` at current `origin/ci/quick-build-linux`
-HEAD (CARRIER branch — the file does NOT exist on `main` anymore; that ref is also
-what `gh workflow run` executes from) — inputs
+DISPATCH CONTRACT RITUAL (v0.4.5; REF UPDATED 2026-12-17, #410): before composing
+ANY dispatch, re-read `.github/workflows/quick-build-linux.yml` at current
+`origin/main` HEAD — **the carrier branch `ci/quick-build-linux` is RETIRED** (owner
+order 2026-12-17: fork CI is ONE ref, `main`; `main` carries all seven workflow
+files, the shells included, and `gh workflow run` executes from the ref you name,
+so a `--ref ci/quick-build-linux` now dispatches a branch that no longer exists).
+Inputs
 (`source_repository` / `source_ref` / `features`) come from what the file DECLARES
 now, never from skill text or session memory *(the yml evolved twice in one day,
 2026-08-25: slim-to-telegram then parametrization)*.
@@ -87,10 +90,10 @@ decision 2026-08-25); the authoritative current value = that yml's `features:`
 input `default:`:
 
 ```bash
-git -C ~/opencrabs show origin/ci/quick-build-linux:.github/workflows/quick-build-linux.yml
+git -C ~/opencrabs show origin/main:.github/workflows/quick-build-linux.yml
 SHA=$(git -C ~/opencrabs rev-parse origin/main)
 gh workflow run quick-build-linux.yml -R leshchenko1979/opencrabs \
-  --ref ci/quick-build-linux \
+  --ref main \
   -f source_repository=leshchenko1979/opencrabs -f source_ref="$SHA" \
   -f features=<set>
 ```
@@ -102,7 +105,8 @@ gh run list --workflow=quick-build-linux.yml -R leshchenko1979/opencrabs \
   --json databaseId,headSha,status,conclusion,createdAt --limit 10
 ```
 
-- The run's `headSha` field = the CARRIER branch tip (`ci/quick-build-linux`) —
+- The run's `headSha` field = the CARRIER branch tip (`main` since #410; it was
+  `ci/quick-build-linux` before 2026-12-17) —
   NOT the built tree. Verify what the run BUILDS with the canonical tool —
   `./tools/oc-verify-job <run-id> <full-source-ref> [--features <set>]`: it
   resolves the run, then checks the JOB-NAME embed (which carries `(source_ref,
@@ -302,7 +306,7 @@ FAIL — the two failure kinds, SKILL.md Test ontology):
    the fix yourself; editors return new shas with their fix already ff-merged
    into fork `main` → re-dispatch (Step 1) → re-verify. Re-dispatch ALWAYS
    targets fork `main`: `-f source_repository=leshchenko1979/opencrabs
-   --ref ci/quick-build-linux -f source_ref=<full main-tip sha>`
+   --ref main -f source_ref=<full main-tip sha>`
    (upstream/adolfousier refs never contain fork-only fixes).
 4. Implicated commit carries NO trailer → say so plainly in the report and ask
    Alexey — do not guess ownership.
@@ -375,7 +379,7 @@ git -C ~/opencrabs rev-list --count $BASE..adolfousier/main    # upstream ahead?
    noise; note them, don't chase. Fixup commits carry YOUR Session-Id trailer.
 5. Force-push WITH LEASE:
    `git push --force-with-lease=main:<old-tip> origin main`
-6. Verify carrier dispatch still works (Step 1 pattern, `--ref ci/quick-build-linux`)
+6. Verify carrier dispatch still works (Step 1 pattern, `--ref main`)
    and proof-dispatch the ported tip before reporting done.
 7. Notify each dropped feature's owning editor: SHIPPED UPSTREAM — fork duty
    ended (their Phase 6b item 5). Record verdicts next to `baseline.json`.

@@ -227,8 +227,9 @@ adoptable_push_run_for_sha() { # $1=repo $2=sha
 # (or the RED) belonged to a build of somebody else's tree.
 #
 # The scan's worst admission test was the `head_sha` fallback at the old :806.
-# A carrier run is `workflow_dispatch` on ci/quick-build-linux, so its head_sha
-# is the CARRIER BRANCH TIP — the SAME value for every run on that branch — and
+# A carrier run is `workflow_dispatch` on the carrier ref (`main` since #410,
+# 2026-12-17; `ci/quick-build-linux` before), so its head_sha is the CARRIER
+# BRANCH TIP — the SAME value for every run on that branch — and
 # the branch tip contains any landed sha as an ancestor. So `merge-base
 # --is-ancestor $SHA <head_sha>` admitted EVERY carrier run, including ones that
 # never built anything. `head_sha` is not a statement about what a run built;
