@@ -15,7 +15,7 @@ globs:
   - ~/opencrabs-wt/**
   - ~/oc-wt/**
   - ~/.opencrabs/profiles/*/projects/opencrabs-dev/**
-version: 0.4.406
+version: 0.4.407
 author: leshchenko1979
 metadata:
   tags: [opencrabs, rust, ci, quick-build, binary-swap, worktree, session-notify]

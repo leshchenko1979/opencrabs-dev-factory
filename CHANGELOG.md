@@ -1,5 +1,15 @@
 <!-- rotation: entries older than v0.4.379 are in tools/docs/archive/CHANGELOG-v0.4.354-v0.4.378.md and tools/docs/archive/CHANGELOG-pre-v0.4.354.md -->
 
+## v0.4.407 — `environment.md`'s CI locus corrected: fork CI lives on BOTH `main` and the carrier
+
+`environment.md` still asserted "ALL fork CI lives on the carrier branch — `main` carries the inherited workflow files, not ours" (owner correction 2026-10-01) and "the workflow lives ONLY on the carrier branch". Both died on 2026-12-01 at `ee0b037ac`, which moved `pr-checks.yml` and `ci-lane-impl.yml` onto `main`, and again at `8ea3f74b6`, which DELETED `ci.yml` and `fork-fmt-net.yml` outright.
+
+The load-bearing consequence, found while correcting it: `quick-build-linux.yml:83` is `uses: ./.github/workflows/ci-lane-impl.yml`, so a dispatch resolves the **local copy on the ref it runs on**. The carrier copy is **22 commits behind `main`** on that file and predates the Forge migration (`dbdbb4987`) — it has **zero** forge invocations and builds with plain `cargo build --locked --profile ci`, while `main`'s copy has 15. So a dispatch build and a push-triggered build of the SAME sha compile by different paths, and the dispatch path tests nothing (`Forge` is the test runner). Filed with its correction as factory #409.
+
+- `environment.md` §Carrier ORDER gate 3 — the workflow no longer "lives only on the carrier"; the two copies are named as NOT interchangeable, with the measurements.
+- `environment.md` §Fork CI lives on BOTH — seven workflow files on `main` (measured from `git ls-tree`), live `gh api` states for all eleven objects, `ci.yml` and `fork-fmt-net.yml` recorded as DELETED with their stale `active` objects called out as the trap they are.
+- The containment line number moved `:160-164` → carrier copy `:260` (it drifted with the file).
+
 ## v0.4.406 — rustfmt and the CI toolchain repinned to 1.100.1
 
 The CI `lint` job carried a job-level `RUSTUP_TOOLCHAIN: "1.100.0"` override so `cargo fmt` stayed byte-identical to the box's `/opt/rustfmt-1.100.0`, while every forge job ran `1.100.1`. The two releases emit identical rustfmt output on this tree — measured over all 2015 `*.rs` files of `origin/main` (`d8f1eecae`), 0 differing — so the override is dropped and the box repinned to `/opt/rustfmt-1.100.1` (commit `20ddd01716`). Output parity holds only when both move together.
