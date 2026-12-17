@@ -8,9 +8,11 @@
   Duties-4+6 cadence threshold verdict (≥5 bumps/5 days) is a DISTINCT concept
   and must not carry this token: tool output prints `cadence: N/5 FIRE`, which is the
   threshold verdict, never a release window.
-- **carrier** — the single build lane: branch `ci/quick-build-linux` + its
-  `quick-build-linux.yml` + dispatches from it. workflow_dispatch runs record
-  the CARRIER ref/head, never the `-f ref` input; the carrier yml is the
+- **carrier** — RETIRED 2026-12-17 (owner order "standalone fork, simplify all CI"). The former
+  single build lane: branch `ci/quick-build-linux` + its `quick-build-linux.yml` + dispatches
+  from it. Fork CI is now ONE ref (`main`), and every dispatch uses `--ref main`. The historical
+  fact that still governs reads: a workflow_dispatch run records the DISPATCHED ref/head, never
+  the `-f ref` input, so the gated/built sha lives in the JOB NAME. The yml on `main` is the
   single source of truth for the prod feature set.
 - **fan-out** — the automatic GREEN/RED notify fired at the swap_execute tail
   (`oc-fanout fanout`, idempotent via `fanout.state`).

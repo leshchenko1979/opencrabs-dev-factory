@@ -141,7 +141,7 @@ A rebase orphans the deployed sha (it stops being an ancestor of `main`). The gu
 remedy is **read the timeout/cause, fix the ceiling, THEN one re-run** — never a blind re-dispatch
 onto the gated ref (which cancels live runs) and never an arm.
 
-- **Concurrency semantics:** `ci/quick-build-linux` runs under `concurrency: group: quick-build-linux` with default queuing (1 active + 1 pending; further dispatches cancel and replace the pending run). Editors push to `origin/main` immediately — no carrier lock before dispatch.
+- **Concurrency semantics:** the build workflow runs under `concurrency: group: quick-build-linux` with default queuing (1 active + 1 pending; further dispatches cancel and replace the pending run). The GROUP NAME outlived the branch (owner 2026-12-17 retired `ci/quick-build-linux` as a ref; fork CI is one ref, `main`) — never read the group name as a branch. Editors push to `origin/main` immediately — no lock before dispatch.
 - **Coalescence:** `oc-build`/`oc-status` and `oc-ship` accept descendant builds by ancestry matching (`git merge-base --is-ancestor "$SHA" "$CAND_SHA"`), so pushes landing while a build runs coalesce into one build and every contributing editor recognises its commit as deployed without a redundant dispatch.
 - **Host swap mutex:** host binary swaps stay strictly serialized and monotonic via `host-swap.lock` (`flock -x $STATE_DIR/host-swap.lock`) plus lineage verification — a stale binary cannot overwrite a newer one.
 - **Merge serialization:** none — LEG3 is a bare `git merge --ff-only`; the landing lock died 2026-12-12. A concurrent landing is `rc 5`, not a queue.

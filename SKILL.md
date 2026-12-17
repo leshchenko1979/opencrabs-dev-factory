@@ -209,10 +209,9 @@ HQ in RED triage. No second copy here.
 ## Shared environment facts (all roles)
 
 **Full text: `environment.md`** — the skill glob gate's matching semantics, branch namespaces,
-the carrier/feature-set/dispatch rules, **which workflow files exist on which branch (fork CI lives
-on `ci/quick-build-linux`; `main` carries the post-merge verdict, which is the CARRIER's own
-`quick-build-linux.yml` run for the landed sha)**, the daemon facts, the cargo ban and actor
-attribution. It carries 17 `## ` sections, so cite the one you need
+the dispatch/feature-set rules, **which workflow files exist (fork CI is ONE ref — `main` —
+since the owner's 2026-12-17 "simplify all CI" order; the `ci/quick-build-linux` carrier is
+being retired)**, the daemon facts, the cargo ban and actor attribution. It carries 17 `## ` sections, so cite the one you need
 (`grep -n '^## ' environment.md`) instead of reading the whole file. One fact is inlined, because
 no §Hard rules bullet carries it:
 

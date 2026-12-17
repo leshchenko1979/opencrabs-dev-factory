@@ -88,9 +88,9 @@ build/carrier surface, and the daemon facts.
 - **A `--branch` filter and a `headSha` scan are BLIND to a PR-lane sha BY
   CONSTRUCTION (editor lane 95bec69b + triage, 2026-09-27 — three lanes, one day,
   two of them reaching the same false "never gated").** `pr-checks.yml` is
-  `workflow_dispatch`, so on EVERY run `headBranch` is `ci/quick-build-linux` and
-  `headSha` is the **CARRIER head** — never the `-f ref=` input. The gated sha lives
-  in the **JOB NAME ONLY**:
+  `workflow_dispatch`, so on EVERY run `headBranch` is the DISPATCHED ref (the carrier
+  branch historically; `main` once the 2026-12-17 rewire lands) and `headSha` is that
+  ref's head — never the `-f ref=` input. The gated sha lives in the **JOB NAME ONLY**:
   `gh run view <id> --json jobs --jq '.jobs[].name'` →
   `gate / PR-lane gates (64b906b274aecfeba6803564f3a49740cbf883f1)`.
   **A zero from either blind query is NOT evidence the ref was never gated** — it is
@@ -176,9 +176,8 @@ build/carrier surface, and the daemon facts.
   --no-default-features --features "<set>"` *(profile ci = thin LTO /
 codegen-units=16 — carrier yml since fork 8994be14)*. Feature subsets compile clean.
 - The feature set is PARAMETRIZED (`ebf44f69`, 2026-08-25): a workflow_dispatch
-  input `features` (comma-separated). Its **`default:` in the workflow yml on the
-  CARRIER branch `ci/quick-build-linux` is the SINGLE SOURCE OF TRUTH** for what we
-  ship — these skill files NEVER copy the set (drift killed 2026-08-25). Read it
+  input `features` (comma-separated). Its **`default:` in the workflow yml on `main` is the
+  SINGLE SOURCE OF TRUTH** for what we ship — these skill files NEVER copy the set (drift killed 2026-08-25). Read it
   live with `oc-build features` (the documented verb — `tools/ship/oc-features` is
   its INTERNAL helper, never a lane entry point). Changing the pick later = one-line Editor commit to that yml's `default:` —
   skills untouched.
@@ -209,36 +208,52 @@ codegen-units=16 — carrier yml since fork 8994be14)*. Feature subsets compile 
   (`git merge-base --is-ancestor … refs/remotes/origin/main`) · SIGNATURE (`^Session-Id:`
   trailer). A dispatch build is green-capable on hosted runners, unlike `main`'s `ci.yml`
   (see below).
-- **`ci-lane-impl.yml` now has TWO copies, and they are NOT interchangeable** (measured
+- **`ci-lane-impl.yml` exists on TWO refs today, and they are NOT interchangeable** (measured
   2026-12-17). It moved onto fork `main` at `ee0b037ac` (2026-12-01, "move pr-checks onto
   main and gate every feature-branch push") and stayed on `ci/quick-build-linux`
-  (moved OFF `main` 2026-08-26, Alexey's call). `quick-build-linux.yml:83` is
+  (moved OFF `main` 2026-08-26, Alexey's call). `quick-build-linux.yml` is
   `uses: ./.github/workflows/ci-lane-impl.yml`, so **a dispatch resolves the LOCAL copy on
   the ref it runs on** — there is no shared body.
-  **The carrier copy is 22 commits behind `main`'s on this file and predates the Forge
-  migration (`dbdbb4987`): it contains ZERO forge invocations and builds with plain
-  `cargo build --locked --profile ci`.** `main`'s copy has 15 forge invocations. So a
-  dispatch build (`oc-build ship --sha`, the documented fallback when no run exists for a
-  sha) compiles with cargo and tests nothing, while a push-triggered run on `main` ships
-  the Forge build — **same sha, two different build paths.** Never read one copy's pins,
-  jobs or steps as evidence about the other; read the copy on the ref that will run.
-  Dispatch adds `--ref ci/quick-build-linux`; the run object's `headSha` reports the
-  CARRIER tip, and the built commit is verified via the JOB NAME, which embeds
-  `(source_ref, features)`. Carrier branches NEVER merge to `main`.
-## Fork CI lives on BOTH `main` and the carrier branch
+  **Measured 2026-12-17 against `origin/`: `main`'s copy is 2155 lines with 10 `forge test`
+  invocations; the carrier copy is 1526 lines with ZERO.** The carrier copy predates the
+  Forge migration (`dbdbb4987`) and builds with plain `cargo build --locked --profile ci`,
+  and the branch itself is **2879 commits behind `origin/main`**. So a dispatch build
+  (`--ref ci/quick-build-linux`) compiles with cargo and tests nothing, while a
+  push-triggered run on `main` ships the Forge build — **same sha, two different build
+  paths.** Never read one copy's pins, jobs or steps as evidence about the other; read the
+  copy on the ref that will run.
+  **RETIREMENT IN FLIGHT (owner order 2026-12-17, "standalone fork, simplify all CI"):** the
+  carrier ref is being collapsed to `main`, which DISSOLVES this split rather than merging it
+  — main has already absorbed every carrier-only CI commit, and both of main's shells
+  (`quick-build-linux.yml`, `pr-checks.yml`) already carry `workflow_dispatch` plus their full
+  input set, so `--ref main` is a complete replacement. Until the branch is deleted, the
+  divergence above is LIVE and this bullet binds. On a dispatch the run object's
+  `headSha` reports the DISPATCHED ref's tip, and the built commit is verified via the JOB
+  NAME, which embeds `(source_ref, features)`. Carrier branches NEVER merge to `main`.
+## Fork CI — ONE ref, `main`
 
-- **Fork CI is split across `main` and `ci/quick-build-linux`; the old "only on the carrier"
-  rule is DEAD** (superseded 2026-12-01 → 2026-12-09; measured 2026-12-17). What `origin/main`
-  carries today: `auto-assign.yml`, `cache-sweep.yml`, `ci-lane-impl.yml`, `pr-checks.yml`,
-  `prerelease.yml`, `quick-build-linux.yml`, `release.yml` — seven files. What
-  `ci/quick-build-linux` carries: `ci-lane-impl.yml`, `pr-checks.yml`, `quick-build-linux.yml`
-  — the same three names, at an older revision.
+- **The "only on the carrier" rule is DEAD, and so is the carrier (owner order 2026-12-17,
+  "standalone fork, simplify all CI"; measured 2026-12-17).** Fork CI is `main`'s alone.
+  `origin/main`'s tree carries **seven** workflow files today: `auto-assign.yml`,
+  `cache-sweep.yml`, `ci-lane-impl.yml`, `pr-checks.yml`, `prerelease.yml`,
+  `quick-build-linux.yml`, `release.yml` — of which the fork-own, live set is
+  `quick-build-linux.yml` (build), `pr-checks.yml` (PR-lane gate), `ci-lane-impl.yml` (the
+  shared body both call) and `cache-sweep.yml`. `ci/quick-build-linux` carries the same three
+  lane names at an older revision and is **2879 commits behind `origin/main`**; it is being
+  RETIRED, and the ref every dispatch uses is **`main`**.
+  **`auto-assign.yml`, `prerelease.yml` and `release.yml` are being DELETED** — all three are
+  `disabled_manually`, `prerelease.yml` and `release.yml` have **zero runs on record**, and
+  fork releases come from `publish_fork_release()` in `oc-deploy-lib.sh` as `fork-<sha7>`
+  tags, never from `release.yml`. `auto-assign.yml` assigns to `adolfousier`, who is not an
+  assignable member. **Until that PR merges, the tree still shows seven files — read the tree,
+  not this sentence, and never read a pending deletion as a live gate.**
   Live workflow states (`gh api repos/…/actions/workflows`, 2026-12-17): `ci.yml` 279870630
   **active**, `pr-checks.yml` 344154562 active, `quick-build-linux.yml` 341600970 active,
-  `ci-lane-impl.yml` 423766783 active, `cache-sweep.yml` 446666605 active; `auto-assign.yml`
-  279870629, `release.yml` 279870631, `prerelease.yml` 340793217, `lock-regen.yml` 344261038,
-  `verify-anchor.yml` 406520527 all `disabled_manually`. **`fork-fmt-net.yml` no longer exists
-  in the workflow list at all** — a path in the tree is not an active workflow.
+  `ci-lane-impl.yml` 423766783 active, `cache-sweep.yml` 446666605 active,
+  `x-pr-checks.yml` ("X probe gates") active; `auto-assign.yml` 279870629, `release.yml`
+  279870631, `prerelease.yml` 340793217, `lock-regen.yml` 344261038, `verify-anchor.yml`
+  406520527 all `disabled_manually`. **`fork-fmt-net.yml` no longer exists in the workflow list
+  at all** — a path in the tree is not an active workflow.
   **DISABLE, never EDIT, a main-resident workflow you are not changing on purpose:** disabling
   leaves the blob untouched and adds no divergence to absorb; editing one does.
   **`main`'s `ci.yml` no longer exists** — it was DELETED at `8ea3f74b6` (2026-12-01,
@@ -247,7 +262,13 @@ codegen-units=16 — carrier yml since fork 8994be14)*. Feature subsets compile 
   which is exactly the trap: **a workflow object with no file is a residue, not a running gate**
   — trust the tree (`git ls-tree origin/main .github/workflows/`) over the API's `active` flag.
   The trunk gate that briefly absorbed fork-fmt-net was itself RETIRED at `e8b0c7d4b`
-  (2026-12-07), so today `main` has four fork-own CI files and no audit/fmt net of its own.
+  (2026-12-07), so today `main` has no audit/fmt net of its own.
+  **RESIDUE IS PERMANENT, NOT CLEARABLE (measured 2026-12-17):** `DELETE
+  /repos/<owner>/<repo>/actions/workflows/<id>` returns **404** for a workflow object whose file
+  is gone from the tree, so the 16 leftover objects (`v1`–`v8`, `t-*`, `x-*`, `ci`,
+  `lock-regen`, `verify-anchor`) **cannot** be removed with that call even with `repo` +
+  `workflow` scopes. An object only clears when a file of that name exists again and is then
+  deleted through a normal git deletion. **`git ls-tree` stays the only trustworthy inventory.**
   While `ci.yml` DID run (fork-edited blob `628b6957e`, edited at `2cc9f9123` 2026-11-02 to run
   lint/test/audit on `ubuntu-latest` because the fork has **0 registered self-hosted runners** —
   every `self-hosted` job sat `queued` until `concurrency` cancelled it) its red was Cargo Audit,
