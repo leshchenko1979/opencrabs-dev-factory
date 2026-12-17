@@ -1,5 +1,18 @@
 <!-- rotation: entries older than v0.4.379 are in tools/docs/archive/CHANGELOG-v0.4.354-v0.4.378.md and tools/docs/archive/CHANGELOG-pre-v0.4.354.md -->
 
+## v0.4.408 — fork CI collapses to ONE ref: the carrier retired in law
+
+Owner order 2026-12-17, "standalone fork, simplify all CI", relayed by SHIPPER. Law edit only — the code half (oc-gate CARRIER, oc-ship dispatch refs, five test files) is TOOLSMITH's and the branch deletion follows that landing.
+
+Every claim checked against `origin/` in the same turn it was written, not relayed: `origin/main`'s tree carries seven workflow files, `ci/quick-build-linux` is **2879 commits behind** (not 22 — that figure was the count on `ci-lane-impl.yml` alone, and the old law's arithmetic generalised it), and `main`'s copies of both lane shells already carry `workflow_dispatch` with their full input sets, so `--ref main` replaces the carrier ref outright. The split dissolves by REWIRE: main has absorbed every carrier-only CI commit, so there is nothing to merge.
+
+**PR 1270 was OPEN when this was written** (head `953752f85`, `mergedAt: null`), so "the live set becomes four files" is a PENDING state, and the law says so while telling the reader to trust `git ls-tree` over any sentence — the same discipline the `ci.yml` residue already forced.
+
+- `environment.md` §Fork CI retitled **"ONE ref, `main`"**; the seven-file tree inventory, the fork-own live subset, the pending three-file deletion with its reasons (both release workflows have zero runs and fork releases come from `publish_fork_release()` as `fork-<sha7>` tags; `auto-assign.yml` targets a non-assignable account), and `x-pr-checks.yml` added to the live list where it had been missing.
+- **Residue mechanism recorded:** `DELETE /repos/…/actions/workflows/<id>` returns **404** for an object whose file is gone from the tree, so the 16 leftover objects cannot be cleared by the API even with `repo` + `workflow` scopes. A file has to exist again and be deleted through git. `git ls-tree` is the only trustworthy inventory.
+- `SKILL.md`, `reference-glossary.md` (carrier marked RETIRED), `reference-ship-traps.md` (the concurrency GROUP name outlived the branch — never read it as a ref), `reference-fleet-build-ship.md`, and `environment.md`'s feature-set bullet, whose SINGLE SOURCE OF TRUTH is now the yml on `main`.
+- Flagged to TOOLSMITH, not edited: `tools/docs/RC-CONTRACT.md:202-214` still calls `--ref ci/quick-build-linux` MANDATORY, and `tools/ship/oc-features` still defaults its `--ref` to the carrier branch.
+
 ## v0.4.407 — `environment.md`'s CI locus corrected: fork CI lives on BOTH `main` and the carrier
 
 `environment.md` still asserted "ALL fork CI lives on the carrier branch — `main` carries the inherited workflow files, not ours" (owner correction 2026-10-01) and "the workflow lives ONLY on the carrier branch". Both died on 2026-12-01 at `ee0b037ac`, which moved `pr-checks.yml` and `ci-lane-impl.yml` onto `main`, and again at `8ea3f74b6`, which DELETED `ci.yml` and `fork-fmt-net.yml` outright.
