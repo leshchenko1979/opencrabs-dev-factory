@@ -30,7 +30,7 @@ silently tidy up after sloppy lanes and hide the pattern.
 
 ## 2. Orphaned / unregistered worktrees — `SAFE` (report) + `QUIRK` (warn)
 
-- **Where:** `git -C ~/opencrabs worktree list` vs `/root/oc-wt-*` + `/root/oc-work/*`
+- **Where:** `git -C ~/opencrabs worktree list` vs `/root/.opencrabs/profiles/ops/worktrees/*` (the profile root `oc-wt add` creates in) + the legacy roots `/root/opencrabs-wt/*`, `/root/oc-wt-*`, `/root/oc-work/*` (all kept in `WT_PATTERNS` — `~/opencrabs-wt/1138-notify-churn` is still a standalone clone)
 - **Invariant:** Count registered worktrees vs directories on disk. Flag directories
   with no registration (crashed `oc-wt remove`) and registered worktrees whose
   branch is already merged into main.

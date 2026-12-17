@@ -12,8 +12,8 @@
 # per the /opencrabs-dev skill) — EXCEPT via the EXPLICIT --create flag (E8
 # v0.4.78 escape hatch: PR-head branches off a foreign base; the lane still
 # names the branch, oc-wt only executes creation).
-# Worktree paths: `add` creates at $HOME/opencrabs-wt/<task> (OC_WT_BASE wins);
-# every verb RESOLVES a task through lib/oc-wt-resolve.sh — ONE predicate shared
+# Worktree paths: `add` creates at $HOME/.opencrabs/profiles/<profile>/worktrees/<task>
+# (OC_WT_BASE wins); every verb RESOLVES a task through lib/oc-wt-resolve.sh — ONE predicate shared
 # with oc-start, accepting every shape `list` can emit (bare, oc-wt-prefixed,
 # legacy $HOME/oc-wt-<task>, foreign base). #429: `list` strips the oc-wt-
 # prefix, so the task name it prints is the name every other verb must accept.
@@ -111,6 +111,11 @@ do_selftest() {
   D="$(mktemp -d)"; trap '_rc=$?; rm -rf "$D"; oc_log_finish "$_rc"' EXIT
   export HOME="$D/home"; mkdir -p "$HOME"
   unset OC_WT_BASE   # the shape legs depend on the BASE being the fixture HOME
+  # #407: the DEFAULT base moved to the profile root. The fixture PINS the old
+  # root via OC_WT_BASE so the ~41 assertions below keep their meaning (the
+  # shape legs test the resolver, not the default); the default itself is pinned
+  # by its own leg at the end of this suite.
+  export OC_WT_BASE="$HOME/opencrabs-wt"
 
   # fixture: bare origin + clone repo with main/feat-x/feat-behind
   git init -q --bare -b main "$D/origin.git" || { echo "fixture fail"; exit 1; }
@@ -462,6 +467,33 @@ MUTEOF
   if [ "$RC" -eq 0 ] && ! printf '%s\n' "$OUT" | grep -q "real-task"; then
     t_ok "#259 --repo wins over the inferred toplevel"
   else t_bad "#259 --repo precedence (rc=$RC out=$OUT)"; fi
+
+  # 19. #407: the DEFAULT base is the profile-scoped root, not the legacy
+  #     $HOME/opencrabs-wt the fixture pins above. Unset OC_WT_BASE and `add`
+  #     must create the tree at $HOME/.opencrabs/profiles/${OC_PROFILE:-ops}/
+  #     worktrees/<task> — and leave nothing at the legacy root.
+  git -C "$D/repo" branch feat-dflt feat-x
+  env -u OC_WT_BASE -u OC_PROFILE OC_TOOLS_NOLOG=1 "$SELF" add dflt1 feat-dflt --repo "$D/repo" >/dev/null 2>&1; RC=$?
+  if [ "$RC" -eq 0 ] && [ -d "$HOME/.opencrabs/profiles/ops/worktrees/dflt1" ] \
+     && [ ! -d "$HOME/opencrabs-wt/dflt1" ]; then
+    t_ok "#407 default base is the profile root (nothing at the legacy root)"
+  else t_bad "#407 default base (rc=$RC)"; fi
+  # 19b. the profile is read from OC_PROFILE, never hardcoded to ops.
+  git -C "$D/repo" branch feat-prof feat-x
+  env -u OC_WT_BASE OC_PROFILE=altprof OC_TOOLS_NOLOG=1 "$SELF" add prof1 feat-prof --repo "$D/repo" >/dev/null 2>&1; RC=$?
+  if [ "$RC" -eq 0 ] && [ -d "$HOME/.opencrabs/profiles/altprof/worktrees/prof1" ] \
+     && [ ! -d "$HOME/.opencrabs/profiles/ops/worktrees/prof1" ]; then
+    t_ok "#407 default base follows OC_PROFILE"
+  else t_bad "#407 OC_PROFILE default (rc=$RC)"; fi
+  # 19c. the LEGACY roots stay RESOLVABLE by task name: the enumeration is every
+  #     non-main worktree (#518), so a tree left at ~/opencrabs-wt still lists
+  #     and removes after the default moved.
+  mkwt "$HOME/opencrabs-wt/legacy1" f-legacy1
+  LST="$(env -u OC_WT_BASE -u OC_PROFILE OC_TOOLS_NOLOG=1 "$SELF" list --repo "$D/repo" 2>&1)"
+  printf '%s\n' "$LST" | awk -F'\t' -v p="$HOME/opencrabs-wt/legacy1" '$2==p {print $1}' | grep -qx "legacy1" \
+    && t_ok "#407 legacy root tree still lists" || t_bad "#407 legacy root tree missing from list"
+  env -u OC_WT_BASE -u OC_PROFILE OC_TOOLS_NOLOG=1 "$SELF" remove legacy1 --repo "$D/repo" >/dev/null 2>&1; RC=$?
+  [ "$RC" -eq 0 ] && t_ok "#407 legacy root tree still resolves by task name" || t_bad "#407 legacy remove (rc=$RC)"
 
   echo "selftest: $pass/$((pass+fail)) passed"
   [ "$fail" -eq 0 ]

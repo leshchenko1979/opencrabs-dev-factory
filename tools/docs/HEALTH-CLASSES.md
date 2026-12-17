@@ -84,7 +84,7 @@ into two tiers:
 ### Class 4: `git_vcs`
 - **Objects Audited:** Skill repo (`opencrabs-dev`), fork repo (`~/opencrabs`), worktree directories.
 - **Invariants Checked:**
-  - Orphaned / unregistered worktree directories on disk (`/root/oc-work/*`, `/root/oc-wt-*` vs `git worktree list`).
+  - Orphaned / unregistered worktree directories on disk (`/root/.opencrabs/profiles/ops/worktrees/*`, legacy `/root/opencrabs-wt/*`, `/root/oc-work/*`, `/root/oc-wt-*` vs `git worktree list`).
   - Shared skill checkout cleanliness — `git status --porcelain` **AND** a residue census (check 6).
   - Remote tracking divergence (`HEAD` vs `origin/main`).
   - Version/ledger consistency (`oc-ledger check-version`).

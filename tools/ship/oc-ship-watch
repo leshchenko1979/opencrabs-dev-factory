@@ -531,7 +531,7 @@ ship_watch_source_identity() {
   local dir sha="" src="OTHER"
   dir="$(cd "$(dirname "$SELF")" 2>/dev/null && pwd)" || { printf 'src=OTHER sha=unknown'; return 0; }
   case "$dir" in
-    */oc-wt/*|*/opencrabs-wt/*) src="WT" ;;
+    */oc-wt/*|*/opencrabs-wt/*|*/.opencrabs/profiles/*/worktrees/*) src="WT" ;;
     */profiles/*/skills/opencrabs-dev/tools/ship) src="PUB" ;;
   esac
   if command -v git >/dev/null 2>&1 && git -C "$dir" rev-parse --git-dir >/dev/null 2>&1; then
@@ -3747,6 +3747,30 @@ EOF
   case "$_seen" in
     *"sha=unknown"*) ok "watch-srcid-outside-a-repo-is-unknown" ;;
     *) bad "watch-srcid-outside-a-repo-is-unknown (got '$_seen')" ;;
+  esac
+  # (iv) #407: the src CLASSIFIER names the copy's ROOT, and the owner moved all
+  #      148 linked worktrees to $HOME/.opencrabs/profiles/<profile>/worktrees/.
+  #      A copy there was classified OTHER before — the field that exists to say
+  #      "a worktree copy ran, not the published one" went blind to the only root
+  #      the fleet uses. Both legacy roots AND the PUB arm are asserted, so the
+  #      new arm was ADDED rather than substituted for the existing ones.
+  local _pdir _pseen
+  for _pdir in \
+      "$T/wt407root/.opencrabs/profiles/ops/worktrees/task-a/tools/ship" \
+      "$T/wt407root/oc-wt/legacy-a/tools/ship" \
+      "$T/wt407root/opencrabs-wt/legacy-b/tools/ship"; do
+    mkdir -p "$_pdir"
+    _pseen="$(srcid_probe "$_pdir/oc-ship-watch")"
+    case "$_pseen" in
+      src=WT\ *) ok "watch-srcid-wt-root-classified($(basename "$(dirname "$(dirname "$_pdir")")"))" ;;
+      *) bad "watch-srcid-wt-root-classified ($_pdir read '$_pseen')" ;;
+    esac
+  done
+  mkdir -p "$T/wt407root/.opencrabs/profiles/ops/skills/opencrabs-dev/tools/ship"
+  _pseen="$(srcid_probe "$T/wt407root/.opencrabs/profiles/ops/skills/opencrabs-dev/tools/ship/oc-ship-watch")"
+  case "$_pseen" in
+    src=PUB\ *) ok "watch-srcid-pub-arm-still-classified" ;;
+    *) bad "watch-srcid-pub-arm-still-classified (got '$_pseen')" ;;
   esac
   # The note must name the chain: that is the key the next tick reads back.
   if grep -q 'WATCHDOG wake-dispatched tier=shipper chain=CHAIN-dead' "$T/notes"; then

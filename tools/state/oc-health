@@ -43,7 +43,7 @@ FORK="${OC_HEALTH_FORK:-$HOME/opencrabs}"
 DB="${OC_HEALTH_DB:-$HOME/.opencrabs/profiles/$PROFILE/opencrabs.db}"
 TMP_GLOB="${OC_HEALTH_TMP_GLOB:-/tmp/oc-*}"
 SKILL_CHECK="${OC_HEALTH_SKILL_DIR:-$(cd "$TOOLS_DIR/.." && pwd)}"
-WT_PATTERNS="${OC_HEALTH_WT_PATTERNS:-${HOME:-/root}/oc-work/* ${HOME:-/root}/oc-wt-* ${HOME:-/root}/opencrabs-wt/*}"
+WT_PATTERNS="${OC_HEALTH_WT_PATTERNS:-${HOME:-/root}/oc-work/* ${HOME:-/root}/oc-wt-* ${HOME:-/root}/opencrabs-wt/* ${HOME:-/root}/.opencrabs/profiles/${PROFILE}/worktrees/*}"
 # #251: the sidecar sweep's ROOT. The original root was the state dir, but the
 # writers leave pre-images across the whole profile, so the root follows the
 # profile the state dir lives in. Every candidate still passes the per-directory
@@ -768,6 +768,38 @@ print(m.group(1) if m else "none")
   case "$OUT" in *"1 on disk"*) ok ;; *) bad "git70-linked-counted-on-disk: $OUT" ;; esac
   rm -rf "$T/wt/stray70"
   git -C "$T/fork" worktree remove --force "$T/wt/linked" >/dev/null 2>&1
+
+  # 9d-bis. #407: the DEFAULT WT_PATTERNS. The owner moved all 148 linked
+  #     worktrees to $HOME/.opencrabs/profiles/<profile>/worktrees/, and the
+  #     default named only the three legacy roots — so check 2 was blind to every
+  #     relocated tree (the finding was "1 dir(s) (1 on disk vs 144 registered)").
+  #     The leg runs with NO OC_HEALTH_WT_PATTERNS override and HOME pointed at a
+  #     throwaway fixture: the new root MUST be counted, and the legacy roots MUST
+  #     still be counted (the standalone clones there are live). Both directions,
+  #     so neither half can be dropped silently.
+  F407="$T/home407"
+  mkdir -p "$F407/.opencrabs/profiles/ops/worktrees/new407/.git" \
+           "$F407/opencrabs-wt/leg407/.git" "$F407/oc-wt-legacy407/.git" "$F407/oc-work/ocwork407/.git"
+  rwd() { # run()'s env with HOME repointed and the WT_PATTERNS override REMOVED
+    env -u OC_HEALTH_WT_PATTERNS HOME="$F407" \
+    OC_HEALTH_STATE="$T/state" OC_HEALTH_TMP_GLOB="$T/tmp/oc-*" OC_HEALTH_TMP2_GLOB="$T/tmp2/tmp.*" OC_HEALTH_TMP3_GLOB="$T/tmp3/tmp.*" OC_HEALTH_DB="$T/db.sqlite" \
+    OC_HEALTH_SKILL_DIR="$T/skill" OC_HEALTH_FORK="$T/fork" \
+    OC_HEALTH_LOG="$T/tools.log" OC_HEALTH_DAEMON_LOG_DIR="$T/logs" OC_HEALTH_DETACHED_DIR="$T/detached" \
+    OC_HEALTH_DISK_PCT=10 OC_HEALTH_ROTATION_FILE="$T/state/health-rotation.json" OC_HEALTH_SKIP_VERSION=1 \
+    OC_HEALTH_PROFILES_TOML="$T/profiles.toml" OC_HEALTH_HOMES_DIR="$T/homes" \
+    OC_HEALTH_STATE_GC_LOG="$T/state-gc.log" OC_HEALTH_GC_STATE="$T/gcrepo" OC_HEALTH_GC_LOOSE_MIB=64 \
+      bash "$SELF" "$@"
+  }
+  RC=0; OUT="$(rwd --class git_vcs 2>&1)" || RC=$?
+  chk "407-default-wt-patterns-orphan-rc1" 1 "$RC"
+  case "$OUT" in *"4 dir(s) on disk"*|*"4 on disk"*) ok ;; *) bad "407-default-wt-patterns-count (want 4 on disk): $OUT" ;; esac
+  #     drop the relocated tree: the three LEGACY roots must still count (3), so
+  #     the new-root arm was ADDED, not substituted for the old arms.
+  rm -rf "$F407/.opencrabs/profiles/ops/worktrees/new407"
+  RC=0; OUT="$(rwd --class git_vcs 2>&1)" || RC=$?
+  case "$OUT" in *"3 on disk"*) ok ;; *) bad "407-default-wt-patterns-legacy-kept (want 3 on disk): $OUT" ;; esac
+  rm -rf "$F407"
+
 
   # 9e. factory #226: PORCELAIN IS NOT A CLEANLINESS MEASUREMENT. The three
   #     residue classes this factory actually accumulates — empty dirs, ignored

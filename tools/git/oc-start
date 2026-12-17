@@ -88,6 +88,10 @@ if [ "${1:-}" = "--selftest" ] || [ "${1:-}" = "selftest" ]; then
   D="$(mktemp -d)"; trap '_rc=$?; rm -rf "$D"; oc_log_finish "$_rc"' EXIT
   export HOME="$D/home"; mkdir -p "$HOME"
   unset OC_WT_BASE   # the #429 legs depend on the BASE being the fixture HOME
+  # #407: the DEFAULT base moved to the profile root. The fixture PINS the old
+  # root via OC_WT_BASE so the assertions below keep their meaning; the default
+  # itself is pinned by its own leg at the end of this suite.
+  export OC_WT_BASE="$HOME/opencrabs-wt"
   git init -q --bare -b main "$D/origin.git" || { echo "fixture fail"; exit 1; }
   git clone -q "$D/origin.git" "$D/repo" 2>/dev/null
   git -C "$D/repo" config user.email t@t; git -C "$D/repo" config user.name t
@@ -179,6 +183,23 @@ if [ "${1:-}" = "--selftest" ] || [ "${1:-}" = "selftest" ]; then
      && ! grep -q "Rolling back" <<< "$OUT"; then
     t_ok "T-4 adopt failure leaves the branch ALONE (no rollback of a foreign branch)"
   else t_bad "T-4 adopt no-rollback (rc=$RC out=$OUT)"; fi
+
+  # 13. #407: the DEFAULT base is the profile-scoped root, not the legacy
+  #     $HOME/opencrabs-wt the fixture pins above. Unset OC_WT_BASE and the tool
+  #     must create — and REPORT — the tree at
+  #     $HOME/.opencrabs/profiles/${OC_PROFILE:-ops}/worktrees/<task>.
+  OUT="$(env -u OC_WT_BASE -u OC_PROFILE OC_TOOLS_NOLOG=1 "$SELF" --repo "$D/repo" 133 --branch feat/default-root 2>&1)"; RC=$?
+  if [ "$RC" -eq 0 ] && [ -d "$HOME/.opencrabs/profiles/ops/worktrees/default-root" ] \
+     && grep -q "worktree=$HOME/.opencrabs/profiles/ops/worktrees/default-root" <<< "$OUT" \
+     && [ ! -d "$HOME/opencrabs-wt/default-root" ]; then
+    t_ok "#407 default base is the profile root (nothing at the legacy root)"
+  else t_bad "#407 default base (rc=$RC out=$OUT)"; fi
+  # 13b. the profile is read from OC_PROFILE, never hardcoded to ops.
+  OUT="$(env -u OC_WT_BASE OC_PROFILE=altprof OC_TOOLS_NOLOG=1 "$SELF" --repo "$D/repo" 134 --branch feat/prof-root 2>&1)"; RC=$?
+  if [ "$RC" -eq 0 ] && [ -d "$HOME/.opencrabs/profiles/altprof/worktrees/prof-root" ] \
+     && grep -q "worktree=$HOME/.opencrabs/profiles/altprof/worktrees/prof-root" <<< "$OUT"; then
+    t_ok "#407 default base follows OC_PROFILE"
+  else t_bad "#407 OC_PROFILE default (rc=$RC out=$OUT)"; fi
 
   echo "selftest: $pass passed, $fail failed"
   [ "$fail" -eq 0 ]; _rc=$?

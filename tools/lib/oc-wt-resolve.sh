@@ -48,7 +48,15 @@
 
 # oc_wt_base — where `add` creates worktrees ($OC_WT_BASE wins). ONE owner: the
 # two carriers used to compute this independently, in two places.
-oc_wt_base() { printf '%s\n' "${OC_WT_BASE:-$HOME/opencrabs-wt}"; }
+#
+# The default is the PROFILE-SCOPED root, $HOME/.opencrabs/profiles/<profile>/
+# worktrees (factory #407): the owner moved all 148 linked worktrees there on
+# 2026-12-17, and a default still naming ~/opencrabs-wt recreated the old mess on
+# the next `oc-wt add`. The legacy roots (~/opencrabs-wt/<task>, ~/oc-wt-<task>)
+# are NOT lost: the enumeration below is every non-main worktree (#518), so a
+# legacy tree still resolves through the registry, and the home-level legacy arm
+# of the ladder is unchanged.
+oc_wt_base() { printf '%s\n' "${OC_WT_BASE:-$HOME/.opencrabs/profiles/${OC_PROFILE:-ops}/worktrees}"; }
 
 # oc_wt_rows — TSV "task<TAB>path<TAB>branch" for every worktree `oc-wt list`
 # reports. The task derivation (basename, strip one oc-wt- prefix) IS list's
