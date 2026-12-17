@@ -92,8 +92,10 @@
 #     wider gaps (the flag is then judged against that tool's source); lowering
 #     it moves more flags into the UNATTRIBUTABLE class (#643).
 #      OC_LAW_AGENTS_HOME      (default $HOME/.opencrabs) the root the AGENTS.md
-#     population is DERIVED from (#377). A fixture points it at a temp dir so a
-#     test never reads the box's real brain files.
+#     population is RESOLVED under (#377). The population itself is a DECLARED
+#     roster (tools/lib/oc-law-corpus.sh, #406): a fixture points this at a temp
+#     dir so a test never reads the box's real brain files, and a fixture profile
+#     the roster does not name is ignored — which is the same law, one level down.
 #      OC_LINT_LAWS_CONSUMER_CORPUS (TEST HOOK) replaces the law roster the
 #     --consumers sweep treats as LAW, so its selftest legs run on fixtures
 #     instead of depending on which live law happens to cite a given tool.
@@ -101,11 +103,12 @@
 #     fixture tree root. The suite plants dozens of root `*.md` fixtures, so a
 #     walk of the shared temp root would count every one of them.
 #
-#   --corpus   print the resolved corpus and exit 0. The AGENTS.md half is
-#              DERIVED (#377), so "what does this gate actually read" is a
-#              question the tool must be able to answer about itself — the
-#              measured `members matching AGENTS: []` was only findable by
-#              reading the source array by hand.
+#   --corpus   print the resolved corpus and exit 0. The AGENTS.md half is a
+#              DECLARED roster (#377/#406), so "what does this gate actually
+#              read" is a question the tool must be able to answer about itself
+#              — the measured `members matching AGENTS: []` was only findable by
+#              reading the source array by hand, and the roster must stay equally
+#              inspectable now that a scratch profile can no longer join it.
 #
 # Exit: 0 clean / 1 findings / 2 usage / 3 tools dir or named corpus file missing
 #       --consumers: 0 = at least one LAW consumer / 1 = none / 2 usage /
@@ -132,17 +135,18 @@ SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 TOOLS_DIR="${OC_LINT_LAWS_TOOLS_DIR:-$OC_TOOLS_DIR}"
 SKILL_DIR="$(dirname "$TOOLS_DIR")"
 
-# factory #377: the ONE derivation of the AGENTS.md law-file population, shared
-# with oc-ledger's LAW_FILES. Sourced, never re-implemented: two copies would
-# drift the day a profile layout changed, which is the defect the roster
-# invariant test exists to catch. Absent helper -> the derivation yields nothing
-# (a tree with no profiles is a legitimate empty population, not an error), so
-# the tool still runs; `--corpus` reports the count either way.
+# factory #377/#406: the ONE DECLARED roster of the AGENTS.md law-file
+# population, shared with oc-ledger's law digest. Sourced, never re-implemented:
+# two copies would drift the day a profile was enrolled, which is the defect the
+# roster invariant test exists to catch. Absent helper -> no members resolve (a
+# tree with no profiles is a legitimate empty population, not an error), so the
+# tool still runs; `--corpus` reports the count either way.
 if [ -f "$OC_TOOLS_DIR/lib/oc-law-corpus.sh" ]; then
   . "$OC_TOOLS_DIR/lib/oc-law-corpus.sh"
 else
   oc_law_agents_files() { return 0; }
-  oc_law_agents_list() { printf '%s: 0 derived AGENTS.md member(s) (helper absent)\n' "${1:-AGENTS}"; return 0; }
+  oc_law_agents_list() { printf '%s: 0 declared AGENTS.md member(s) (helper absent)\n' "${1:-AGENTS}"; return 0; }
+  OC_LAW_AGENTS_PROFILES=()
 fi
 
 # HOST TOOLS (#88): tools that legitimately live on the HOST, not in tools/.
@@ -230,7 +234,7 @@ done
 
 FINDINGS=0; CITATIONS=0
 OUT=""; OUTJ=""; OUTC=""
-# #398: findings raised against an OUT-OF-PROFILE derived AGENTS.md — counted,
+# #398: findings raised against an OUT-OF-PROFILE declared AGENTS.md — counted,
 # printed, and NOT counted toward FINDINGS (so they cannot drive exit 1). Set
 # up beside the profile-scope block in MAIN; empty until then, which is why the
 # membership test below is a no-op on a --file probe and on any tree with one
@@ -238,7 +242,7 @@ OUT=""; OUTJ=""; OUTC=""
 # alternative.
 OOP_FINDINGS=0; OUTO=""; OOP_HIT=""
 
-# is_out_of_profile <path> — rc 0 when <path> is a derived AGENTS.md belonging to
+# is_out_of_profile <path> — rc 0 when <path> is a declared AGENTS.md belonging to
 # a profile that does not own this skill tree. Exact membership, never a pattern
 # match: the list is built by the derivation and a substring test would classify
 # `profiles/ops-x/AGENTS.md` as `profiles/ops/AGENTS.md`.
@@ -979,7 +983,7 @@ PFEOF
   run "$T/sp-namecomma.md"
   chk "#398: a comma INSIDE the real section name is not truncated" 0 "" "SECTION-CITATION"
 
-  # PROFILE SCOPE (#398). A derived AGENTS.md outside the owning profile is
+  # PROFILE SCOPE (#398). A declared AGENTS.md outside the owning profile is
   # COUNTED and printed, never graded — a gate red on day one for a file this
   # lane may not edit gets muted, taking the real check with it. The in-profile
   # arm is the anti-vacuity half: without it the classification could swallow
@@ -1220,14 +1224,17 @@ PFEOF
   chk "#313 NEG: a jq slurp of the live record is still flagged" 1 "DIRECT-LEDGER-READ"
   rm -f "$T/tools/state/oc-live-jq-redirected"
 
-  # --- #377: the AGENTS.md population is DERIVED, and --corpus must SAY SO ----
-  # The measured defect: DEFAULT_CORPUS n=21, members matching AGENTS: [] — the
-  # single most expensive law file in the system (injected into every turn) was
-  # outside every gate, and the only way to find that out was to read the array
-  # by hand. These legs pin the two halves of the repair: the count is
-  # REPORTABLE, and the population is READ OFF THE DISK rather than declared.
+  # --- #377/#406: the AGENTS.md population is DECLARED, and --corpus SAYS SO ---
+  # The measured defect #377 closed: DEFAULT_CORPUS n=21, members matching
+  # AGENTS: [] — the single most expensive law file in the system (injected into
+  # every turn) was outside every gate, and the only way to find that out was to
+  # read the array by hand. #406 then measured what the replacement glob cost:
+  # four of nine profile dirs were artefacts, three of them with a config.toml,
+  # so a scratch profile could join the population and flip check-version with no
+  # law change. These legs pin the repair: the count is REPORTABLE, membership is
+  # DECLARED, and a profile dir on disk that the roster does not name stays out.
   #
-  # Hermetic by construction: OC_LAW_AGENTS_HOME points the derivation at a
+  # Hermetic by construction: OC_LAW_AGENTS_HOME points the resolution at a
   # fixture, so this never reads the box's real brain files (which would make the
   # leg pass or fail on someone else's edit).
   local _AG="$T/aghome"
@@ -1241,12 +1248,14 @@ PFEOF
   chk "--corpus exits 0 on a resolvable corpus" 0 ""
   # 1 home + 2 profiles = 3, and the count line is the load-bearing half: a
   # derivation that silently resolved nothing would otherwise read as clean.
-  grep -q 'AGENTS-derived: 3 derived AGENTS.md member(s)' <<<"$_corbase" \
-    && ok "--corpus reports the derived population count (#377)" || bad "--corpus reports the derived population count (#377)"
-  grep -q "AGENTS-derived: $_AG/AGENTS.md" <<<"$_corbase" \
+  grep -q 'AGENTS-roster: 3 declared AGENTS.md member(s)' <<<"$_corbase" \
+    && ok "--corpus reports the declared population count (#377)" || bad "--corpus reports the declared population count (#377)"
+  grep -q "AGENTS-roster: $_AG/AGENTS.md" <<<"$_corbase" \
     && ok "--corpus lists the home AGENTS.md" || bad "--corpus lists the home AGENTS.md"
-  grep -q "AGENTS-derived: $_AG/profiles/ops/AGENTS.md" <<<"$_corbase" \
-    && ok "--corpus lists a PROFILE's AGENTS.md (#377: per-profile, not one file)" || bad "--corpus lists a PROFILE's AGENTS.md (#377: per-profile, not one file)"
+  grep -q "AGENTS-roster: $_AG/profiles/ops/AGENTS.md" <<<"$_corbase" \
+    && ok "--corpus lists a ROSTERED profile's AGENTS.md (#377: per-profile, not one file)" || bad "--corpus lists a ROSTERED profile's AGENTS.md (#377: per-profile, not one file)"
+  grep -q 'DECLARED AGENTS roster: ops family' <<<"$_corbase" \
+    && ok "--corpus PRINTS the declared roster, so an edit to it is visible (#406)" || bad "--corpus does not print the declared roster (#406)"
   # The declared half must still be reportable and still name ZERO AGENTS
   # members — that is the measured fact the issue opened with, and it is what
   # proves the derived half is a SEPARATE population rather than a patch to the
@@ -1257,26 +1266,42 @@ PFEOF
   # print them. A --corpus that listed the population but appended nothing to
   # what the gates read would be the same blindness one indirection over.
   grep -q "^  $_AG/profiles/family/AGENTS.md$" <<<"$_corbase" \
-    && ok "--corpus resolved corpus CONTAINS the derived AGENTS files (#377)" || bad "--corpus resolved corpus CONTAINS the derived AGENTS files (#377)"
-  # The derivation is a DISK READ, so a new profile is covered the moment it
-  # exists — no array edit. This is the half a declared list structurally cannot
-  # do, and the reason this roster went stale five times.
+    && ok "--corpus resolved corpus CONTAINS the declared AGENTS files (#377)" || bad "--corpus resolved corpus CONTAINS the declared AGENTS files (#377)"
+  # #406 LEG 1 — THE DEFECT ITSELF. A profile dir that appears on disk but is NOT
+  # in the roster must not join the population. This replaces the #377 leg that
+  # asserted the opposite: measured 2026-12-16, four of nine live dirs were
+  # artefacts, three of them with a real config.toml and a session db, so the disk
+  # cannot be trusted to say what is law.
   mkdir -p "$_AG/profiles/third"
   printf '# third AGENTS\n' > "$_AG/profiles/third/AGENTS.md"
-  grep -q 'AGENTS-derived: 4 derived AGENTS.md member(s)' \
-    <<<"$(OC_LAW_AGENTS_HOME="$_AG" bash "$SELF" --corpus 2>&1)" \
-    && ok "a NEW profile is covered with no array edit (#377)" || bad "a NEW profile is covered with no array edit (#377)"
+  # The probe is given EVERYTHING a discovery predicate might use (AGENTS.md, a
+  # config.toml, a session db) so a predicate-based regression cannot pass here.
+  printf '[agent]\napproval_policy = "auto-always"\n' > "$_AG/profiles/third/config.toml"
+  printf 'not-a-db' > "$_AG/profiles/third/opencrabs.db"
+  _unlisted="$(OC_LAW_AGENTS_HOME="$_AG" bash "$SELF" --corpus 2>&1)"
+  grep -q 'AGENTS-roster: 3 declared AGENTS.md member(s)' <<<"$_unlisted" \
+    && ok "#406 an UNLISTED profile on disk does NOT join the population" || bad "#406 an UNLISTED profile on disk joined the population (the glob is back)"
+  grep -q "$_AG/profiles/third/AGENTS.md" <<<"$_unlisted" \
+    && bad "#406 the unlisted fixture profile is named in --corpus" \
+    || ok "#406 the unlisted fixture profile is NOT named in --corpus"
+  rm -rf "$_AG/profiles/third"
+  # #406 LEG 2 — a DECLARED member IS covered: enrolling still works, it just
+  # takes an edit to the roster. `family` is the second member of the shipping
+  # list; its presence here is what proves membership is decided by the list and
+  # not by existence on disk.
+  grep -q "AGENTS-roster: $_AG/profiles/family/AGENTS.md" <<<"$_corbase" \
+    && ok "#406 a DECLARED roster member joins the population" || bad "#406 a DECLARED roster member did not join the population"
   # NEGATIVE CONTROL: an empty root derives NOTHING and still exits 0 — a tree
   # with no profiles is legitimately empty, not an error, and a --corpus that
   # died there would make every hermetic fixture red for the wrong reason.
   _core="$(OC_LAW_AGENTS_HOME="$T/nonexistent-root" bash "$SELF" --corpus 2>&1)"; RC=$?
   chk "--corpus on an empty root still exits 0" 0 ""
-  grep -q 'AGENTS-derived: 0 derived AGENTS.md member(s)' <<<"$_core" \
-    && ok "empty root derives 0 members (probe, not silence)" || bad "empty root derives 0 members (probe, not silence)"
-  # A derived AGENTS.md is INSIDE the size gates too — the whole point of #377.
+  grep -q 'AGENTS-roster: 0 declared AGENTS.md member(s)' <<<"$_core" \
+    && ok "empty root resolves 0 members (probe, not silence)" || bad "empty root resolves 0 members (probe, not silence)"
+  # A declared AGENTS.md is INSIDE the size gates too — the whole point of #377.
   # This leg builds a HERMETIC skill dir carrying every DEFAULT_CORPUS name as a
   # small stub, so the pipeline under test is the REAL one (DEFAULT_CORPUS +
-  # derived AGENTS) and the only finding it can produce is the one manufactured
+  # declared AGENTS) and the only finding it can produce is the one manufactured
   # here. Running it against the live corpus instead would pass or fail on the
   # box's pre-existing findings — a vacuous leg.
   local _FX="$T/fx"
@@ -1285,23 +1310,29 @@ PFEOF
     mkdir -p "$_FX/$(dirname "$_f")"
     printf '# stub %s\n' "$_f" > "$_FX/$_f"
   done
-  local _big="$_AG/profiles/oversized"
+  local _big="$_AG/profiles/tmpbig"
   mkdir -p "$_big"
   # 400 lines is UNDER the 500-line cap, so the BYTE cap is what must catch it:
   # each row is padded past 90 B, putting the file near 40 KB (> 32,768 B). Sized
-  # deliberately so this leg fails if EITHER cap stops being applied to a derived
+  # deliberately so this leg fails if EITHER cap stops being applied to a roster
   # file — a fixture that tripped both would not say which.
   { printf '# oversized AGENTS\n'; _i=0; while [ "$_i" -lt 400 ]; do printf 'row %04d: %s\n' "$_i" "$(printf 'filler %.0s' $(seq 1 12))"; _i=$((_i+1)); done; } > "$_big/AGENTS.md"
   _osz="$(wc -c < "$_big/AGENTS.md" | tr -d ' ')"; _oln="$(awk 'END{print NR}' "$_big/AGENTS.md")"
   if [ "$_osz" -gt 32768 ] && [ "$_oln" -le 500 ]; then ok "oversized fixture is over the BYTE cap only (${_oln}L/${_osz}B)"; else bad "oversized fixture is not shaped as intended (${_oln}L/${_osz}B)"; fi
+  # #406: the oversized file is planted at a ROSTERED path. A file under an
+  # unlisted dir is invisible to this gate now, so planting one there would make
+  # the leg test the roster exclusion instead of the size cap.
+  mv "$_AG/profiles/ops/AGENTS.md" "$_AG/profiles/ops/AGENTS.md.keep"
+  cp "$_big/AGENTS.md" "$_AG/profiles/family/AGENTS.md"
   _ovr="$(OC_LINT_LAWS_TOOLS_DIR="$_FX/tools" OC_LAW_AGENTS_HOME="$_AG" bash "$SELF" 2>&1)"; RC=$?
-  chk "an oversized derived AGENTS.md is a finding (#377 gates it)" 1 ""
-  grep -q "FILE-OVERSIZE" <<<"$_ovr" && ok "oversized derived AGENTS.md reports FILE-OVERSIZE" || bad "oversized derived AGENTS.md reports FILE-OVERSIZE"
-  grep -q "oversized/AGENTS.md" <<<"$_ovr" && ok "the FILE-OVERSIZE finding NAMES the derived file" || bad "the FILE-OVERSIZE finding NAMES the derived file"
+  chk "an oversized DECLARED AGENTS.md is a finding (#377 gates it)" 1 ""
+  grep -q "FILE-OVERSIZE" <<<"$_ovr" && ok "oversized declared AGENTS.md reports FILE-OVERSIZE" || bad "oversized declared AGENTS.md reports FILE-OVERSIZE"
+  grep -q "family/AGENTS.md" <<<"$_ovr" && ok "the FILE-OVERSIZE finding NAMES the declared file" || bad "the FILE-OVERSIZE finding NAMES the declared file"
   # NEGATIVE CONTROL: with the same fixture skill dir and the SAME brain root but
   # the oversized profile removed, the run is clean — so the finding above is the
   # oversized AGENTS.md and not a fixture artifact.
-  rm -rf "$_big"
+  rm -rf "$_big"; printf '# family AGENTS\n' > "$_AG/profiles/family/AGENTS.md"
+  mv "$_AG/profiles/ops/AGENTS.md.keep" "$_AG/profiles/ops/AGENTS.md"
   _cln="$(OC_LINT_LAWS_TOOLS_DIR="$_FX/tools" OC_LAW_AGENTS_HOME="$_AG" bash "$SELF" 2>&1)"; RC=$?
   chk "the same fixture corpus without the oversized file is clean" 0 ""
   # --- J-F3 (#361): --consumers, the consumer sweep INVERTED ---------------
@@ -1363,12 +1394,13 @@ PFEOF
   chk "--consumers: ...and the HISTORY hit is still listed"      1 "HISTORY CHANGELOG.md:"
   chk "--consumers: ...and the refusal says what it means"       1 "ZERO law consumers"
 
-  # THE DERIVED HALF (#377 x J-F3). A tool cited ONLY in a profile's AGENTS.md
-  # has a law consumer: the brain files are law, they are DERIVED (one per
-  # profile, outside the skill tree), and a sweep that walked only the declared
-  # roster would report the exact false zero this verb exists to remove. The
-  # fixture is hermetic through OC_LAW_AGENTS_HOME, so this never reads the
-  # box's real brain files.
+  # THE DECLARED HALF (#377 x J-F3). A tool cited ONLY in a profile's AGENTS.md
+  # has a law consumer: the brain files are law and live outside the skill tree,
+  # and a sweep that walked only the declared SKILL roster would report the exact
+  # false zero this verb exists to remove. The fixture is hermetic through
+  # OC_LAW_AGENTS_HOME; `ops` is a roster member, and since #406 membership is a
+  # declaration, so a fixture profile outside the roster would (correctly) never
+  # reach this sweep.
   local _CH="$T/aghome"
   mkdir -p "$_CH/profiles/ops"
   printf 'Run `oc-good --resume <id>` when the chain stops.\n' > "$_CH/profiles/ops/AGENTS.md"
@@ -1382,7 +1414,7 @@ PFEOF
   OUTP="$(OC_LINT_LAWS_ROOT="$CR" OC_LINT_LAWS_CONSUMER_CORPUS="$CONS_ROSTER" \
     OC_LAW_AGENTS_HOME="$_CH" bash "$SELF" --consumers oc-good 2>"$T/err")"; RC=$?
   ERR="$(cat "$T/err")"
-  chk "--consumers NEG: without it, no derived LAW consumer" 0 "" "$_CH/profiles/ops/AGENTS.md"
+  chk "--consumers NEG: without it, no AGENTS LAW consumer" 0 "" "$_CH/profiles/ops/AGENTS.md"
 
   # A MISSING LAW FILE IS rc 3, NEVER "0 LAW". A sweep over a partial tree
   # answers the one question this verb exists to answer, with a false no.
@@ -1463,10 +1495,11 @@ classify_consumer() {
   case "$1" in
     tools/tests/*)             printf 'TEST';   return ;;
     tools/docs/RC-CONTRACT.md) printf 'REGISTER'; return ;;
-    # #377: the AGENTS.md population is DERIVED and lives OUTSIDE the skill tree
-    # (one per profile). It is the single most expensive law file in the system,
-    # so a tool cited only there HAS a law consumer — a sweep that ignored it
-    # would report the exact false zero this verb exists to remove.
+    # #377: the AGENTS.md population is a declared roster and lives OUTSIDE the
+    # skill tree (the default profile's file plus one per ROSTERED profile). It
+    # is the single most expensive law file in the system, so a tool cited only
+    # there HAS a law consumer — a sweep that ignored it would report the exact
+    # false zero this verb exists to remove.
     */AGENTS.md)               printf 'LAW';    return ;;
   esac
   case " $2 " in
@@ -1517,7 +1550,7 @@ consumers_sweep() {
   # classed HISTORY rather than dropped: a consumer sweep that hides a citation
   # site re-creates the defect it exists to fix. HISTORY never counts as LAW.
   list="$( { for rel in $roster; do printf '%s\n' "$rel"; done
-             # The derived AGENTS.md half (#377), appended as ABSOLUTE paths:
+             # The declared AGENTS.md half (#377/#406), appended as ABSOLUTE paths:
              # this is the population the lint's own corpus walk reads, and a
              # consumer sweep with a narrower idea of law drifts within a split.
              for _af in $(oc_law_agents_files 2>/dev/null); do printf '%s\n' "$_af"; done
@@ -1529,7 +1562,7 @@ consumers_sweep() {
   # would be lost with it.
   while IFS= read -r rel; do
     [ -n "$rel" ] || continue
-    # A derived AGENTS.md arrives ABSOLUTE (it is outside the skill tree); every
+    # A declared AGENTS.md arrives ABSOLUTE (it is outside the skill tree); every
     # roster name is skill-relative. Resolve once, so the loop has one form.
     case "$rel" in
       /*) _p="$rel" ;;
@@ -1572,25 +1605,33 @@ fi
 [ -d "$TOOLS_DIR" ] || { printf 'oc-lint-laws: tools dir missing: %s\n' "$TOOLS_DIR" >&2; exit 3; }
 
 ABS=""
-# factory #377: the AGENTS.md population is DERIVED, not declared. DEFAULT_CORPUS
+# factory #377/#406: the AGENTS.md population is a DECLARED ROSTER. DEFAULT_CORPUS
 # above stays a list of skill-relative law names (a declared name is a claim the
 # file is live law, and the corpus leg's hard exit 3 depends on that claim being
 # falsifiable). The brain files are a DIFFERENT population: they live outside the
-# skill tree, one per profile, and the count is not fixed — so they are read off
-# the disk by the shared helper (tools/lib/oc-law-corpus.sh, the ONE derivation
-# both rosters use) and appended here.
+# skill tree, one per profile, and #377 first read them off the disk with a
+# `profiles/*` glob. #406 measured what that cost — four of the nine profile dirs
+# on this box were test artefacts, three of them carrying a real config.toml and
+# a session db — so a scratch profile could join the digest and flip
+# `check-version` with no law change at all. Membership is therefore DECLARED in
+# tools/lib/oc-law-corpus.sh (the ONE list both rosters read): the default
+# profile's file plus the named profiles. A profile dir the list does not name is
+# never consulted, no matter what lands on disk.
 #
 # Only for the DEFAULT corpus. A `--file` run is a caller naming exactly what it
 # wants linted, and the selftest drives every leg that way to stay hermetic — so
 # appending the box's real brain files there would make a fixture leg read the
 # live tree, which is the isolation failure the selftest comments warn about.
-# OC_LAW_AGENTS_HOME points the derivation at a fixture when a test needs one.
+# OC_LAW_AGENTS_HOME points the resolution at a fixture when a test needs one.
 _AGENTS_ABS=""
 if [ -z "$FILES" ]; then
-  for _af in $(oc_law_agents_files); do
+  while IFS= read -r _af; do
+    [ -n "$_af" ] || continue
     [ -r "$_af" ] || { printf 'oc-lint-laws: AGENTS.md law file missing or unreadable: %s\n' "$_af" >&2; exit 3; }
     _AGENTS_ABS="$_AGENTS_ABS $_af"
-  done
+  done <<OCLAWABS
+$(oc_law_agents_files)
+OCLAWABS
 fi
 for f in ${FILES:- $DEFAULT_CORPUS}; do
   case "$f" in
@@ -1605,38 +1646,43 @@ done
 ABS="$ABS$_AGENTS_ABS"
 
 # ---------------------------------------------------------------------------
-# #398 — PROFILE SCOPE: a derived AGENTS.md this lane does not OWN is
+# #398 — PROFILE SCOPE: a declared AGENTS.md this lane does not OWN is
 # CLASSIFIED, not graded.
 #
-# THE DEFECT. `oc_law_agents_files` derives its population by globbing
-# `"$root"/profiles/*/AGENTS.md` (#377), which is correct for a population and
-# wrong for a JURISDICTION: the moment the glob was added, this gate began
-# grading `/root/.opencrabs/profiles/family/AGENTS.md` (411L/34097B, genuinely
-# over the cap) from an OPS lane that may not edit it — the ops AGENTS.md
-# session rule is "Do not edit the default-profile or non-ops brain files". A
-# gate that is red on day one for a file the grading lane is forbidden to touch
-# gets muted, and muting takes the real check with it. That is the same failure
-# this tool already refuses for out-of-tree § citations, so it is refused the
-# same way: PRINTED, COUNTED, NEVER FAILED. The file stays visible in every run
-# so it cannot be forgotten, and it never turns the exit code red.
+# THE DEFECT (still live under the declared roster). The roster names `family`
+# as well as `ops` because both are genuinely used profiles. That is correct for
+# a POPULATION and wrong for a JURISDICTION: this gate would grade
+# `/root/.opencrabs/profiles/family/AGENTS.md` (411L/34097B, genuinely over the
+# cap) from an OPS lane that may not edit it — the ops AGENTS.md session rule is
+# "Do not edit the default-profile or non-ops brain files". A gate that is red on
+# day one for a file the grading lane is forbidden to touch gets muted, and
+# muting takes the real check with it. That is the same failure this tool already
+# refuses for out-of-tree § citations, so it is refused the same way: PRINTED,
+# COUNTED, NEVER FAILED. The file stays visible in every run so it cannot be
+# forgotten, and it never turns the exit code red.
 #
-# THE REJECTED ALTERNATIVE, stated so it is not re-proposed: narrowing the glob
-# to the owning profile would leave family's AGENTS.md linted by NOTHING AT ALL,
-# because only `ops` carries this skill tree (`ls -d
+# THE REJECTED ALTERNATIVE, stated so it is not re-proposed: dropping `family`
+# from the roster would leave its AGENTS.md linted by NOTHING AT ALL, because
+# only `ops` carries this skill tree (`ls -d
 # /root/.opencrabs/profiles/*/skills/opencrabs-dev` -> ops only). Silence is
 # worse than a counted pass: a file nobody measures reads exactly like a file
 # that is fine. The classification therefore lives HERE, in the finding/exit
-# path, and the shared derivation is left untouched — it is the ONE derivation
-# shared with `oc-ledger`'s LAW_FILES and `test_agents_law_corpus.py` pins that
-# (#377 invariant).
+# path, and the shared roster is left as declared — it is the ONE list shared
+# with `oc-ledger`'s law digest and `test_agents_law_corpus.py` pins that (#377
+# invariant).
 #
 # WHO OWNS THIS TREE. The profile whose `skills/opencrabs-dev` IS this skill dir
 # (the live tree), or — when the skill dir is a worktree outside `profiles/` —
-# every profile that carries the skill at all. The derivation ROOT's own
-# `AGENTS.md` stays IN-PROFILE: it is not selected by the `profiles/*` glob that
-# created this defect, and excluding it would silently restore the #377 hole
-# (the most expensive file in the system, ungated) that the glob was added to
-# close.
+# every profile that carries the skill at all. The default profile's
+# `$root/AGENTS.md` stays IN-PROFILE: it is a roster member unconditionally and
+# belongs to no profile dir, and excluding it would silently restore the #377
+# hole (the most expensive file in the system, ungated) the population was
+# created to close.
+#
+# NOTE ON THE GLOB BELOW: the `profiles/*/` walks here discover which profile
+# OWNS this tree — a fact about this checkout, not about the law. They are NOT
+# the population: membership comes from OC_LAW_AGENTS_PROFILES, so a profile dir
+# that appears on disk still joins nothing.
 _ag_home="${OC_LAW_AGENTS_HOME:-$HOME/.opencrabs}"
 _ag_owners=""; _ag_exact=0
 if [ -n "$_AGENTS_ABS" ]; then
@@ -1677,13 +1723,17 @@ fi
 # factory #377: `--corpus` answers "what does this gate actually read" about the
 # gate itself. The measured defect (#377) was `DEFAULT_CORPUS n=21 members
 # matching AGENTS: []` — a fact only findable by reading the source array by
-# hand. A derived population MUST be reportable or it is unfalsifiable: a
-# derivation that silently resolved nothing reads exactly like a clean corpus.
+# hand. A DECLARED roster MUST be reportable or it is unfalsifiable: a
+# resolution that silently returned nothing reads exactly like a clean corpus,
+# and #406 makes the roster itself the thing worth printing — an enrolment that
+# happened in code and nowhere visible would be the same blindness one level up.
 if [ "$SHOW_CORPUS" = 1 ]; then
+  printf 'DECLARED AGENTS roster: %s\n' \
+    "${OC_LAW_AGENTS_PROFILES[*]:-(empty)}"
   printf 'DEFAULT_CORPUS n=%s members matching AGENTS: %s\n' \
     "$(printf '%s\n' $DEFAULT_CORPUS | grep -c .)" \
     "$(printf '%s\n' $DEFAULT_CORPUS | grep -c 'AGENTS' || true)"
-  oc_law_agents_list "AGENTS-derived"
+  oc_law_agents_list "AGENTS-roster"
   # #398: the SCOPE decision is reported for the same reason the population is —
   # an exemption that is not printed is indistinguishable from a check that
   # silently stopped running.

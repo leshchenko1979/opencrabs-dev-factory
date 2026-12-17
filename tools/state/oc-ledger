@@ -225,7 +225,8 @@ if [ -f "$_OC_DIR/lib/oc-law-corpus.sh" ]; then
   . "$_OC_DIR/lib/oc-law-corpus.sh"
 else
   oc_law_agents_files() { return 0; }
-  oc_law_agents_list() { printf '%s: 0 derived AGENTS.md member(s) (helper absent)\n' "${1:-AGENTS}"; return 0; }
+  oc_law_agents_list() { printf '%s: 0 declared AGENTS.md member(s) (helper absent)\n' "${1:-AGENTS}"; return 0; }
+  OC_LAW_AGENTS_PROFILES=()
 fi
 STATE_DIR_DEFAULT="${OC_DEV_STATE:-$HOME/.opencrabs/profiles/ops/opencrabs-dev}"
 LEDGER=""
@@ -2540,15 +2541,25 @@ law_digest() {
     fi
     out="$out$f:$h"$'\n'
   done
-  # factory #377: the AGENTS.md population is DERIVED (#377), appended to the
-  # digest here rather than added to LAW_FILES above. Measured 2026-12-13:
-  # LAW_FILES n=19 members matching AGENTS: [] — so an AGENTS.md law change
-  # shipped without moving the digest. The two populations stay APART on
-  # purpose: a LAW_FILES name is DECLARED and must be present (the refusal
-  # above), while a derived name is present BY CONSTRUCTION (the helper prints
-  # only files that exist), so it can never carry that refusal and must never
-  # be able to trigger it. Merging them would make a missing brain dir look
-  # like a deleted law file.
+  # factory #377/#406: the AGENTS.md population is a DECLARED ROSTER, appended
+  # to the digest here rather than added to LAW_FILES above. Measured
+  # 2026-12-13: LAW_FILES n=19 members matching AGENTS: [] — so an AGENTS.md law
+  # change shipped without moving the digest. #377 fixed that by reading the
+  # population off the disk with a `profiles/*` glob; #406 measured the cost and
+  # replaced it with a committed list (tools/lib/oc-law-corpus.sh), because four
+  # of the nine live profile dirs were test artefacts — three of them with a
+  # config.toml and a session db — and a scratch profile could flip
+  # `check-version` to MISMATCH / UNBUMPED-LAW with no law change at all.
+  #
+  # The two populations stay APART on purpose: a LAW_FILES name is DECLARED and
+  # must be present (the refusal above), while a roster name that is absent
+  # simply resolves to nothing (a tree without that profile), so it can never
+  # carry that refusal and must never be able to trigger it. Merging them would
+  # make a missing brain dir look like a deleted law file.
+  #
+  # STILL OPEN (#406): the DEFAULT profile's $root/AGENTS.md is a member
+  # unconditionally and lives outside this repo, so its edits still move the
+  # digest without a skill bump. That half of the defect is not addressed here.
   #
   # The path is ABSOLUTE and keyed by its own name in the digest line, because
   # the population spans several profiles and a bare `AGENTS.md` would collide
@@ -3937,13 +3948,14 @@ cmd_selftest() {
   export OC_TOOLS_NOLOG=1
   local T P=0 F=0
   T="$(mktemp -d)"; mkdir -p "$T/state" "$T/skill/tools/tests"
-  # factory #377: the AGENTS.md population is DERIVED from $HOME/.opencrabs, so a
-  # selftest that did not redirect it would read — and DIGEST — the box's real
-  # brain files. Two consequences, both bad: the legs stop being hermetic, and
+  # factory #377/#406: the AGENTS.md population is a DECLARED roster resolved
+  # under $OC_LAW_AGENTS_HOME (default $HOME/.opencrabs), so a selftest that did
+  # not redirect it would read — and DIGEST — the box's real brain files. Two
+  # consequences, both bad: the legs stop being hermetic, and
   # `law-digest-moves-with-law` could pass or fail depending on whether someone
-  # edited a live AGENTS.md. Point the derivation at a fixture corpus instead,
-  # shaped like the real one (a home AGENTS.md plus a per-profile one) so the
-  # population legs below measure the derivation rather than a single file.
+  # edited a live AGENTS.md. Point it at a fixture corpus instead, shaped like the
+  # real one: a home AGENTS.md plus `profiles/ops` (a ROSTER member, so the
+  # per-profile leg below has something to measure).
   export OC_LAW_AGENTS_HOME="$T/brain"
   mkdir -p "$T/brain/profiles/ops"
   printf '# fixture AGENTS (home)\n' > "$T/brain/AGENTS.md"
@@ -4862,9 +4874,30 @@ EOF
   printf '# fixture AGENTS (ops profile) — EDITED\n' > "$T/brain/profiles/ops/AGENTS.md"
   _ldg2="$(bash "$ME" law-digest --json 2>/dev/null | jq -r '.current')"
   if [ -n "$_ldg2" ] && [ "$_ldg2" != "$_ldg1" ]; then ok; else bad "law-digest-moves-with-profile-AGENTS-md (#377: a profile AGENTS.md is law too)"; fi
-  # The derivation must NOT have become a way to smuggle the declared half's
+  # ---- factory #406: a profile OUTSIDE the roster must not touch the digest ---
+  # This is the defect in its ledger form: measured 2026-12-16, four of nine live
+  # profile dirs were test artefacts, so creating one flipped check-version to
+  # MISMATCH / UNBUMPED-LAW with no law change, and deleting it flipped back. The
+  # probe is given everything a discovery predicate might use — AGENTS.md, a
+  # config.toml, a session db — because #406 refuted "has config.toml" and "has
+  # a db" as predicates with exactly that measurement.
+  mkdir -p "$T/brain/profiles/scratch"
+  printf '# scratch AGENTS (NOT rostered)\n' > "$T/brain/profiles/scratch/AGENTS.md"
+  printf '[agent]\napproval_policy = "auto-always"\n' > "$T/brain/profiles/scratch/config.toml"
+  printf 'not-a-db' > "$T/brain/profiles/scratch/opencrabs.db"
+  _ldg3="$(bash "$ME" law-digest --json 2>/dev/null | jq -r '.current')"
+  if [ -n "$_ldg3" ] && [ "$_ldg3" = "$_ldg2" ]; then ok; else bad "law-digest-ignores-unrostered-profile (#406: a dir on disk joined the digest)"; fi
+  # …and the SAME file becomes law the moment the roster NAMES it. Without this
+  # arm the leg above could pass because the population ignored profiles
+  # wholesale — the #377 hole reopened. Resolved by overriding the list at the
+  # helper, which is the only supported enrolment path.
+  _ldg4="$(OC_LAW_AGENTS_HOME="$T/brain" bash -c '. "$1"; OC_LAW_AGENTS_PROFILES=(ops family scratch); oc_law_agents_files' \
+    _ "$(_oc_dirname "$(_oc_dirname "$ME")")/lib/oc-law-corpus.sh" 2>/dev/null | wc -l | tr -d ' ')"
+  if [ "$_ldg4" = "3" ]; then ok; else bad "law-digest-enrols-a-rostered-profile (#406: declaring a profile must add its AGENTS.md; got $_ldg4 member(s))"; fi
+  rm -rf "$T/brain/profiles/scratch"
+  # The roster must NOT have become a way to smuggle the declared half's
   # refusal: an EMPTY population is legal (a tree with no profiles), and the
-  # digest must still compute. A derivation that errored on an empty root would
+  # digest must still compute. A resolver that errored on an empty root would
   # make every fixture without a brain dir red for the wrong reason.
   _ldg_empty="$(OC_LAW_AGENTS_HOME="$T/nobrain" bash "$ME" law-digest --json 2>/dev/null | jq -r '.current')"
   if [ -n "$_ldg_empty" ] && [ "$_ldg_empty" != "null" ]; then ok; else bad "law-digest-empty-population-still-computes"; fi
