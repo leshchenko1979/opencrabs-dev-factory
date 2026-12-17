@@ -572,8 +572,19 @@ shipwait_candidate_built_sha() { # $1=run id -> echo the built sha; rc 0 decodab
 # artifact contains it), and refusing it outright would hang every coalesced
 # ship to its timeout. What pass 2 may NOT do is win while an exact build is on
 # offer, which is precisely how the peer run took the swap leg.
-poll_select_run() { # $1=runs json $2=expected sha (may be empty) -> RUN_ID, B_SHA
+poll_select_run() { # $1=runs json $2=expected sha (may be empty) -> RUN_ID, B_SHA, SELECT_EXACT
   local json="${1:-}" want="${2:-}" rid="" cand="" exact_id="" exact_sha="" first_id="" first_sha=""
+  # factory #412: SELECT_EXACT records WHICH pass selected the run, because the
+  # two passes make different claims. Pass 1 found a run that BUILT $want: what
+  # this poll was asked about, no further evidence needed. Pass 2 found only a
+  # NEWER run that decoded to some other sha — the old warning ASSERTED that
+  # such a run is a "coalesced carrier run [that] contains $want" and never
+  # checked, so a listing that had lost the run which built $want could
+  # substitute an unrelated (already-deployed) sha and the verdict path below
+  # reported "nothing to do" rc 0 for a build nobody ever observed. Emission of
+  # a verdict off a pass-2 selection therefore requires containment to be
+  # VERIFIED (poll_containment_check, below).
+  SELECT_EXACT=0
   for rid in $(printf '%s' "$json" | jq -r '.workflow_runs[].id // empty' 2>/dev/null); do
     cand="$(shipwait_candidate_built_sha "$rid" || true)"
     if [ -z "$cand" ]; then
@@ -590,13 +601,80 @@ poll_select_run() { # $1=runs json $2=expected sha (may be empty) -> RUN_ID, B_S
     fi
   done
   if [ -n "$exact_id" ]; then
-    RUN_ID="$exact_id"; B_SHA="$exact_sha"
+    RUN_ID="$exact_id"; B_SHA="$exact_sha"; SELECT_EXACT=1
   else
-    RUN_ID="$first_id"; B_SHA="$first_sha"
+    RUN_ID="$first_id"; B_SHA="$first_sha"; SELECT_EXACT=0
     if [ -n "$first_id" ] && [ -n "$want" ]; then
-      echo "poll: no run built $want exactly — reporting newest decodable run $first_id (built $first_sha; a coalesced carrier run contains $want)" >&2
+      # NO containment claim here. This says what was OBSERVED (no exact build
+      # in the listing, so the newest decodable run is being considered) and
+      # leaves the "does it actually contain $want" question to
+      # poll_containment_check, which asks GitHub. The pre-#412 text asserted
+      # "a coalesced carrier run contains $want" without asking anyone.
+      echo "poll: no run built $want exactly — considering newest decodable run $first_id (built $first_sha); containment of $want NOT yet verified" >&2
     fi
   fi
+}
+
+# factory #412 — DOES THE SELECTED RUN ACTUALLY CONTAIN THE REQUESTED SHA?
+#
+# Pass 2 of poll_select_run may legitimately select a run whose built sha is a
+# DESCENDANT of the requested one: a coalesced carrier run folds our commit into
+# a later tip and its artifact does contain our work (#331). It may also select
+# a run that is COMPLETELY UNRELATED — and the verdict path used to treat both
+# the same, so a poll that never saw a build of $want could print
+# "nothing to do: <some other sha> already deployed" and exit 0. Measured in
+# production (LEG5, after a carrier workflow rename): 12 re-arms in 1h12m, each
+# reading success for a sha whose build was never observed.
+#
+# The authority is GitHub's own commit comparison, the same instrument
+# oc-audit-ship uses for ancestry: `compare/$want...$built` is `ahead` when
+# $built is ahead of $want, i.e. when $built CONTAINS $want. `identical` is the
+# same statement for equal shas. Anything else — `behind`, `diverged` — means
+# the run does NOT contain the requested commit; an unreadable answer means we
+# did not learn either way and must not guess (#84/#932: an unreadable
+# predicate is never a negative answer).
+#
+# Sets POLL_CONTAIN (ok | no | unreadable) and POLL_CONTAIN_DETAIL (the status
+# or why there is none); rc 0 = verified, 1 = NOT verified (definitive),
+# 2 = could not be read.
+#
+# CALLED ONCE PER SELECTED RUN, not once per poll tick: the verdict is cached
+# against ($RUN_ID, $want) and only a DIFFERENT selected run re-asks. An
+# UNREADABLE answer is deliberately NOT cached — caching it would turn one API
+# blip into a permanent "no" for that run, which is the very conflation this
+# helper exists to prevent; a definitive ok/no is stable and is cached.
+poll_containment_check() { # $1=want $2=run id -> POLL_CONTAIN, POLL_CONTAIN_DETAIL
+  local want="${1:-}" rid="${2:-}" bsha="${3:-}" st="" crc=0
+  POLL_CONTAIN="unreadable"; POLL_CONTAIN_DETAIL="no run selected"
+  [ -n "$want" ] || { POLL_CONTAIN="ok"; POLL_CONTAIN_DETAIL="undispatched poll"; return 0; }
+  [ -n "$rid" ] && [ -n "$bsha" ] || return 2
+  if [ "${CONTAIN_CACHE_ID:-}" = "$rid" ] && [ "${CONTAIN_CACHE_WANT:-}" = "$want" ]; then
+    POLL_CONTAIN="${CONTAIN_CACHE_VERDICT:-unreadable}"
+    POLL_CONTAIN_DETAIL="${CONTAIN_CACHE_DETAIL:-cached}"
+  else
+    st="$("$GH" api "repos/$FORK/compare/${want}...${bsha}" --jq .status 2>/dev/null)" || st=""
+    case "$st" in
+      ahead|identical) POLL_CONTAIN="ok"; POLL_CONTAIN_DETAIL="compare $st" ;;
+      behind|diverged) POLL_CONTAIN="no"; POLL_CONTAIN_DETAIL="compare $st" ;;
+      *)               POLL_CONTAIN="unreadable"; POLL_CONTAIN_DETAIL="compare unreadable (${st:-<no answer>})" ;;
+    esac
+    # cache DEFINITIVE verdicts only (see header)
+    if [ "$POLL_CONTAIN" != "unreadable" ]; then
+      CONTAIN_CACHE_ID="$rid"; CONTAIN_CACHE_WANT="$want"
+      CONTAIN_CACHE_VERDICT="$POLL_CONTAIN"; CONTAIN_CACHE_DETAIL="$POLL_CONTAIN_DETAIL"
+    fi
+    if [ "$POLL_CONTAIN" = "ok" ]; then
+      echo "poll: containment VERIFIED — run $rid (built ${bsha:0:8}) contains ${want:0:8} ($POLL_CONTAIN_DETAIL)" >&2
+    else
+      echo "poll: containment NOT verified — run $rid (built ${bsha:0:8}) vs ${want:0:8}: $POLL_CONTAIN_DETAIL" >&2
+    fi
+  fi
+  case "$POLL_CONTAIN" in
+    ok) return 0 ;;
+    no) return 1 ;;
+    *)  crc=2 ;;
+  esac
+  return "$crc"
 }
 
 # ============================================================================
@@ -780,6 +858,36 @@ case "$MODE" in
       fi
       DEP="$(cat "$DEPLOYED" 2>/dev/null || echo none)"
       plan "latest green run=$RUN_ID built sha=$B_SHA deployed=$DEP"
+      # factory #412 — A FALLBACK SELECTION IS NOT A VERDICT. Everything below
+      # this block ends the poll WITH a statement about a sha (SWAP PENDING,
+      # "nothing to do … already deployed", a timeout, or an armed swap). When
+      # the poll was given --sha and pass 2 had to substitute a newer run, that
+      # run must be PROVEN to contain the requested commit before any of those
+      # statements may be made: otherwise a listing that has lost the run which
+      # built our sha (a carrier workflow rename, a pruned run, a peer's older
+      # green) substitutes an unrelated — typically ALREADY DEPLOYED — sha and
+      # the poll prints "nothing to do: <not-ours> already deployed" rc 0. That
+      # is a success claim for a build nobody ever observed, and it is what
+      # burned 12 LEG5 re-arms in 1h12m in production.
+      #
+      # The check is CACHED per selected run (poll_containment_check), so this
+      # costs ONE `gh api compare` per distinct run, not one per tick. Within
+      # the --wait window an unverified selection is "not yet" — a genuine
+      # coalesced carrier run may still be on its way — so the loop keeps
+      # waiting; at the deadline it refuses with rc 5, the registered code for
+      # "poll reached no verdict", which no consumer needs a new arm for. With
+      # --wait 0 the deadline IS now, so the refusal is immediate.
+      if [ -n "$SHA" ] && [ "${SELECT_EXACT:-0}" != 1 ]; then
+        if ! poll_containment_check "$SHA" "$RUN_ID" "$B_SHA"; then
+          if [ "$(date +%s)" -lt "$POLL_DEADLINE" ]; then
+            plan "poll --wait: run $RUN_ID (built ${B_SHA:0:8}) is NOT verified to contain ${SHA:0:8} ($POLL_CONTAIN_DETAIL) — waiting for a run that does"
+            sleep "$POLL_INTERVAL"
+            continue
+          fi
+          shadow_log poll "$B_SHA" "-" "containment-unverified:$RUN_ID"
+          die 5 "poll: no run built ${SHA:0:8} — listed $(oc_deploy_wf)@${CARRIER_REF} found run $RUN_ID (built ${B_SHA:0:8}) and containment NOT verified ($POLL_CONTAIN_DETAIL); refusing to report a verdict"
+        fi
+      fi
       # Ship-pending law (defect family: 2e161df3 + ebbae0aa rc=5 misses,
       # disposed n=2003): when a ship dispatched a SPECIFIC sha (--sha), that
       # sha going GREEN means the swap is PENDING — the deployed marker

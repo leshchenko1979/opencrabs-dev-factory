@@ -101,6 +101,17 @@ case "$*" in
     printf '{"jobs":[{"name":"ORDER gates"},{"name":"Linux amd64 (%s, telegram)"}]}\\n' "$OC_TEST_SHIPPED" ;;
   *actions/runs/*)
     echo '{"status":"completed","conclusion":"success"}' ;;
+  # factory #412 — the poll's containment gate asks compare/<want>...<built>.
+  # In THIS fixture the peer run's tip is a DESCENDANT of the shipped sha (see
+  # GH_STUB's note), so `ahead` is truthful: the substituted run really does
+  # contain the requested commit. Answering `{}` would make the gate read
+  # "unreadable" and refuse — correct behaviour, but it would turn this #331
+  # recency control into a #412 refusal leg, already covered by deploy-selftest
+  # 412a/412b/412c.
+  *compare/*)
+    # Honour --jq like the real gh: the poll asks for `.status` and parses the
+    # bare word, not JSON.
+    case "$*" in *"--jq"*) echo ahead ;; *) echo '{"status":"ahead"}' ;; esac ;;
   *) echo '{}' ;;
 esac
 """

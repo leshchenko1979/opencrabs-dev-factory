@@ -150,6 +150,7 @@ INSERT INTO sessions VALUES ('e2222222-2222-4222-8222-222222222222','subagent: f
   local SRC_STATUS="$OC_TOOLS_DIR/ship/oc-status" SRC_SEAL="$OC_TOOLS_DIR/ship/oc-seal"
   check_rc() { if [ "$2" = "$3" ]; then pass=$((pass+1)); else fail=$((fail+1)); echo "SELFTEST FAIL: $1 rc=$2 want=$3"; fi; }
   check_has() { case "$2" in *"$3"*) pass=$((pass+1)) ;; *) fail=$((fail+1)); echo "SELFTEST FAIL: $1 missing: $3" ;; esac; }
+  check_not_has() { case "$2" in *"$3"*) fail=$((fail+1)); echo "SELFTEST FAIL: $1 must NOT contain: $3" ;; *) pass=$((pass+1)) ;; esac; }
   check_lacks() { case "$2" in *"$3"*) fail=$((fail+1)); echo "SELFTEST FAIL: $1 must NOT contain: $3" ;; *) pass=$((pass+1)) ;; esac; }
   # stubs
   printf '#!/usr/bin/env bash\nexit 0\n' > "$SD/tools/val-ok";       chmod +x "$SD/tools/val-ok"
@@ -258,12 +259,41 @@ fi
 #                          never the thing that decides these legs)
 if [ -n "${OC_TEST_PIN_OWN:-}" ]; then
   case "$*" in
+    # factory #412: THE COMMIT-COMPARISON ARM. `oc-status` no longer ASSERTS
+    # that a fallback run contains the requested sha — it asks GitHub
+    # (`compare/<want>...<built>`, projected by --jq to bare `.status`), so the
+    # stub has to answer that shape. UNSET => `diverged`: the fallback run is
+    # NOT proven to contain anything, which is the honest default for a fixture
+    # that has no git ancestry to compare. Legs that want the coalesced-carrier
+    # case set `ahead`.
+    #   OC_TEST_PIN_COMPARE       the status to answer (ahead|identical|behind|diverged)
+    #   OC_TEST_PIN_COMPARE_FAIL  1 => the read itself fails (rc 1, no answer)
+    #   OC_TEST_PIN_COMPARE_LOG   append one line per call, so a leg can count
+    #                             them (the once-per-run cache is an assertion,
+    #                             not a comment)
+    *'compare/'*)
+      [ -n "${OC_TEST_PIN_COMPARE_LOG:-}" ] && echo "$*" >> "$OC_TEST_PIN_COMPARE_LOG"
+      [ -n "${OC_TEST_PIN_COMPARE_FAIL:-}" ] && { echo "HTTP 502: Bad Gateway" >&2; exit 1; }
+      printf '%s\n' "${OC_TEST_PIN_COMPARE:-diverged}"; exit 0 ;;
     *runs?status=success*)
       # oc-status's poll listing: peer FIRST (newest), own second. A poll that
       # ranks by RECENCY names the peer; one that ranks by IDENTITY names own.
-      printf '{"workflow_runs":[{"id":%s},{"id":%s}]}\n' \
-        "${OC_TEST_PIN_PEER:?OC_TEST_PIN_PEER unset with OC_TEST_PIN_OWN}" \
-        "$OC_TEST_PIN_OWN"; exit 0 ;;
+      #   OC_TEST_PIN_OMIT_OWN  1 => drop the OWN run from the listing entirely.
+      #     That is the #412 production shape, not a convenience: after the
+      #     carrier workflow rename the run that BUILT the requested sha was
+      #     STRUCTURALLY INVISIBLE to the listing (it lived under a filename
+      #     resolved at a different ref), so pass 1 had nothing to find and pass
+      #     2 substituted an unrelated run. With #331's full listing the own run
+      #     is always present, pass 1 always finds an exact build, and a leg
+      #     built on it asserts the gate by never reaching it — vacuous.
+      if [ -n "${OC_TEST_PIN_OMIT_OWN:-}" ]; then
+        printf '{"workflow_runs":[{"id":%s}]}\n' \
+          "${OC_TEST_PIN_PEER:?OC_TEST_PIN_PEER unset with OC_TEST_PIN_OWN}"
+      else
+        printf '{"workflow_runs":[{"id":%s},{"id":%s}]}\n' \
+          "${OC_TEST_PIN_PEER:?OC_TEST_PIN_PEER unset with OC_TEST_PIN_OWN}" \
+          "$OC_TEST_PIN_OWN"
+      fi; exit 0 ;;
     *workflows/quick-build-linux.yml/runs*event=workflow_dispatch*)
       printf '{"workflow_runs":[{"id":%s,"created_at":"%s"},{"id":%s,"created_at":"%s"}]}\n' \
         "${OC_TEST_PIN_PEER:?OC_TEST_PIN_PEER unset with OC_TEST_PIN_OWN}" \
@@ -1675,6 +1705,7 @@ P363GIT
   out="$(OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_GH="$SD/gh" OC_DEPLOY_CARRIER="$SD/tools/carrier" \
     OC_TEST_PIN_OWN=331002 OC_TEST_PIN_PEER=331001 OC_TEST_PIN_SHA="$SHA2" \
     OC_TEST_PIN_PEER_SHA="$_tip331" OC_TEST_PIN_TIP="$_tip331" \
+    OC_TEST_PIN_COMPARE=ahead \
     "$STATUS_BIN" poll --sha "$SHA2" --wait 0 2>&1)"; rc=$?
   check_rc "331-status-poll-rc" "$rc" 0
   check_has "331-status-poll-names-own-sha" "$out" "built sha=$SHA2"
@@ -1696,6 +1727,7 @@ P363GIT
     out="$(OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_GH="$SD/gh" OC_DEPLOY_CARRIER="$SD/tools/carrier" \
       OC_TEST_PIN_OWN=331002 OC_TEST_PIN_PEER=331001 OC_TEST_PIN_SHA="$SHA2" \
       OC_TEST_PIN_PEER_SHA="$_tip331" OC_TEST_PIN_TIP="$_tip331" \
+      OC_TEST_PIN_COMPARE=ahead \
       "$_neuter331s" poll --sha "$SHA2" --wait 0 2>&1)"; rc=$?
     check_rc "331-neuter-status-rc" "$rc" 0
     check_has "331-neuter-status-peer-wins" "$out" "built sha=$_tip331"
@@ -1705,6 +1737,85 @@ P363GIT
     esac
   fi
   rm -f "$_neuter331s"
+
+  # 412a. A FALLBACK SELECTION IS NOT A VERDICT (factory #412). The production
+  #      shape, reproduced EXACTLY: the listing has LOST the run that built our
+  #      sha (a carrier workflow rename made it structurally invisible), so pass
+  #      2 substitutes a newer run — and that run is ALREADY DEPLOYED. Before
+  #      the fix the poll printed "nothing to do: <not-ours> already deployed"
+  #      rc 0: a success claim for a build nobody ever observed. That is what
+  #      burned 12 LEG5 re-arms in 1h12m.
+  #
+  #      OC_TEST_PIN_OMIT_OWN=1 is what makes this leg mean anything: with the
+  #      own run present pass 1 finds an exact build, the gate never runs, and
+  #      the leg would pass on a poll with no containment check at all.
+  _412_prev_dep="$(cat "$SD/deployed.sha" 2>/dev/null || true)"
+  printf '%s\n' "$_tip331" > "$SD/deployed.sha"
+  out="$(OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_GH="$SD/gh" OC_DEPLOY_CARRIER="$SD/tools/carrier" \
+    OC_TEST_PIN_OWN=331002 OC_TEST_PIN_PEER=331001 OC_TEST_PIN_SHA="$SHA2" \
+    OC_TEST_PIN_PEER_SHA="$_tip331" OC_TEST_PIN_TIP="$_tip331" OC_TEST_PIN_OMIT_OWN=1 \
+    OC_TEST_PIN_COMPARE=diverged \
+    "$STATUS_BIN" poll --sha "$SHA2" --wait 0 2>&1)"; rc=$?
+  check_rc "412-fallback-unverified-rc" "$rc" 5
+  check_has "412-fallback-unverified-names-no-run" "$out" "no run built"
+  check_lacks "412-fallback-unverified-not-already-deployed" "$out" "already deployed"
+
+  # 412a-neuter. THE CONTROL: drop the containment gate (SELECT_EXACT ignored)
+  #      and the SAME fixture must relapse to rc 0 + "already deployed". Without
+  #      this, 412a could be passing because of the fixture rather than the gate.
+  _neuter412="$OC_TOOLS_DIR/ship/.oc-status-neuter412-$$"
+  sed 's@\[ "${SELECT_EXACT:-0}" != 1 \]@[ "${SELECT_EXACT:-0}" = 9 ]@' \
+    "$STATUS_BIN" > "$_neuter412" 2>/dev/null || true
+  chmod +x "$_neuter412"
+  if cmp -s "$STATUS_BIN" "$_neuter412"; then
+    fail=$((fail+1)); echo "SELFTEST FAIL: 412a-neuter the sed matched NOTHING (the neuter control is vacuous)"
+  else
+    out="$(OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_GH="$SD/gh" OC_DEPLOY_CARRIER="$SD/tools/carrier" \
+      OC_TEST_PIN_OWN=331002 OC_TEST_PIN_PEER=331001 OC_TEST_PIN_SHA="$SHA2" \
+      OC_TEST_PIN_PEER_SHA="$_tip331" OC_TEST_PIN_TIP="$_tip331" OC_TEST_PIN_OMIT_OWN=1 \
+      OC_TEST_PIN_COMPARE=diverged \
+      "$_neuter412" poll --sha "$SHA2" --wait 0 2>&1)"; rc=$?
+    check_rc "412-neuter-rc" "$rc" 0
+    check_has "412-neuter-relapses" "$out" "already deployed"
+  fi
+  rm -f "$_neuter412"
+
+  # 412b. THE LEGITIMATE COALESCED CASE STILL WINS (#331 must not regress). The
+  #      substituted run DOES contain our commit (compare says `ahead`), so the
+  #      poll may take it — verified containment, not an assumption. Same
+  #      production shape (own run absent), only the comparison differs.
+  #      `deployed.sha` is an OLDER sha here, NOT the substituted run's own: on
+  #      the real coalesced path the substituted tip has not been swapped yet,
+  #      which is exactly why the poll may proceed to the swap decision. (An
+  #      earlier version of this leg wrote $_tip331 into deployed.sha, making
+  #      "already deployed" the CORRECT verdict and the leg unreachable.)
+  printf '%s\n' "$SHA2" > "$SD/deployed.sha"
+  out="$(OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_GH="$SD/gh" OC_DEPLOY_CARRIER="$SD/tools/carrier" \
+    OC_TEST_PIN_OWN=331002 OC_TEST_PIN_PEER=331001 OC_TEST_PIN_SHA="$SHA2" \
+    OC_TEST_PIN_PEER_SHA="$_tip331" OC_TEST_PIN_TIP="$_tip331" OC_TEST_PIN_OMIT_OWN=1 \
+    OC_TEST_PIN_COMPARE=ahead \
+    "$STATUS_BIN" poll --sha "$SHA2" --wait 0 2>&1)"; rc=$?
+  check_rc "412-coalesced-verified-rc" "$rc" 0
+  check_has "412-coalesced-verified-names-run" "$out" "built sha=$_tip331"
+  # The verdict is about the SUBSTITUTED run, not the deployed marker: the poll
+  # must never claim the requested sha is already deployed when it is not.
+  check_not_has "412-coalesced-verified-not-already-deployed" "$out" "already deployed"
+
+  # 412c. AN UNREADABLE COMPARISON IS NEVER A NEGATIVE (#84/#932). The compare
+  #      call fails outright; the poll must refuse (rc 5) rather than fall back
+  #      to either "ok" or the old substitution verdict — and the log proves the
+  #      gate actually ASKED, so this leg cannot pass on a path that never runs.
+  : > "$T/412-compare.log"
+  out="$(OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_GH="$SD/gh" OC_DEPLOY_CARRIER="$SD/tools/carrier" \
+    OC_TEST_PIN_OWN=331002 OC_TEST_PIN_PEER=331001 OC_TEST_PIN_SHA="$SHA2" \
+    OC_TEST_PIN_PEER_SHA="$_tip331" OC_TEST_PIN_TIP="$_tip331" OC_TEST_PIN_OMIT_OWN=1 \
+    OC_TEST_PIN_COMPARE_FAIL=1 OC_TEST_PIN_COMPARE_LOG="$T/412-compare.log" \
+    "$STATUS_BIN" poll --sha "$SHA2" --wait 0 2>&1)"; rc=$?
+  check_rc "412-unreadable-rc" "$rc" 5
+  check_has "412-unreadable-says-unreadable" "$out" "NOT verified"
+  if [ -s "$T/412-compare.log" ]; then pass=$((pass+1)); else fail=$((fail+1)); echo "SELFTEST FAIL: 412 the containment gate never CALLED compare (leg would be vacuous — it would pass on a poll that never checks)"; fi
+  if [ -n "$_412_prev_dep" ]; then printf '%s\n' "$_412_prev_dep" > "$SD/deployed.sha"; else rm -f "$SD/deployed.sha"; fi
+  rm -f "$T/412-compare.log"
 
 
   # 6b. F-1 fusion (v0.4.97): ship --execute --wait N bounded-polls the run we
