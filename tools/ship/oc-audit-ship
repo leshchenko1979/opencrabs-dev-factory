@@ -270,13 +270,15 @@ jq -r --arg since "$SINCE_ISO" 'select((.tool=="oc-build" or .tool=="oc-deploy")
       BUILD_CONC=""; BUILD_RUN=""
       if command -v gh >/dev/null 2>&1; then
         BUILD_REPO="${OC_SHIP_AUDIT_REPO:-leshchenko1979/opencrabs}"
-        # factory #411 (COMPAT): the carrier workflow file is being renamed
-        # (quick-build-linux.yml -> ship-linux.yml). The listing decides which
-        # name this repo actually carries NOW; the old name is what a repo
-        # without the rename — and any name-agnostic stub — keeps answering.
+        # factory #411 (PASS 2): the carrier workflow file was renamed
+        # (quick-build-linux.yml -> ship-linux.yml) and the rename is LIVE. The
+        # listing decides which name this repo actually carries NOW, NEW name
+        # preferred; the pre-rename name stays as the historical fallback — what
+        # a repo without the rename, an unusable listing, and any name-agnostic
+        # stub keep answering.
         BUILD_WF="quick-build-linux.yml"
         if command -v oc_wf_resolve >/dev/null 2>&1; then
-          BUILD_WF="$(oc_wf_resolve gh "$BUILD_REPO" "" quick-build-linux.yml ship-linux.yml)"
+          BUILD_WF="$(oc_wf_resolve gh "$BUILD_REPO" "" ship-linux.yml quick-build-linux.yml)"
         fi
         BUILD_CAND="$(gh run list --repo "$BUILD_REPO" --workflow "$BUILD_WF" \
                         --created ">=$ts" --limit 100 --json databaseId,createdAt </dev/null 2>/dev/null \

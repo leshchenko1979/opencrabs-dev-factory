@@ -333,9 +333,11 @@ TOOLS_DIR="$OC_TOOLS_DIR"
 # lib/ root the bootstrap resolved, so a fixture copy keeps its isolation.
 if [ -f "$TOOLS_DIR/lib/oc-patch.sh" ]; then . "$TOOLS_DIR/lib/oc-patch.sh"; fi
 
-# factory #411 (COMPAT): the fork CI rename (quick-build-linux.yml ->
-# ship-linux.yml, pr-checks.yml -> gate.yml). Best-effort: a tree without the
-# lib keeps the old literal comparisons.
+# factory #411 (PASS 2): the fork CI rename (quick-build-linux.yml ->
+# ship-linux.yml, pr-checks.yml -> gate.yml), LIVE on the fork's main. The lib
+# resolves the file name (NEW name preferred, pre-rename name as the historical
+# fallback); oc_wf_same accepts both generations of a run's own `path`.
+# Best-effort: a tree without the lib keeps the explicit both-generation cases.
 if [ -f "$TOOLS_DIR/lib/oc-workflow-compat.sh" ]; then . "$TOOLS_DIR/lib/oc-workflow-compat.sh"; fi
 
 # (#343) child->lane resolution for LEG3's PRE-ROSTER read. The roster check
@@ -3246,14 +3248,20 @@ if [ "$FROM_MAIN" = "1" ]; then
       [ -n "$_dr_id" ] || continue
       case "$_dr_id" in *[!0-9]*) _dr_malformed=1; continue ;; esac
       [ "$_dr_hs" = "$SHA" ] || continue
-      # factory #411 (COMPAT): a run of EITHER generation of the carrier file
+      # factory #411 (PASS 2): a run of EITHER generation of the carrier file
       # counts as the push-triggered build (quick-build-linux.yml ->
-      # ship-linux.yml). oc_wf_same collapses the two; without the lib the
-      # literal compare, i.e. today's behaviour.
+      # ship-linux.yml, LIVE on the fork's main). KEEP oc_wf_same — it is not
+      # dead compat: pre-rename runs still exist in GitHub's history, and a
+      # literal compare would call one "a different workflow", converting a
+      # working historical adoption into a silent refusal. Without the lib,
+      # accept either generation.
       if command -v oc_wf_same >/dev/null 2>&1; then
         oc_wf_same "${_dr_path##*/}" quick-build-linux.yml || continue
       else
-        [ "${_dr_path##*/}" = "quick-build-linux.yml" ] || continue
+        case "${_dr_path##*/}" in
+          quick-build-linux.yml|ship-linux.yml) ;;
+          *) continue ;;
+        esac
       fi
       _dr_rid="$_dr_id"; break
     done <<< "$_dr_rows"

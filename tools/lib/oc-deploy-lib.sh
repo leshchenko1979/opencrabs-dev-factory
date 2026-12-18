@@ -97,10 +97,12 @@ CARRIER_REF="main"   # #410 (2026-12-17, owner order): `ci/quick-build-linux` is
 # resolves on main; the carrier was far behind (a moving count, never quoted as a
 # constant) with zero `forge test` in its ci-lane-impl.yml, and nothing merges FROM it.
 WF="quick-build-linux.yml"
-# factory #411 (TOOLSMITH step 1, COMPAT): the fork's carrier workflow file is
-# being renamed quick-build-linux.yml -> ship-linux.yml. $WF stays the OLD name
-# at THIS point on purpose: it is the fallback, and it is what every caller
-# already carries. oc_wf_resolve below swaps in the NEW name only when the repo
+# factory #411 (PASS 2, the preference INVERTED): the fork's carrier workflow
+# file was renamed quick-build-linux.yml -> ship-linux.yml and the rename is
+# LIVE on the fork's main. $WF stays the OLD name here because it is the
+# FALLBACK: it is what every caller already carries, what a tree without the
+# rename names, and what an UNMEASURED listing answers. oc_wf_resolve below
+# takes the NEW name as the preferred token and swaps it in only when the repo
 # PROVES it is there (see lib/oc-workflow-compat.sh), so a tree without the
 # rename — and every name-agnostic fixture — keeps today's exact behaviour.
 # NOTHING here changes CARRIER_REF or any --ref default (that is #410).
@@ -115,7 +117,7 @@ if [ -f "$_OC_WFCOMPAT_LIB" ]; then
     # cannot change mid-invocation. One extra gh read at most, not one per tick.
     if [ -n "${_OC_DEPLOY_WF:-}" ]; then printf '%s' "$_OC_DEPLOY_WF"; return 0; fi
     local n
-    n="$(oc_wf_resolve "${GH:-gh}" "$FORK" "$CARRIER_REF" "$WF" ship-linux.yml 2>/dev/null || true)"
+    n="$(oc_wf_resolve "${GH:-gh}" "$FORK" "$CARRIER_REF" ship-linux.yml "$WF" 2>/dev/null || true)"
     _OC_DEPLOY_WF="${n:-$WF}"
     printf '%s' "$_OC_DEPLOY_WF"
   }

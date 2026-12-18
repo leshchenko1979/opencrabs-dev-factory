@@ -1,26 +1,34 @@
-"""factory #411 — the fork CI rename, in COMPAT mode.
+"""factory #411 — the fork CI rename, PASS 2: the preference is INVERTED.
 
-The fork's workflows are being renamed (``quick-build-linux.yml`` ->
+The fork's workflows WERE renamed (``quick-build-linux.yml`` ->
 ``ship-linux.yml``, ``pr-checks.yml`` -> ``gate.yml``, ``ci-lane-impl.yml`` ->
-``ci-shared.yml``). The tools land BEFORE the fork changes, so every reader must
-work with ONLY the old names present AND switch to the new names the moment
-they appear. One home for both questions: ``tools/lib/oc-workflow-compat.sh``.
+``ci-shared.yml``) and the rename is LIVE on the fork's ``main`` since
+2026-12-17. Step 1 landed the compat shim BEFORE the rename; this pass inverts
+the preference: callers now pass the NEW name FIRST (the preferred token) and
+the PRE-RENAME name second (a historical fallback for a pinned old ref, a tree
+that has not renamed, and any fixture that answers no listing at all). One home
+for both questions: ``tools/lib/oc-workflow-compat.sh``.
 
 WHAT IS PINNED HERE, and why each leg is discriminating:
 
-1. ``oc_wf_resolve`` answers the NEW file name only when the repo's OWN listing
-   names it. Every non-answer — a gh that fails, a ``{}`` envelope, a stub that
-   serves the yml BODY for any contents path, jq absent — must answer the OLD
-   name. That is not politeness: an unreadable instrument that guessed the new
-   name would break every existing call site on the day it was installed, and
-   the pre-rename state IS the old name.
+1. ``oc_wf_resolve`` answers its FIRST name only when the repo's OWN listing
+   names it; every other outcome — the listed file is the second name, the
+   listing names neither, the gh call fails, a ``{}`` envelope, a stub that
+   serves the yml BODY for any contents path, jq absent — must answer the
+   SECOND name, which is the pre-rename one. A listing naming NEITHER is the
+   leg that actually discriminates the argument ORDER: with the pair reversed a
+   resolver would answer the new name there, and an unreadable instrument that
+   guessed the new name would break every existing call site.
 2. ``oc_wf_family`` / ``oc_wf_same`` collapse the two generations of ONE
    workflow onto one token, and keep an unrelated workflow distinct. Without
-   the negative leg, "everything is the same family" would pass.
+   the negative leg, "everything is the same family" would pass. They are NOT
+   dead compat: a pre-rename run still exists in GitHub's history, and a
+   literal compare would call it "a different workflow" — a silent refusal.
 3. END TO END through ``oc-features`` — a real tool, real argv, real rc — the
    resolver is shown to reach the FILE READ: renamed repo reads ``ship-linux.yml``
    (rc 0 with the right feature set), un-renamed repo reads the old name, and a
-   repo whose listing is unavailable still reads the old name.
+   repo whose listing is unavailable (or names neither file) still reads the old
+   name, which is the fallback.
 
 The mutation leg (a repo that carries ONLY the new name and answers NO listing)
 must fail rc 3. It is what proves the legs above are reading a MEASURED choice
@@ -39,7 +47,7 @@ import conftest as cf
 LIB = cf.TOOLS_DIR / "lib" / "oc-workflow-compat.sh"
 FEATURES = cf.tool_path("oc-features")
 
-CARRIER_YML = """name: quick-build-linux
+CARRIER_YML = """name: ship-linux
 on:
   workflow_dispatch:
     inputs:
@@ -61,7 +69,13 @@ jobs:
 #   .../contents/.github/workflows/<file>?ref=.. -> the FILE READ
 #
 # OC_WF_LISTING:  names  -> a listing naming ship-linux.yml
+#                 both   -> a listing naming BOTH generations (the preferred
+#                           token must win; with the pair reversed the old name
+#                           would win instead)
 #                 bare   -> a listing naming only quick-build-linux.yml
+#                 neither-> a listing naming NEITHER of the two (the leg that
+#                           discriminates the argument ORDER: the answer is the
+#                           SECOND name — the pre-rename fallback)
 #                 error  -> rc 1 (the API could not be asked)
 #                 body   -> the yml BODY (a stub that answers every contents
 #                           path with the file it serves — five fleet stubs do)
@@ -72,10 +86,12 @@ for a in "$@"; do
   case "$a" in
     repos/*/contents/.github/workflows\\?ref=*)
       case "${OC_WF_LISTING:-unset}" in
-        names) printf '[{"name":"ship-linux.yml","type":"file"},{"name":"other.yml","type":"file"}]\\n'; exit 0 ;;
-        bare)  printf '[{"name":"quick-build-linux.yml","type":"file"}]\\n'; exit 0 ;;
-        body)  printf 'name: %s\\n' quick-build-linux; exit 0 ;;
-        *)     echo "gh: 404 Not Found" >&2; exit 1 ;;
+        names)   printf '[{"name":"ship-linux.yml","type":"file"},{"name":"other.yml","type":"file"}]\\n'; exit 0 ;;
+        both)    printf '[{"name":"quick-build-linux.yml","type":"file"},{"name":"ship-linux.yml","type":"file"}]\\n'; exit 0 ;;
+        bare)    printf '[{"name":"quick-build-linux.yml","type":"file"}]\\n'; exit 0 ;;
+        neither) printf '[{"name":"other.yml","type":"file"},{"name":"another.yml","type":"file"}]\\n'; exit 0 ;;
+        body)    printf 'name: %s\\n' quick-build-linux; exit 0 ;;
+        *)       echo "gh: 404 Not Found" >&2; exit 1 ;;
       esac ;;
     repos/*/contents/.github/workflows/*)
       # the ref carries SLASHES (ci/quick-build-linux), so the query must be
@@ -93,15 +109,19 @@ exit 1
 """
 
 
-def _resolver(stub_dir, listing, new="ship-linux.yml", old="quick-build-linux.yml"):
-    """Drive oc_wf_resolve against a stub gh. Returns the token it printed."""
+def _resolver(stub_dir, listing, pref="ship-linux.yml", fb="quick-build-linux.yml"):
+    """Drive oc_wf_resolve against a stub gh. Returns the token it printed.
+
+    The call shape is the INVERTED one: PREFFERED name (the live name) first,
+    FALLBACK name (the pre-rename name) second.
+    """
     stub = stub_dir / "gh"
     stub.write_text(STUB)
     os.chmod(stub, 0o755)
     r = subprocess.run(
         ["bash", "-c",
-         '. "$1" || exit 9; oc_wf_resolve "$2" acme/carrier ci/quick-build-linux "$3" "$4"',
-         "_", str(LIB), str(stub), old, new],
+         '. "$1" || exit 9; oc_wf_resolve "$2" acme/carrier main "$3" "$4"',
+         "_", str(LIB), str(stub), pref, fb],
         capture_output=True, text=True, timeout=60,
         env={**os.environ, "OC_WF_LISTING": listing})
     assert r.returncode == 0, "resolver rc=%s\n%s" % (r.returncode, r.stderr)
@@ -116,24 +136,34 @@ def stub_dir(scratch):
 
 
 # ---------------------------------------------------------------------------
-# 1. the resolver: new name ONLY on a positive listing
+# 1. the resolver: preferred name ONLY on a positive listing
 # ---------------------------------------------------------------------------
-def test_listing_naming_the_new_file_resolves_to_it(stub_dir):
+def test_listing_naming_the_preferred_file_resolves_to_it(stub_dir):
     assert _resolver(stub_dir, "names") == "ship-linux.yml"
 
 
+def test_listing_naming_both_generations_picks_the_first_arg(stub_dir):
+    """The ARGUMENT ORDER, pinned: with both files present the PREFERRED
+    (first) token wins. If a caller passed the pair reversed, this answers the
+    old name instead — which no longer reads as the same thing."""
+    assert _resolver(stub_dir, "both") == "ship-linux.yml"
+
+
 def test_listing_with_only_the_old_file_keeps_the_old_name(stub_dir):
-    """The PRE-RENAME state — the one every call site must keep working in."""
+    """The PRE-RENAME state — the one a historical ref still carries."""
     assert _resolver(stub_dir, "bare") == "quick-build-linux.yml"
 
 
-@pytest.mark.parametrize("listing", ["unset", "error", "body"])
-def test_an_unusable_listing_answers_the_old_name(stub_dir, listing):
-    """Not a listing => not evidence.
+@pytest.mark.parametrize("listing", ["neither", "unset", "error", "body"])
+def test_an_unusable_or_silent_listing_answers_the_fallback(stub_dir, listing):
+    """Not a positive listing => not evidence => the FALLBACK (second arg).
 
-    ``body`` is the one that matters: a fixture that answers every contents
-    path with the yml it serves is NOT a listing, and reading it as "the new
-    name is there" would flip every stub in the fleet at once.
+    ``neither`` is the ORDER discriminator: a listing that names neither file
+    answers the pre-rename name, so a reverse-ordered call site would answer
+    the new name here instead. ``body`` is the one that matters for the fleet:
+    a fixture that answers every contents path with the yml it serves is NOT a
+    listing, and reading it as "the new name is there" would flip every stub in
+    the fleet at once.
     """
     assert _resolver(stub_dir, listing) == "quick-build-linux.yml"
 
@@ -143,7 +173,7 @@ def test_resolver_never_fails_when_gh_is_absent(scratch):
     r = subprocess.run(
         ["bash", "-c",
          '. "$1" || exit 9; oc_wf_resolve /nonexistent/gh acme/carrier "" '
-         'quick-build-linux.yml ship-linux.yml',
+         'ship-linux.yml quick-build-linux.yml',
          "_", str(LIB)],
         capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr
@@ -198,9 +228,11 @@ def carrier_repo(git_repo, scratch):
 
 
 def _features(repo, fx, stub, listing, file_knob="any"):
+    # `--ref main`: the one ref fork CI has had since #410 (the retired
+    # `ci/quick-build-linux` branch is gone, and a leg that pinned it would be
+    # testing a ref no caller can use any more).
     return subprocess.run(
-        ["bash", str(FEATURES), "--repo", str(repo.path),
-         "--ref", "ci/quick-build-linux"],
+        ["bash", str(FEATURES), "--repo", str(repo.path), "--ref", "main"],
         capture_output=True, text=True, timeout=120,
         env={**os.environ,
              "OC_CARRIER_GH": str(stub), "OC_WF_FX": str(fx),
@@ -229,20 +261,27 @@ def test_unrenamed_repo_still_reads_the_old_file(carrier_repo):
     assert r.stdout.strip() == "telegram", "got %r" % r.stdout
 
 
-def test_no_listing_still_reads_the_old_file(carrier_repo):
-    """The listing being unavailable must not change the answer."""
+@pytest.mark.parametrize("listing", ["error", "neither"])
+def test_no_positive_listing_still_reads_the_old_file(carrier_repo, listing):
+    """An unmeasured answer must not change the file read.
+
+    ``neither`` is the ORDER leg end to end: the listing answers fine and names
+    neither workflow, so the resolver's SECOND argument (the pre-rename name) is
+    what the tool must read. A call site that had its pair reversed would read
+    ship-linux.yml here and this leg would go red.
+    """
     repo, fx, stub = carrier_repo
-    r = _features(repo, fx, stub, "error", file_knob="quick-build-linux.yml")
+    r = _features(repo, fx, stub, listing, file_knob="quick-build-linux.yml")
     assert r.returncode == 0, (
-        "no listing: oc-features rc=%s (want 0 — the old name is the fallback"
-        ")\n%s" % (r.returncode, r.stderr[-800:]))
+        "listing=%s: oc-features rc=%s (want 0 — the old name is the fallback"
+        ")\n%s" % (listing, r.returncode, r.stderr[-800:]))
     assert r.stdout.strip() == "telegram", "got %r" % r.stdout
 
 
 def test_new_name_is_never_read_without_the_listing(carrier_repo):
     """MUTATION: a repo carrying ONLY the new file, with NO listing, must fail.
 
-    This is the leg that proves the three above are reading a MEASURED choice.
+    This is the leg that proves the legs above are reading a MEASURED choice.
     A resolver that had been "try the new name first" would pass them all and
     then read a file that does not exist on every un-renamed carrier.
     """

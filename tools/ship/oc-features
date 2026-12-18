@@ -2,8 +2,9 @@
 # =============================================================================
 # oc-features — print the carrier workflow's `features:` default set.
 #
-# KERNEL batch D1 (C1, 2026-08-28). The carrier branch owns the ONLY
-# quick-build-linux.yml; its workflow_dispatch `features:` input
+# KERNEL batch D1 (C1, 2026-08-28). The carrier owns the ONLY ship workflow
+# (ship-linux.yml since the 2026-12-17 rename, #411; quick-build-linux.yml
+# before it); its workflow_dispatch `features:` input
 # default IS the canonical feature set (owner build-lane directive: prod
 # builds carry the set the carrier defines). Replaces hand `grep -A2` of the
 # yml at 4 sites; oc-build ship resolves its --features default through this
@@ -23,7 +24,10 @@
 #             4 no features input found / invalid shape
 #
 # THE CARRIER YML IS READ REMOTELY — that is the ONLY source, one code path.
-#   gh api repos/<owner>/<repo>/contents/.github/workflows/quick-build-linux.yml?ref=<ref>
+#   gh api repos/<owner>/<repo>/contents/.github/workflows/<resolved>.yml?ref=<ref>
+# where <resolved> is ship-linux.yml when the repo@ref's workflow listing names
+# it and quick-build-linux.yml otherwise (the pre-rename name — also what an
+# unusable listing answers; see lib/oc-workflow-compat.sh, #411).
 # The local-fetch leg is GONE (#168 cut 2). It measured 767.9 s and 292.5 s on
 # 2026-11-19/20 and aborted ships with no carrier dispatched, while the same
 # fetch measured 7.0-7.8 s minutes later — a stall with no bound worth keeping.
@@ -154,14 +158,15 @@ read_carrier() { # -> yml on stdout, rc 3 on failure (never a fallback read)
   local slug out rc
   slug="$(carrier_slug)" \
     || { echo "$PROG: cannot derive owner/repo from the origin remote of $REPO — carrier yml unreadable (rc 3)" >&2; return 3; }
-  # factory #411 (COMPAT): the carrier workflow file is being renamed
-  # (quick-build-linux.yml -> ship-linux.yml). The listing decides which name
-  # this repo@REF carries NOW, new first and the old one kept when the new is
-  # absent — a fenced read of the new name could not tell "renamed" from "wrong
-  # ref", and a repo that has not renamed must keep working unchanged.
+  # factory #411 (PASS 2): the carrier workflow file was renamed
+  # (quick-build-linux.yml -> ship-linux.yml) and the rename is LIVE. The
+  # listing decides which name this repo@REF carries NOW, NEW name preferred;
+  # the pre-rename name is the historical fallback (a pinned pre-rename ref, an
+  # unusable listing). A fenced read of the new name could not tell "renamed"
+  # from "wrong ref", and a repo that has not renamed must keep working.
   local wf=quick-build-linux.yml
   if command -v oc_wf_resolve >/dev/null 2>&1; then
-    wf="$(oc_wf_resolve "$GH_BIN" "$slug" "$REF" quick-build-linux.yml ship-linux.yml)"
+    wf="$(oc_wf_resolve "$GH_BIN" "$slug" "$REF" ship-linux.yml quick-build-linux.yml)"
   fi
   out="$("$GH_BIN" api -H 'Accept: application/vnd.github.raw' \
     "repos/$slug/contents/.github/workflows/$wf?ref=$REF" 2>/dev/null)"; rc=$?

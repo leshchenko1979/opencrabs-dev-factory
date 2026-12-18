@@ -115,10 +115,12 @@ SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 ORIG_ARGS=("$@")
 _OC_PATCH_LIB="$OC_TOOLS_DIR/lib/oc-patch.sh"   # #631: oc_job_sha for the adoption sha pin
 [ -f "$_OC_PATCH_LIB" ] && . "$_OC_PATCH_LIB"
-# factory #411: the fork CI rename (pr-checks.yml -> gate.yml) is resolved in ONE
-# place, NEW name first and the OLD one kept when the new is absent. The lib is
-# sourced best-effort: a tree without it keeps reading the old name, which is
-# today's behaviour, rather than dying mid-dispatch.
+# factory #411 (PASS 2): the fork CI rename (pr-checks.yml -> gate.yml) is
+# resolved in ONE place — the NEW name is the preferred token, the pre-rename
+# name the historical fallback and the answer when the listing cannot be read.
+# The lib is sourced best-effort: the call site below still carries the
+# pre-rename name, so a tree without the lib behaves exactly as before the
+# rename existed, rather than dying mid-dispatch.
 _OC_WFCOMPAT_LIB="$OC_TOOLS_DIR/lib/oc-workflow-compat.sh"
 [ -f "$_OC_WFCOMPAT_LIB" ] && . "$_OC_WFCOMPAT_LIB"
 # Exit-honesty guard (n=1725 A, Triage verdict n=1721; field tools.log:3190,
@@ -2767,13 +2769,15 @@ case "$REPO" in
      exit 2 ;;
 esac
 # factory #411: which FILE is the gate workflow on this carrier ref, NOW. The
-# listing decides (new name preferred, old name still accepted when the new is
-# absent) — a fenced read of the new name could not tell "renamed" from "wrong
-# ref"; see lib/oc-workflow-compat.sh for the whole argument. Undefined lib =>
-# the old name, i.e. exactly what this tool read before the rename existed.
+# listing decides (the NEW name is preferred; the pre-rename name is kept as
+# the historical fallback for a ref that still carries it) — a fenced read of
+# the new name could not tell "renamed" from "wrong ref"; see
+# lib/oc-workflow-compat.sh for the whole argument. Undefined lib, or an
+# unusable listing, is UNMEASURED and answers the pre-rename name — one law,
+# never a guess at the new name.
 GATE_WF="pr-checks.yml"
 if command -v oc_wf_resolve >/dev/null 2>&1; then
-  GATE_WF="$(oc_wf_resolve "$GH_BIN" "$REPO" "$CARRIER" pr-checks.yml gate.yml)"
+  GATE_WF="$(oc_wf_resolve "$GH_BIN" "$REPO" "$CARRIER" gate.yml pr-checks.yml)"
 fi
 oc_log_extra "gate_wf" "$GATE_WF"
 # ---------- RESUME branch (#74 H2): re-attach to a witnessed run -------------

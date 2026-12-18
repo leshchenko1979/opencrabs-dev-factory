@@ -169,16 +169,23 @@ adoptable_push_run_for_sha() { # $1=repo $2=sha
     case "$id" in *[!0-9]*) malformed=1; continue ;; esac   # a row we cannot trust
     [ "$hs" = "$sha" ] || continue        # EXACT 40-hex identity, never a prefix
     base="${path##*/}"                    # `.github/workflows/quick-build-linux.yml`
-    # factory #411: the carrier workflow FILE is being renamed
-    # (quick-build-linux.yml -> ship-linux.yml). A run of EITHER name is this
-    # build: the rename is not a different workflow, and a literal compare
-    # would silently stop adopting the runs it adopts today the day the file
-    # moves — cutting a duplicate build for every ship. oc_wf_same collapses
-    # both generations onto one family; without the lib, the old literal.
+    # factory #411 (PASS 2): the carrier workflow FILE was renamed
+    # (quick-build-linux.yml -> ship-linux.yml) and the rename is LIVE. A run of
+    # EITHER name is this build: the rename is not a different workflow.
+    # KEEP THIS — do NOT delete oc_wf_same as "dead compat": pre-rename runs
+    # still exist in GitHub's history, and a literal compare would answer "a
+    # different workflow" about a run that IS this workflow's own ancestor,
+    # turning a working historical adoption into a silent refusal (and cutting a
+    # duplicate build for every ship). Without the lib, accept either name.
     if command -v oc_wf_same >/dev/null 2>&1; then
       oc_wf_same "$base" "$WF" || continue   # a DIFFERENT workflow's run is not this build
     else
-      [ "$base" = "$WF" ] || continue        # a DIFFERENT workflow's run is not this build
+      # No lib (a stripped checkout): still accept EITHER generation, for the
+      # same reason — a pre-rename run is this workflow's own ancestor.
+      case "$base" in
+        quick-build-linux.yml|ship-linux.yml) ;;
+        *) continue ;;                        # a DIFFERENT workflow's run is not this build
+      esac
     fi
     case "$status/$concl" in
       completed/success)
