@@ -72,7 +72,7 @@ PEER_RUN = "331001"
 #     and the ancestry test then admitted a run that built nothing.
 GH_STUB = """#!/usr/bin/env bash
 case "$*" in
-  *workflows/quick-build-linux.yml/runs*event=workflow_dispatch*)
+  *workflows/ship-linux.yml/runs*event=workflow_dispatch*)
     printf '{"workflow_runs":[{"id":%s,"created_at":"2099-01-01T00:00:00Z"},{"id":%s,"created_at":"2099-01-01T00:00:00Z"}]}\\n' \
       "$OC_TEST_PEER_RUN" "$OC_TEST_OWN_RUN" ;;
   *actions/runs/"$OC_TEST_PEER_RUN"/jobs*)
@@ -116,7 +116,7 @@ case "$*" in
 esac
 """
 
-CARRIER_YML = """name: quick-build-linux
+CARRIER_YML = """name: ship-linux
 on:
   workflow_dispatch:
     inputs:

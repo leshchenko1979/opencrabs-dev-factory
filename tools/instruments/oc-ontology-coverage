@@ -111,7 +111,7 @@ CONTRACT = {
         # landed sha. The retired fork-trunk-gate.yml was the second read this term
         # used to key on. The regex is a block sequence (`branches:` then `- main`),
         # not the flow form `branches: [main]` the retired gate declared.
-        "defined_by": ("fork:.github/workflows/quick-build-linux.yml",
+        "defined_by": ("fork:.github/workflows/ship-linux.yml",
                        r"branches:\s*\n\s*-\s*main"),
         # oc-swap's trunk_gate_read() sets TG_VERDICT=green|red|absent from a completed
         # run of the carrier workflow. Anchored rather than None so the term flips the
@@ -247,7 +247,7 @@ def read(path: str) -> str:
     """Read a file. A `fork:` anchor is read from the fork's origin/main BLOB, not from
     the working tree: /root/opencrabs is normally checked out on an unrelated branch, so
     a path read there reports a FALSE absence for anything that lives on main (measured:
-    .github/workflows/quick-build-linux.yml exists on origin/main and nowhere in that
+    .github/workflows/ship-linux.yml exists on origin/main and nowhere in that
     checkout, which sits on an unrelated branch — measured, and the reason every fork
     anchor here is read through `git show`)."""
     if path.startswith("fork:"):

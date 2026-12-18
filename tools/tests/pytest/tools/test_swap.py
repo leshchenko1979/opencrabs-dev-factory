@@ -368,7 +368,7 @@ def swap_box(scratch, git_repo):
         gh.write_text(
             "#!/bin/sh\n"
             "case \"$*\" in\n"
-            "  *\"run list\"*quick-build-linux.yml*)\n"
+            "  *\"run list\"*ship-linux.yml*)\n"
             "    sha=\"\"; prev=\"\"\n"
             "    for a in \"$@\"; do [ \"$prev\" = \"--commit\" ] && sha=\"$a\"; prev=\"$a\"; done\n"
             "    case \"${GH_STUB_TRUNK:-success}\" in\n"

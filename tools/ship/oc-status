@@ -787,7 +787,7 @@ case "$MODE" in
     #     idempotent via fanout.state; suppressed by OC_DEPLOY_NOFANOUT=1.
     #     Subshell: fanout_run's own exits must not kill the poll.
     if [ "${OC_DEPLOY_NOFANOUT:-0}" != "1" ]; then
-      RED_JSON="$("$GH" api "repos/$FORK/actions/workflows/$(oc_deploy_wf)/runs?status=failure&per_page=3" 2>/dev/null || true)"
+      RED_JSON="$("$GH" api "repos/$FORK/actions/workflows/$WF/runs?status=failure&per_page=3" 2>/dev/null || true)"
       for RED_ID in $(printf '%s' "$RED_JSON" | jq -r '.workflow_runs[].id // empty' 2>/dev/null || true); do
         FO_RC=0; FO_OUT=""
         FO_OUT="$( ( fanout_run "$RED_ID" 0 ) 2>&1 )" || FO_RC=$?
@@ -818,7 +818,7 @@ case "$MODE" in
       RUNS_JSON=""; POLL_API_ERR=""; POLL_API_OK=0; POLL_API_TRY=0
       while [ "$POLL_API_TRY" -lt "$POLL_API_TRIES" ]; do
         POLL_API_TRY=$((POLL_API_TRY + 1))
-        if RUNS_JSON="$("$GH" api "repos/$FORK/actions/workflows/$(oc_deploy_wf)/runs?status=success&per_page=3" 2>&1)"; then
+        if RUNS_JSON="$("$GH" api "repos/$FORK/actions/workflows/$WF/runs?status=success&per_page=3" 2>&1)"; then
           POLL_API_OK=1; POLL_API_ERR=""; break
         fi
         POLL_API_ERR="$RUNS_JSON"; RUNS_JSON=""
@@ -885,7 +885,7 @@ case "$MODE" in
             continue
           fi
           shadow_log poll "$B_SHA" "-" "containment-unverified:$RUN_ID"
-          die 5 "poll: no run built ${SHA:0:8} — listed $(oc_deploy_wf)@${CARRIER_REF} found run $RUN_ID (built ${B_SHA:0:8}) and containment NOT verified ($POLL_CONTAIN_DETAIL); refusing to report a verdict"
+          die 5 "poll: no run built ${SHA:0:8} — listed $WF@${CARRIER_REF} found run $RUN_ID (built ${B_SHA:0:8}) and containment NOT verified ($POLL_CONTAIN_DETAIL); refusing to report a verdict"
         fi
       fi
       # Ship-pending law (defect family: 2e161df3 + ebbae0aa rc=5 misses,
