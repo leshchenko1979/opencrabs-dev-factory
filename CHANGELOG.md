@@ -1,5 +1,16 @@
 <!-- rotation: entries older than v0.4.379 are in tools/docs/archive/CHANGELOG-v0.4.354-v0.4.378.md and tools/docs/archive/CHANGELOG-pre-v0.4.354.md -->
 
+## v0.4.410 — `--test-threads` moved from "ignored input" to "hard rc 2" in law
+
+One stale clause, and it was stale in the dangerous direction: `shipper.md:116` said **never pass `--test-threads`, the carrier declares `test_threads` and ignores it** — reading as a harmless no-op. Since `09cfd2a46` deleted the accept-and-ignore shim (owner order 2026-12-17, "no backwards compatibility needed"), the same flag is **`rc 2` naming the flag**. A lane that restated it expecting an ignore now gets a hard error, which is the better failure — but the law described the old one.
+
+- **Verified, not assumed:** `oc-ship --test-threads 2` → `rc 2`, stderr `unknown arg: --test-threads (see --help)`; positive control `--bogus-flag-xyz` → `rc 2`, same shape. (A first read took the pipe's `rc 0`; the tool's own status needed the capture written first.)
+- **`oc-gate`'s `--test-threads` is deliberately NOT touched** and the law now says so: different flag path, a live yml-contract `rc 4` arm with its own selftest legs and `negctl-33`. A blanket "delete the flag" pass would have broken a working gate leg — this is the same split TOOLSMITH ruled on when the cleanup landed.
+- **The `#411` close-out, recorded here because the tools half carries no skill bump:** `09cfd2a46` + receipt `2eedfee76` deleted `lib/oc-workflow-compat.sh` and its 254-line test file, inlined the three filenames as literals, and removed the `--test-threads` shim. `#411` CLOSED on `2eedfee76`.
+- **Two claims in the child's own plan were wrong and were corrected rather than inherited:** `OC_SHIP_ALLOW_STALE_TOOLS` was never in the diff (4 live refs intact) though the plan said delete, and `.bak` litter cannot ride a commit at all — `*.bak` is gitignored, so deleting 80 files changed no diff.
+
+Not done here, and not this lane's surface: `tools/docs/RC-CONTRACT.md:40` still describes `oc-features` naming its workflow through the deleted `oc_wf_resolve`. It is TOOLSMITH's file and was flagged to them rather than edited.
+
 ## v0.4.409 — the fork CI RENAME lands in law: four files, four job names, and a residue claim RETRACTED
 
 Owner order 2026-12-17 carried through: fork `main` now holds exactly four workflows, merged as `923b64e82` (`09cefa023` rename + deletions, `923b64e82` resolver fix). Every fact below was read from `origin/main`'s tree or the Actions API in the same turn, never relayed.
