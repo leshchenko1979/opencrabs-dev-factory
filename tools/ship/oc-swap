@@ -724,6 +724,13 @@ swap_execute() {
     #     at a time), and strictly better than the alternative it replaces: a
     #     chain that dies and must be re-armed by hand. The wait is read-only,
     #     so nothing is at risk while it holds; only throughput is serialised.
+    #     #413 (2026-12-17): the accepted cost above is a TRUNK-GATE wait, not a
+    #     re-arm for a swap that already landed. oc-ship's LEG5 loop used to poll
+    #     BEFORE reading its own marker, so a sha already deployed+verified was
+    #     re-armed anyway (unit oc-swap-923b64e8-1797541104 took this lock for
+    #     137 s, then the guard below exited 2 "already deployed"). The caller now
+    #     reads deployed.sha + verified:true FIRST, so no swap unit is started for
+    #     an already-verified sha — the lock is only held by real work.
     if [ "$TG_VERDICT" = "absent" ] && [ -n "${TG_PENDING_ID:-}" ] && [ "${ALLOW_RED_TRUNK:-0}" != "1" ]; then
       # Test seams, like OC_SWAP_TRUNK_TIMEOUT above — both unset in production.
       # The 2700 s default is the measured 42-min gate plus margin; the 30 s

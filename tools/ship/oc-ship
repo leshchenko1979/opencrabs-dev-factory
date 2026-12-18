@@ -3781,7 +3781,27 @@ leg5_read_deployed_sha() {
 }
 
 while [ "$SWAP_WAITED" -lt "$SWAP_WAIT" ]; do
-  SWAP_POLLS=$((SWAP_POLLS + 1))
+  # ---- factory #413: A VERIFIED MARKER IS TERMINAL — READ IT BEFORE POLLING
+  # MEASURED (issue #413, 2026-12-17, chain exit 21:06:30Z after 27 min): the poll
+  # used to run FIRST, so every iteration of this loop handed the swap leg a fresh
+  # `oc-status poll --execute --sha $SHA` BEFORE the chain looked at its own
+  # marker. When the swap had ALREADY landed and verified — deployed.sha + meta
+  # `verified:true` — the poll re-armed a fresh `oc-swap-923b64e8-1797541104`
+  # anyway; that unit took host-swap.lock and exited 2 "already deployed", and the
+  # loop counted it as an arm and re-armed again. The chain re-proved a fact it
+  # had already written down and held the deploy lock for 137 s doing it.
+  #
+  # The read is the SAME `leg5_read_deployed_sha` the post-poll check uses (#404:
+  # `deployed.verified` must be true — the marker is written before post-verify
+  # runs, so a bare sha read can confirm a swap that is still in flight, and an
+  # UNVERIFIED marker is NOT terminal). Reading it here, before the poll, costs
+  # one `oc-status status --json` per iteration and removes the arm entirely.
+  CUR_DEPLOYED="$(leg5_read_deployed_sha)"
+  if [ "$CUR_DEPLOYED" = "$SHA" ]; then
+    SWAPPED=1
+    journal "LEG5 swap ALREADY DEPLOYED+VERIFIED (deployed.verified=true) sha=$SHA — marker read BEFORE any poll this iteration, so no poll was issued and no swap unit was armed; terminal"
+    break
+  fi
   set +e
   # #332: --sha is what makes this a poll about THIS CHAIN's build rather than a
   # poll about the newest green thing on the trunk. oc-status ranks by identity
@@ -3789,6 +3809,9 @@ while [ "$SWAP_WAITED" -lt "$SWAP_WAIT" ]; do
   # newest decodable run when no run built $SHA exactly (a genuinely coalesced
   # carrier run folds our commit into a later tip — refusing that outright would
   # hang every coalesced ship to its timeout).
+  # #413: the counter names POLLS ISSUED, so it moves past the marker-first exit
+  # above — an iteration that ends on the verified marker issues no poll.
+  SWAP_POLLS=$((SWAP_POLLS + 1))
   POLL_OUT="$(cd "$FORK_REPO" && OC_TOOLS_NOLOG=1 NOTIFY_SESSION= "$STATUS_BIN" poll --execute --sha "$SHA" 2>&1)"
   POLL_RC=$?
   set -e

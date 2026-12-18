@@ -4409,6 +4409,128 @@ EOF
     && ok "403-attempt-cap-names-the-count" \
     || bad "403-attempt-cap-names-the-count: the cap's message does not name how many times it re-armed"
 
+  # ---- factory #413: A VERIFIED MARKER IS TERMINAL — READ BEFORE POLLING ----
+  #
+  # MEASURED (issue #413, 2026-12-17, chain START 20:39:16Z -> exit 21:06:30Z):
+  # LEG5 spent 8.2 min (20:57:57 -> 21:06:11) and the chain's own marker already
+  # said the swap had landed AND verified. The loop polled
+  # `oc-status poll --execute --sha $SHA` BEFORE reading that marker, so every
+  # iteration re-armed a fresh swap unit for a build the host was ALREADY
+  # running: unit oc-swap-923b64e8-1797541104 took host-swap.lock for 137 s and
+  # then died rc 2 "already deployed" — work that could only ever reproduce the
+  # fact the chain had written down. The loop counted each hand-off as an arm.
+  #
+  # THE FIXTURE MAKES THE POLL DETECTABLE, NOT JUST UNNECESSARY. `poll` writes a
+  # line to a log the arm then asserts EMPTY; a stub whose poll is a harmless
+  # no-op would let the old code pass every assertion above (the old loop ALSO
+  # ended SWAPPED after its poll, one iteration later). So the discriminating
+  # claims are: zero polls issued, and the journal row that names the terminal
+  # observation. The unverified arm below is the anti-vacuity control — a marker
+  # whose `verified` is false is NOT terminal, so the poll must still happen
+  # (the #404 rule: the marker is written before post-verify runs).
+  cat > "$T/fake-deploy-413" <<'EOF'
+#!/usr/bin/env bash
+# #413 fixture: the swap has ALREADY landed+verified. `status` reports the
+# marker with whatever `verified` the arm set (default true, as the real
+# oc-status reports for a completed swap — #404); `poll` RECORDS that it was
+# called, because the subject under test is that a verified marker makes the
+# poll unreachable. If it IS called the chain still has to reach its deadline,
+# so an arm cannot pass by accident on rc 0.
+d="${OC_DEPLOY_STATE_DIR:-/tmp}"; mkdir -p "$d" 2>/dev/null || true
+case "$1" in
+  ship)
+    # The real ship verb records the pending identity and — in THIS fixture —
+    # must NOT clear the marker: the whole premise of #413 is that the host
+    # already runs this sha (an earlier chain's swap wrote deployed.sha and
+    # verified it), so the chain starts its LEG5 with a terminal marker in
+    # place. fake-deploy's `rm -f deployed.sha` would delete the premise.
+    s=""; shift; while [ $# -gt 0 ]; do case "$1" in --sha) s="$2"; shift 2 ;; *) shift ;; esac; done
+    printf '%s\n' "$s" > "$d/pending.sha" 2>/dev/null || true
+    echo "SHIP-WAIT: run ${FAKE_SHIP_RUN_ID:-4242} GREEN (sha=$s) within --wait 5s — swap chain ready: poll --execute (fake #413)"; exit 0 ;;
+  poll)
+    printf 'poll %s\n' "$*" >> "${FAKE_413_POLL_LOG:-$d/poll413.log}" 2>/dev/null || true
+    echo "HANDOFF: Phase B transient unit owns the swap (fake #413) — poll exits pre-bounce by design"
+    exit 0 ;;
+  status)
+    _v=true
+    [ -f "$d/verified" ] && _v="$(cat "$d/verified" 2>/dev/null || echo true)"
+    printf '{\n  "deployed": {\n    "sha": "%s",\n    "verified": %s\n  }\n}\n' \
+      "$(cat "$d/deployed.sha" 2>/dev/null)" "$_v" ;;
+  *) exec "$(dirname "$0")/fake-deploy" "$@" ;;
+esac
+exit 9
+EOF
+  chmod +x "$T/fake-deploy-413"
+  _swap_chain_413() { # the #413 chain: same fixture as the #323/#403 arms, the
+                      # deploy stub is the one whose poll is observable.
+    OC_SHIPCHAIN_IMPL=0 OC_PRCHECKS_BIN="$T/fake-prchecks" OC_DEPLOY_BIN="$T/fake-deploy-413" \
+    OC_ISSUELOG_BIN="$T/fake-issuelog" OC_FORK_REPO="$T/clone" \
+    OC_TOOLS_NOLOG=1 OC_SHIPCHAIN_NO_ISSUE_PROBE=1 OC_SHIPCHAIN_LEDGER="$T/journal.log" \
+    OC_SHIPCHAIN_FREEZE_OVERRIDE=1 OC_DEPLOY_STATE_DIR="$T/state" \
+    OC_SWAP_TARGET="$T/fake-swapped" OC_SHIPCHAIN_IN_UNIT_CGROUP=0 \
+    OC_SHIPCHAIN_SWAP_WAIT=1 OC_SWAP_INFLIGHT_LISTER="$(_swap_lister "exit 0")" \
+    FAKE_413_POLL_LOG="$T/state/poll413.log" \
+      bash "$SELF" --sha "$_S323SHA" --branch "$_S323BR" --wait 5
+  }
+  # (a) THE BUG ITSELF: the host already runs this sha, verified. The chain must
+  #     treat its OWN marker as terminal: no poll, SWAPPED, rc 0, journaled.
+  rm -f "$T/journal.log" "$T/state/deployed.sha" "$T/state/deployed.meta.json" \
+        "$T/state/poll413.log" "$T/state/verified"
+  printf '%s\n' "$_S323SHA" > "$T/state/pending.sha"
+  "$T/write-marker" "$T/state" || true
+  git -C "$T/clone" checkout -q main; git -C "$T/clone" reset -q --hard origin/main
+  RC=0; OUT="$(_swap_chain_413 2>&1)" || RC=$?
+  check_rc "413-verified-marker-is-terminal-rc0" "$RC" 0
+  case "$OUT" in *"SWAPPED sha=$_S323SHA"*) ok "413-verified-marker-ends-swapped" ;;
+                 *) bad "413-verified-marker-ends-swapped: $OUT" ;; esac
+  if [ -s "$T/state/poll413.log" ]; then
+    bad "413-verified-marker-does-not-poll: the chain issued $(wc -l < "$T/state/poll413.log" 2>/dev/null | tr -d ' ') poll(s) AFTER its own marker already said deployed+verified — that poll re-arms a swap for a build the host runs: $(head -1 "$T/state/poll413.log" 2>/dev/null)"
+  else
+    ok "413-verified-marker-does-not-poll"
+  fi
+  grep -q "LEG5 swap ALREADY DEPLOYED+VERIFIED" "$T/journal.log" && ok "413-verified-marker-journaled" \
+    || bad "413-verified-marker-journaled: the journal carries no row naming the terminal observation"
+  case "$OUT" in *"swap not confirmed after"*) bad "413-verified-marker-is-not-a-deadline: a verified marker was reported as unconfirmed" ;;
+                 *) ok "413-verified-marker-is-not-a-deadline-verdict" ;; esac
+
+  # (b) ANTI-VACUITY / UNVERIFIED CONTROL: the SAME marker, with `verified:false`.
+  #     A swap whose post-verify has not matched is still in flight (#404), so the
+  #     marker is NOT terminal and the poll MUST still happen — the arm proves
+  #     the early exit keys on the verified flag and not merely on the sha string.
+  rm -f "$T/journal.log" "$T/state/deployed.sha" "$T/state/deployed.meta.json" \
+        "$T/state/poll413.log"
+  printf '%s\n' "$_S323SHA" > "$T/state/pending.sha"
+  "$T/write-marker" "$T/state" || true
+  printf 'false\n' > "$T/state/verified"
+  git -C "$T/clone" checkout -q main; git -C "$T/clone" reset -q --hard origin/main
+  RC=0; OUT="$(_swap_chain_413 2>&1)" || RC=$?
+  check_rc "413-unverified-marker-is-not-terminal-rc6" "$RC" 6
+  if [ -s "$T/state/poll413.log" ]; then
+    ok "413-unverified-marker-still-polls"
+  else
+    bad "413-unverified-marker-still-polls: an UNVERIFIED marker ended the loop — the swap it describes is still in flight (#404)"
+  fi
+  case "$OUT" in *"swap not confirmed after"*) ok "413-unverified-marker-reaches-the-deadline" ;;
+                 *) bad "413-unverified-marker-reaches-the-deadline: $OUT" ;; esac
+  rm -f "$T/state/verified"
+
+  # (c) ORDER, ASSERTED ON THE PRODUCTION TEXT. The behaviour above could also
+  #     be reached by an implementation that polled first and then re-read the
+  #     marker (that IS the defect: the poll has already re-armed the unit). So
+  #     the read must appear BEFORE the poll inside the loop body. Line numbers,
+  #     not evaluation: sourcing production code to test production code can be
+  #     made green by the very edit it is meant to catch.
+  _sw413_rd="$(grep -nF 'CUR_DEPLOYED="$(leg5_read_deployed_sha)"' "$SELF" 2>/dev/null | head -1 | cut -d: -f1)"
+  _sw413_pl="$(grep -nF '"$STATUS_BIN" poll --execute --sha "$SHA"' "$SELF" 2>/dev/null | head -1 | cut -d: -f1)"
+  case "${_sw413_rd:-x}:${_sw413_pl:-y}" in
+    *[!0-9:]*|x:*|*:y) bad "413-marker-read-precedes-poll: cannot locate the read (${_sw413_rd:-none}) or the poll (${_sw413_pl:-none}) in \$SELF" ;;
+    *) if [ "$_sw413_rd" -lt "$_sw413_pl" ]; then
+         ok "413-marker-read-precedes-poll (read at line $_sw413_rd, poll at $_sw413_pl)"
+       else
+         bad "413-marker-read-precedes-poll: the marker is read at line $_sw413_rd, AFTER the poll at $_sw413_pl — the poll re-arms the swap before the chain ever looks at its own marker"
+       fi ;;
+  esac
+
   # ---- factory #332: LEG5 POLLS BY IDENTITY --------------------------------
   #
   # LEG5 is the leg that INSTALLS a binary, and it used to hand the swap leg a
