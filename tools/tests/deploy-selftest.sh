@@ -194,7 +194,7 @@ if [ -n "${OC_TEST_SHIPWAIT_HEAD:-}" ]; then
         completed-failure) echo "{\"status\":\"completed\",\"conclusion\":\"failure\",\"head_sha\":\"$OC_TEST_SHIPWAIT_HEAD\"}" ;;
         *)                 echo "{\"status\":\"in_progress\",\"conclusion\":null,\"head_sha\":\"$OC_TEST_SHIPWAIT_HEAD\"}" ;;
       esac ;;
-    *workflows/quick-build-linux.yml/runs*) echo '{"workflow_runs":[{"id":555}]}' ;;
+    *workflows/ship-linux.yml/runs*) echo '{"workflow_runs":[{"id":555}]}' ;;
     *) echo '{}' ;;
   esac
   exit 0
@@ -221,7 +221,7 @@ if [ -n "${OC_TEST_CAND_ROWS:-}" ]; then
       echo "{\"jobs\":[{\"name\":\"ORDER gates\"},{\"name\":\"Linux amd64 ($OC_TEST_CAND_SHA, telegram)\"}]}"; exit 0 ;;
     *actions/runs/"$OC_TEST_CAND_ROWS"*)
       echo "{\"status\":\"completed\",\"conclusion\":\"success\",\"head_sha\":\"$OC_TEST_CAND_SHA\"}"; exit 0 ;;
-    *workflows/quick-build-linux.yml/runs*)
+    *workflows/ship-linux.yml/runs*)
       echo '{"workflow_runs":[{"id":'"$OC_TEST_CAND_ROWS"'}]}'; exit 0 ;;
   esac
   # NO catch-all here ON PURPOSE: every URL this block does not own must FALL
@@ -294,7 +294,7 @@ if [ -n "${OC_TEST_PIN_OWN:-}" ]; then
           "${OC_TEST_PIN_PEER:?OC_TEST_PIN_PEER unset with OC_TEST_PIN_OWN}" \
           "$OC_TEST_PIN_OWN"
       fi; exit 0 ;;
-    *workflows/quick-build-linux.yml/runs*event=workflow_dispatch*)
+    *workflows/ship-linux.yml/runs*event=workflow_dispatch*)
       printf '{"workflow_runs":[{"id":%s,"created_at":"%s"},{"id":%s,"created_at":"%s"}]}\n' \
         "${OC_TEST_PIN_PEER:?OC_TEST_PIN_PEER unset with OC_TEST_PIN_OWN}" \
         "${OC_TEST_PIN_STAMP:-2099-01-01T00:00:00Z}" \
@@ -329,7 +329,7 @@ fi
 # the reason #312's comment gives: a catch-all would swallow the adoption probe.
 if [ -n "${OC_TEST_SUP_ROWS:-}" ]; then
   case "$*" in
-    *workflows/quick-build-linux.yml/runs*branch=main*)
+    *workflows/ship-linux.yml/runs*branch=main*)
       printf '{"workflow_runs":[{"id":%s,"head_sha":"%s","event":"%s"}]}\n' \
         "$OC_TEST_SUP_ROWS" "${OC_TEST_SUP_SHA:-}" "${OC_TEST_SUP_EVENT:-push}"; exit 0 ;;
   esac
@@ -369,7 +369,7 @@ case "$*" in
       _all="$*"; _q="${_all##*head_sha=}"; _q="${_q%%&*}"
       printf '%s\t%s\t%s\t%s\t%s\n' "${OC_TEST_PUSH_ROWS}" "${OC_TEST_PUSH_SHA:-$_q}" \
         "${OC_TEST_PUSH_STATUS:-completed}" "${OC_TEST_PUSH_CONCL:-success}" \
-        "${OC_TEST_PUSH_PATH:-.github/workflows/quick-build-linux.yml}"
+        "${OC_TEST_PUSH_PATH:-.github/workflows/ship-linux.yml}"
     fi
     exit 0 ;;
   # #1167: the poll leg's `actions/runs/<id>` metadata read for an IN-FLIGHT
@@ -473,7 +473,7 @@ case "$*" in
   # succeeded. That difference is the whole fix.
   *actions/runs/997/jobs*) echo "HTTP 500: Server Error" >&2; exit 1 ;;
   *actions/runs/997*) echo '{"status":"completed","conclusion":"success"}' ;;
-  *workflows/quick-build-linux.yml/runs*) echo '{"workflow_runs":[{"id":111}]}' ;;
+  *workflows/ship-linux.yml/runs*) echo '{"workflow_runs":[{"id":111}]}' ;;
   *actions/runs/222/jobs*|*actions/runs/555/jobs*|*actions/runs/789/jobs*|*actions/runs/790/jobs*|*actions/runs/791/jobs*|*actions/runs/774/jobs*) echo '{"jobs":[{"name":"ORDER gates"},{"name":"Linux amd64 (cccccccccccccccccccccccccccccccccccccccc, telegram)"}]}' ;;
   *actions/runs/333/jobs*) echo '{"jobs":[{"name":"ORDER gates"},{"name":"Linux amd64 (dddddddddddddddddddddddddddddddddddddddd, telegram)"}]}' ;;
   *actions/runs/668/jobs*) echo '{"jobs":[{"name":"Linux amd64 (ffffffffffffffffffffffffffffffffffffffff, telegram)","conclusion":"failure","check_run_url":"https://api.github.com/repos/leshchenko1979/opencrabs/check-runs/9002"}]}' ;;
@@ -702,8 +702,8 @@ FSTUB
   git init -q -b main "$_carrier_src" || return 1
   git -C "$_carrier_src" config user.email t@t; git -C "$_carrier_src" config user.name t
   mkdir -p "$_carrier_src/.github/workflows"
-  cat > "$_carrier_src/.github/workflows/quick-build-linux.yml" <<'CYML'
-name: quick-build-linux
+  cat > "$_carrier_src/.github/workflows/ship-linux.yml" <<'CYML'
+name: ship-linux
 on:
   workflow_dispatch:
     inputs:
@@ -724,7 +724,7 @@ jobs:
 CYML
   git -C "$_carrier_src" add -A; git -C "$_carrier_src" commit -qm carrier
   git -C "$_carrier_src" remote add origin git@github.com:fixture/carrier.git
-  printf '#!/usr/bin/env bash\ncat "%s/.github/workflows/quick-build-linux.yml"\n' "$_carrier_src" > "$T/bin/gh-carrier"
+  printf '#!/usr/bin/env bash\ncat "%s/.github/workflows/ship-linux.yml"\n' "$_carrier_src" > "$T/bin/gh-carrier"
   chmod +x "$T/bin/gh-carrier"
   export OC_CARRIER_REPO="$_carrier_src" OC_CARRIER_GH="$T/bin/gh-carrier"
 
@@ -1244,7 +1244,7 @@ P363GIT
   : > "$GH_LOG"
   out="$(cd "$T/repo" && OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_REMOTE="$T/remote.git" \
     OC_DEPLOY_VALIDATE="$SD/tools/val-ok" OC_DEPLOY_GH="$SD/gh" OC_DEPLOY_CARRIER="$SD/tools/carrier" \
-    OC_TEST_PUSH_ROWS=777002 OC_TEST_PUSH_PATH=.github/workflows/pr-checks.yml \
+    OC_TEST_PUSH_ROWS=777002 OC_TEST_PUSH_PATH=.github/workflows/gate.yml \
     "$BUILD_BIN" ship --sha "$SHA2" --allow-ungated-push "selftest fixture: local temp repo, no live gate exists" --execute --wait 0 2>&1)"; rc=$?
   check_rc "290-refuse-wrong-workflow-rc" "$rc" 0
   case "$out" in
@@ -1557,8 +1557,8 @@ P363GIT
   # The listing is the ONLY door a newer run can come through, so an adopted id
   # must mean it is never opened. This is the assertion that fails FIRST when the
   # id is blanked — before any GREEN text differs.
-  grep -q "workflows/quick-build-linux.yml/runs" "$GH_LOG" \
-    && { fail=$((fail+1)); echo "SELFTEST FAIL: 312 an ADOPTED completed run still triggered the candidate scan (re-derivation door): $(grep 'workflows/quick-build-linux.yml/runs' "$GH_LOG")"; } \
+  grep -q "workflows/ship-linux.yml/runs" "$GH_LOG" \
+    && { fail=$((fail+1)); echo "SELFTEST FAIL: 312 an ADOPTED completed run still triggered the candidate scan (re-derivation door): $(grep 'workflows/ship-linux.yml/runs' "$GH_LOG")"; } \
     || pass=$((pass+1))
   grep -q "workflow run" "$GH_LOG" \
     && { fail=$((fail+1)); echo "SELFTEST FAIL: 312 a completed-success adoption STILL dispatched (duplicate build): $(grep 'workflow run' "$GH_LOG")"; } \
@@ -3420,7 +3420,7 @@ NSTUB3
 
   # 17t1-17t9. TRUNK VERDICT — "no green trunk, no swap" (ship ontology Phase 4,
   #   2026-11-30; repointed at the CARRIER 2026-12-07). `oc-swap` reads the
-  #   post-merge verdict of `.github/workflows/quick-build-linux.yml` for the VERY
+  #   post-merge verdict of `.github/workflows/ship-linux.yml` for the VERY
   #   sha it is about to deploy and refuses (rc 4) unless a COMPLETED run names
   #   that sha and concluded success. The point is that the host KEEPS THE LAST GOOD SHA, so
   #   every refusal leg below asserts the marker did NOT advance and the target
@@ -3505,7 +3505,7 @@ NSTUB3
   check_rc "trunkgate-red-rc" $TGRC 4
   check_has "trunkgate-red-msg" "$TGERR" "trunk gate (ship ontology Phase 4)"
   check_has "trunkgate-red-names-run" "$TGERR" "run 992"
-  check_has "trunkgate-red-names-workflow" "$TGERR" "quick-build-linux.yml"
+  check_has "trunkgate-red-names-workflow" "$TGERR" "ship-linux.yml"
   check_has "trunkgate-red-names-sha" "$TGERR" "$TGSHA"
   check_has "trunkgate-red-names-remedy" "$TGERR" "--allow-red-trunk"
   check_has "trunkgate-red-token" "$TGERR" "OC_DEPLOY_GATE=red-trunk"

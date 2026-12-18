@@ -113,7 +113,7 @@ esac
 # a `features:` input with a `default:`, which is the only thing `oc-features`
 # extracts. Held here rather than read from the checkout so the leg cannot go
 # red because somebody edited the workflow.
-CARRIER_YML = """name: quick-build-linux
+CARRIER_YML = """name: ship-linux
 on:
   workflow_dispatch:
     inputs:

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # =============================================================================
-# oc-gate — one-command PR-lane lint gate over pr-checks.yml (KERNEL C5,
+# oc-gate — one-command PR-lane lint gate over gate.yml (KERNEL C5,
 # 2026-08-29 four-lens review run-2; design: /root/oc-work/oc-gate-design-20260829.md).
 #
 # Kills the 4-step flag-sensitive hand ritual of editor.md Phase 5:
@@ -49,7 +49,7 @@
 # refs omit it: a moved PR-lane head genuinely invalidates the old verdict, so
 # supersede-on-cancel stays correct there.
 # `-f test_threads=N` — RETIRED 2026-11-20 (factory #181): the carrier yml
-# declares the `test_threads` input and IGNORES it (pr-checks.yml: "RETIRED
+# declares the `test_threads` input and IGNORES it (gate.yml: "RETIRED
 # 2026-11-20 … Accepted and IGNORED — read by nothing"; the callee relay was
 # deleted 2026-11-22), so the #1936 Stage 1 hang-capture mitigation (factory
 # #33) is dead. `--test-threads N` stays parsed for compatibility (the rc-2
@@ -115,12 +115,6 @@ SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 ORIG_ARGS=("$@")
 _OC_PATCH_LIB="$OC_TOOLS_DIR/lib/oc-patch.sh"   # #631: oc_job_sha for the adoption sha pin
 [ -f "$_OC_PATCH_LIB" ] && . "$_OC_PATCH_LIB"
-# factory #411: the fork CI rename (pr-checks.yml -> gate.yml) is resolved in ONE
-# place, NEW name first and the OLD one kept when the new is absent. The lib is
-# sourced best-effort: a tree without it keeps reading the old name, which is
-# today's behaviour, rather than dying mid-dispatch.
-_OC_WFCOMPAT_LIB="$OC_TOOLS_DIR/lib/oc-workflow-compat.sh"
-[ -f "$_OC_WFCOMPAT_LIB" ] && . "$_OC_WFCOMPAT_LIB"
 # Exit-honesty guard (n=1725 A, Triage verdict n=1721; field tools.log:3190,
 # 2026-09-06T18:22:17Z): a harness budget-kill of an in-flight watch journaled
 # exit 0 with NO verdict and NO signal extras — a success-shaped row for an
@@ -485,7 +479,7 @@ Usage: $PROG [<branch-or-sha> | resume <run-id> | wait <ref> | find --sha <40hex
                    every gate: a dispatch run's head_sha is the CARRIER ref, never the tested
                    sha (#205 P2).
   --test-threads N RETIRED 2026-11-20 (#181): the carrier declares the input and IGNORES it
-                   (pr-checks.yml "Accepted and IGNORED — read by nothing") — the #1936 Stage 1
+                   (gate.yml "Accepted and IGNORED — read by nothing") — the #1936 Stage 1
                    mitigation is dead; the flag stays parsed for compatibility, a request is
                    ACCEPTED, NOT FORWARDED (loud note, rc 0); undeclared-by-the-yml is still a LOUD rc 4
 Exit: 0 GREEN / 2 usage-or-shape-fork-lane / 3 RED / 4 dispatch-or-api-or-lock / 5 in-flight-timeout / 6 CANCELLED-superseded (P4) / 7 carrier-head-unresolvable / 8 AMBIGUOUS-same-ref-witness-unverifiable (fail-closed, dispatch refused, #115B)
@@ -548,9 +542,9 @@ YEOF
       # \`uses:\` callee and the budget lives in the CALLEE - so the tool must
       # follow the reference or it reads no timeout at all.
       case "\$*" in
-        *ci-lane-impl.yml*)
+        *ci-shared.yml*)
           cat <<'YEOF'
-name: CI lane impl
+name: CI shared body (build + gate)
 on:
   workflow_call:
 jobs:
@@ -569,7 +563,7 @@ on:
         type: string
 jobs:
   gate:
-    uses: ./.github/workflows/ci-lane-impl.yml
+    uses: ./.github/workflows/ci-shared.yml
 YEOF
           ;;
       esac
@@ -619,7 +613,7 @@ YEOF
     # and the sha it ran at, so the budget is taken from the file that produced
     # the run rather than a hardcoded copy.
     case "\$*" in
-      *"--jq .path"*)     printf '%s\n' '.github/workflows/pr-checks.yml' ;;
+      *"--jq .path"*)     printf '%s\n' '.github/workflows/gate.yml' ;;
       *"--jq .head_sha"*) printf '%s\n' 'ffffffffffffffffffffffffffffffffffffffff' ;;
       *)                  printf '{}\n' ;;
     esac ;;
@@ -2033,7 +2027,7 @@ NC274C
 
   # Immutable-ref no-cancel (owner GO 2026-09-17 22:59Z; incident run 35279942039):
   # a full-40-hex INPUT ref is an immutable cutover / swap-mode gate ref — its
-  # dispatch MUST carry -f no_cancel=true so pr-checks.yml's
+  # dispatch MUST carry -f no_cancel=true so gate.yml's
   # `cancel-in-progress: ${{ !inputs.no_cancel }}` cannot SIGTERM an in-flight
   # run on that same sha. A BRANCH ref must NOT carry it (a moved PR-lane head
   # genuinely invalidates the old verdict, so supersede-on-cancel stays right).
@@ -2533,7 +2527,7 @@ FIND_SHA=""
 # Immutable-input flag (owner GO 2026-09-17 22:59Z, incident run 35279942039):
 # a full 40-hex sha as the INPUT ref is an immutable cutover/gate ref — a
 # re-dispatch on it must NOT SIGTERM an in-flight run on the same sha, so the
-# dispatch passes -f no_cancel=true (pr-checks.yml cancel-in-progress gate).
+# dispatch passes -f no_cancel=true (gate.yml cancel-in-progress gate).
 # A BRANCH ref keeps today's supersede semantics: a moved head genuinely
 # invalidates the old verdict. Set in the shape gate below.
 REF_IS_SHA=0
@@ -2766,15 +2760,11 @@ case "$REPO" in
      oc_log_extra "fork_lane_gate" "refused:$REPO"
      exit 2 ;;
 esac
-# factory #411: which FILE is the gate workflow on this carrier ref, NOW. The
-# listing decides (new name preferred, old name still accepted when the new is
-# absent) — a fenced read of the new name could not tell "renamed" from "wrong
-# ref"; see lib/oc-workflow-compat.sh for the whole argument. Undefined lib =>
-# the old name, i.e. exactly what this tool read before the rename existed.
-GATE_WF="pr-checks.yml"
-if command -v oc_wf_resolve >/dev/null 2>&1; then
-  GATE_WF="$(oc_wf_resolve "$GH_BIN" "$REPO" "$CARRIER" pr-checks.yml gate.yml)"
-fi
+# The gate workflow file. ONE name — the 2026-12-17 rename (pr-checks.yml ->
+# gate.yml) is complete on `main`, and the resolver that bridged both
+# generations (lib/oc-workflow-compat.sh) is deleted with it, so a stale name
+# now fails at the yml-existence check below instead of being silently rewritten.
+GATE_WF="gate.yml"
 oc_log_extra "gate_wf" "$GATE_WF"
 # ---------- RESUME branch (#74 H2): re-attach to a witnessed run -------------
 # Skips shape gate / yml check / dispatch / dispatch-lock / adoption entirely —
@@ -2793,7 +2783,7 @@ if [ "$RESUME_MODE" -eq 1 ]; then
   }
   RUN_ID="$REF"
   # #333: this path performs NO dispatch, so there is no -f input and therefore
-  # no SHA. A pr-checks job name is `PR-lane gates (<40-hex>)` — a bare sha with
+  # no SHA. A gate.yml job name is `Gate (<40-hex>)` — a bare sha with
   # NO features list — which lib/oc-embed.sh deliberately does not decode (it
   # requires the build-job "(<sha>, <features>)" shape), so recovering the sha
   # here would mean a SECOND parser. Leave it unset: the CANCELLED handler's
@@ -3021,7 +3011,7 @@ DISPATCH_ARGS=(-f "ref=$SHA")
 [ "$FAST_MODE" -eq 1 ] && DISPATCH_ARGS+=(-f "fast=true")
 # Immutable-ref no-cancel (owner GO 2026-09-17 22:59Z): full-sha input refs
 # (merge/sync cutover, swap-mode gate) are immutable — pass no_cancel=true so
-# pr-checks.yml's `cancel-in-progress: ${{ !inputs.no_cancel }}` cannot SIGTERM
+# gate.yml's `cancel-in-progress: ${{ !inputs.no_cancel }}` cannot SIGTERM
 # an in-flight run on the SAME sha. Branch refs keep cancel-in-progress=true
 # (a moved PR-lane head genuinely invalidates the old verdict). Closes run
 # 35279942039: `Run tests` cancelled by our own same-sha re-dispatch of 48c6f14b.
@@ -3382,7 +3372,7 @@ case "$CONCLUSION" in
     # never GREEN — the false-GREEN hole stays closed; the lane re-arms on the
     # superseding run instead of treating the gate as RED.
     # #703: the candidate set must be the concurrency GROUP, not the carrier
-    # branch. The group is keyed on the dispatch input ref (ci-lane-impl.yml
+    # branch. The group is keyed on the dispatch input ref (gate.yml
     # `concurrency.group: prchecks-${{ inputs.ref }}`), which `run list` does not
     # expose; the observable proxy is the GATE JOB's sha pin - the same identity
     # carrier #631 already uses to keep two concurrent lanes apart. A run whose

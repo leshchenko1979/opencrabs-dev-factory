@@ -93,35 +93,15 @@ ATTRIB="${OC_DEPLOY_ATTRIB:-$TOOLS_DIR/state/oc-attrib}"   # issue #24 D1: contr
 REMOTE="${OC_DEPLOY_REMOTE:-https://github.com/leshchenko1979/opencrabs.git}"
 FORK="${OC_DEPLOY_FORK:-leshchenko1979/opencrabs}"
 CARRIER_REF="main"   # #410 (2026-12-17, owner order): `ci/quick-build-linux` is RETIRED —
-# fork CI is ONE ref, `main`. Every dispatch target ($WF, pr-checks.yml) already
+# fork CI is ONE ref, `main`. Every dispatch target ($WF, gate.yml) already
 # resolves on main; the carrier was far behind (a moving count, never quoted as a
-# constant) with zero `forge test` in its ci-lane-impl.yml, and nothing merges FROM it.
-WF="quick-build-linux.yml"
-# factory #411 (TOOLSMITH step 1, COMPAT): the fork's carrier workflow file is
-# being renamed quick-build-linux.yml -> ship-linux.yml. $WF stays the OLD name
-# at THIS point on purpose: it is the fallback, and it is what every caller
-# already carries. oc_wf_resolve below swaps in the NEW name only when the repo
-# PROVES it is there (see lib/oc-workflow-compat.sh), so a tree without the
-# rename — and every name-agnostic fixture — keeps today's exact behaviour.
-# NOTHING here changes CARRIER_REF or any --ref default (that is #410).
-_OC_WFCOMPAT_LIB="$OC_TOOLS_DIR/lib/oc-workflow-compat.sh"
-if [ -f "$_OC_WFCOMPAT_LIB" ]; then
-  . "$_OC_WFCOMPAT_LIB"
-  # Resolved LAZILY at the first read that needs it: this file is sourced by
-  # every stage tool, and a listing call at source time would add a gh round
-  # trip to invocations that never touch the carrier workflow at all.
-  oc_deploy_wf() { # -> echo the carrier workflow FILE NAME to use now (cached)
-    # CACHED per process: a poll loop asks this on EVERY tick and the listing
-    # cannot change mid-invocation. One extra gh read at most, not one per tick.
-    if [ -n "${_OC_DEPLOY_WF:-}" ]; then printf '%s' "$_OC_DEPLOY_WF"; return 0; fi
-    local n
-    n="$(oc_wf_resolve "${GH:-gh}" "$FORK" "$CARRIER_REF" "$WF" ship-linux.yml 2>/dev/null || true)"
-    _OC_DEPLOY_WF="${n:-$WF}"
-    printf '%s' "$_OC_DEPLOY_WF"
-  }
-else
-  oc_deploy_wf() { printf '%s' "$WF"; }
-fi
+# constant) with zero `forge test`, and nothing merges FROM it.
+WF="ship-linux.yml"
+# ONE file name, resolved by nobody: the 2026-12-17 rename (quick-build-linux.yml
+# -> ship-linux.yml, pr-checks.yml -> gate.yml) is complete on `main`. The shim
+# that bridged both generations (lib/oc-workflow-compat.sh, oc_deploy_wf) is
+# deleted, so every reader takes $WF directly and a stale name fails loudly
+# instead of being silently rewritten to its successor.
 # NO SEPARATE TRUNK WORKFLOW (owner order 2026-12-07). The post-merge verdict is
 # now the CARRIER's own run of $WF — it builds AND tests the landed sha — so
 # there is no second workflow to name. The retired trunk gate needed its own
@@ -766,7 +746,7 @@ _fork_release_name() { # $1=sha $2=offset (default 0) -> "<upstream-version>+for
 _carrier_declares_input() { # $1=input name -> 0 declared, 1 not declared, 2 read FAILED
   local want="${1:-}" yml
   [ -n "$want" ] || return 2
-  yml="$("$GH" api "repos/$FORK/contents/.github/workflows/$(oc_deploy_wf)?ref=$CARRIER_REF" \
+  yml="$("$GH" api "repos/$FORK/contents/.github/workflows/$WF?ref=$CARRIER_REF" \
     -H "Accept: application/vnd.github.raw" 2>/dev/null)" || return 2
   [ -n "$yml" ] || return 2
   # `<<<` not `printf | grep -q`: under pipefail an early-exiting grep SIGPIPEs

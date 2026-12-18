@@ -43,7 +43,7 @@ STATUS = cf.tool_path("oc-status")
 
 # The carrier yml the fixture repo serves: a `features:` input with a
 # `default:`, which is all `oc-features` extracts.
-CARRIER_YML = """name: quick-build-linux
+CARRIER_YML = """name: ship-linux
 on:
   workflow_dispatch:
     inputs:

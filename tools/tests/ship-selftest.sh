@@ -665,30 +665,35 @@ EOF
   case "$OUT" in *"WARNING: renice"*) ok "leg5-warn-before-fatal-keeps-warning" ;;
                  *) bad "leg5-warn-before-fatal-keeps-warning: the warning was dropped from the displayed set: $OUT" ;; esac
 
-  # 1b-tt-shape. A non-integer is a usage error (rc 2) and NOTHING dispatches.
-  # SURVIVES the retirement: the shape is validated at the ARG BOUNDARY, before
-  # the landing half is entered, so --from-main refuses the same typo the same
-  # way. Retired with the dispatch are §1b (the --full gate-mode disclosure and
-  # its resolved-argv legs) and §1b-tt / §1b-tt-absence / §1b-tt-env: every one
-  # of those measured what LEG1 SENT to oc-gate, and a --from-main chain sends
-  # nothing. --test-threads is accepted and inert on this path too (#181).
+  # 1b-tt-removed. `--test-threads` is GONE (2026-12-17 cleanup), not merely
+  # inert: its input was retired by the fork CI rename, so the flag could only
+  # accept-and-ignore. It is now an ordinary `unknown arg` rc 2 at the arg
+  # boundary, and NOTHING dispatches. This leg is the regression guard for the
+  # inert knob coming back — a re-added accept-and-ignore arm would take this
+  # call past the parse loop and out of rc 2.
+  # Retired with the dispatch are §1b (the --full gate-mode disclosure and its
+  # resolved-argv legs) and §1b-tt / §1b-tt-absence / §1b-tt-env: every one of
+  # those measured what LEG1 SENT to oc-gate, and a --from-main chain sends
+  # nothing.
   rm -f "$T/prchecks.log"
   _fm="$(fm_land)"
-  RC=0; OUT="$(FAKE_PRCHECKS_LOG="$T/prchecks.log" run_chain --from-main "$_fm" --wait 5 --test-threads abc 2>&1)" || RC=$?
-  check_rc "test-threads/shape-usage" "$RC" 2
-  [ -s "$T/prchecks.log" ] && bad "test-threads/shape-dispatched-nothing" || ok "test-threads/shape: rc 2 and NO dispatch"
-  case "$OUT" in *"non-negative integer"*) ok "test-threads/shape-names-the-contract" ;; *) bad "test-threads/shape-names-the-contract: $OUT" ;; esac
-  # D4: a VALID --test-threads must reach the retirement notice, not die at the
-  # arg boundary like the arm above. This is the notice D4 rewrote: it used to be
-  # gated on `case "$SHIP_GATE_MODE" in CARRIED-FORWARD|SKIPPED-DOCS)`, two modes
-  # with no surviving setter, so NO caller could ever see it -- a flag documented
-  # as "accepted and inert" whose inertness was never actually stated. It is now
-  # unconditional, which is true on every path including this one.
   RC=0; OUT="$(FAKE_PRCHECKS_LOG="$T/prchecks.log" run_chain --from-main "$_fm" --wait 5 --test-threads 4 2>&1)" || RC=$?
-  case "$OUT" in
-    *"is retired 2026-11-20 (#181) and NOT forwarded on any path"*) ok "test-threads/retirement-notice-reaches-the-caller" ;;
-    *) bad "test-threads/retirement-notice-reaches-the-caller: a valid --test-threads was accepted silently (rc=$RC)" ;;
-  esac
+  check_rc "test-threads/flag-removed-rc2" "$RC" 2
+  [ -s "$T/prchecks.log" ] && bad "test-threads/flag-removed-dispatched-nothing" || ok "test-threads/flag-removed: rc 2 and NO dispatch"
+  case "$OUT" in *"unknown arg"*"--test-threads"*) ok "test-threads/flag-removed-unknown-arg" ;;
+                 *) bad "test-threads/flag-removed-unknown-arg: the removed flag was not refused as an unknown arg: $OUT" ;; esac
+  # The ENV form must have no READER — a static leg, because running a whole
+  # chain to prove an ignored variable is ignored would cost a ship for a grep.
+  # The doc comment may still NAME the retired variable (it says it is read by
+  # nothing); what must not exist is code that reads it. A knob that is DELETED
+  # leaves no reader behind; one re-added as an accept-and-ignore shim reddens
+  # here before it can reach a dispatch.
+  _tt_src="$TOOLS_DIR/ship/oc-ship"
+  if [ -f "$_tt_src" ] && grep -qE 'OC_SHIPCHAIN_TEST_THREADS(:-|\}|=)|TEST_THREADS=' "$_tt_src"; then
+    bad "test-threads/env-still-read: oc-ship still assigns/reads OC_SHIPCHAIN_TEST_THREADS"
+  else
+    ok "test-threads/env-ignored: OC_SHIPCHAIN_TEST_THREADS is read by nothing"
+  fi
 
   # 3. LEG4 rc map — LIVE on the --from-main path.
   #    Every arm below asserts a branch of the `case "$SHIP_RC"` that follows
