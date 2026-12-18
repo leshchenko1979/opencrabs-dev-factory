@@ -113,8 +113,11 @@ least attributable after the fact.
    own user scope; the fix is to let `oc-ship` do its own re-exec (do not wrap it in a cgroup you
    then tear down). The cost is not just a lost chain: the killed run leaves its gate/build
    `in_progress` with nobody polling it.
-   ⚠️ **Never pass `--test-threads` or set `OC_SHIPCHAIN_TEST_THREADS`** — the carrier declares
-   `test_threads` and ignores it (#178, #181); that input is retired.
+   ⚠️ **`--test-threads` NO LONGER EXISTS on `oc-ship`: it is rejected `rc 2`, naming the flag**
+   (the accept-and-ignore shim was deleted 2026-12-18 under the owner's "no backwards compatibility
+   needed" order, so a lane that restates it gets a hard error, never a silent ignore).
+   `OC_SHIPCHAIN_TEST_THREADS` is read by nothing. **`oc-gate`'s own `--test-threads` is UNCHANGED** —
+   different flag path, a live yml-contract `rc 4` arm with its own selftest legs (#178, #181).
 
    ⚠️ **An arm is a decision about a VERDICT, so read the verdict first.** For every undeployed
    trunk sha in the delta, read the GATE run's own conclusion (`gh run view <id> --json conclusion`)
