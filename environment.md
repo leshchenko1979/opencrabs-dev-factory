@@ -71,6 +71,19 @@ build/carrier surface, and the daemon facts.
   2026-12-09): it does not sync with, rebase onto, or file PRs against any other repo, and
   the former `adolfousier` remote (which pointed at the old upstream) is REMOVED — nothing
   binds a second remote any more.
+- **A `tools/**` merge is LIVE AT THE MERGE for factory tooling — no ship chain is involved
+  (measured 2026-12-18, #414 verify).** Every cron that runs a fleet tool executes it from
+  the SKILLS TREE ON DISK, not from the deployed binary: the `ship-watch-chain-probe` row
+  (`*/15 * * * *`, enabled) pre-flight-runs
+  `$PUB=/root/.opencrabs/profiles/ops/skills/opencrabs-dev/tools/ship/oc-ship-watch --wake
+  --apply --probe` before the session exists. So the moment a `tools/**` commit reaches
+  `origin/main` and the canonical checkout is fast-forwarded, the next tick runs the NEW
+  code. **The implication is the opposite of binary tooling:** there is no gate, no
+  artifact verify and no swap between a green battery and production behaviour, so the
+  battery receipt IS the whole safety case and `tree_dirty=false` at the landed sha is not
+  a formality. A child's claim that an arm "becomes live when SHIPPER runs the chain" is
+  therefore FALSE for anything under `tools/` — check which path the consuming cron
+  actually executes before repeating it.
 ## gh — always pass -R
 
 - **`gh` — ALWAYS pass `-R <owner/repo>` (2026-09-22).** gh resolves the repo from the
