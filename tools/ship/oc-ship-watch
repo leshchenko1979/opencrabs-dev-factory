@@ -1185,6 +1185,177 @@ ${_afail}"
   printf '%s\n' "$_line"
 }
 
+# ---- the FAN-OUT ORPHAN arm (#414) -----------------------------------------
+# THE DEFECT THIS EXISTS FOR. `oc-fanout fanout --run R` journals its life into
+# `$JOURNAL_DIR/fanout-$R-<epoch>-<pid>.jsonl` and writes the run's verdict into
+# `fanout.state` ONLY after the terminal `fanout-end` row. `fanout_run` dies 3
+# (gh api fail, `oc-fanout:699`), dies 4 (run not terminal, `:702`), dies 3 on
+# an undecodable built sha (`:734`) and can be killed outright between
+# `jline lock-acquired` (`:673`) and `jline fanout-end` (`:753`) -- and in every
+# one of those shapes the journal ends at `lock-acquired`/`fanout-start`, the
+# state file has NO record of the run, NO notify was ever sent, and NOTHING
+# retries it. The run is a real CI run (usually RED); the sessions that own it
+# were never told, and no reader anywhere could have noticed: the probe had a
+# stale arm, an unarmed-delta arm and a red-trunk arm, and an orphan is none of
+# the three.
+#
+# READ-ONLY, AND ONE PASS. Measured over the live corpus (8439 journals, 39 MB):
+# one awk pass + state cross-check costs 0.4 s. A per-file `tail -1` loop is
+# 2.7 s for 500 files because it spawns a process per journal -- forbidden.
+#
+# FOUR THINGS THIS GETS RIGHT AND A NAIVE READ GETS WRONG:
+#
+# 1. PER RUN, NOT PER FILE. A run has up to 94 journals (one per attempt/pid),
+#    so "the last row of this file has no fanout-end" is TRUE for 7812 of 8439
+#    files and says nothing: the run's OTHER journal carries the terminal row.
+#    The predicate therefore aggregates: a run is an orphan only when NONE of
+#    its journals reached `fanout-end` (measured: 597 runs DO have one, and a
+#    detector that reported any of them would be worse than none).
+# 2. THE STATE FILE IS THE SECOND OPINION. A run recorded in `fanout.state` is
+#    answered — `decode-error`, `failure`, `success` all count. Measured on the
+#    live corpus the state cross-check drops 3 of 11 candidates, so a detector
+#    without it reports runs that were handled (a false alarm is what gets a
+#    watchdog switched off).
+# 3. A GRACE WINDOW, BECAUSE A LIVE FAN-OUT LOOKS IDENTICAL. Measured over 627
+#    completed spans: 140 <10 s, 149 <60 s, 283 <5 min, 40 <10 min, 15 >10 min,
+#    max 2660 s (44 min). The default window is 2 h (7200 s) -- above the
+#    longest real span by 2.7x, so an in-flight run is never reported.
+# 4. `lock-busy`/`lock-reaped`/`skip` ARE RECORDED OUTCOMES, not deaths: the
+#    fan-out decided not to run (another holder, a reaped stale lock, an
+#    already-done run). They end with no `fanout-end` on purpose.
+#
+# RATIONING FOLLOWS `ship_watch_red_trunk_reported` (identity, not time): the
+# stamp holds a signature of the ORPHAN SET, so the arm speaks when the set
+# CHANGES and is silent while it is unchanged. A persistent orphan reported
+# every 15 minutes would cost 96 agent turns a day for a fact already on the
+# record -- the failure mode that gets a watchdog switched off (factory #326).
+#
+# NOTIFY FIRST, STAMP SECOND (#319): an unreachable shipper leaves the stamp
+# unwritten, so the next tick tries again; a stamp written for a send that never
+# landed would silence the only channel this state has.
+ship_watch_fanout_orphan_line() {
+  local sd jdir fs tab cand marked now grace stamp_file stamp_s
+  sd="$(ship_watch_state_dir)"
+  jdir="${OC_WATCH_JOURNAL_DIR:-$sd/oc-deploy/journal}"
+  fs="${OC_WATCH_FANOUT_STATE:-$sd/fanout.state}"
+  [ -d "$jdir" ] || return 1
+  now="$(date -u +%s)"
+  grace="${OC_WATCH_ORPHAN_GRACE_SECS:-7200}"
+  case "${grace:-}" in ''|*[!0-9]*) grace=7200 ;; esac
+  tab="$(printf '\t')"
+
+  # PASS 1 (per FILE) and PASS 2 (per RUN). The chunking is why this is two
+  # passes: `xargs` splits 8439 paths across several awk processes, so a
+  # running total inside pass 1 is per-CHUNK, not per-run — measured, it
+  # emitted the same run twice (50173960107) from two chunks. Pass 1 emits a
+  # self-contained record per file, pass 2 merges them by run id.
+  cand="$(find "$jdir" -maxdepth 1 -type f -name 'fanout-*.jsonl' -print0 2>/dev/null \
+    | xargs -0 -r awk -v now="$now" '
+        function flush() {
+          if (run != "") printf "%s\t%d\t%s\t%d\n", run, ep, step, seen
+          run = ""
+        }
+        FNR == 1 {
+          flush()
+          n = split(FILENAME, p, "/"); b = p[n]
+          # the epoch is IN THE NAME (fanout-<run>-<epoch>-<pid>.jsonl), so no
+          # stat per file: the producer already recorded when the attempt began.
+          if (b !~ /^fanout-[0-9]+-[0-9]+-[0-9]+\.jsonl$/) next
+          split(b, q, "-"); run = q[2]; ep = q[3] + 0; step = ""; seen = 0
+        }
+        run == "" { next }
+        {
+          if (index($0, "\"step\":\"fanout-end\"") > 0) seen = 1
+          if (match($0, /"step":"[^"]*"/)) step = substr($0, RSTART + 8, RLENGTH - 9)
+        }
+        END { flush() }' 2>/dev/null \
+    | sort -t"$tab" -k1,1 -k2,2n \
+    | awk -F"$tab" -v now="$now" -v grace="$grace" '
+        function emit() {
+          if (seen) return                     # the RUN reached a terminal row
+          if (now - ep < grace) return         # a LIVE fan-out, not an orphan
+          print run "\t" (now - ep) "\t" step
+        }
+        $1 != run {
+          if (run != "") emit()
+          run = $1; ep = $2 + 0; step = $3; seen = $4 + 0
+          next
+        }
+        { ep = $2 + 0; step = $3; if ($4 + 0) seen = 1 }
+        END { if (run != "") emit() }' 2>/dev/null \
+    | sort -t"$tab" -k2,2nr)" || true
+  [ -n "${cand:-}" ] || return 1
+
+  # THE STATE FILE IS READ ONCE (a jq per candidate would be one process per
+  # orphan; 618 known runs come back in a single call). An absent/unreadable
+  # state file means NO run is recorded — every candidate stands, which is the
+  # honest reading of a profile whose state file is gone.
+  marked=""
+  if [ -r "$fs" ]; then
+    marked="$(jq -r '.runs | keys[]' "$fs" 2>/dev/null)" || marked=""
+  fi
+
+  local n=0 named="" oldest="" detail="" sig="" run age step shown=0 extra=0
+  while IFS="$tab" read -r run age step; do
+    [ -n "${run:-}" ] || continue
+    case "$step" in
+      lock-busy|lock-reaped|skip) continue ;;   # a DECISION, not a death
+    esac
+    if [ -n "$marked" ] && printf '%s\n' "$marked" | grep -qx -- "$run"; then continue; fi
+    n=$((n + 1))
+    sig="${sig}${run} "
+    detail="${detail}$(printf 'run=%s age=%ss last=%s\n' "$run" "$age" "${step:-?}")"
+    # `cand` is sorted by age DESCENDING, so the FIRST surviving row is the
+    # OLDEST orphan. Taking the last row's age (the earlier shape) reported the
+    # NEWEST one as `oldest=` — measured: oldest=0.2d for a 94.8d set.
+    [ -n "$oldest" ] || oldest="$age"
+    shown=$((shown + 1))
+    if [ "$shown" -le 5 ]; then
+      local _d; _d="$(awk -v s="$age" 'BEGIN { printf "%.1f", s / 86400 }')"
+      named="${named}${named:+,}${run}@${_d}d"
+    else
+      extra=$((extra + 1))
+    fi
+  done <<EOF7
+${cand}
+EOF7
+  [ "$n" -gt 0 ] || return 1
+  [ "$extra" -gt 0 ] && named="${named},+${extra}more"
+
+  local sig_h
+  sig_h="$(printf '%s' "$sig" | sha1sum | cut -d' ' -f1)" || return 1
+  stamp_file="${OC_WATCH_ORPHAN_STAMP:-$sd/fanout-orphan.stamp}"
+  stamp_s=""
+  if [ -r "$stamp_file" ]; then
+    stamp_s="$(tr -d ' \n\r\t' < "$stamp_file" 2>/dev/null)" || stamp_s=""
+  fi
+  # SAME SET, ALREADY reported: silent. A garbage/absent stamp is DUE (fail
+  # open) — re-reporting is recoverable, swallowing is not.
+  [ "${stamp_s:-}" = "$sig_h" ] && return 1
+
+  local oldest_d _line _body
+  oldest_d="$(awk -v s="$oldest" 'BEGIN { printf "%.1f", s / 86400 }')"
+  _line="$(printf 'fanout-orphan=%s runs=%s oldest=%sd action=rerun-fanout' \
+    "$n" "$named" "$oldest_d")"
+  _body="$(printf 'Ship watchdog: %s fan-out attempt(s) died mid-flight — no terminal journal row, no fanout.state record, no notify sent, and nothing retries them.\n%s\nre-run: oc-fanout fanout --run <id>   (idempotent via fanout.state; the run is already terminal at gh, so the re-run only completes the notify leg)' \
+    "$n" "$detail")"
+
+  if [ "$APPLY" = "1" ] && [ "$WAKE" = "1" ]; then
+    if ship_watch_notify "shipper" "$_body"; then
+      if ! printf '%s\n' "$sig_h" > "$stamp_file" 2>/dev/null; then
+        printf 'oc-ship-watch: fanout-orphan notify sent but cannot write %s — reporting it UNRATIONED (repeats every tick)\n' "$stamp_file" >&2
+      fi
+    else
+      printf 'oc-ship-watch: notify FAILED for the fanout orphans — nothing stamped, they stay DUE\n' >&2
+    fi
+  elif [ "$APPLY" = "1" ]; then
+    # --apply WITHOUT --wake is a READ, not a dispatch: printing the line and
+    # stamping would silence the shipper for a set nobody was told about.
+    printf 'oc-ship-watch: --apply without --wake — fanout-orphan line printed, nothing sent, nothing stamped\n' >&2
+  fi
+  printf '%s\n' "$_line"
+}
+
 # ---- the RED TRUNK arm (factory #322) --------------------------------------
 # THE DEFECT THIS EXISTS FOR. When the trunk gate goes red, the sessions that
 # AUTHORED the unshipped delta are never told. `oc-swap`'s red path is `die 4`
@@ -1896,7 +2067,17 @@ EOF3
   # all (see ship_watch_unarmed_line: measured 2026-12-04, 13 commits behind for
   # 12 hours with a silent probe because nothing was armed to go stale).
   if [ "$PROBE" = "1" ]; then
-    local _unarmed="" _red=""
+    local _unarmed="" _red="" _orph=""
+    # THE FAN-OUT ORPHAN IS ASKED ONCE PER TICK, BEFORE ANY OTHER ARM, AND FOR
+    # ITS OWN SAKE (#414). It is not a statement about the delta: it says a
+    # fan-out attempt DIED mid-flight — no terminal journal row, no
+    # `fanout.state` record, no notify sent, nothing that retries it. That is
+    # true whether or not a chain is stale, so it cannot be gated on the stale
+    # count: a fleet with a stale chain every tick would otherwise never hear
+    # about orphans at all. Called here ONCE (the notify inside it is the act);
+    # the line is PRINTED below only when no louder arm owns stdout, so the
+    # one-line contract the cron substitutes into a command still holds.
+    _orph="$(ship_watch_fanout_orphan_line)" || _orph=""
     if [ "$n_stale" -eq 0 ]; then
       # THE RED TRUNK IS ASKED FIRST AND OWNS THE LINE WHEN IT SPEAKS (factory
       # #322). It outranks the unarmed arm because a red trunk is a STRONGER
@@ -1912,7 +2093,10 @@ EOF3
       # A TIP ALREADY REPORTED IS SILENT *AND* DOES NOT FALL THROUGH. Without
       # this, the tick after a red report would print `unarmed-delta=… action=arm`
       # — an instruction to arm work the red gate is about to refuse.
+      # THE ORPHAN LINE IS STILL ALLOWED HERE: it is not an instruction about
+      # the delta, so the red gate refusing the delta says nothing about it.
       if ship_watch_red_trunk_reported; then
+        [ -n "$_orph" ] && printf '%s\n' "$_orph"
         return 0
       fi
       # NOTHING STALE AND NO RED TRUNK, SO ASK THE OTHER QUESTION: is the fleet
@@ -1921,7 +2105,12 @@ EOF3
       # did not observe.
       if _unarmed="$(ship_watch_unarmed_line "$n_stale" "$n_running")"; then
         printf '%s\n' "$_unarmed"
+        return 0
       fi
+      # QUIET TICK: THE ORPHAN IS THE ONLY THING LEFT TO SAY. One line, and it
+      # is printed nowhere else on this path — a second line is a broken payload
+      # for the cron's `trigger_on=non_empty` substitution.
+      [ -n "$_orph" ] && printf '%s\n' "$_orph"
       return 0
     fi
     # ...AND SILENT WHEN EVERY STALE CHAIN IS ALREADY INSIDE ITS WAKE WINDOW.
@@ -2170,6 +2359,17 @@ EOF
   export OC_WATCH_ARM_VERIFY_SECS=0
   export OC_WATCH_ARM_POLL_SECS=1
   export FAKE_ARM_LOG="$T/arm.log"
+  # THE FAN-OUT ORPHAN ARM IS PINNED BATTERY-WIDE FOR THE SAME REASON (factory
+  # #414). Its default reader is the profile's REAL deploy journal and its
+  # default act is a shipper notify, so every pre-existing leg that runs
+  # `--apply --wake` (about 30 of them) would have found the live orphans and
+  # sent a REAL message to the live Ship lane from a test — the #326/#304 leak
+  # class, one seam over. The pinned dir is EMPTY and the pinned state file
+  # ABSENT, so the arm is a no-op unless a leg populates them; a leg that wants
+  # the arm to speak sets its OWN journal under $T.
+  export OC_WATCH_JOURNAL_DIR="$T/no-journal"
+  export OC_WATCH_FANOUT_STATE="$T/no-fanout.state"
+  export OC_WATCH_ORPHAN_STAMP="$T/fanout-orphan.stamp"
 
   # A live pid for the RUNNING class: this very shell.
   local LIVE=$$
@@ -4397,6 +4597,219 @@ JSHIPPED
     esac
     kill "$_rt_livepid" 2>/dev/null || true
   fi
+
+  # ---- 15. THE FAN-OUT ORPHAN ARM (#414) -----------------------------------
+  # A fixture journal is the ONLY way to assert this: the live corpus is not a
+  # fixture, and a leg that reads it would depend on how many orphans happen to
+  # exist today (and could wake the live shipper). The pin is at the top of this
+  # suite ($OC_WATCH_JOURNAL_DIR=$T/no-journal), so every leg below sets its own.
+  local OJ="$T/orphan-journal"; mkdir -p "$OJ"
+  local OLD_EP; OLD_EP="$(( $(date -u +%s) - 400000 ))"
+  # (a) ORPHAN: two attempts for ONE run, neither reaching fanout-end. The
+  #     SECOND attempt is the later one and dies at `fanout-start` — the run
+  #     shape the issue names. Two files is deliberate: the predicate is per
+  #     RUN, and a detector reading one file per run would get this wrong.
+  printf '{"ts":"x","seq":1,"step":"lock-acquired","exit":0,"run":"9001","pid":11}\n' \
+    > "$OJ/fanout-9001-${OLD_EP}-11.jsonl"
+  printf '{"ts":"x","seq":1,"step":"lock-acquired","exit":0,"run":"9001","pid":12}\n{"ts":"x","seq":2,"step":"fanout-start","exit":3,"run":"9001","error":"gh-api-fail"}\n' \
+    > "$OJ/fanout-9001-$((OLD_EP + 60))-12.jsonl"
+  echo '{"runs":{}}' > "$T/orphan-state.json"   # present, EMPTY: nothing recorded
+  rm -f "$T/orphan.stamp"
+  # THE DELTA FIXTURE MUST BE LEVEL (d-deployed-zero.sha) FOR THESE LEGS. With
+  # the delta=3 marker the UNARMED arm owns the probe's stdout, so the orphan
+  # line is (correctly) not printed and every assertion below would read the
+  # unarmed line instead — measured on the first run of this arm.
+  run_orphan_probe() { # $1 = EXTRA flags appended to --probe (may be empty)
+    OC_WATCH_SHIP="$T/fake-ship-empty" OC_WATCH_RECONCILE="$T/fake-reconcile" \
+    OC_WATCH_LEDGER="$T/ledger" \
+    OC_WATCH_DEPLOYED="$T/d-deployed-zero.sha" OC_WATCH_FORK_REPO="$T/drepo" \
+    OC_WATCH_TRUNK_REF="refs/heads/dtrunk" OC_WATCH_UNARMED_STAMP="$T/unarmed.stamp" \
+    OC_WATCH_FAIL_STAMP="$T/unarmed-fail.stamp" \
+    OC_WATCH_JOURNAL_DIR="$OJ" OC_WATCH_FANOUT_STATE="$T/orphan-state.json" \
+    OC_WATCH_ORPHAN_STAMP="$T/orphan.stamp" \
+    OC_WATCH_NOTIFY="$T/notify-orphan" FAKE_NOTIFY_LOG="$T/orphan-notify.log" \
+    OC_WATCH_SHIP_BIN="$T/ship-guard" OC_WATCH_ARM_LOG="$T/arm-guard.log" \
+    OC_WATCH_ARM_VERIFY_SECS=0 OC_WATCH_ARM_POLL_SECS=1 \
+    OC_WATCH_SWAP_LISTER="$T/swap-guard" \
+    OC_WATCH_GH="$T/gh-norun" OC_WATCH_FORK_SLUG="fixture/repo" \
+    FAKE_ARM_LOG="$T/arm.log" \
+      bash "$SELF" --probe ${1:-} 2>/dev/null   # $1 is OUR OWN literal flag string (word splitting intended)
+  }
+  cat > "$T/notify-orphan" <<'EOFN'
+#!/usr/bin/env bash
+printf 'TIER=%s\n%s\n' "${OC_WATCH_NOTIFY_TIER:-}" "${OC_WATCH_NOTIFY_TEXT:-}" >> "$FAKE_NOTIFY_LOG"
+EOFN
+  chmod +x "$T/notify-orphan"
+  : > "$T/orphan-notify.log"
+  local _oo _orc=0
+  _oo="$(run_orphan_probe)" || _orc=$?
+  chk "watch-orphan-probe-rc" "$_orc" "0"
+  case "$_oo" in
+    *"fanout-orphan=1"*"runs=9001"*"oldest="*"action=rerun"*) ok "watch-orphan-line-names-run-and-age" ;;
+    *) bad "watch-orphan-line-names-run-and-age: $_oo" ;;
+  esac
+  chk "watch-orphan-one-line" "$(printf '%s' "$_oo" | grep -c . || true)" "1"
+  # (b) POSITIVE CONTROL — THE ONE THAT MATTERS. The SAME fixture plus a
+  #     `fanout-end` row in the run's OTHER journal: the run is answered, so the
+  #     arm MUST be silent. Without this leg a detector that reported every run
+  #     with an unfinished journal file would pass (a).
+  printf '{"ts":"x","seq":1,"step":"lock-acquired","exit":0,"run":"9002","pid":21}\n' \
+    > "$OJ/fanout-9002-${OLD_EP}-21.jsonl"
+  printf '{"ts":"x","seq":1,"step":"lock-acquired","exit":0,"run":"9002","pid":22}\n{"ts":"x","seq":2,"step":"fanout-end","exit":0,"run":"9002","notified":1}\n' \
+    > "$OJ/fanout-9002-$((OLD_EP + 30))-22.jsonl"
+  rm -f "$OJ"/fanout-9001-*.jsonl "$T/orphan.stamp"
+  _oo="$(run_orphan_probe)" || true
+  case "$_oo" in
+    *fanout-orphan=*) bad "watch-orphan-positive-control-silent (a run WITH fanout-end was reported: $_oo)" ;;
+    *) ok "watch-orphan-positive-control-silent" ;;
+  esac
+  # (c) THE STATE FILE IS THE SECOND OPINION: an unfinished run RECORDED in
+  #     fanout.state is answered (decode-error/failure), so it is NOT an orphan.
+  printf '{"ts":"x","seq":1,"step":"lock-acquired","exit":0,"run":"9003","pid":31}\n' \
+    > "$OJ/fanout-9003-${OLD_EP}-31.jsonl"
+  rm -f "$OJ"/fanout-9002-*.jsonl "$T/orphan.stamp"
+  echo '{"runs":{"9003":{"verdict":"decode-error","at":"x"}}}' > "$T/orphan-state.json"
+  _oo="$(run_orphan_probe)" || true
+  case "$_oo" in
+    *fanout-orphan=*) bad "watch-orphan-state-marked-is-not-reported (a run recorded in fanout.state was reported: $_oo)" ;;
+    *) ok "watch-orphan-state-marked-is-not-reported" ;;
+  esac
+  # (d) GRACE WINDOW: a run whose newest attempt is inside OC_WATCH_ORPHAN_GRACE_SECS
+  #     is an IN-FLIGHT fan-out, not an orphan (measured live span max 2660 s).
+  #     The same journal with the window collapsed to 0 IS reported — the pair
+  #     is the mutation control for this leg.
+  echo '{"runs":{}}' > "$T/orphan-state.json"
+  local NOW_EP; NOW_EP="$(date -u +%s)"
+  printf '{"ts":"x","seq":1,"step":"lock-acquired","exit":0,"run":"9004","pid":41}\n' \
+    > "$OJ/fanout-9004-${NOW_EP}-41.jsonl"
+  rm -f "$OJ"/fanout-9003-*.jsonl "$T/orphan.stamp"
+  _oo="$(run_orphan_probe)" || true
+  case "$_oo" in
+    *fanout-orphan=*) bad "watch-orphan-fresh-not-reported (a run inside the grace window was reported: $_oo)" ;;
+    *) ok "watch-orphan-fresh-not-reported" ;;
+  esac
+  rm -f "$T/orphan.stamp"
+  _oo="$(OC_WATCH_ORPHAN_GRACE_SECS=0 run_orphan_probe)" || true
+  case "$_oo" in
+    *"fanout-orphan=1"*"runs=9004"*) ok "watch-orphan-grace-zero-reports-same-run" ;;
+    *) bad "watch-orphan-grace-zero-reports-same-run: $_oo" ;;
+  esac
+  # (e) A RECORDED DECISION IS NOT A DEATH: `lock-busy` ends with no fanout-end
+  #     on purpose (another holder), so it must never be reported.
+  rm -f "$OJ"/fanout-9004-*.jsonl "$T/orphan.stamp"
+  printf '{"ts":"x","seq":1,"step":"lock-busy","exit":0,"run":"9005","holder":"p"}\n' \
+    > "$OJ/fanout-9005-${OLD_EP}-51.jsonl"
+  _oo="$(run_orphan_probe)" || true
+  case "$_oo" in
+    *fanout-orphan=*) bad "watch-orphan-lock-busy-not-reported (a lock-busy decision was reported: $_oo)" ;;
+    *) ok "watch-orphan-lock-busy-not-reported" ;;
+  esac
+  # (f) ACT THEN STAMP, AND NOTIFY THE SHIPPER: `--apply --wake` sends ONE
+  #     notify carrying the run id, then writes the ration stamp; the SECOND
+  #     tick is SILENT and sends nothing (a persistent orphan must not cost a
+  #     shipper message every 15 minutes).
+  rm -f "$OJ"/fanout-9005-*.jsonl "$T/orphan.stamp"; : > "$T/orphan-notify.log"
+  printf '{"ts":"x","seq":1,"step":"lock-acquired","exit":0,"run":"9006","pid":61}\n' \
+    > "$OJ/fanout-9006-${OLD_EP}-61.jsonl"
+  _oo="$(run_orphan_probe '--probe --apply --wake')" || true
+  case "$_oo" in
+    *"fanout-orphan=1"*"runs=9006"*) ok "watch-orphan-apply-wake-prints-line" ;;
+    *) bad "watch-orphan-apply-wake-prints-line: $_oo" ;;
+  esac
+  if grep -q '9006' "$T/orphan-notify.log" 2>/dev/null && grep -q 'TIER=shipper' "$T/orphan-notify.log" 2>/dev/null; then
+    ok "watch-orphan-notify-names-the-run-to-the-shipper"
+  else
+    bad "watch-orphan-notify-names-the-run-to-the-shipper ($(tr '\n' ' ' < "$T/orphan-notify.log" | cut -c1-200))"
+  fi
+  if [ -s "$T/orphan.stamp" ]; then ok "watch-orphan-apply-wake-stamps"; else bad "watch-orphan-apply-wake-stamps (no stamp written after a delivered notify)"; fi
+  local _nsent; _nsent="$(grep -c '^TIER=' "$T/orphan-notify.log" || true)"
+  _oo="$(run_orphan_probe '--probe --apply --wake')" || true
+  case "$_oo" in
+    *fanout-orphan=*) bad "watch-orphan-second-tick-silent (the same orphan set spoke twice: $_oo)" ;;
+    *) ok "watch-orphan-second-tick-silent" ;;
+  esac
+  chk "watch-orphan-second-tick-sends-nothing" "$(grep -c '^TIER=' "$T/orphan-notify.log" || true)" "$_nsent"
+  # (g) A FAILED NOTIFY WRITES NO STAMP: the next tick must retry rather than
+  #     ration a message nobody received (factory #319).
+  rm -f "$T/orphan.stamp"; : > "$T/orphan-notify.log"
+  cat > "$T/notify-orphan-fail" <<'EOFF'
+#!/usr/bin/env bash
+exit 2
+EOFF
+  chmod +x "$T/notify-orphan-fail"
+  OC_WATCH_SHIP="$T/fake-ship-empty" OC_WATCH_RECONCILE="$T/fake-reconcile" \
+  OC_WATCH_LEDGER="$T/ledger" OC_WATCH_DEPLOYED="$T/d-deployed-zero.sha" \
+  OC_WATCH_FORK_REPO="$T/drepo" OC_WATCH_TRUNK_REF="refs/heads/dtrunk" \
+  OC_WATCH_UNARMED_STAMP="$T/unarmed.stamp" OC_WATCH_FAIL_STAMP="$T/unarmed-fail.stamp" \
+  OC_WATCH_JOURNAL_DIR="$OJ" OC_WATCH_FANOUT_STATE="$T/orphan-state.json" \
+  OC_WATCH_ORPHAN_STAMP="$T/orphan.stamp" OC_WATCH_NOTIFY="$T/notify-orphan-fail" \
+  OC_WATCH_SHIP_BIN="$T/ship-guard" OC_WATCH_ARM_LOG="$T/arm-guard.log" \
+  OC_WATCH_ARM_VERIFY_SECS=0 OC_WATCH_ARM_POLL_SECS=1 OC_WATCH_SWAP_LISTER="$T/swap-guard" \
+  OC_WATCH_GH="$T/gh-norun" OC_WATCH_FORK_SLUG="fixture/repo" FAKE_ARM_LOG="$T/arm.log" \
+    bash "$SELF" --probe --apply --wake >/dev/null 2>&1 || true
+  if [ -e "$T/orphan.stamp" ]; then
+    bad "watch-orphan-notify-fail-no-stamp (a failed send consumed the ration window)"
+  else
+    ok "watch-orphan-notify-fail-no-stamp"
+  fi
+  # (h) --apply WITHOUT --wake IS A READ: the line prints, NOTHING is sent and
+  #     NOTHING is stamped (the stamp's only purpose is to record a wake).
+  rm -f "$T/orphan.stamp"; : > "$T/orphan-notify.log"
+  _oo="$(run_orphan_probe '--probe --apply')" || true
+  case "$_oo" in
+    *"fanout-orphan=1"*"runs=9006"*) ok "watch-orphan-apply-without-wake-prints" ;;
+    *) bad "watch-orphan-apply-without-wake-prints: $_oo" ;;
+  esac
+  if [ -e "$T/orphan.stamp" ]; then bad "watch-orphan-apply-without-wake-stamps-nothing"; else ok "watch-orphan-apply-without-wake-stamps-nothing"; fi
+  chk "watch-orphan-apply-without-wake-sends-nothing" "$(grep -c '^TIER=' "$T/orphan-notify.log" || true)" "0"
+  # (i) THE ONE-LINE CONTRACT ACROSS ARMS, AND THE ACT THAT SURVIVES IT. With
+  #     the delta=3 marker the UNARMED arm owns stdout on a read-only probe, so
+  #     the output must be that ONE line and NOT a second `fanout-orphan=` line
+  #     (the cron substitutes this output into one command).
+  rm -f "$T/orphan.stamp" "$T/unarmed.stamp"; : > "$T/orphan-notify.log"
+  local _ul
+  _ul="$(OC_WATCH_SHIP="$T/fake-ship-empty" OC_WATCH_RECONCILE="$T/fake-reconcile" \
+    OC_WATCH_LEDGER="$T/ledger" OC_WATCH_DEPLOYED="$T/d-deployed.sha" \
+    OC_WATCH_FORK_REPO="$T/drepo" OC_WATCH_TRUNK_REF="refs/heads/dtrunk" \
+    OC_WATCH_UNARMED_STAMP="$T/unarmed.stamp" OC_WATCH_FAIL_STAMP="$T/unarmed-fail.stamp" \
+    OC_WATCH_JOURNAL_DIR="$OJ" OC_WATCH_FANOUT_STATE="$T/orphan-state.json" \
+    OC_WATCH_ORPHAN_STAMP="$T/orphan.stamp" \
+    OC_WATCH_NOTIFY="$T/notify-orphan" FAKE_NOTIFY_LOG="$T/orphan-notify.log" \
+    OC_WATCH_SHIP_BIN="$T/ship-guard" OC_WATCH_ARM_LOG="$T/arm-guard.log" \
+    OC_WATCH_ARM_VERIFY_SECS=0 OC_WATCH_ARM_POLL_SECS=1 \
+    OC_WATCH_SWAP_LISTER="$T/swap-guard" OC_WATCH_GH="$T/gh-norun" \
+    OC_WATCH_FORK_SLUG="fixture/repo" FAKE_ARM_LOG="$T/arm.log" \
+      bash "$SELF" --probe 2>/dev/null)" || true
+  case "$_ul" in
+    *"unarmed-delta="*) ok "watch-orphan-unarmed-arm-still-owns-the-line" ;;
+    *) bad "watch-orphan-unarmed-arm-still-owns-the-line: $_ul" ;;
+  esac
+  chk "watch-orphan-line-not-printed-twice" "$(printf '%s' "$_ul" | grep -c 'fanout-orphan=' || true)" "0"
+  # ...AND THE ACT SURVIVES THE DROWNED LINE. A tick whose delta is ALSO
+  # unarmed must still tell the shipper about the orphan: the notify is the
+  # point, the line is only what the cron triggers on. Driven with --apply
+  # --wake, where the unarmed arm's own message clock may hold ITS message —
+  # the orphan's notify must land regardless.
+  : > "$T/orphan-notify.log"; rm -f "$T/orphan.stamp" "$T/unarmed.stamp" "$T/unarmed-fail.stamp"
+  _ul="$(OC_WATCH_SHIP="$T/fake-ship-empty" OC_WATCH_RECONCILE="$T/fake-reconcile" \
+    OC_WATCH_LEDGER="$T/ledger" OC_WATCH_DEPLOYED="$T/d-deployed.sha" \
+    OC_WATCH_FORK_REPO="$T/drepo" OC_WATCH_TRUNK_REF="refs/heads/dtrunk" \
+    OC_WATCH_UNARMED_STAMP="$T/unarmed.stamp" OC_WATCH_FAIL_STAMP="$T/unarmed-fail.stamp" \
+    OC_WATCH_JOURNAL_DIR="$OJ" OC_WATCH_FANOUT_STATE="$T/orphan-state.json" \
+    OC_WATCH_ORPHAN_STAMP="$T/orphan.stamp" \
+    OC_WATCH_NOTIFY="$T/notify-orphan" FAKE_NOTIFY_LOG="$T/orphan-notify.log" \
+    OC_WATCH_SHIP_BIN="$T/ship-guard" OC_WATCH_ARM_LOG="$T/arm-guard.log" \
+    OC_WATCH_ARM_VERIFY_SECS=0 OC_WATCH_ARM_POLL_SECS=1 \
+    OC_WATCH_SWAP_LISTER="$T/swap-guard" OC_WATCH_GH="$T/gh-norun" \
+    OC_WATCH_FORK_SLUG="fixture/repo" FAKE_ARM_LOG="$T/arm.log" \
+      bash "$SELF" --probe --apply --wake 2>/dev/null)" || true
+  if grep -q '9006' "$T/orphan-notify.log" 2>/dev/null; then
+    ok "watch-orphan-notifies-even-when-unarmed-also-due"
+  else
+    bad "watch-orphan-notifies-even-when-unarmed-also-due (the orphan was drowned by a louder arm — nothing told the shipper)"
+  fi
+  # clean up the fixture so nothing bleeds into the sentinel below
+  rm -rf "$OJ"; rm -f "$T/orphan.stamp" "$T/orphan-state.json"; : > "$T/orphan-notify.log"
 
   # ---- the live-ledger sentinel, asserted LAST so every leg has run ---------
   # `absent` on both sides is a PASS only when the file was absent to begin
