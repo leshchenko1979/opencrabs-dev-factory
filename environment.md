@@ -248,7 +248,7 @@ codegen-units=16 — carrier yml since fork 8994be14)*. Feature subsets compile 
 ## Fork CI — ONE ref, `main`, FOUR workflows
 
 - **Fork CI is `main`'s alone, and it is FOUR files (owner order 2026-12-17 "standalone fork,
-  simplify all CI"; measured against `origin/main` = `923b64e82`).** The tree carries exactly
+  simplify all CI").** The tree carries exactly
   `cache-sweep.yml`, `ci-shared.yml`, `gate.yml`, `ship-linux.yml`. **Read the tree, never this
   sentence:** `git ls-tree --name-only origin/main .github/workflows/`.
 - **The rename map — an old name in a doc, script or dispatch is a 404, not a synonym:**
