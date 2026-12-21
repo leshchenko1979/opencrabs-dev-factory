@@ -64,6 +64,26 @@ SINGLE_DEFINITION = {
         "tools/lib/oc_harvest_shared.py",
         r"^SHARED_DECLARATION_REGISTRIES\s*=",
     ),
+    # python: the four pure chain-exit predicates lifted out of
+    # tools/ship/oc-ship by factory #419 (option B). The shell functions in
+    # oc-ship are THIN shims that route into this ONE module; a `case` table
+    # growing back into a shim is the fork these four entries close.
+    "chain_remedy": (
+        "tools/lib/oc_chain_predicates.py",
+        r"^def chain_remedy\(",
+    ),
+    "chain_rearm_action": (
+        "tools/lib/oc_chain_predicates.py",
+        r"^def chain_rearm_action\(",
+    ),
+    "chain_refusal_class": (
+        "tools/lib/oc_chain_predicates.py",
+        r"^def chain_refusal_class\(",
+    ),
+    "chain_cancel_class": (
+        "tools/lib/oc_chain_predicates.py",
+        r"^def chain_cancel_class\(",
+    ),
 }
 
 

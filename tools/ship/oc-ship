@@ -390,14 +390,11 @@ fi
 # own `die` sites, not invented. An unlisted code falls back to the generic arm
 # rather than to a confident guess.
 chain_remedy() { # $1 = exit code
-  case "${1:-}" in
-    3) printf '%s' "a PRECONDITION refused before any gate ran, so no gate name can satisfy it -- fix the condition the journal line names (checkout not main, dirty tree, branch not pushed, missing Session-Id signature), then re-arm. Do NOT pass --gated-run: there is no gate to carry." ;;
-    4) printf '%s' "a GATE or ORDER verdict, not infra -- read the run/validator output. If the branch was rebased since the gate, re-gate. A run id binds a LANDING, so it belongs on the verb that lands: oc-land --sha <sha> --run <id> (it refuses unless that run names the sha, oc-land:240). On oc-ship --from-main there is no landing left, so --gated-run is REFUSED there by name (#394) -- never a fix for a gate verdict on this path." ;;
-    5) printf '%s' "an rc 5 the chain did not classify, so its own message is unavailable -- and rc 5's vocabulary covers causes with OPPOSITE remedies (ALREADY-LANDED says do NOT re-gate; STALE-LOCAL-MAIN, LOCAL-MAIN-AHEAD and LOCAL-MAIN-DIVERGED say do NOT rebase; NON-FF says rebase). Read the journal line that names the LEG3 cause before acting; a blind rebase here rewrites a possibly correct gated tip and burns the gate." ;;
-    6) printf '%s' "INFRASTRUCTURE, not a gate -- the wrapped tool's own message is in the journal, so read THAT line; naming a gate cannot fix a dead user bus, a failed handoff or a refused swap. Fix the cause, then resume the leg the journal names. The chain re-arms this class ONLY by MESSAGE: a pre-dispatch prchecks code (4/7/8) with no gate run witnessed, or #92 resuming a named superseder -- never a generic rc 6, so a LEG4 verify-job UNREADABLE (#383) stops here rather than re-dispatching a build for a run that already exists. Either way do NOT re-dispatch a gate that already ran; for an UNREADABLE identity the remedy is to RETRY THE READ." ;;
-    8) printf '%s' "the carrier build did not reach a terminal state inside the LEG4 --wait budget -- do NOT re-dispatch it; wait, then resume with: oc-status poll --sha <sha> --execute --wait <sec>." ;;
-    *) printf '%s' "re-read the chain journal for the failing leg -- the cause is in its last lines, not in a flag." ;;
-  esac
+  # factory #419 (option B): the table lives in tools/lib/oc_chain_predicates.py.
+  # Thin shim on purpose: tools/tests/ship-selftest.sh awk-extracts this body
+  # (':2807') and must see ONE flat function, its closing `}` at column 0. Path
+  # via $TOOLS_DIR (oc-ship:336), never $BASH_SOURCE or an env override.
+  python3 "$TOOLS_DIR/lib/oc_chain_predicates.py" chain_remedy "${1:-}"
 }
 
 # #78: WHICH exits may be re-armed in-tool, and which keep today's wake.
@@ -453,36 +450,12 @@ chain_remedy() { # $1 = exit code
 # 2026-11-18, and 0 of the 213 measured re-arms: their remedy is an in-leg
 # wait extension, a different mechanism, never a restart.
 chain_rearm_action() { # $1 = exit code; CHAIN_DIE_MSG + GATE_RUN_ID carry the state
-  case "${1:-}" in
-    9) printf '%s' "transient-retry" ;;
-    6) case "${CHAIN_DIE_MSG:-}" in
-         "gate infra rc=4"*|"gate infra rc=7"*|"gate infra rc=8"*)
-           # A WITNESSED run is the disqualifier, not the code. prchecks'
-           # pre-dispatch codes are safe only while no run was ever named: the
-           # rc=5 resume loop sets GATE_RUN_ID and can then die rc 4 on its own
-           # "run view failed" / "jobs fetch failed" sites, where the run very
-           # much exists. Re-dispatching there cancels the verdict we waited
-           # for. Empty GATE_RUN_ID is the only state that proves nothing was
-           # dispatched, so the code class AND this guard are both required.
-           if [ -z "${GATE_RUN_ID:-}" ]; then
-             printf '%s' "gate-redispatch"
-           fi ;;
-         "gate infra rc=6"*)
-           # #92: CANCELLED-superseded. A run DID exist here -- that is the
-           # whole point -- so this arm must NOT inherit the empty-GATE_RUN_ID
-           # guard above: that guard proves nothing was dispatched, which is
-           # exactly false in this class. Resume the superseder prchecks named;
-           # re-dispatching onto the same gated ref would cancel it a second
-           # time. A non-numeric value means prchecks said `none found` (the
-           # TIMEOUT-cancel class), and resuming nothing is not an action.
-           case "${GATE_SUPERSEDING:-}" in
-             ''|*[!0-9]*) : ;;
-             *) printf 'gate-resume:%s' "$GATE_SUPERSEDING" ;;
-           esac ;;
-         *) : ;;
-       esac ;;
-    *) : ;;
-  esac
+  # factory #419 (option B): the decision table lives in
+  # tools/lib/oc_chain_predicates.py. State is passed as ARGV, never read from
+  # the environment, so selftest arms cannot leak into one another. Thin shim:
+  # ship-selftest.sh awk-extracts this body (:2257) and needs ONE flat
+  # function whose closing `}` sits at column 0.
+  python3 "$TOOLS_DIR/lib/oc_chain_predicates.py" chain_rearm_action "${1:-}" "${CHAIN_DIE_MSG:-}" "${GATE_RUN_ID:-}" "${GATE_SUPERSEDING:-}"
 }
 
 
@@ -1219,33 +1192,12 @@ die() { CHAIN_DIE_MSG="$1"; printf 'oc-ship: %s\n' "$1" >&2; exit "${2:-2}"; }
 # than to a confident guess. Kept as a function so the EXIT trap can call it
 # and a selftest can pin it directly.
 chain_refusal_class() { # $1 = exit code, $2 = die message -> prints the class, "" if none
-  local _rc="${1:-}" _msg="${2:-}"
-  case "$_rc" in
-    3) printf '%s' "PRECONDITION" ;;
-    4) printf '%s' "GATE-RED" ;;
-    5) case "$_msg" in
-         "ALREADY-LANDED"*)    printf '%s' "ALREADY-LANDED" ;;
-         "STALE-BASE"*)        printf '%s' "STALE-BASE" ;;
-         "REBASE-GATE"*)       printf '%s' "REBASE-GATE" ;;
-         "LOCAL-MAIN-AHEAD"*)  printf '%s' "LOCAL-MAIN-AHEAD" ;;
-         "LOCAL-MAIN-DIVERGED"*) printf '%s' "LOCAL-MAIN-DIVERGED" ;;
-         "STALE-LOCAL-MAIN"*)  printf '%s' "STALE-LOCAL-MAIN" ;;
-         "branch tip moved under the chain"*) printf '%s' "TIP-MOVED" ;;
-         "NON-FF"*)            printf '%s' "NON-FF" ;;
-         # #391 F-5: the ONE rc 5 reachable on the surviving --from-main path.
-         # Without this arm the only refusal a shipper can actually hit fell to
-         # RC5-UNCLASSIFIED, so its remedy was unavailable exactly where it was
-         # needed. Matched on the token, not the prose: the message opens with
-         # "--from-main: <sha> is NOT an ancestor of origin/main".
-         "--from-main:"*"NOT an ancestor"*) printf '%s' "NOT-ANCESTOR" ;;
-         *) printf '%s' "RC5-UNCLASSIFIED" ;;
-       esac ;;
-    6) printf '%s' "INFRA" ;;
-    7) printf '%s' "GATE-IN-FLIGHT" ;;
-    8) printf '%s' "SHIP-WAIT-TIMEOUT" ;;
-    9) printf '%s' "TRANSIENT-RETRY" ;;
-    *) : ;;
-  esac
+  # factory #419 (option B): the register lives in
+  # tools/lib/oc_chain_predicates.py. Thin shim on purpose --
+  # ship-selftest.sh's _crc (:1027) awk-extracts this body and evaluates it in
+  # a SUBSHELL, so it must be ONE flat function with `}` at column 0 and every
+  # expansion defaulted (:327 set -u is live inside that eval).
+  python3 "$TOOLS_DIR/lib/oc_chain_predicates.py" chain_refusal_class "${1:-}" "${2:-}"
 }
 
 # ---- factory #161: the signal/cancel class, beside the prose ----------------
@@ -1255,10 +1207,9 @@ chain_refusal_class() { # $1 = exit code, $2 = die message -> prints the class, 
 # oc-gate's dispatch-world vocabulary; this is the chain's.) Prose stays for
 # humans; the key is what a reader filters on.
 chain_cancel_class() { # $1 = CHAIN_SIGNALLED, $2 = signal name
-  case "${1:-0}" in
-    1) printf '%s' "CANCELLED" ;;
-    *) printf '%s' "" ;;
-  esac
+  # factory #419 (option B): the predicate lives in
+  # tools/lib/oc_chain_predicates.py. One flat shim; `}` at column 0.
+  python3 "$TOOLS_DIR/lib/oc_chain_predicates.py" chain_cancel_class "${1:-0}" "${2:-}"
 }
 
 # #69: "is this a git checkout?" must be asked with GIT's predicate, never with a
