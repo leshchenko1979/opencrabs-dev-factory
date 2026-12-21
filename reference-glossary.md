@@ -50,8 +50,12 @@
   mutation. **Not recoverable from git is its correct property, not a gap** — the durable record
   is the ledger, and `tools/docs/RC-CONTRACT.md` owns the log's schema.
 - **single-flight** — the one-active-build invariant, carried by the carrier workflow's GitHub
-  Actions `concurrency: group:` (1 active + 1 pending; a further dispatch cancels and replaces the
-  pending run). It serializes **builds**, never landings and never gate dispatches: `oc-status`
+  Actions `concurrency: group:` (1 active + 1 pending; a further run replaces the PENDING run
+  only). **The replacement happens among PENDING runs only (owner order 2026-12-21):** the push
+  arm runs `cancel-in-progress: false`, so a landing arriving mid-build never kills the running
+  build — it supersedes the entry queued behind it (finish-current / supersede-queued). A
+  dispatched run sits in its own immutable-`run_id` group and is never cancelled. It serializes
+  **builds**, never landings and never gate dispatches: `oc-status`
   and `oc-ship` accept descendant builds by ancestry matching, so pushes landing during a build
   coalesce into it instead of queueing behind it. **The landing lock was RETIRED 2026-12-12**:
   `acquire_ship_lock` had zero callers (`--from-main` takes no lock and the landing half that held

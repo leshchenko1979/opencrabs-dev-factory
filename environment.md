@@ -271,8 +271,19 @@ codegen-units=16 — carrier yml since fork 8994be14)*. Feature subsets compile 
 - **Triggers and concurrency, as measured:** `ship-linux.yml` fires on `push: branches: [main]`
   plus dispatch, under `concurrency: group: ship-linux-<push|run_id>` — the group name no
   longer says `quick-build-linux`, so never read the group as a branch.
+  **The push arm is FINISH-CURRENT / SUPERSEDE-QUEUED (`cancel-in-progress: false`, owner order
+  2026-12-21, fork main `78e911f03`):** a landing arriving mid-build does NOT kill the running
+  build — it replaces the PENDING entry queued behind it, so the queue always holds the NEWEST
+  tree and at most one build runs plus one waits. This is safe because the fork lands by
+  ff-merge only, so the newer tree is a SUPERSET of the pending one: a superseded pending build
+  costs a compile, never a commit. **The dispatch arm is never cancelled** — `github.event_name`
+  puts an immutable-`run_id` dispatch in its OWN group, so no push can displace it and a
+  re-dispatch duplicates rather than supersedes.
   `gate.yml` fires on `push` to every branch EXCEPT `main`, plus dispatch, under
-  `gate-<ref>` (push) / `prchecks-<ref>` (dispatch). Both carry a docs-only `paths:` skip that
+  `gate-<ref>` (push) / `prchecks-<ref>` (dispatch), and is unchanged: on push it is
+  `cancel-in-progress: true` per ref (a new push kills the old verdict, which is worthless),
+  on dispatch it stays a variable so `no_cancel` still protects an immutable-sha re-run. Both
+  carry a docs-only `paths:` skip that
   mirrors `shipchain_docs_only()`; a compiled `.md` path re-includes, so a compiled markdown
   change still gates and still builds.
 - **Three files were DELETED, not disabled** (`09cefa023`, 821 lines removed): `auto-assign.yml`
