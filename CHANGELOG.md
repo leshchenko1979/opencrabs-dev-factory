@@ -1,5 +1,32 @@
 <!-- rotation: entries older than v0.4.379 are in tools/docs/archive/CHANGELOG-v0.4.354-v0.4.378.md and tools/docs/archive/CHANGELOG-pre-v0.4.354.md -->
 
+## v0.4.414 — the law holds no state pointers: one sha deleted, the owner's rule recorded
+
+Owner order 2026-12-21: **"The law should never contain any references that will become stale very
+shortly. For example, the shas for concrete commits."** SHIPPER audited my three v0.4.413 sites
+(tag v0.4.413, HEAD `2dd532512`), named one violation; I confirmed it against `origin/main` and
+fixed it by DELETION, not substitution.
+
+- **The violation — `environment.md:251`:** the fork-CI sentence read "measured against
+  `origin/main` = `923b64e82`". That is a STATE POINTER: present tense, no date, already four
+  landings stale (`origin/main` read `e3c0b7929` this turn). **Deleted** — the very next line
+  already carries the antidote ("Read the tree, never this sentence:
+  `git ls-tree --name-only origin/main .github/workflows/`"), so the sha was decoration on an
+  instruction that stays correct without it. Re-pointing at the current head would go stale in
+  hours too, which is the point of the order.
+- **The three v0.4.413 sites PASS and are untouched:** `reference-glossary.md:58`,
+  `reference-ship-traps.md:43`, `environment.md:282` — each reads the sha inside an explicit
+  "LIVE on `main` since 2026-12-21T11:27:33Z as `e3c0b7929`", a DATED EVENT. Dated events and
+  permanent attribution (lane ids, Duty-4 ids) never rot and stay.
+- **The rule, sharpened into `AGENTS.md` rule 4** — the rule that already owns hashes and
+  instants, rather than a second half-rule: a sha is admissible in law ONLY inside a dated event;
+  the present tense of the repo is named by a MEASURING COMMAND. A CHANGELOG merge record
+  (`923b64e82`, 2026-12-17) is a dated event and stays.
+- **Unrelated, reported not fixed:** the battery receipt was red at 12:07:03Z (958 pass / 4 fail,
+  `test_tool_selftest` for `oc-watcher-audit`, `oc-census`, `oc-poll`, `oc-db-verify`). All four
+  pass standalone this turn (`--selftest` rc=0: PASS=231 / 17 / 40, oc-census "all checks
+  passed"), so the red was transient box saturation, not a tool defect. Full battery re-run here.
+
 ## v0.4.413 — CORRECTION to v0.4.412: the sha is `e3c0b7929`, and the wait budget is ALREADY BREACHED
 
 Two corrections, both re-measured here rather than inherited from the lane that reported them.
