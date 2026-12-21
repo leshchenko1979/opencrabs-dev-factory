@@ -935,8 +935,12 @@ EOF
   _fm="$(fm_land)"
   RC=0; OUT="$(FAKE_SHIP_LOG="$T/ship-argv.log" run_chain --from-main "$_fm" 2>&1)" || RC=$?
   check_rc "default-wait-green" "$RC" 0
-  grep -q -- "--wait 2700" "$T/ship-argv.log" 2>/dev/null \
-    && ok "default-ship-wait-2700" || bad "default-ship-wait-2700: $(cat "$T/ship-argv.log" 2>/dev/null)"
+  # 2026-12-21 (factory #418): the default is 3600 s — 2 x 1497 s max measured
+  # build (2026-12-21 census) = 2994 s + 606 s shim = 3600 — because
+  # `cancel-in-progress: false` on the push arm makes a push QUEUE behind a
+  # peer push build instead of cancelling it. An edit back to 2700 reddens here.
+  grep -q -- "--wait 3600" "$T/ship-argv.log" 2>/dev/null \
+    && ok "default-ship-wait-3600" || bad "default-ship-wait-3600: $(cat "$T/ship-argv.log" 2>/dev/null)"
 
   # 3f..3f-sexies RETIRED (--from-main). Nine sections asserted the two
   # pre-merge attribution guards: the #755 SIGNATURE pre-check (:3938-3957), the
@@ -4244,7 +4248,7 @@ EOF
   #     production code can be made green by the very edit it is meant to catch.
   _sw_line="$(grep -m1 '^SWAP_WAIT="\${OC_SHIPCHAIN_SWAP_WAIT:-' "$SELF" 2>/dev/null || true)"
   case "$_sw_line" in
-    *'$((WAIT + 600))'*) ok "323-budget-derives-from-WAIT (WAIT+600 = 3300s > trunk 2700s)" ;;
+    *'$((WAIT + 600))'*) ok "323-budget-derives-from-WAIT (WAIT+600 = 4200s > trunk 2700s)" ;;
     '')                  bad "323-budget-derives-from-WAIT: no SWAP_WAIT seam in \$SELF -- a poll count was restored, the #323 defect" ;;
     *)                   bad "323-budget-derives-from-WAIT: seam is not the WAIT+600 derivation: $_sw_line" ;;
   esac

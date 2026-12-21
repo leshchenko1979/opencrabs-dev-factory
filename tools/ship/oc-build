@@ -284,7 +284,19 @@ shipwait_candidate_built_sha() { # $1=run id -> echo the built sha; rc 0 decodab
 # re-run" sends a lane to repair a tree that already landed — the exact defect
 # #292 fixed one layer up in the trunk gate, never applied to the carrier leg.
 #
-# Three classes, and the middle one is the whole point:
+# ⚠ #418 (2026-12-21): the premise above was RETIRED ON THE PUSH ARM by
+# 78e911f03, which set the push arm to `cancel-in-progress: false`. Nothing
+# cancels a push NOW — two push runs share `ship-linux-push` and simply queue
+# (A completes, B sits `pending`). So the `cancelled + a descendant push run`
+# class is DEAD-FOR-PUSH / LIVE-FOR-HUMAN-CANCEL: it stays because a human or
+# a caller CAN still cancel a run by hand (and a cancelled dispatch is always
+# a human cancel), NOT because a peer supersede is expected. A next reader
+# must read a `cancelled` push run as a manual cancel to investigate and must
+# NOT treat the CARRIER-SUPERSEDED re-arm path as the expected outcome of a
+# normal push. The arms are kept, none deleted.
+#
+# Three classes (the middle one is dead for push, live for human cancel —
+# see #418 above):
 #   failure/timed_out/startup_failure  -> CARRIER-RED              (fix the tree)
 #   cancelled + a descendant push run  -> CARRIER-SUPERSEDED       (re-arm, do not fix)
 #   cancelled, no superseder found     -> CARRIER-CANCELLED-UNKNOWN (read the canceller)
@@ -461,7 +473,7 @@ usage: oc-build ship [--sha S] [--features F] [--execute] [--wait N] [--gated-ru
 Build/land leg of the four-way oc-deploy split: resolve the carrier feature set,
 refuse an ungated landing (#355), rebase-if-needed, push, dispatch the carrier
 workflow, and optionally bounded-poll the run it just dispatched (--wait N; an --execute
-ship that omits it waits 2700s by default — --wait 0 or OC_BUILD_WAIT=0 restores
+ship that omits it waits 3600s by default — --wait 0 or OC_BUILD_WAIT=0 restores
 fire-and-forget).
 Everything else lives in a sibling tool — see `oc-swap`, `oc-fanout`, `oc-status`.
 
@@ -584,7 +596,7 @@ swap_pending_report() { # #219: name an unswapped last ship on the NEXT run
     rm -f "$SWAP_PENDING" 2>/dev/null || true
     return 0
   fi
-  printf '%s: swap-pending: sha=%s since=%s run=%s reason=%s — LAST SHIP DID NOT SWAP: the carrier built %s but this box still runs %s. Drive the chain: oc-status poll --sha %s --execute --wait 2700\n' \
+  printf '%s: swap-pending: sha=%s since=%s run=%s reason=%s — LAST SHIP DID NOT SWAP: the carrier built %s but this box still runs %s. Drive the chain: oc-status poll --sha %s --execute --wait 3600\n' \
     "$OC_DEPLOY_PROG" "$_b" "${_t:-unknown}" "${_r:-?}" "${_w:-unknown}" "$_b" "${_d:-none}" "$_b" >&2
   shadow_log ship "$_b" "" "swap-pending-reported:${_w:-unknown}"
   # The receipt is NOT deleted here. It is cleared by exactly two events: a
@@ -627,9 +639,26 @@ case "$MODE" in
     # way to restore the old fire-and-forget for a lane that genuinely wants to
     # dispatch and exit. The note goes to stderr, so a caller parsing stdout
     # sees no change and an operator sees WHY a ship is now waiting.
+    # ---- factory #418: the default is 3600 s, DERIVED, not rounded ----------
+    # Since 78e911f03 the push arm of ship-linux.yml runs with
+    # `cancel-in-progress: false`, so a push run is never cancelled by a peer:
+    # TWO push runs share the group `ship-linux-push`, run A runs to completion
+    # while run B sits `pending`. This budget therefore has to cover the worst
+    # case — A's remainder + B's full build = 2 x the measured envelope.
+    # ENVELOPE, re-measured 2026-12-21 (`gh run list --workflow ship-linux.yml`,
+    # conclusion=success, the 4 most recent push runs, all PRE-change so
+    # created->updated == build duration): 1308, 1497, 1291, 1295 s. Max
+    # = 1497 s. (The 942-1344 s band quoted in the #336 history in oc-ship is
+    # the 2026-09-18 census — history, superseded; do not take it as current.)
+    #   worst case = 2 x 1497 s = 2994 s
+    #   + 606 s shim (dispatch + API + swap-leg latency) = 3600 s.
+    # At 2700 s the worst case overran the budget by 294 s (2994 - 2700), so a
+    # healthy run that was only QUEUED behind a peer push build died rc 5
+    # SHIP-WAIT-TIMEOUT. Recompute this from a fresh census, never from the old
+    # number, if the envelope moves.
     if [ "$WAIT_EXPLICIT" != 1 ]; then
       if [ "$EXECUTE" = 1 ]; then
-        WAIT_SECS="${OC_BUILD_WAIT:-2700}"
+        WAIT_SECS="${OC_BUILD_WAIT:-3600}"
         case "$WAIT_SECS" in
           ''|*[!0-9]*) die 1 "OC_BUILD_WAIT needs an integer (seconds), got '$WAIT_SECS'" ;;
         esac
@@ -1072,7 +1101,7 @@ case "$MODE" in
       # terminal state, success|failure) ends the poll; rc 6 = RED, rc 5 =
       # timeout. --wait 0 (or OC_BUILD_WAIT=0, or a plan-mode ship): classic
       # fire-and-forget, poll leg chained explicitly by the operator. An
-      # --execute ship that omits the flag gets the #176 default (2700s).
+      # --execute ship that omits the flag gets the #176 default (3600s since #418).
       if [ "$WAIT_SECS" != 0 ]; then
         POLL_INTERVAL="${OC_DEPLOY_POLL_INTERVAL:-15}"
         SW_DEADLINE=$(( $(date +%s) + WAIT_SECS ))
@@ -1167,7 +1196,7 @@ case "$MODE" in
                   echo "SHIP-WAIT: run $RID GREEN (sha=${B_SHA:-unknown}) within --wait ${WAIT_SECS}s — BUILT, NOT DEPLOYED: this box still runs $(cat "$DEPLOYED" 2>/dev/null || echo unknown)"
                   printf '%s: NOT DEPLOYED — the carrier BUILT %s (run %s) but the swap leg has NOT fired, so this box still runs %s.\n' \
                     "$OC_DEPLOY_PROG" "${B_SHA:-$SHA}" "$RID" "$(cat "$DEPLOYED" 2>/dev/null || echo unknown)" >&2
-                  printf '%s:   finish the deploy: oc-status poll --sha %s --execute --wait 2700   (receipt: %s)\n' \
+                  printf '%s:   finish the deploy: oc-status poll --sha %s --execute --wait 3600   (receipt: %s)\n' \
                     "$OC_DEPLOY_PROG" "${B_SHA:-$SHA}" "$SWAP_PENDING" >&2
                   exit 0
                 fi
@@ -1215,7 +1244,7 @@ case "$MODE" in
         printf '%s:   %s: %s (features=%s)\n' "$OC_DEPLOY_PROG" "${DISPATCH_HOW:-dispatched}" "$SHA" "$FEATURES" >&2
         printf '%s:   NOTHING on this box is watching that run, so the SWAP LEG HAS\n' "$OC_DEPLOY_PROG" >&2
         printf '%s:   NOT FIRED and the host still runs %s.\n' "$OC_DEPLOY_PROG" "$_D_NOW" >&2
-        printf '%s:   Drive the chain yourself: oc-status poll --sha %s --execute --wait 2700\n' "$OC_DEPLOY_PROG" "$SHA" >&2
+        printf '%s:   Drive the chain yourself: oc-status poll --sha %s --execute --wait 3600\n' "$OC_DEPLOY_PROG" "$SHA" >&2
         printf '%s:   Receipt: %s (cleared by a successful swap; re-reported by the next ship)\n' "$OC_DEPLOY_PROG" "$SWAP_PENDING" >&2
         printf '%s: %s\n' "$OC_DEPLOY_PROG" "==============================================================" >&2
       fi
