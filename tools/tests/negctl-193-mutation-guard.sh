@@ -93,8 +93,7 @@ cleanup() { rm -rf "$WORK"; }
 trap cleanup EXIT
 
 fails=0
-ok()  { echo "  ok   - $1"; }
-bad() { echo "  FAIL - $1"; fails=$((fails + 1)); }
+. "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/../lib/oc-harness.sh" || { echo "cannot source lib/oc-harness.sh" >&2; exit 2; }
 
 echo "=== #193 mutation guard (fast path must prove non-event state unchanged) ==="
 

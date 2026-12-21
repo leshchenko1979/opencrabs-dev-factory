@@ -40,7 +40,7 @@ against 49 names. They are filed by the subject their own docstring states:
 
 | folder | what lives there |
 |---|---|
-| `harness/` | the pytest harness itself — `conftest` fixtures driven against real tools (`test_fixtures.py`), the battery lock/scratch/cgroup/sigkill/pool harness legs, the serial-witness census, and the receipt (`test_receipt*.py`) |
+| `harness/` | the pytest harness itself — `conftest` fixtures driven against real tools (`test_fixtures.py`), the battery lock/scratch/cgroup/sigkill/pool harness legs, the serial-witness census, the receipt (`test_receipt*.py`), and the `negctl-*` assertion-pair pin (`test_negctl_harness_lib.py`, factory #419) |
 | `tools/` | legs that drive a SHIPPED `oc-*` tool: attrib, branch-sweep, deploy stage (fast legs), fanout, fmt, gate, health, issue-dispatch, ledger, notify-fanout, receipts, quoting guard, rc contract/help, review-persist, seal, shadow-rotate, smoke-evidence, tool contracts, the `run_selftest` blanket, usage rc, the RC-cluster cross-check (`test_selftest_cluster.py`), vendor-drift, verify trio |
 | `infra/` | `lib/*.sh` / `lib/*.py` units — claims predicate, embed, flood guard, log lib, notify lib, root resolver, snap, unified-log wire |
 | `e2e/` | legs that build a real tree and run a real subprocess end-to-end: `test_e2e_deploy_stage.py` (slow) and the entry-preamble fixpoint drive |

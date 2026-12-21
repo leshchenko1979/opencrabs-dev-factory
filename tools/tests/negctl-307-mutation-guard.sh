@@ -110,8 +110,7 @@ printf '[]\n' > "$MOCK_PRS_EMPTY"
 printf '{}\n' > "$MOCK_HIER_EMPTY"
 
 fails=0
-ok()  { echo "  ok   - $1"; }
-bad() { echo "  FAIL - $1"; fails=$((fails + 1)); }
+. "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/../lib/oc-harness.sh" || { echo "cannot source lib/oc-harness.sh" >&2; exit 2; }
 
 echo "=== #307 mutation guard ==="
 
