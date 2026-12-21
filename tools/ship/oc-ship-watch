@@ -1192,12 +1192,29 @@ ${_afail}"
 # (gh api fail, `oc-fanout:699`), dies 4 (run not terminal, `:702`), dies 3 on
 # an undecodable built sha (`:734`) and can be killed outright between
 # `jline lock-acquired` (`:673`) and `jline fanout-end` (`:753`) -- and in every
-# one of those shapes the journal ends at `lock-acquired`/`fanout-start`, the
-# state file has NO record of the run, NO notify was ever sent, and NOTHING
-# retries it. The run is a real CI run (usually RED); the sessions that own it
-# were never told, and no reader anywhere could have noticed: the probe had a
-# stale arm, an unarmed-delta arm and a red-trunk arm, and an orphan is none of
-# the three.
+# one of those shapes the journal ends at a DEATH row (see the vocabulary
+# below), the state file has NO record of the run, NO notify was ever sent, and
+# NOTHING retries it. The run is a real CI run (usually RED); the sessions that
+# own it were never told, and no reader anywhere could have noticed: the probe
+# had a stale arm, an unarmed-delta arm and a red-trunk arm, and an orphan is
+# none of the three.
+#
+# THE DEATH VOCABULARY, AND THE LEGACY SPELLING THAT STAYS (#416). Until #416
+# `oc-fanout` journalled its START row and all three of its pre-terminal death
+# arms under ONE step name -- `fanout-start` with rc 0 (the run IS starting),
+# rc 2 (no decoder lib, the run proceeds), rc 3 (`gh api` run fetch failed) and
+# rc 4 (run not terminal) -- so a row named `fanout-start` meant either a birth
+# or a death and every consumer had to pair it with the rc. `oc-fanout` now
+# emits `fanout-fail` (rc 3/4) and `fanout-warn` (rc 2) and keeps
+# `fanout-start` for rc 0 only. THIS READER ACCEPTS BOTH SPELLINGS: thousands
+# of journals already on this host carry the legacy `fanout-start` with rc
+# 2/3/4 and they are NEVER rewritten, so dropping the legacy branch would
+# silently blind this arm to every orphan recorded before the rename.
+# The fold is `cls()` in pass 2 below: it maps BOTH spellings onto the same
+# class, so a legacy rc-3 row and a new `fanout-fail` rc-3 row classify
+# identically -- the fixture pair in the selftest (`watch-orphan-pair-*`) is
+# what pins that, and it reddens when the `fanout-start` arm of `cls()` is
+# removed (the #414 revert-and-prove control this issue asks for).
 #
 # READ-ONLY, AND ONE PASS. Measured over the live corpus (8439 journals, 39 MB):
 # one awk pass + state cross-check costs 0.4 s. A per-file `tail -1` loop is
@@ -1252,7 +1269,7 @@ ship_watch_fanout_orphan_line() {
   cand="$(find "$jdir" -maxdepth 1 -type f -name 'fanout-*.jsonl' -print0 2>/dev/null \
     | xargs -0 -r awk -v now="$now" '
         function flush() {
-          if (run != "") printf "%s\t%d\t%s\t%d\n", run, ep, step, seen
+          if (run != "") printf "%s\t%d\t%s\t%d\t%d\n", run, ep, step, seen, rc
           run = ""
         }
         FNR == 1 {
@@ -1261,27 +1278,49 @@ ship_watch_fanout_orphan_line() {
           # the epoch is IN THE NAME (fanout-<run>-<epoch>-<pid>.jsonl), so no
           # stat per file: the producer already recorded when the attempt began.
           if (b !~ /^fanout-[0-9]+-[0-9]+-[0-9]+\.jsonl$/) next
-          split(b, q, "-"); run = q[2]; ep = q[3] + 0; step = ""; seen = 0
+          split(b, q, "-"); run = q[2]; ep = q[3] + 0; step = ""; seen = 0; rc = ""
         }
         run == "" { next }
         {
           if (index($0, "\"step\":\"fanout-end\"") > 0) seen = 1
-          if (match($0, /"step":"[^"]*"/)) step = substr($0, RSTART + 8, RLENGTH - 9)
+          if (match($0, /"step":"[^"]*"/)) {
+            step = substr($0, RSTART + 8, RLENGTH - 9)
+            # (#416) THE RC RIDES WITH THE STEP, because the LEGACY spelling
+            # `fanout-start` decides death-vs-birth by its rc alone. A row with
+            # no numeric exit (hand-written fixture, older shape) leaves rc ""
+            # and the classifier reads that as the plain start row.
+            if (match($0, /"exit":-?[0-9]+/)) rc = substr($0, RSTART + 7, RLENGTH - 7)
+            else rc = ""
+          }
         }
         END { flush() }' 2>/dev/null \
     | sort -t"$tab" -k1,1 -k2,2n \
     | awk -F"$tab" -v now="$now" -v grace="$grace" '
+        # (#416) THE LEGACY SPELLING IS FOLDED ONTO THE NEW NAMES HERE, in one
+        # place. The fold needs the exit code that the journal line carries: a
+        # legacy `fanout-start` with rc 2 IS the warn row and one with rc 3/4
+        # IS the fatal row -- the SAME verdict as `fanout-warn`/`fanout-fail`,
+        # which is what the fixture pair in the selftest asserts, and what
+        # reddens the moment the `fanout-start` arm below is removed.
+        function cls(s, r) {
+          if (s == "fanout-fail" || s == "fanout-warn") return s
+          if (s == "fanout-start") {
+            if (r == "2") return "fanout-warn"
+            if (r == "3" || r == "4") return "fanout-fail"
+          }
+          return s
+        }
         function emit() {
           if (seen) return                     # the RUN reached a terminal row
           if (now - ep < grace) return         # a LIVE fan-out, not an orphan
-          print run "\t" (now - ep) "\t" step
+          print run "\t" (now - ep) "\t" cls(step, rc)
         }
         $1 != run {
           if (run != "") emit()
-          run = $1; ep = $2 + 0; step = $3; seen = $4 + 0
+          run = $1; ep = $2 + 0; step = $3; seen = $4 + 0; rc = (NF >= 5 ? $5 : "")
           next
         }
-        { ep = $2 + 0; step = $3; if ($4 + 0) seen = 1 }
+        { ep = $2 + 0; step = $3; rc = (NF >= 5 ? $5 : ""); if ($4 + 0) seen = 1 }
         END { if (run != "") emit() }' 2>/dev/null \
     | sort -t"$tab" -k2,2nr)" || true
   [ -n "${cand:-}" ] || return 1
@@ -1296,6 +1335,11 @@ ship_watch_fanout_orphan_line() {
   fi
 
   local n=0 named="" oldest="" detail="" sig="" run age step shown=0 extra=0
+  # field 3 is the CANONICAL class — the legacy `fanout-start` + rc 2/3/4 spelling
+  # has already been folded onto `fanout-warn`/`fanout-fail` by the awk above, so
+  # TWO JOURNALS THAT MEAN THE SAME THING print the SAME `last=` whatever spelling
+  # the producer used. That equality is the migration contract, and it is what the
+  # fixture pair in the selftest pins.
   while IFS="$tab" read -r run age step; do
     [ -n "${run:-}" ] || continue
     case "$step" in
@@ -4649,6 +4693,89 @@ EOFN
     *) bad "watch-orphan-line-names-run-and-age: $_oo" ;;
   esac
   chk "watch-orphan-one-line" "$(printf '%s' "$_oo" | grep -c . || true)" "1"
+  # (a-bis) THE #416 MIGRATION PAIR. `oc-fanout` used to journal its run-START row
+  #     and its three pre-terminal death arms under ONE step name (`fanout-start`
+  #     with rc 0/2/3/4), so a row named `fanout-start` meant either a birth or a
+  #     death; it now emits `fanout-fail` (rc 3/4) and `fanout-warn` (rc 2) and
+  #     keeps `fanout-start` for rc 0. Thousands of journals already on this host
+  #     carry the legacy spelling and are NEVER rewritten, so this reader must
+  #     accept BOTH — and these legs are the pair that says so.
+  #     WHY A PAIR AND NOT ONE ARM: a leg that only asserts "the orphan was
+  #     reported" passes under BOTH vocabularies and therefore proves nothing
+  #     about the migration. The pairs below drive the SAME fixture shape twice,
+  #     once per spelling, and assert the two land on the SAME class — which is
+  #     what turns a removal of the legacy branch into a RED leg (the mutation
+  #     control the issue asks for) instead of a silent vocabulary drift.
+  orphan_pair_probe() { # $1=run $2=step name as WRITTEN $3=exit rc -> wake BODY; the probe LINE lands in $T/orphan-pair.line
+    rm -f "$OJ"/fanout-*.jsonl "$T/orphan.stamp"; : > "$T/orphan-notify.log" "$T/orphan-pair.line"
+    printf '{"ts":"x","seq":1,"step":"lock-acquired","exit":0,"run":"%s","pid":77}\n{"ts":"x","seq":2,"step":"%s","exit":%s,"run":"%s"}\n' \
+      "$1" "$2" "$3" "$1" > "$OJ/fanout-$1-${OLD_EP}-77.jsonl"
+    # a COMMAND SUBSTITUTION CANNOT HAND BACK AN ASSIGNMENT, so the probe's own
+    # stdout goes to a file and the caller reads it from there.
+    run_orphan_probe '--probe --apply --wake' > "$T/orphan-pair.line" 2>/dev/null || true
+    tr '\n' ' ' < "$T/orphan-notify.log" 2>/dev/null
+  }
+  orphan_pair_class() { # the `last=` token of a wake body — the CLASS the reader derived
+    printf '%s' "$1" | sed -n 's/.*last=\([^ ]*\).*/\1/p'
+  }
+  local _p_legacy _p_new _p_wlegacy _p_wnew _p_start _p_line_legacy _p_line_new
+  # (i) THE FATAL PAIR — the pre-#416 spelling of the rc-3 gh-api-fail death, and
+  #     the spelling this tree emits now. Same fixture, same rc, one name apart.
+  _p_legacy="$(orphan_pair_probe 9011 fanout-start 3)"
+  _p_line_legacy="$(cat "$T/orphan-pair.line")"
+  _p_new="$(orphan_pair_probe 9012 fanout-fail 3)"
+  _p_line_new="$(cat "$T/orphan-pair.line")"
+  chk "watch-orphan-legacy-fanout-start-rc3-classifies-as-a-death" \
+    "$(orphan_pair_class "$_p_legacy")" "fanout-fail"
+  chk "watch-orphan-new-fanout-fail-classifies-as-a-death" \
+    "$(orphan_pair_class "$_p_new")" "fanout-fail"
+  # THE PAIR ITSELF: identical class, AND the legacy run is named in the LINE the
+  # cron delivers (a class the reader derived but never reported would be a
+  # private opinion, not the arm's answer).
+  case "$_p_line_legacy" in
+    *"fanout-orphan=1"*"runs=9011"*) ok "watch-orphan-legacy-run-is-reported" ;;
+    *) bad "watch-orphan-legacy-run-is-reported: $_p_line_legacy" ;;
+  esac
+  case "$_p_line_new" in
+    *"fanout-orphan=1"*"runs=9012"*) ok "watch-orphan-new-run-is-reported" ;;
+    *) bad "watch-orphan-new-run-is-reported: $_p_line_new" ;;
+  esac
+  # THE PAIR AT THE BYTES: the two wakes must differ ONLY in the run id (and the
+  # age, which the clock moves between two probes). Same count, same class, same
+  # action — a reader that classified the legacy row as anything else would print
+  # a different body, so this leg is the migration contract itself. Normalising
+  # age is not cosmetic: without it the leg would red whenever a second ticks
+  # between the two probes.
+  chk "watch-orphan-pair-wake-bodies-identical-modulo-run-id" \
+    "$(printf '%s' "$_p_legacy" | sed 's/9011/RUN/g; s/age=[0-9]*s/age=As/g')" \
+    "$(printf '%s' "$_p_new" | sed 's/9012/RUN/g; s/age=[0-9]*s/age=As/g')"
+  # (ii) THE WARN PAIR — the same fold for the rc-2 row (no decoder library: the
+  #      fan-out WARNED and went on to die later, so the journal's last row is the
+  #      warn with no `fanout-end` anywhere).
+  _p_wlegacy="$(orphan_pair_probe 9013 fanout-start 2)"
+  _p_wnew="$(orphan_pair_probe 9014 fanout-warn 2)"
+  chk "watch-orphan-legacy-fanout-start-rc2-classifies-as-warn" \
+    "$(orphan_pair_class "$_p_wlegacy")" "fanout-warn"
+  chk "watch-orphan-new-fanout-warn-classifies-as-warn" \
+    "$(orphan_pair_class "$_p_wnew")" "fanout-warn"
+  # (iii) THE ISSUE'S OWN POSITIVE CONTROL: a `fanout-fail` row and a bare
+  #       `fanout-start` rc 0 with no `fanout-end` — a run that STARTED and then
+  #       died mid-flight — must BOTH read as a death. The rc-0 pair is what
+  #       catches a fold that swallowed the START row into a "not a death" arm.
+  _p_start="$(orphan_pair_probe 9015 fanout-start 0)"
+  case "$(cat "$T/orphan-pair.line")" in
+    *"fanout-orphan=1"*"runs=9015"*) ok "watch-orphan-fanout-start-rc0-without-fanout-end-is-a-death" ;;
+    *) bad "watch-orphan-fanout-start-rc0-without-fanout-end-is-a-death: $(cat "$T/orphan-pair.line")" ;;
+  esac
+  chk "watch-orphan-fanout-start-rc0-class-unchanged" \
+    "$(orphan_pair_class "$_p_start")" "fanout-start"
+  chk "watch-orphan-pair-fatal-classes-identical" \
+    "$(orphan_pair_class "$_p_legacy")" "$(orphan_pair_class "$_p_new")"
+  chk "watch-orphan-pair-warn-classes-identical" \
+    "$(orphan_pair_class "$_p_wlegacy")" "$(orphan_pair_class "$_p_wnew")"
+  # leave the journal as (b) expects to find it: the pair fixtures must not leak
+  # into the silence arm below, or a reader that reports everything would pass (b).
+  rm -f "$OJ"/fanout-90*.jsonl
   # (b) POSITIVE CONTROL — THE ONE THAT MATTERS. The SAME fixture plus a
   #     `fanout-end` row in the run's OTHER journal: the run is answered, so the
   #     arm MUST be silent. Without this leg a detector that reported every run

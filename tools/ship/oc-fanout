@@ -692,14 +692,29 @@ fanout_run() { # $1=run id $2=dry-run(0/1)
     # git blame), so dying at entry would refuse a path that works -- a fix for
     # one arm must not narrow another. The fatal refusal is the success arm below,
     # which is the first point that genuinely needs oc_decode_job_sha_any.
-    jline fanout-start 2 "{\"run\":\"$run\",\"warning\":\"built-sha-no-embed-lib\"}"
+    # (#416) STEP VOCABULARY, not a rename. The row that records a run STARTING
+    # (`fanout-start`, rc 0, :703 below) used to be the SAME name as every way
+    # this attempt dies before a terminal `fanout-end`: this warning, the
+    # `gh api` fetch failure and the non-terminal run. A journal row named
+    # `fanout-start` therefore read as both birth and death. The four arms now
+    # carry three names and the rc surface is UNCHANGED (#932):
+    #   fanout-start  rc 0  the run IS starting
+    #   fanout-warn   rc 2  the checkout has no decoder lib; the run proceeds,
+    #                       and a SUCCESS run is refused below with `fanout-end 2`
+    #   fanout-fail   rc 3  `gh api` run fetch failed (die 3, verbatim)
+    #   fanout-fail   rc 4  the run is not terminal (die 4, verbatim)
+    # Historical journals on this host already carry the legacy spelling
+    # (`fanout-start` with rc 2/3/4, thousands of them) and are never rewritten;
+    # readers accept BOTH — see `ship_watch_fanout_orphan_line` in
+    # tools/ship/oc-ship-watch, which pairs the step name with the rc.
+    jline fanout-warn 2 "{\"run\":\"$run\",\"warning\":\"built-sha-no-embed-lib\"}"
     printf '%s\n' "$OC_DEPLOY_PROG: WARNING — the embed decoder library is MISSING from this checkout (restore tools/lib/oc-embed.sh). A SUCCESS run will be REFUSED with rc 2 before any job name is evaluated; a RED run still attributes normally (#932)" >&2
   fi
   runjson="$("$GH" api "repos/$FORK/actions/runs/$run" 2>/dev/null)" \
-    || { jline fanout-start 3 "{\"run\":\"$run\",\"error\":\"gh-api-fail\"}"; die 3 "fanout: gh api run fetch failed for $run"; }
+    || { jline fanout-fail 3 "{\"run\":\"$run\",\"error\":\"gh-api-fail\"}"; die 3 "fanout: gh api run fetch failed for $run"; }
   status="$(printf '%s' "$runjson" | jq -r '.status // empty')"
   conclusion="$(printf '%s' "$runjson" | jq -r '.conclusion // empty')"
-  [ "$status" = completed ] || { jline fanout-start 4 "{\"run\":\"$run\",\"status\":\"$status\"}"; die 4 "fanout: run $run not terminal (status=$status)"; }
+  [ "$status" = completed ] || { jline fanout-fail 4 "{\"run\":\"$run\",\"status\":\"$status\"}"; die 4 "fanout: run $run not terminal (status=$status)"; }
   jline fanout-start 0 "{\"run\":\"$run\",\"conclusion\":\"$conclusion\"}"
   NOTIFIED=0; SKIPPED=0; UNOWNED=0
   # (#192) its own counter, never folded into skipped: a SKIP is a transport

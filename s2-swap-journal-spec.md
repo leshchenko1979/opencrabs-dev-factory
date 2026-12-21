@@ -106,7 +106,15 @@ answer requiring chat history = the reconstruction leg is not met.
   zero-sites fallback HUMAN-FLAGs all range sessions. Both legs suppressed by
   `OC_DEPLOY_NOFANOUT=1` (drills), subshell-isolated. Journal:
   `/root/.opencrabs/profiles/ops/opencrabs-dev/oc-deploy/journal/fanout-<run>-*.jsonl` (state dir since v0.4.60), steps `fanout-start /
-  contributors / attributed / notified / skip / unowned / fanout-end`.
+  fanout-warn / fanout-fail / contributors / attributed / notified / skip / unowned / fanout-end`.
+  **#416 (2026-12-21):** `fanout-start` (rc 0) is the run STARTING and nothing else;
+  the three pre-terminal deaths carry their own names — `fanout-warn` rc 2 (no embed
+  decoder library; a SUCCESS run is then refused as `fanout-end` rc 2) and
+  `fanout-fail` rc 3 (`gh api` run fetch failed) / rc 4 (run not terminal). Before
+  this, all four rows were `fanout-start` and a reader had to pair the name with the
+  rc. Journals are NEVER rewritten, so readers accept BOTH spellings
+  (`oc-ship-watch`'s `fanout-orphan` arm folds `fanout-start` + rc 2/3/4 onto the
+  new names).
 
 **The notified sha may not be the RUNNING sha — resolve by IDENTITY, then smoke the running binary (v0.4.218, filed by lane c10cd97b; its `target=` clause amended per the HQ ruling below).** A fan-out names the sha whose range attributed your commits, and the box swaps on its own cadence — so by the time a lane reaches its smoke phase the notified sha is frequently superseded. The swap interval is shorter than a typical lane's design→ship→smoke cycle, which makes "the notified sha is no longer live" the NORMAL case, not an edge. Resolve the collision from LIVE STATE, never from the notice:
 

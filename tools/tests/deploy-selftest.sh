@@ -334,6 +334,20 @@ if [ -n "${OC_TEST_SUP_ROWS:-}" ]; then
         "$OC_TEST_SUP_ROWS" "${OC_TEST_SUP_SHA:-}" "${OC_TEST_SUP_EVENT:-push}"; exit 0 ;;
   esac
 fi
+# factory #416: THE RUN-METADATA FETCH THAT FAILS. oc-fanout's rc-3 arm (it
+# dies `gh api run fetch failed`) is one of the three deaths that used to be
+# journaled under the run-start step name, so a leg needs a run whose metadata
+# read is a 502 to observe the step name the tool writes for that death.
+#   OC_TEST_FANOUT_APIFAIL  run id whose `actions/runs/<id>` read fails (exit 1)
+# UNSET => this block is skipped and every pre-existing leg answers exactly as
+# it did. A PRE-EMPT rather than a run-id arm in the main case below, because
+# `*actions/runs/777*` and `*actions/runs/88*` are globs that would swallow a
+# new id if it happened to share a prefix with one of them.
+if [ -n "${OC_TEST_FANOUT_APIFAIL:-}" ]; then
+  case "$*" in
+    *actions/runs/"$OC_TEST_FANOUT_APIFAIL"*) echo "HTTP 502: Bad Gateway" >&2; exit 1 ;;
+  esac
+fi
 case "$*" in
   # ---- factory #290 / task 15: THE EXACT-SHA PUSH-RUN PROBE ----------------
   # oc-build's dispatch leg now asks whether the push that just landed the sha
@@ -2779,6 +2793,9 @@ NSTUB2
   local FJ; FJ="$(ls "$SD/oc-deploy/journal/"fanout-222-*.jsonl 2>/dev/null | head -1)"
   [ -n "$FJ" ] && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: no fanout journal file"; }
   if [ -n "$FJ" ]; then
+    # (#416) `fanout-start` is asserted HERE as the positive control for the
+    # rename's other half: the run-start row KEEPS that name (rc 0), while the
+    # three pre-terminal deaths moved to `fanout-warn`/`fanout-fail` — see 17e4.
     for st in fanout-start contributors notified skip fanout-end; do
       grep -q "\"step\":\"$st\"" "$FJ" && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: fanout journal missing step $st"; }
     done
@@ -2839,6 +2856,71 @@ NSTUB2
     && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: empty-attrib journal lacks the filter summary"; }
   jq -e '.runs["791"].notified == 0' "$SD/fanout.state" >/dev/null 2>&1 \
     && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: legitimately-empty fan-out not marked done"; }
+  # 17e4. (#416) THE PRODUCER'S STEP VOCABULARY. oc-fanout used to write ALL
+  #       FOUR of its pre-terminal rows — the run STARTING (rc 0), the missing
+  #       decoder WARNING (rc 2), the failed `gh api` run fetch (rc 3) and the
+  #       non-terminal run (rc 4) — under the ONE step name `fanout-start`, so a
+  #       journal row named `fanout-start` meant either a birth or a death and
+  #       every reader had to pair it with the rc. The rc SURFACE IS UNCHANGED
+  #       (2/3/4 keep their meanings, asserted below); only the step name is now
+  #       distinct. Each arm here drives ONE death and reads the journal the tool
+  #       itself wrote — the fixture is the producer's output, not a hand-rolled
+  #       line, so a rename that drifted from what the reader accepts reds HERE.
+  #       Every absence assertion carries a POSITIVE CONTROL from the same file
+  #       (`lock-acquired`, which every arm writes before any of this), so an
+  #       empty or unreadable journal cannot make the leg pass hollow.
+  out="$(OC_TEST_FANOUT_APIFAIL=812 OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_GH="$SD/gh" \
+    OC_DEPLOY_NOTIFY="$SD/notify" "$FANOUT_BIN" fanout --run 812 2>&1)"; rc=$?
+  check_rc "416-apifail-rc-unchanged" $rc 3
+  check_has "416-apifail-die-text-verbatim" "$out" "fanout: gh api run fetch failed for 812"
+  FJ4="$(ls -t "$SD/oc-deploy/journal/"fanout-812-*.jsonl 2>/dev/null | head -1)"
+  grep -q '"step":"fanout-fail","exit":3' "$FJ4" 2>/dev/null \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: #416 the rc-3 gh-api-fail death is not journaled as fanout-fail rc 3 (got: $(tr '\n' ' ' < "$FJ4" 2>/dev/null | cut -c1-300))"; }
+  grep -q '"error":"gh-api-fail"' "$FJ4" 2>/dev/null \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: #416 the rc-3 row lost its gh-api-fail cause"; }
+  # the positive control FIRST, then the absence — an empty file reds on the control.
+  grep -q '"step":"lock-acquired"' "$FJ4" 2>/dev/null \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: #416 control: the 812 journal has no lock-acquired row — the absence assertion below would prove nothing"; }
+  check_lacks "416-apifail-not-journaled-as-fanout-start" "$(cat "$FJ4" 2>/dev/null)" "\"step\":\"fanout-start\""
+  # the non-terminal arm (rc 4): run 444 answers status=in_progress
+  out="$(OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_GH="$SD/gh" OC_DEPLOY_NOTIFY="$SD/notify" \
+    "$FANOUT_BIN" fanout --run 444 2>&1)"; rc=$?
+  check_rc "416-noterminal-rc-unchanged" $rc 4
+  check_has "416-noterminal-die-text-verbatim" "$out" "fanout: run 444 not terminal (status=in_progress)"
+  FJ4="$(ls -t "$SD/oc-deploy/journal/"fanout-444-*.jsonl 2>/dev/null | head -1)"
+  grep -q '"step":"fanout-fail","exit":4' "$FJ4" 2>/dev/null \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: #416 the rc-4 not-terminal death is not journaled as fanout-fail rc 4 (got: $(tr '\n' ' ' < "$FJ4" 2>/dev/null | cut -c1-300))"; }
+  grep -q '"status":"in_progress"' "$FJ4" 2>/dev/null \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: #416 the rc-4 row lost the status field"; }
+  grep -q '"step":"lock-acquired"' "$FJ4" 2>/dev/null \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: #416 control: the 444 journal has no lock-acquired row"; }
+  check_lacks "416-noterminal-not-journaled-as-fanout-start" "$(cat "$FJ4" 2>/dev/null)" "\"step\":\"fanout-start\""
+  # the WARN arm (rc 2): a checkout with no decoder lib. Driven on the success
+  # run 995 against the $ND sandbox 10f-ter built (the library is the ONLY thing
+  # missing from that tree). The journal is the whole story of that invocation
+  # and it is the shape the rename exists for: `lock-acquired`, then
+  # `fanout-warn` rc 2 at entry, then `fanout-start` rc 0 (the run DOES start —
+  # this is the row that stays the run-start name), then `fanout-end` rc 2 on the
+  # success arm. The absence assertion below is the LEGACY rc-2 spelling: a
+  # `fanout-start` carrying rc 2 would mean the rename missed an arm.
+  out="$(OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_GH="$SD/gh" OC_DEPLOY_NOTIFY="$SD/notify" \
+    "$ND/tools/ship/oc-fanout" fanout --run 995 2>&1)"; rc=$?
+  check_rc "416-warn-rc-unchanged" $rc 2
+  FJ4="$(ls -t "$SD/oc-deploy/journal/"fanout-995-*.jsonl 2>/dev/null | head -1)"
+  grep -q '"step":"fanout-warn","exit":2' "$FJ4" 2>/dev/null \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: #416 the missing-decoder warning is not journaled as fanout-warn rc 2 (got: $(tr '\n' ' ' < "$FJ4" 2>/dev/null | cut -c1-300))"; }
+  grep -q '"warning":"built-sha-no-embed-lib"' "$FJ4" 2>/dev/null \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: #416 the warn row lost its built-sha-no-embed-lib cause"; }
+  grep -q '"step":"fanout-end","exit":2' "$FJ4" 2>/dev/null \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: #416 the terminal fanout-end rc-2 refusal is gone"; }
+  grep -q '"step":"lock-acquired"' "$FJ4" 2>/dev/null \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: #416 control: the 995 journal has no lock-acquired row"; }
+  # THE LEGACY SPELLING WITH RC 2 IS GONE FROM THE PRODUCER — the reason the
+  # reader carries a fold at all. A row `fanout-start` rc 2 in a FRESH journal
+  # would mean the rename missed an arm.
+  check_lacks "416-warn-not-journaled-as-fanout-start-rc2" "$(cat "$FJ4" 2>/dev/null)" '"step":"fanout-start","exit":2'
+  # ...AND THE START ROW IS STILL `fanout-start` (positive control on the same
+  # producer, other arm): the green run 222 above wrote it, asserted at 17/2782.
   # 17f. RED leg fixture 1 — culprit blamed, innocent run owner untouched, suspect cc
   git init -q --bare -b main "$T/red1.git"
   git init -q -b main "$T/redc1"; git -C "$T/redc1" remote add origin "$T/red1.git"; git -C "$T/redc1" config user.email t@t; git -C "$T/redc1" config user.name t
@@ -3312,6 +3394,8 @@ NSTUB3
   # the unit under test; the wiring leg above already proves the real fan-out
   # runs at the right moment.
   local GJ="$T/gapjournal"; mkdir -p "$GJ"
+  # (#416) the first row is `fanout-start` with rc 0 — a START, which is exactly
+  # what that name means after the rename, so this fixture is left as it is.
   printf '%s\n' \
     '{"ts":"t","seq":1,"step":"fanout-start","exit":0,"run":"888"}' \
     '{"ts":"t","seq":2,"step":"unowned","exit":0,"site":"a.rs:1","run":"888","commit":"deadbeefcafe"}' \
