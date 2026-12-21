@@ -282,13 +282,21 @@ Rules that are not negotiable:
   claim. Before adding an entry, ask what its selftest would still pass with if its logic were
   inverted. If the answer is "everything", it needs a named module before it needs a blanket row.
 
-## The RC-cluster cross-check (`tools/test_selftest_cluster.py`)
+## The RC-cluster cross-check (`tools/tests/pytest/tools/test_selftest_cluster.py`)
 
 One leg, no subprocess: `test_every_listed_section_has_a_selftest_leg` asserts
 that every section in `test_usage_rc.RC_CASES` resolves to a module that
 actually drives its tool's `--selftest`. Today that module is the blanket
 (`test_tool_wrappers.py`) for all sixteen sections; `SELFTEST_OWNER` is where a
 section that legitimately lives elsewhere gets an address.
+
+The OTHER direction — tool verb → driver, over the full census rather than the
+16 RC sections — is `test_selftest_registry.py` (factory #420). It derives
+the census by walking `tools/` for files that CONTAIN `--selftest` and asserts
+each one is in exactly one of: the blanket's `TOOLS` (which runs the verb),
+`DRIVEN_ELSEWHERE` (named module that spawns it), or `EXEMPT` (a stated reason,
+including the five real no-driver GAPs). A tool invented with the verb reddens
+it and the FAIL text names it.
 
 Why the module shrank to this: until 2026-12-07 it also drove thirteen
 `run_selftest` legs itself, justified by a docstring claim that those selftests
