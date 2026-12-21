@@ -141,6 +141,7 @@ oc_resolve_close_board() {
   local prog="${1:-oc-close}" gh="${2:-gh}" issue="$3" explicit="${4:-}"
   shift 4 2>/dev/null || shift $#
   local boards=("$@") open_slugs=() closed_slugs=() b st any=0
+  local _pf _prc _perr _plc
 
   case "$issue" in
     ''|*[!0-9]*)
@@ -162,12 +163,53 @@ oc_resolve_close_board() {
 
   # 3. Probe. State is the discriminator, and it is the ONLY fact a tracker
   # gives us that separates a shadow from a subject.
+  #
+  # #417: `gh issue view <n> -R <repo>` exits 1 BOTH when the board does not
+  # hold the number AND when the repo is unreadable. An rc-only test therefore
+  # cannot separate "not held on this board" — the ORDINARY case, since under
+  # issue routing every factory issue lives on the fork only — from a broken
+  # tracker, and the old `2>/dev/null` discarded the ONE discriminator there is:
+  #   not held      -> rc 1, stdout EMPTY, stderr "Could not resolve to an issue
+  #                    or pull request with the number of N. (repository.issue)"
+  #   unreadable    -> rc 1, stdout EMPTY, stderr "Could not resolve to a
+  #                    Repository with the name '...'. (repository)"
+  # Measured live on both shapes 2026-12-21. Only the first is "this board does
+  # not hold it": continue the loop so the OTHER board's answer decides the
+  # verdict. Every other rc-non-zero text is a tracker failure and stays
+  # fail-closed (guard 7), because turning an unreadable repo into a silent
+  # "not held" is exactly how a wrong board gets closed.
   for b in "${boards[@]}"; do
-    st="$("$gh" issue view "$issue" -R "$b" --json state --jq .state 2>/dev/null)" || {
+    _pf="$(mktemp "${TMPDIR:-/tmp}/oc-close-board-probe.XXXXXX" 2>/dev/null)" || _pf=""
+    _perr=""
+    if [ -n "$_pf" ]; then
+      # `if` (not `||`) so the caller's `set -e` can never fire on a failed
+      # view: only the rc decides, and it is read from $? inside the else.
+      if st="$("$gh" issue view "$issue" -R "$b" --json state --jq .state 2>"$_pf")"; then
+        _prc=0
+      else
+        _prc=$?; _perr="$(cat "$_pf" 2>/dev/null || true)"; st=""
+      fi
+      rm -f "$_pf" 2>/dev/null || true
+    else
+      # No writable temp dir: take the combined stream and keep the state line
+      # only when the view SUCCEEDED (a failed view prints no state at all, so
+      # _prc still decides which of the two shapes this is).
+      if st="$("$gh" issue view "$issue" -R "$b" --json state --jq .state 2>&1)"; then
+        _prc=0; st="$(printf '%s\n' "$st" | tail -n 1)"
+      else
+        _prc=$?; _perr="$st"; st=""
+      fi
+    fi
+    if [ "$_prc" -ne 0 ]; then
+      _plc="$(printf '%s' "$_perr" | tr 'A-Z' 'a-z')"
+      case "$_plc" in
+        *"could not resolve to an issue or pull request"*)
+          continue ;;  # this board does not hold #N — not a failure; ask the next one
+      esac
       printf '%s: WARNING: close-board unresolved — cannot read %s#%s; no close attempted (guard 7)\n' \
         "$prog" "$b" "$issue" >&2
       return 2
-    }
+    fi
     st="$(printf '%s' "$st" | tr -d '[:space:]')"
     case "$st" in
       OPEN)   open_slugs+=("$b");   any=1 ;;

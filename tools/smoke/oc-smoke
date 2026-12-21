@@ -764,6 +764,7 @@ case "${1:-}" in
   issue)
     case "${2:-}" in
       view)
+        _num="${3:-0}"
         if [ "${FAKE_GH_VIEW_RC:-0}" != "0" ]; then
           echo "gh: could not resolve to an issue" >&2
           exit "${FAKE_GH_VIEW_RC}"
@@ -772,21 +773,49 @@ case "${1:-}" in
         # trackers in DIFFERENT states, and a fake that answers one state for
         # every repo cannot express it — the resolver's probe would be
         # untestable. Format: "slug=STATE,slug=STATE". An unlisted board
-        # answers ABSENT (empty), which is what a tracker that does not hold
-        # the number actually does.
+        # answers ABSENT, which is what a tracker that does not hold the
+        # number actually does.
+        #
+        # #417: REAL gh answers BOTH "this board does not hold #N" and "this
+        # repo is unreadable" with rc=1 and EMPTY stdout; the two are separable
+        # only on STDERR text:
+        #   absent      GraphQL: Could not resolve to an issue or pull request
+        #               with the number of N. (repository.issue)
+        #   unreadable  GraphQL: Could not resolve to a Repository with the
+        #               name 'slug'. (repository)
+        # This fake used to spell ABSENCE as rc 0 + empty stdout, so the probe's
+        # `|| return 2` never fired against it and every resolver arm passed
+        # while real gh failed closed on the ORDINARY case. Two env vars, so
+        # absence and unreadability are written by different acts and neither
+        # can silently stand in for the other:
+        #   FAKE_GH_ABSENT_REPOS="slug,slug"      -> rc 1 + the absent stderr
+        #   FAKE_GH_UNREADABLE_REPOS="slug,slug"  -> rc 1 + the Repository stderr
         _repo=""
         for _a in "$@"; do
           case "$_a" in -R) _next=1; continue ;; esac
           [ "${_next:-0}" = "1" ] && { _repo="$_a"; _next=0; }
         done
+        case ",${FAKE_GH_ABSENT_REPOS:-}," in
+          *",$_repo,"*)
+            printf 'GraphQL: Could not resolve to an issue or pull request with the number of %s. (repository.issue)\n' "$_num" >&2
+            exit 1 ;;
+        esac
+        case ",${FAKE_GH_UNREADABLE_REPOS:-}," in
+          *",$_repo,"*)
+            printf "GraphQL: Could not resolve to a Repository with the name '%s'. (repository)\n" "$_repo" >&2
+            exit 1 ;;
+        esac
         if [ -n "${FAKE_GH_STATE_BY_REPO:-}" ]; then
           _hit=""
           IFS=',' read -ra _pairs <<< "$FAKE_GH_STATE_BY_REPO"
           for _p in "${_pairs[@]}"; do
             [ "${_p%%=*}" = "$_repo" ] && _hit="${_p#*=}"
           done
-          [ -n "$_hit" ] && { printf '%s\n' "$_hit"; exit 0; }
-          exit 0
+          if [ -n "$_hit" ]; then printf '%s\n' "$_hit"; exit 0; fi
+          # A per-repo MISS is the REAL absent shape: rc 1, empty stdout, and
+          # the issue-or-PR stderr text (#417 — this used to `exit 0` empty).
+          printf 'GraphQL: Could not resolve to an issue or pull request with the number of %s. (repository.issue)\n' "$_num" >&2
+          exit 1
         fi
         printf '%s\n' "${FAKE_GH_STATE:-OPEN}"
         exit 0 ;;
@@ -1069,6 +1098,81 @@ FAKEGHEOF
     t_ok "--help exits 0, writes usage to STDOUT, no shell diagnostic on stderr"
   else
     t_bad "--help must be a live usage path (rc=$rc stdout=$(printf '%s' "$_hout" | wc -c)B stderr=$(printf '%s' "$_herr" | tr '\n' '|'))"
+  fi
+
+  # ---- #417: the probe could not tell "not held" from "unreadable" ---------
+  # `gh issue view <n> -R <repo>` exits 1 in BOTH cases and prints nothing on
+  # stdout; only the STDERR text separates them ("Could not resolve to an issue
+  # or pull request with the number of N" vs "Could not resolve to a
+  # Repository"). The probe used to run `2>/dev/null` with an rc-only `||
+  # return 2`, so the FIRST board that did not hold the number aborted the
+  # whole resolution — and under issue routing every factory issue lives on the
+  # fork only, so that was the ORDINARY path. The fake spelled absence as rc 0
+  # + empty stdout, which is why no arm ever saw it. The three arms below are a
+  # set: the DEFECT (absent on A, OPEN on B -> close B), the positive control
+  # for the now-live ABSENT rung (both absent -> rc 6), and the fail-closed
+  # control (unreadable repo -> rc 2, never a silent "not held"). Without the
+  # last one, the fix would be satisfied by treating EVERY gh failure as absent.
+
+  # (17) THE DEFECT: the first board does NOT hold the number (real rc=1 +
+  # issue-or-PR stderr) and the second does, OPEN. The second board's answer
+  # must decide the verdict and the close must land there.
+  rm -f "$d/gh.calls"
+  rc=0
+  out="$(OC_DEPLOY_STATE_DIR="$d/state" OC_SMOKE_EVIDENCE_BIN="$d/fake-evidence" \
+    OC_LEDGER_BIN="$d/fake-ledger" OC_GH="$d/fake-gh" FAKE_GH_LOG="$d/gh.calls" \
+    FAKE_GH_ABSENT_REPOS="leshchenko1979/opencrabs" \
+    FAKE_GH_STATE_BY_REPO="leshchenko1979/opencrabs-dev-factory=OPEN" \
+    OPENCRABS_SESSION_ID="test-session-uuid" OC_TOOLS_NOLOG=1 \
+    "$0" 900138 --probe "echo probe-ok" 2>&1)" || rc=$?
+  if [ "$rc" -eq 0 ] \
+     && grep -q 'issue close 900138 .*leshchenko1979/opencrabs-dev-factory' "$d/gh.calls" \
+     && ! grep -q 'issue close 900138 .*leshchenko1979/opencrabs ' "$d/gh.calls" \
+     && case "$out" in *"source=probe"*) true ;; *) false ;; esac \
+     && ! case "$out" in *"close-board unresolved"*) true ;; *) false ;; esac; then
+    t_ok "a board that does not hold the number (rc 1) is NOT A FAILURE: the other board's OPEN answer decides (#417)"
+  else
+    t_bad "an absent first board must not abort resolution — the OPEN holder on the other board must still be closed (#417) (rc=$rc calls=$(tr '\n' '|' < "$d/gh.calls" 2>/dev/null) out=$(printf '%s' "$out" | tr '\n' '|'))"
+  fi
+
+  # (18) POSITIVE CONTROL for the ABSENT rung: BOTH boards answer the real
+  # rc=1 issue-or-PR shape. rc 6 (seen here as the caller's "(rc=6)" and the
+  # resolver's ABSENT note), no close — the rung was UNREACHABLE in production
+  # before the fix (the first board's rc 1 returned 2 instead), which is the
+  # whole point of this arm.
+  rm -f "$d/gh.calls"
+  rc=0
+  out="$(OC_DEPLOY_STATE_DIR="$d/state" OC_SMOKE_EVIDENCE_BIN="$d/fake-evidence" \
+    OC_LEDGER_BIN="$d/fake-ledger" OC_GH="$d/fake-gh" FAKE_GH_LOG="$d/gh.calls" \
+    FAKE_GH_ABSENT_REPOS="leshchenko1979/opencrabs,leshchenko1979/opencrabs-dev-factory" \
+    OPENCRABS_SESSION_ID="test-session-uuid" OC_TOOLS_NOLOG=1 \
+    "$0" 900139 --probe "echo probe-ok" 2>&1)" || rc=$?
+  if [ "$rc" -eq 0 ] && { [ ! -f "$d/gh.calls" ] || ! grep -q 'issue close' "$d/gh.calls"; } \
+     && case "$out" in *"close-board ABSENT"*) true ;; *) false ;; esac \
+     && case "$out" in *"(rc=6)"*) true ;; *) false ;; esac; then
+    t_ok "ABSENT is reachable: both boards answering the real rc-1 not-held shape resolves to rc 6 (#417)"
+  else
+    t_bad "ABSENT must be reachable on the real not-held shape (rc=$rc calls=$(tr '\n' '|' < "$d/gh.calls" 2>/dev/null) out=$(printf '%s' "$out" | tr '\n' '|'))"
+  fi
+
+  # (19) FAIL-CLOSED control: an unreadable REPO (rc 1 + Repository stderr) is
+  # NOT an absent number. Same rc, different text — it must stay guard 7 rc 2
+  # with no close attempted, even though the other board is OPEN. This is what
+  # stops the fix from turning every gh failure into a silent "not held".
+  rm -f "$d/gh.calls"
+  rc=0
+  out="$(OC_DEPLOY_STATE_DIR="$d/state" OC_SMOKE_EVIDENCE_BIN="$d/fake-evidence" \
+    OC_LEDGER_BIN="$d/fake-ledger" OC_GH="$d/fake-gh" FAKE_GH_LOG="$d/gh.calls" \
+    FAKE_GH_UNREADABLE_REPOS="leshchenko1979/opencrabs" \
+    FAKE_GH_STATE_BY_REPO="leshchenko1979/opencrabs-dev-factory=OPEN" \
+    OPENCRABS_SESSION_ID="test-session-uuid" OC_TOOLS_NOLOG=1 \
+    "$0" 900140 --probe "echo probe-ok" 2>&1)" || rc=$?
+  if [ "$rc" -eq 0 ] && { [ ! -f "$d/gh.calls" ] || ! grep -q 'issue close' "$d/gh.calls"; } \
+     && case "$out" in *"close-board unresolved"*) true ;; *) false ;; esac \
+     && case "$out" in *"(rc=2)"*) true ;; *) false ;; esac; then
+    t_ok "an unreadable REPO (same rc 1, different stderr) still fails closed: rc 2, no close (#417 control)"
+  else
+    t_bad "an unreadable repo must never read as absent — guard 7 rc 2 and no close (rc=$rc calls=$(tr '\n' '|' < "$d/gh.calls" 2>/dev/null) out=$(printf '%s' "$out" | tr '\n' '|'))"
   fi
 
   # ---- #240 CONTROL: the top-of-function guard is LOAD-BEARING --------------
