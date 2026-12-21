@@ -132,11 +132,21 @@
 #                    upstream issue, which is most numbers <= 766.
 #                    OC_SHIPCHAIN_NO_ISSUE_PROBE=1 skips the probe.
 #
-# --wait <sec>       LEG4 ship/swap budget (default 2700 = 45 min; the 10 most
-#                    recent successful carrier builds on this box ALL ran
-#                    942-1344 s (15.7-22.4 min), so the old 900 s default
-#                    expired on every one of them and surfaced as an INFRA
-#                    failure — defect #336).
+# --wait <sec>       LEG4 ship/swap budget (default 3600 = 60 min). The build
+#                    envelope is re-measured; the CURRENT worst case is 1497 s
+#                    (2026-12-21 census, the 4 most recent successful
+#                    ship-linux.yml push runs: 1308, 1497, 1291, 1295 s). The
+#                    942-1344 s band quoted in the #336 comment below is the
+#                    2026-09-18 census — HISTORY, superseded. Since 78e911f03
+#                    (`cancel-in-progress: false` on the push arm) two push
+#                    runs share ONE concurrency group and the second QUEUES
+#                    behind the first, so the worst case is TWO full builds:
+#                    2 × 1497 = 2994 s + a 606 s shim (dispatch + API +
+#                    swap-leg latency) = 3600 s. The old 2700 s budget was 294 s
+#                    SHORT of that worst case, so a healthy run merely queued
+#                    behind a peer push build died rc 5 SHIP-WAIT-TIMEOUT.
+#                    Raised 2700 → 3600 on 2026-12-21 (factory #418); the full
+#                    derivation is at WAIT= below.
 #                    Env: OC_SHIPCHAIN_SHIP_WAIT.
 # --gate-wait <sec>  LEG1 CI-gate budget (default 2700 = 45 min; the PR-lane
 #                    gate runs ~30 min here, and oc-gate' own default is
@@ -144,7 +154,7 @@
 #                    Env: OC_SHIPCHAIN_GATE_WAIT.
 # OC_SHIPCHAIN_SWAP_WAIT <sec>
 #                    LEG5 swap-confirmation budget (default WAIT + 600 =
-#                    3300 s, derived from --wait so it carries that budget's
+#                    4200 s, derived from --wait so it carries that budget's
 #                    growth). LEG5 waits on `oc-swap swap-execute`, which first
 #                    waits out its OWN trunk gate for up to OC_SWAP_TRUNK_WAIT
 #                    (default 2700 s) before touching the host — so a fixed
@@ -1329,9 +1339,32 @@ GATE_WAIT="${OC_SHIPCHAIN_GATE_WAIT:-2700}"        # 45 min — one gate, comfor
 # apart from one 963 s outlier — so a 900 s budget that held comfortably
 # stopped holding entirely (11 of 37 successes now exceed 900 s), and every
 # expiry surfaced as the generic INFRA branch (rc 6), indistinguishable from
-# a genuinely broken carrier. 2700 s mirrors GATE_WAIT and leaves 22.6 min of
+# a genuinely broken carrier. 2700 s mirrored GATE_WAIT and left 22.6 min of
 # headroom over the worst observed (1344 s).
-WAIT="${OC_SHIPCHAIN_SHIP_WAIT:-2700}"             # 45 min — one carrier build, comfortably
+# ^^ ALL OF THE ABOVE IS 2026-09-18 HISTORY. The 942-1344 s band is the
+#    2026-09-18 census and is NOT the envelope this budget rests on; the
+#    number it rests on is the 2026-12-21 re-measurement below.
+#
+# 2026-12-21 (factory #418): re-measured, and the envelope is BOTH larger and
+# DOUBLE. `gh run list --workflow ship-linux.yml`, conclusion=success, the 4
+# most recent push runs (all PRE-change, so created->updated == build time):
+#   50789590995 11:22:16Z -> 11:44:04Z = 1308 s
+#   50771118366 09:33:58Z -> 09:58:55Z = 1497 s   <- max
+#   50173960107 22:33:14Z -> 22:54:45Z = 1291 s
+#   50132810933 19:00:31Z -> 19:22:06Z = 1295 s
+# And 78e911f03 set `cancel-in-progress: false` on the push arm, and every
+# push shares the ONE concurrency group `ship-linux-push`, so a push run no
+# longer cancels the run ahead of it — it QUEUES (`pending`) while the peer
+# RUNS TO COMPLETION. Worst case = a peer push run finishing + our own full
+# build:
+#   2 × 1497 s (max measured build, 2026-12-21) = 2994 s
+#   + 606 s shim (dispatch + API + swap-leg latency) = 3600 s (60 min).
+# At 2700 s the worst case overran the budget by 294 s (2994 − 2700), so a
+# healthy run merely queued behind a peer push build died rc 5
+# SHIP-WAIT-TIMEOUT. 3600 leaves 606 s spare. A DISPATCH run keeps its own
+# group (`ship-linux-<run_id>`) and is unaffected. Recompute this from a
+# fresh census if the envelope moves; do not round it back down.
+WAIT="${OC_SHIPCHAIN_SHIP_WAIT:-3600}"             # 60 min — two carrier builds (queue + build)
 [ "$SELFTEST_MODE" = "1" ] && OC_SHIPCHAIN_IMPL=1 OC_SHIPCHAIN_SELFTEST=1 exec bash "$SELF"
 if [ "$SELFTEST_MODE" = "2" ]; then   # body lives in tests/ship-selftest.sh
   _csf="$TOOLS_DIR/tests/ship-selftest.sh"

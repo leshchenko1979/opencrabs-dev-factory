@@ -1903,7 +1903,7 @@ P363GIT
     "$BUILD_BIN" ship --sha "$SHA2" --allow-ungated-push "selftest fixture: local temp repo, no live gate exists" --execute 2>&1)"; rc=$?
   check_rc "shipwait-default-rc" $rc 0
   check_has "shipwait-default-line" "$out" "SHIP-WAIT: run 555 GREEN"
-  check_has "shipwait-default-note" "$out" "defaulting to 2700s"
+  check_has "shipwait-default-note" "$out" "defaulting to 3600s"
   check_has "shipwait-default-names-escape" "$out" "OC_BUILD_WAIT=0"
   # 6g. THE ESCAPE: OC_BUILD_WAIT=0 on the same bare --execute ship dispatches
   #     and RETURNS. Without this leg the default could be made UNESCAPABLE and
