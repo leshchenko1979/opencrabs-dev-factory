@@ -1,5 +1,14 @@
 <!-- rotation: entries older than v0.4.379 are in tools/docs/archive/CHANGELOG-v0.4.354-v0.4.378.md and tools/docs/archive/CHANGELOG-pre-v0.4.354.md -->
 
+## v0.4.412 — trunk concurrency: push finishes the running build and supersedes only the QUEUED one
+
+Owner order 2026-12-21, read off fork main `78e911f03` (`chore/trunk-finish-current`): `ship-linux.yml`'s push arm now runs `cancel-in-progress: false` (was `${{ event_name == 'push' }}`). A landing arriving mid-build no longer kills the running build; the newer push supersedes the entry QUEUED behind it. Safe because the fork lands ff-merge only, so the newer tree is a superset of the pending one — a superseded pending build costs a compile, never a commit. The dispatch arm is unchanged and never cancelled: `group: ship-linux-<push|run_id>` keeps an immutable-`run_id` dispatch in its own group. `gate.yml` is unchanged and still `cancel-in-progress: true` on push per ref (verified live: runs 50783699491 and 50784716546 both cancelled on `fix/1272-grep-alternation-retry` when the next push arrived).
+
+- **environment.md §Triggers and concurrency** — the push/dispatch split is stated: push finish-current/supersede-queued, dispatch immutable-run_id group never cancelled; gate arm unchanged (push cancel-in-progress true per ref, dispatch `no_cancel` variable).
+- **reference-glossary.md §single-flight** — the 1-active + 1-pending invariant holds, but a replacement now happens among PENDING runs only; the push arm's `cancel-in-progress: false` and the own-group dispatch are named.
+- **reference-ship-traps.md row 5 CARRIER-SUPERSEDED** — annotated: on the push arm the class is now reachable only for a HUMAN/MANUAL cancel, since nothing cancels a push run. LEG4 (`adoptable_push_run_for_sha`) is correct and quoted unchanged.
+- **One number, not yet in law:** worst-case wait is now 2 x 1344 s = 2688 s against the 2700 s LEG4/LEG5 `OC_SHIPCHAIN_SHIP_WAIT` budget — 12 s of margin. Routed to TOOLSMITH as a budget question; if the default is raised, the figure in this entry moves with it.
+
 ## v0.4.411 — A `tools/**` merge is live at the merge; no ship chain stands between a green battery and production
 
 The correction that matters came from TOOLSMITH verifying a child's hand-off claim rather than repeating it: the child wrote that a new `oc-ship-watch` arm "becomes live when SHIPPER runs the chain". It does not. The `ship-watch-chain-probe` cron (`*/15 * * * *`, enabled) pre-flight-runs the tool straight out of the skills tree on disk — `$PUB=/root/.opencrabs/profiles/ops/skills/opencrabs-dev/tools/ship/oc-ship-watch --wake --apply --probe` — before any session exists. Read from the live `cron_jobs` row this turn, not from prose.
