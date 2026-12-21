@@ -272,13 +272,17 @@ codegen-units=16 — carrier yml since fork 8994be14)*. Feature subsets compile 
   plus dispatch, under `concurrency: group: ship-linux-<push|run_id>` — the group name no
   longer says `quick-build-linux`, so never read the group as a branch.
   **The push arm is FINISH-CURRENT / SUPERSEDE-QUEUED (`cancel-in-progress: false`, owner order
-  2026-12-21, fork main `78e911f03`):** a landing arriving mid-build does NOT kill the running
+  2026-12-21):** a landing arriving mid-build does NOT kill the running
   build — it replaces the PENDING entry queued behind it, so the queue always holds the NEWEST
   tree and at most one build runs plus one waits. This is safe because the fork lands by
   ff-merge only, so the newer tree is a SUPERSET of the pending one: a superseded pending build
   costs a compile, never a commit. **The dispatch arm is never cancelled** — `github.event_name`
   puts an immutable-`run_id` dispatch in its OWN group, so no push can displace it and a
   re-dispatch duplicates rather than supersedes.
+  **LIVE ON MAIN since 2026-12-21T11:27:33Z:** landed as `e3c0b7929` (ff-only onto `61acbf1ac`;
+  `main`'s `ship-linux.yml:80` reads `cancel-in-progress: false`, group unchanged at `:79`).
+  A lane reasoning about the arm reads `main`'s bytes, not this paragraph — but as of that
+  landing the two agree.
   `gate.yml` fires on `push` to every branch EXCEPT `main`, plus dispatch, under
   `gate-<ref>` (push) / `prchecks-<ref>` (dispatch), and is unchanged: on push it is
   `cancel-in-progress: true` per ref (a new push kills the old verdict, which is worthless),
