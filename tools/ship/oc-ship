@@ -2482,6 +2482,34 @@ shipchain_user_bus_probe() { # rc 0 = `systemd-run --user` works from HERE
   $probe /bin/true >/dev/null 2>&1
 }
 
+# factory #421: WHICH MANAGER OWNS THIS PROCESS? The refusal below used to send
+# every busless reader to "a shell that HAS the user bus" — which is the HEALTHY
+# part of the setup when the lane had wrapped ITSELF in a system-manager unit
+# (measured 2026-12-21, lane a38499fc, CHAIN-0d7b4ec0-20261221T163657Z: the
+# lane's own shell HAD the bus; the unit systemd[1] created had neither var,
+# because it was made without `--user`). Classify the slice so the die names the
+# suspect that is actually empty instead of sending the reader to inspect the
+# working half of their setup. Reads the SAME seam as shipchain_in_bounce_cgroup
+# above (OC_SHIPCHAIN_CGROUP_FILE) — no second env var for the same file.
+shipchain_bus_manager() { # prints "system" | "user" | "unknown"
+  local cgfile="${OC_SHIPCHAIN_CGROUP_FILE:-}" cg=""
+  # HERMETICITY, the same law as shipchain_in_bounce_cgroup above: the default
+  # file is the HOST's, so under the selftest the answer is "unknown" (the
+  # pre-#421 advice) unless a leg hands a fixture in through the seam. Without
+  # this the refusal's WORDING would depend on where the suite ran, and the 369
+  # arms would green on one box and redden on another.
+  if [ -z "$cgfile" ]; then
+    [ "${OC_SHIPCHAIN_SELFTEST:-0}" = "1" ] && { echo unknown; return 0; }
+    cgfile=/proc/self/cgroup
+  fi
+  [ -r "$cgfile" ] && cg="$(cat "$cgfile" 2>/dev/null || true)"
+  case "$cg" in
+    *"/system.slice/"*|*"/system.slice") echo system ;;
+    *"/user.slice/"*|*"/user.slice")     echo user ;;
+    *)                                   echo unknown ;;
+  esac
+}
+
 shipchain_ensure_detached() { # re-exec outside the bounce cgroup (argv from ORIG_ARGS)
   [ "${OC_SHIPCHAIN_DETACHED:-0}" = "1" ] && return 0   # already detached (loop guard)
   shipchain_in_bounce_cgroup || return 0
@@ -3313,7 +3341,23 @@ if [ -z "${OC_SWAP_LAUNCH:-}" ] && ! shipchain_user_bus_probe; then
   # FAILED rc=3 with its own typed row. The PROSE is the greppable record — a
   # `--state REFUSED` would die rc 2 on the vocabulary and lose the line.
   journal "ARM REFUSED: no systemd user bus — the swap leg cannot be reached from this process (#369)"
-  die "no systemd user bus: XDG_RUNTIME_DIR='${XDG_RUNTIME_DIR:-<unset>}', DBUS_SESSION_BUS_ADDRESS='${DBUS_SESSION_BUS_ADDRESS:-<unset>}' — 'systemd-run --user' cannot reach the user manager from here, so this chain could never complete LEG5 (the swap is handed off with systemd-run --user and the bounce restarts the daemon with systemctl --user). REFUSED AT ARM: nothing was dispatched, nothing was gated, nothing was touched. This is the environmental precondition oc-status names at its own pre-flight (#48 defect 3), moved to arm time (#369) so it costs no gate. Re-arm from a shell that HAS the user bus — an interactive or agent shell on this box does — with the same command: oc-ship --from-main <sha>. If the bus is genuinely down, start it (loginctl enable-linger / a session) before arming; do NOT read this as a broken gate or a broken carrier." 3
+  # #421 (D1): NAME THE MANAGER. The text below used to send EVERY busless reader
+  # to "a shell that HAS the user bus", and in the measured incident
+  # (CHAIN-0d7b4ec0-20261221T163657Z, sha 0d7b4ec06) the lane's shell did have it:
+  # the lane had wrapped the chain in a SYSTEM-manager unit (`systemd-run` with
+  # `--user` MISSING), and a system-manager unit gets a clean environment by
+  # construction — XDG_RUNTIME_DIR and DBUS_SESSION_BUS_ADDRESS both unset
+  # (measured 0 of 2 there, 2 of 2 under `systemd-run --user` and in the agent
+  # shell). So the slice decides which suspect is empty, and the two cases get
+  # different remedies, not one text that misfires on one of them.
+  case "$(shipchain_bus_manager)" in
+    system)
+      die "no systemd user bus: XDG_RUNTIME_DIR='${XDG_RUNTIME_DIR:-<unset>}', DBUS_SESSION_BUS_ADDRESS='${DBUS_SESSION_BUS_ADDRESS:-<unset>}' — THIS PROCESS RUNS IN A system.slice CGROUP: the SYSTEM manager (systemd[1]) created the unit it lives in, and a system-manager unit gets a CLEAN ENVIRONMENT BY CONSTRUCTION, so both variables are unset in every one (measured 2026-12-21 on CHAIN-0d7b4ec0-20261221T163657Z: 0 of 2 in the system unit, 2 of 2 under 'systemd-run --user' and in the agent shell). 'systemd-run --user' therefore cannot reach the user manager from here, so this chain could never complete LEG5 (the swap is handed off with systemd-run --user and the bounce restarts the daemon with systemctl --user). REFUSED AT ARM: nothing was dispatched, nothing was gated, nothing was touched. This is the environmental precondition oc-status names at its own pre-flight (#48 defect 3), moved to arm time (#369) so it costs no gate. TWO REMEDIES, both measured rc 0 from a system-manager unit: (1) ADD --user to the launcher so the USER manager creates the unit and the two vars are inherited — 'systemd-run --user --unit=oc-ship-chain-<id> --collect --same-dir oc-ship --from-main <sha>'; or (2) KEEP the system unit and INJECT the variables with '--setenv=XDG_RUNTIME_DIR=/run/user/0 --setenv=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus', after which a nested 'systemd-run --user --scope' works from inside it (the same injection without the vars dies 'Failed to connect to bus: No medium found'). Re-arm with the same command: oc-ship --from-main <sha>. Do NOT read this as a broken gate or a broken carrier, and do NOT go inspecting your interactive shell — that shell has the bus; the unit is what does not." 3
+      ;;
+    *)
+      die "no systemd user bus: XDG_RUNTIME_DIR='${XDG_RUNTIME_DIR:-<unset>}', DBUS_SESSION_BUS_ADDRESS='${DBUS_SESSION_BUS_ADDRESS:-<unset>}' — 'systemd-run --user' cannot reach the user manager from here, so this chain could never complete LEG5 (the swap is handed off with systemd-run --user and the bounce restarts the daemon with systemctl --user). REFUSED AT ARM: nothing was dispatched, nothing was gated, nothing was touched. This is the environmental precondition oc-status names at its own pre-flight (#48 defect 3), moved to arm time (#369) so it costs no gate. Re-arm from a shell that HAS the user bus — an interactive or agent shell on this box does — with the same command: oc-ship --from-main <sha>. If the bus is genuinely down, start it (loginctl enable-linger / a session) before arming; do NOT read this as a broken gate or a broken carrier." 3
+      ;;
+  esac
 fi
 
 # ---- legs 1-3 (the LANDING HALF) are RETIRED ------------------------------

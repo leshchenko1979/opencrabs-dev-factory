@@ -3286,6 +3286,91 @@ DRIVER
   check_rc "369-busless-dryrun-still-allowed" "$RC" 0
   case "$OUT" in *"would enter at LEG4"*) ok "369-busless-dryrun-reports-leg4" ;; *) bad "369-busless-dryrun-reports-leg4 (got: $(head -c 300 <<< "$OUT"))" ;; esac
 
+  # ---- #421: THE REFUSAL MUST NAME THE MANAGER THAT ACTUALLY HAS NO BUS -----
+  # THE DEFECT (#369 shipped a single text). It sent every busless reader to "a
+  # shell that HAS the user bus" — which is the HEALTHY half of the setup when
+  # the lane had wrapped ITSELF in a system-manager unit (`systemd-run` WITHOUT
+  # `--user`). Measured 2026-12-21, lane a38499fc, CHAIN-0d7b4ec0-20261221T163657Z:
+  # the agent shell had 2 of 2 vars, the unit systemd[1] created had 0 of 2,
+  # `systemd-run --user` had 2 of 2 — so the diagnosis pointed at the one part
+  # that was working, and the burn was a hunt for a phantom downed bus.
+  #
+  # The classifier reads /proc/self/cgroup through the SAME seam
+  # shipchain_in_bounce_cgroup uses (OC_SHIPCHAIN_CGROUP_FILE — no second env
+  # var for the same file). ONE chain per slice: the two slices are the two
+  # texts. The third class ("unknown") is a PURE FUNCTION call below — no
+  # clone, no chain, no gate.
+  _bus_case_cg() { # $1=cgroup-file content -> echoes the rc
+    local _cgc="$1" _rc=0 _o=""
+    printf '%s\n' "$_cgc" > "$T/cg-bus.txt"
+    git -C "$T/clone" checkout -q main; git -C "$T/clone" reset -q --hard origin/main
+    rm -f "$T/journal.log"
+    _o="$(OC_SHIPCHAIN_IMPL=0 OC_PRCHECKS_BIN="$T/fake-prchecks" OC_DEPLOY_BIN="$T/fake-deploy" \
+      OC_ISSUELOG_BIN="$T/fake-issuelog" OC_FORK_REPO="$T/clone" \
+      OC_TOOLS_NOLOG=1 OC_SHIPCHAIN_LEDGER="$T/journal.log" \
+      OC_SHIPCHAIN_FREEZE_OVERRIDE=1 OC_DEPLOY_STATE_DIR="$T/state" \
+      OC_SHIPCHAIN_NO_ISSUE_PROBE=1 OC_SHIPCHAIN_IN_UNIT_CGROUP=0 \
+      OC_SHIPCHAIN_BUS_PROBE_CMD=false OC_SHIPCHAIN_CGROUP_FILE="$T/cg-bus.txt" \
+        bash "$SELF" --from-main "$_DFM" --wait 5 2>&1)" || _rc=$?
+    printf '%s' "$_o" > "$T/bus-out.log"
+    printf '%s' "$_rc"
+  }
+  # ARM 1/3 — THE SYSTEM SLICE. This is the incident's shape: `systemd[1]` made
+  # the unit, so the env is clean BY CONSTRUCTION and the user manager is not
+  # the suspect. The die must SAY so and must name BOTH measured remedies.
+  _brc="$(_bus_case_cg "0::/system.slice/oc-ship-chain-20261221T163657Z.service")"
+  check_rc "421-system-slice-refused-rc3" "$_brc" 3
+  OUT="$(cat "$T/bus-out.log")"
+  case "$OUT" in *"SYSTEM manager"*|*"system.slice"*) ok "421-system-slice-names-the-manager" ;; *) bad "421-system-slice-names-the-manager (got: $(head -c 300 <<< "$OUT"))" ;; esac
+  # Remedy 1: add --user, so the USER manager creates the unit.
+  case "$OUT" in *"systemd-run --user"*) ok "421-system-slice-names-remedy-user-flag" ;; *) bad "421-system-slice-names-remedy-user-flag (got: $(head -c 300 <<< "$OUT"))" ;; esac
+  # Remedy 2: keep the system unit and INJECT the vars with --setenv ...
+  case "$OUT" in *"--setenv"*) ok "421-system-slice-names-remedy-setenv" ;; *) bad "421-system-slice-names-remedy-setenv (got: $(head -c 300 <<< "$OUT"))" ;; esac
+  # ... and it must name the VARIABLE, not just the flag: --setenv with the
+  # wrong name is the same clean env bought twice.
+  case "$OUT" in *"XDG_RUNTIME_DIR="*) ok "421-system-slice-setenv-names-the-var" ;; *) bad "421-system-slice-setenv-names-the-var (got: $(head -c 300 <<< "$OUT"))" ;; esac
+  # THE #369 PINS STILL HOLD IN THIS BRANCH. A sharper suspect must not cost the
+  # reader the three facts the refusal was built to carry.
+  case "$OUT" in *"no systemd user bus"*) ok "421-system-slice-keeps-bus-pin" ;; *) bad "421-system-slice-keeps-bus-pin (got: $(head -c 300 <<< "$OUT"))" ;; esac
+  case "$OUT" in *"REFUSED AT ARM"*) ok "421-system-slice-keeps-refused-pin" ;; *) bad "421-system-slice-keeps-refused-pin (got: $(head -c 300 <<< "$OUT"))" ;; esac
+  case "$OUT" in *"oc-ship --from-main"*) ok "421-system-slice-keeps-resume-pin" ;; *) bad "421-system-slice-keeps-resume-pin (got: $(head -c 300 <<< "$OUT"))" ;; esac
+  case "$OUT" in *"rc 6"*|*"infrastructure fault"*) bad "421-system-slice-not-labelled-infra (the message calls it infra)" ;; *) ok "421-system-slice-not-labelled-infra" ;; esac
+  grep -q "ARM REFUSED: no systemd user bus" "$T/journal.log" 2>/dev/null \
+    && ok "421-system-slice-journaled" || bad "421-system-slice-journaled (journal: $(head -c 300 "$T/journal.log" 2>/dev/null))"
+  # ARM 2/3 — THE USER SLICE. Here the system manager is NOT the suspect: the
+  # lane is in the user manager's own slice, so the two-remedies text would be
+  # advice to fix something that is not broken. The discrimination is the
+  # assertion — without it, "print the system text always" passes arm 1.
+  _brc="$(_bus_case_cg "0::/user.slice/user-0.slice/user@0.service/app.slice/opencrabs-ops.service")"
+  check_rc "421-user-slice-refused-rc3" "$_brc" 3
+  OUT="$(cat "$T/bus-out.log")"
+  case "$OUT" in *"SYSTEM manager"*|*"system.slice"*) bad "421-user-slice-does-not-blame-the-system-manager (it blames the system manager from a user slice)" ;; *) ok "421-user-slice-does-not-blame-the-system-manager" ;; esac
+  # ...and it still REFUSES: the slice classification must only change the
+  # PROSE, never whether the refusal fires (rc 3, no rc change anywhere).
+  case "$OUT" in *"no systemd user bus"*) ok "421-user-slice-still-refuses" ;; *) bad "421-user-slice-still-refuses (got: $(head -c 300 <<< "$OUT"))" ;; esac
+  # Its #369 advice is where the bus actually is for this reader: the shell.
+  case "$OUT" in *"a shell that HAS the user bus"*) ok "421-user-slice-keeps-advice" ;; *) bad "421-user-slice-keeps-advice (got: $(head -c 300 <<< "$OUT"))" ;; esac
+  # ARM 3/3 — THE UNKNOWN CLASS, as a PURE FUNCTION: an unrecognised (or
+  # unreadable) cgroup must land on the ORIGINAL #369 text, never a guess. This
+  # is the default that keeps every pre-#421 reader working, so it costs no
+  # chain to assert: lift the function out of $SELF and call it.
+  _fn="$(awk '/^shipchain_bus_manager\(\)/,/^}/' "$SELF")"
+  printf '0::/init.scope\n' > "$T/cg-bus.txt"
+  _mgr="$(OC_SHIPCHAIN_CGROUP_FILE="$T/cg-bus.txt" bash -c "$_fn
+shipchain_bus_manager" 2>/dev/null)"
+  [ "$_mgr" = "unknown" ] && ok "421-unknown-cgroup-does-not-guess" || bad "421-unknown-cgroup-does-not-guess (got '$_mgr')"
+  # and the classifier's other two answers are asserted the same cheap way, so
+  # a helper that always says "unknown" cannot pass the two chain arms above by
+  # accident of a text that never changed.
+  printf '0::/system.slice/oc-ship-chain-20261221T163657Z.service\n' > "$T/cg-bus.txt"
+  _mgr="$(OC_SHIPCHAIN_CGROUP_FILE="$T/cg-bus.txt" bash -c "$_fn
+shipchain_bus_manager" 2>/dev/null)"
+  [ "$_mgr" = "system" ] && ok "421-classifier-says-system" || bad "421-classifier-says-system (got '$_mgr')"
+  printf '0::/user.slice/user-0.slice/user@0.service/app.slice/opencrabs-ops.service\n' > "$T/cg-bus.txt"
+  _mgr="$(OC_SHIPCHAIN_CGROUP_FILE="$T/cg-bus.txt" bash -c "$_fn
+shipchain_bus_manager" 2>/dev/null)"
+  [ "$_mgr" = "user" ] && ok "421-classifier-says-user" || bad "421-classifier-says-user (got '$_mgr')"
+
   # ---- #77: scheduling class. A chain is BACKGROUND work and must not compete
   # with the daemon, so `low` is the DEFAULT -- and the class is read back off
   # the kernel, never echoed from the flag we just parsed.
