@@ -77,8 +77,9 @@ say()  { [ "$VERBOSE" = 1 ] && echo "$*" >&2 || true; }
 #   the API ANSWERED 404  -> the run is ABSENT  (rc 5)
 #   anything else         -> the box could not ASK (rc 6)
 # Transport patterns stay NARROW (exact gh/Go wording, the same list
-# ship_gh_retry and gh_retry use) so a genuine 404 / auth refusal fails fast
-# on the first attempt and is never retried into a misleading success.
+# oc-gate's gh_retry uses — oc-ship's retired ship_gh_retry copy is gone) so a
+# genuine 404 / auth refusal fails fast on the first attempt and is never
+# retried into a misleading success.
 VJ_TRANSPORT_RETRIES="${OC_VERIFY_JOB_TRANSPORT_RETRIES:-3}"
 VJ_TRANSPORT_DELAY="${OC_VERIFY_JOB_RETRY_DELAY:-2}"
 # The stderr carrier is a FILE, not a variable: `vj_gh_read` runs inside `$( )`,

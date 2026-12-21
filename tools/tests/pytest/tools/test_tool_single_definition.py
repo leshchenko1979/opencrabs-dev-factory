@@ -40,6 +40,12 @@ EXCLUDED_DIRS = {"__pycache__", ".pytest_cache", "node_modules"}
 SINGLE_DEFINITION = {
     # shell: the #77 priority ladder
     "oc_priority_apply": ("tools/lib/oc-priority.sh", r"^oc_priority_apply\(\)"),
+    # shell: what a carrier run BUILT (#72/#331; ONE copy for oc-status +
+    # oc-build, moved to the lib by the 2026-12-21 DRY pass)
+    "shipwait_candidate_built_sha": (
+        "tools/lib/oc-deploy-lib.sh",
+        r"^shipwait_candidate_built_sha\(\)",
+    ),
     # python: the four verbatim-duplicated harvest helpers
     "parse_iso_ts": ("tools/lib/oc_harvest_shared.py", r"^def parse_iso_ts\("),
     "get_issue_smoke_pass_ts": (

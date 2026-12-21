@@ -254,22 +254,9 @@ shipwait_run_at_or_after() { # $1=created_at $2=dispatch instant -> rc 0 admit, 
   return 0
 }
 
-# What did this run BUILD? The job names, and nothing else. rc 1 means no job
-# name decodes to a 40-hex sha: the run is a pre-build failure (ORDER gates
-# only, GATE SHAPE FAIL, zero jobs, stale name) and CANNOT be the build of any
-# commit. The removed `head_sha` fallback is the whole of the #331 admission
-# hole — see the block comment above.
-shipwait_candidate_built_sha() { # $1=run id -> echo the built sha; rc 0 decodable, rc 1 not
-  local id="${1:-}" cand=""
-  [ -n "$id" ] || return 1
-  cand="$(run_built_sha "$id" 2>/dev/null || true)"
-  case "$cand" in
-    ''|*[!0-9a-f]*) return 1 ;;
-  esac
-  [ "${#cand}" -eq 40 ] || return 1
-  printf '%s' "$cand"
-  return 0
-}
+# shipwait_candidate_built_sha (what did this run BUILD? — job names only,
+# no head_sha fallback, #331) lives in tools/lib/oc-deploy-lib.sh: ONE copy,
+# shared with oc-status (#284).
 
 # ---- #344: a CANCELLED carrier is a SUPERSEDE, not a broken tree ------------
 # The carrier workflow sets `cancel-in-progress: ${{ github.event_name == 'push' }}`

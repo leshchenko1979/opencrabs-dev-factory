@@ -542,6 +542,38 @@ ledger_view() {
 }
 
 # ----------------------------------------------------------------------------
+# shipwait_candidate_built_sha — what did this run BUILD? (#72, ONE copy: #284)
+# ----------------------------------------------------------------------------
+# The job names, and nothing else: `run_built_sha` decodes the commit the
+# carrier interpolated into its job names, which is the only honest statement
+# about what a run produced (#72). rc 1 means no job name decodes to a 40-hex
+# sha: a pre-build failure (ORDER gates only, GATE SHAPE FAIL, zero jobs, stale
+# name) that cannot be the build of ANY commit.
+#
+# This deliberately has NO `head_sha` fallback. A `workflow_dispatch` carrier
+# run's head_sha is the CARRIER BRANCH TIP — one value shared by every run on
+# that branch — so falling back to it would make every carrier run look like a
+# build of every sha the branch contains (#331).
+#
+# MOVED HERE by the 2026-12-21 DRY pass: tools/ship/oc-status and
+# tools/ship/oc-build carried byte-identical copies (11 lines, body sha1
+# 1b12fda329). Both callers (oc-status `poll_select_run`, oc-build's ship-wait
+# scan) now reach THIS one definition. Its own callee `run_built_sha` lives in
+# oc-fanout, which BOTH callers load (`oc_deploy_load_funcs oc-fanout ...`) in
+# their prologues, before any verb runs — so the runtime closure is unchanged.
+shipwait_candidate_built_sha() { # $1=run id -> echo the built sha; rc 0 decodable, rc 1 not
+  local id="${1:-}" cand=""
+  [ -n "$id" ] || return 1
+  cand="$(run_built_sha "$id" 2>/dev/null || true)"
+  case "$cand" in
+    ''|*[!0-9a-f]*) return 1 ;;
+  esac
+  [ "${#cand}" -eq 40 ] || return 1
+  printf '%s' "$cand"
+  return 0
+}
+
+# ----------------------------------------------------------------------------
 # A2A receipts (moved verbatim: 759-858)
 # ----------------------------------------------------------------------------
 # ------------------------------------------------------------ A2A receipts --

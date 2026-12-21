@@ -540,27 +540,9 @@ status_run() {
 # but an ORDER: when the poll was given a sha, a run that BUILT that sha
 # outranks a run that merely built a descendant of it.
 
-# What did this run BUILD? The job names, and nothing else — `run_built_sha`
-# decodes the commit the carrier interpolated into its job names, which is the
-# only honest statement about what a run produced (#72). rc 1 means no job name
-# decodes to a 40-hex sha: a pre-build failure (ORDER gates only, GATE SHAPE
-# FAIL, zero jobs, stale name) that cannot be the build of ANY commit.
-#
-# This deliberately has NO `head_sha` fallback. A `workflow_dispatch` carrier
-# run's head_sha is the CARRIER BRANCH TIP — one value shared by every run on
-# that branch — so falling back to it would make every carrier run look like a
-# build of every sha the branch contains.
-shipwait_candidate_built_sha() { # $1=run id -> echo the built sha; rc 0 decodable, rc 1 not
-  local id="${1:-}" cand=""
-  [ -n "$id" ] || return 1
-  cand="$(run_built_sha "$id" 2>/dev/null || true)"
-  case "$cand" in
-    ''|*[!0-9a-f]*) return 1 ;;
-  esac
-  [ "${#cand}" -eq 40 ] || return 1
-  printf '%s' "$cand"
-  return 0
-}
+# shipwait_candidate_built_sha (what did this run BUILD? — job names only,
+# no head_sha fallback, #331) lives in tools/lib/oc-deploy-lib.sh: ONE copy,
+# shared with oc-build (#284).
 
 # Pick the run this poll should report, out of one listing. Sets RUN_ID and
 # B_SHA (both empty when nothing decodes).
