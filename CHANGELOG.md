@@ -1,5 +1,28 @@
 <!-- rotation: entries older than v0.4.379 are in tools/docs/archive/CHANGELOG-v0.4.354-v0.4.378.md and tools/docs/archive/CHANGELOG-pre-v0.4.354.md -->
 
+## v0.4.415 — the fanout step-vocabulary law moved after the v0.4.414 stamp (#416)
+
+Found by the `oc-version-heartbeat` cron on 2026-12-22T02:15:02Z: `oc-ledger check-version` rc 1
+`CAUSE UNBUMPED-LAW`. All four version fields agreed at `0.4.414` — SKILL.md frontmatter, the
+newest CHANGELOG heading, the `v0.4.414` tag on `fec4ed56a`, and the ledger — while the law digest
+had moved (`0c05bc1e…` on the tree against `8125c210…` on the newest skill-bump stamp).
+
+**What moved.** One declared `LAW_FILES` member changed in the 19 non-merge commits above the stamp:
+`s2-swap-journal-spec.md` (+9 / −1), in `a38153245` (`fix(ship): fanout step vocabulary —
+fanout-start is birth only, deaths get fanout-warn/fanout-fail (#416)`). That commit renamed the
+three pre-terminal `fanout-start` journal rows to `fanout-warn` (rc 2) and `fanout-fail` (rc 3/4)
+and recorded the vocabulary + the reader's both-spellings migration in the spec. The tool and law
+edits landed together; only the version act was missing. This entry is that bump; it adds no law
+text of its own.
+
+| | |
+|---|---|
+| range | `fec4ed56a..75584c483` |
+| non-merge commits | 19 |
+| files | 37, +2305 / −283 |
+| law (declared) | 1 file, +9 / −1 (`s2-swap-journal-spec.md`) |
+| battery | 1139 passed, 0 failed — receipt `a38153245`, run `local-20261222T000737Z-3317404` |
+
 ## v0.4.414 — the law holds no state pointers: one sha deleted, the owner's rule recorded
 
 Owner order 2026-12-21: **"The law should never contain any references that will become stale very
