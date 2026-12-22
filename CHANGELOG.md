@@ -23,6 +23,22 @@ text of its own.
 | law (declared) | 1 file, +9 / −1 (`s2-swap-journal-spec.md`) |
 | battery | 1139 passed, 0 failed — receipt `a38153245`, run `local-20261222T000737Z-3317404` |
 
+### Bundled commits (19 non-merge, `fec4ed56a..75584c483`)
+
+| sha | what |
+|---|---|
+| `a38153245` | fix(ship): fanout step vocabulary — `fanout-start` is birth only, deaths get `fanout-warn`/`fanout-fail` (#416) — the law move this bump publishes |
+| `676380bf2` | fix(smoke): tell "board does not hold #N" from "tracker unreadable" in the close-board probe (#417) |
+| `f0bc52ec4` | fix(ship): raise the carrier wait budget to 3600 s and correct its derivation (#418) |
+| `ee94e5c39` | test(selftest): a `--selftest` verb census that names every undriven tool (#420) |
+| `fd87b4dcb` | fix(ship): name the manager that has no bus; never pipe `oc-ship` (#421) |
+| `77aae4df5` | fix(harness): one shared `ok()`/`bad()` assertion pair for the `negctl-*` guards |
+| `c113b4919` | refactor(ship): one home for `shipwait_candidate_built_sha` in the lib, drop dead `ship_gh_retry` |
+| `862830883` | refactor(ship): lift the four chain-exit predicates into `tools/lib/oc_chain_predicates.py` (#419) |
+
+The rest are that work's battery receipts (`75584c483`, `8a940dadf`, `f7302427c`, `02a49eb75`,
+`604e692bf`, `b490d274e`, `9eb024a12`, `be073b4dc`, `95a5ad759`, `9add3b1c6`, `ecca77c1b`).
+
 ## v0.4.414 — the law holds no state pointers: one sha deleted, the owner's rule recorded
 
 Owner order 2026-12-21: **"The law should never contain any references that will become stale very
