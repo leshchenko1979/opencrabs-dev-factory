@@ -1,5 +1,31 @@
 <!-- rotation: entries older than v0.4.379 are in tools/docs/archive/CHANGELOG-v0.4.354-v0.4.378.md and tools/docs/archive/CHANGELOG-pre-v0.4.354.md -->
 
+## v0.4.416 — the out-of-repo AGENTS.md moved after the v0.4.415 stamp (rule 7 Controls bullet)
+
+Found by the `oc-version-heartbeat` cron on 2026-12-23T02:15:04Z: `oc-ledger check-version`
+`CAUSE UNBUMPED-LAW`, all four version fields agreeing at `0.4.415` — SKILL.md frontmatter, the
+newest CHANGELOG heading, the `v0.4.415` tag on `c8ac42d4b`, and the ledger.
+
+**What moved.** No declared LAW_FILES member inside this repo changed — every skill-tree law file
+is byte-identical to the v0.4.415 stamp. The mover is the one corpus member that lives OUTSIDE the
+repo: `~/.opencrabs/profiles/ops/AGENTS.md` (in the declared #406 roster) was edited on
+2026-12-22 10:53:09Z and gained one sentence in rule 7's **Controls** bullet — the search-space
+law ("the search space is the TOPOLOGY, never the host in front of you") with its 2026-12-22
+incident. Digest recomputed over the pre-edit `.bak` reproduces the stamped
+`093e9065a98c…` exactly; the current tree digests `b24ca6214a98…`. This is the documented #406
+open half — that file is edited by another lane, so an edit there moves the digest without any
+skill bump; the repair is the bump, not a gate.
+
+This entry adds no law text of its own. The bump publishes the out-of-repo edit that already
+landed.
+
+| | |
+|---|---|
+| range | `c8ac42d4b..3e5b80436` |
+| non-merge commits | 2 (`5232f128f` C8 naming, `3e5b80436` receipt refresh) |
+| law (declared) | 0 skill-repo files; 1 out-of-repo corpus member — ops `AGENTS.md`, +668 B |
+| battery | 1139 passed, 0 failed — run `local-20261223T022350Z-173524` at `5232f128f`, tree_dirty=false |
+
 ## v0.4.415 — the fanout step-vocabulary law moved after the v0.4.414 stamp (#416)
 
 Found by the `oc-version-heartbeat` cron on 2026-12-22T02:15:02Z: `oc-ledger check-version` rc 1
