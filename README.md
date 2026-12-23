@@ -76,6 +76,17 @@ Highlights:
 4. `tools/state/oc-ledger sync --version X.Y.Z --why "..."` (gates on the battery receipt + changelog entry).
 5. Push skill mirror (main + tag); state mirror parity sweep.
 
+**An out-of-repo corpus member owes the same version act as an in-repo one.** The
+law digest also covers the declared `AGENTS.md` roster (`tools/lib/oc-law-corpus.sh`:
+home + the named profiles), and those files sit outside this repo and are edited by
+many lanes. An edit there moves the digest with no bump — so the next version act
+must be a bump whose entry NAMES the mover, exactly as for a skill file. The lane
+that made the edit owes it, in the same commit series; a lane that cannot bump
+(skill markdown is HQ-only) reports the edit to HQ in the same turn instead of
+leaving the drift for the heartbeat. This is not a gate change and not a repair:
+it is the publishing act that a law edit always owes, and #406's remaining open
+half (`oc-ledger` law-digest note) records why the tool cannot infer it.
+
 ## Conventions
 
 - **Bare `#N` is fork-issue space** (`leshchenko1979/opencrabs`).
