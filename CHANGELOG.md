@@ -21,8 +21,8 @@ landed.
 
 | | |
 |---|---|
-| range | `c8ac42d4b..3e5b80436` |
-| non-merge commits | 2 (`5232f128f` C8 naming, `3e5b80436` receipt refresh) |
+| range | `c8ac42d4b..b921cffe6` |
+| non-merge commits | 3 — `5232f128f` (C8 naming), `3e5b80436` (receipt refresh), `b921cffe6` (this bump) |
 | law (declared) | 0 skill-repo files; 1 out-of-repo corpus member — ops `AGENTS.md`, +668 B |
 | battery | 1139 passed, 0 failed — run `local-20261223T022350Z-173524` at `5232f128f`, tree_dirty=false |
 
