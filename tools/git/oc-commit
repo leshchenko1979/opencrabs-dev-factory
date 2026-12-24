@@ -86,12 +86,18 @@
 #             no actor / nothing staged / no issue derivable / derived ref
 #             contradicts the branch or subject) · 4
 #             git-commit failure · 5 commit landed but comment FAILED ·
-#             6 gate-fail: the actor names a SUB-AGENT session whose parent lane
-#             IS recorded, so the trailer would attribute this commit to a
-#             session no lane reads (#192; the diagnostic names the lane to use)
+#             6 gate-fail: the actor names a session the store cannot attribute
+#             to a lane — either a SUB-AGENT session whose parent lane IS
+#             recorded (the diagnostic names the lane to use), or a PHANTOM
+#             uuid in NO session row at all (#192/#424; the diagnostic names
+#             OC_ACTOR=<lane> and the escape hatch
+#             OC_COMMIT_ALLOW_UNKNOWN_ACTOR=1 for a fresh profile/unregistered
+#             box)
 # Env: OC_ACTOR (required) · OC_LEDGER (ledger override) · OC_TOOLS_LOG
 #      OC_COMMIT_GH (gh binary for the #65 probe) · OC_COMMIT_NO_PROBE=1 (skip it)
 #      OC_SESSIONS_DB (session store override for the #192 actor gate)
+#      OC_COMMIT_ALLOW_UNKNOWN_ACTOR=1 (proceed on a phantom actor: the uuid is
+#      in no session row of this store; prints the old warning and commits)
 # =============================================================================
 set -u
 set -o pipefail   # F7 (lens F, v0.4.72): pipeline failures are never masked
@@ -108,6 +114,14 @@ usage() { echo "usage: $0 -m <msg> [-m <msg>...] [--issue N] [--repo <path>] [--
 if [ "${1:-}" = "--selftest" ] || [ "${1:-}" = "selftest" ]; then
   d="$(mktemp -d)" || exit 3
   trap '_rc=$?; rm -rf "$d"; oc_log_finish "$_rc"' EXIT
+  # HERMETIC ACTOR (#424 verification): gate 2 resolves the actor as
+  # ${OPENCRABS_SESSION_ID:-${OC_ACTOR:-}}, so an ambient id INHERITED from the
+  # lane (the battery's env_guard pins one) silently overrides every arm's
+  # OC_ACTOR= and arm 1c reddens with "non-uuid actor must not derive" on a tree
+  # that is otherwise healthy. Measured 2026-12-24: the SAME failure reproduces
+  # on 5356290de's own copy of this file under the battery's env, so it predates
+  # this change. Arms that test the ambient set it themselves (1b).
+  unset OPENCRABS_SESSION_ID
   # (#192) HERMETIC session store. The sub-agent actor gate reads a session DB, and
   # a selftest that read the LIVE ops store would redden on a box whose profile
   # differs and — worse — PASS on a box that happened to contain the fixture uuids.
@@ -593,11 +607,13 @@ Full battery on the tree carrying both fixes:
   # 11. (#192) SUB-AGENT ACTOR GATE — a commit trailer must name a LANE.
   #     Fixture: SDB (planted at the top of this selftest) holds the actor as a
   #     lane, a child whose parent lane IS recorded, and a child with no parent.
-  #     Every arm below is discriminating: 11a is the control that the gate is
-  #     silent on a lane (so 11b's refusal is about the SESSION's kind, not about
-  #     "the gate looks at any actor"), and 11c/11d prove the gate does NOT
-  #     refuse where no remedy exists — a gate that stranded every pre-ship child
-  #     would be worse than the bug.
+  #     Every arm below is discriminating: 11a/11h are the controls that the gate
+  #     is silent on a real lane (so 11b's refusal is about the SESSION's kind, not
+  #     about "the gate looks at any actor"), 11c is the arm that proves the gate
+  #     does NOT refuse where no remedy exists — a gate that stranded every
+  #     pre-ship child would be worse than the bug — and 11d/11g the pair that
+  #     makes the PHANTOM a gate rather than a wall: refused by default (#424),
+  #     allowed loudly behind OC_COMMIT_ALLOW_UNKNOWN_ACTOR=1.
   # 11a. a LANE actor commits, and the gate says NOTHING
   ( cd "$R" && echo o1 > o1 && git add o1 && OC_ACTOR=f1c7c0de-0000-4000-8000-000000000149 "$OC" -m "chore(tools): lane actor" --no-comment --repo "$R" ) >/dev/null 2>"$d/192a.err"
   [ $? -eq 0 ] || { echo "selftest: #192-lane rc want 0" >&2; exit 1; }
@@ -618,12 +634,37 @@ Full battery on the tree carrying both fixes:
   [ $? -eq 0 ] || { echo "selftest: #192-orphan-child rc want 0 (warned, not refused)" >&2; exit 1; }
   grep -q 'NO parent recorded' "$d/192c.err" || { echo "selftest: #192-orphan-child must WARN that it is unattributable" >&2; exit 1; }
   # 11d. an actor in NO store row (issue #192's phantom: an external agent invented
-  #      a uuid) -> WARNED, ALLOWED, and the warning NAMES the uuid so the record
-  #      shows which trailer is unattributable. Not refused: an UNKNOWN answer has
-  #      innocent causes (another profile, a rotated store, a fresh session).
+  #      a uuid; #424 measured a commit that landed this way with a fabricated
+  #      8-char model-padded id) -> REFUSED rc 6, NOTHING committed, and the
+  #      diagnostic NAMES BOTH remedies: OC_ACTOR=<lane> and the escape hatch
+  #      OC_COMMIT_ALLOW_UNKNOWN_ACTOR=1. The phantom is the shape a FABRICATED
+  #      id takes, and a trailer naming a session no lane reads is the defect:
+  #      the fan-out journals unresolved=1 reason:not-in-store and escalates.
+  _h192d="$(git -C "$R" rev-parse HEAD)"
   ( cd "$R" && echo o4 > o4 && git add o4 && OC_ACTOR=da203186-5271-4bc3-8fc4-ef0f5500716f "$OC" -m "chore(tools): phantom actor" --session-id-only --repo "$R" ) >/dev/null 2>"$d/192d.err"
-  [ $? -eq 0 ] || { echo "selftest: #192-phantom rc want 0 (warned, not refused)" >&2; exit 1; }
-  grep -q 'da203186-5271-4bc3-8fc4-ef0f5500716f' "$d/192d.err" || { echo "selftest: #192-phantom the warning must name the uuid" >&2; exit 1; }
+  [ $? -eq 6 ] || { echo "selftest: #192-phantom rc want 6 (refused, not warned)" >&2; exit 1; }
+  grep -q 'da203186-5271-4bc3-8fc4-ef0f5500716f' "$d/192d.err" || { echo "selftest: #192-phantom the refusal must name the uuid" >&2; exit 1; }
+  grep -q 'NO session row' "$d/192d.err" || { echo "selftest: #192-phantom the refusal must say the uuid is in no session row" >&2; exit 1; }
+  grep -q 'OC_ACTOR=<lane-uuid>' "$d/192d.err" || { echo "selftest: #192-phantom the refusal must name the OC_ACTOR remedy" >&2; exit 1; }
+  grep -q 'OC_COMMIT_ALLOW_UNKNOWN_ACTOR' "$d/192d.err" || { echo "selftest: #192-phantom the refusal must name the override OC_COMMIT_ALLOW_UNKNOWN_ACTOR" >&2; exit 1; }
+  [ "$(git -C "$R" rev-parse HEAD)" = "$_h192d" ] || { echo "selftest: #192-phantom a REFUSED phantom commit still landed" >&2; exit 1; }
+  # 11g. the ESCAPE HATCH (#424): phantom + OC_COMMIT_ALLOW_UNKNOWN_ACTOR=1 ->
+  #      rc 0, the OLD warning STILL prints, and the commit ACTUALLY LANDS. This
+  #      is the leg that makes 11d a gate rather than a wall: a below-the-waterline
+  #      profile (fresh DB, unregistered box) has a documented way through, and it
+  #      is LOUD about what it did.
+  _h192g="$(git -C "$R" rev-parse HEAD)"
+  ( cd "$R" && echo o7 > o7 && git add o7 && OC_COMMIT_ALLOW_UNKNOWN_ACTOR=1 OC_ACTOR=da203186-5271-4bc3-8fc4-ef0f5500716f "$OC" -m "chore(tools): phantom actor override" --session-id-only --repo "$R" ) >/dev/null 2>"$d/192g.err"
+  [ $? -eq 0 ] || { echo "selftest: #192-phantom-override rc want 0 (the override must proceed)" >&2; exit 1; }
+  grep -q 'gate-warn (#192)' "$d/192g.err" || { echo "selftest: #192-phantom-override the OLD warning must still print" >&2; exit 1; }
+  grep -q 'NO session row' "$d/192g.err" || { echo "selftest: #192-phantom-override the warning must still say why" >&2; exit 1; }
+  [ "$(git -C "$R" rev-parse HEAD)" != "$_h192g" ] || { echo "selftest: #192-phantom-override the commit did NOT land" >&2; exit 1; }
+  # 11h. CONTROL (non-vacuity) for 11d: a REAL LANE actor present in the fixture
+  #      store -> rc 0 and NO #192 line at all on stderr. Without this arm a
+  #      helper that refuses EVERYTHING would pass 11d vacuously.
+  ( cd "$R" && echo o8 > o8 && git add o8 && OC_ACTOR=f1c7c0de-0000-4000-8000-000000000149 "$OC" -m "chore(tools): real lane control" --session-id-only --repo "$R" ) >/dev/null 2>"$d/192h.err"
+  [ $? -eq 0 ] || { echo "selftest: #192-lane-control rc want 0 (a real lane must commit)" >&2; exit 1; }
+  grep -q '#192' "$d/192h.err" && { echo "selftest: #192-lane-control a real lane actor must draw NO #192 warning" >&2; exit 1; }
   # 11e. the DEGRADATION is LOUD (#932 discipline): with an unreadable store the
   #      gate did not run, and it says so — the lane actor still commits (a lookup
   #      never fails a commit), and stderr names the store. Silent here would make
@@ -662,7 +703,11 @@ DSQL
     || { echo "selftest: #192-damaged-store must say this is a box fault, not an actor problem" >&2; exit 1; }
   # NEGATIVE CONTROL: the healthy-store phantom arm (11d) must STILL say "NO
   # session row" and must NOT mention DAMAGED — otherwise 11f could pass on a gate
-  # that cries DAMAGED at everything, which would make 11d meaningless.
+  # that cries DAMAGED at everything, which would make 11d meaningless. Under #424
+  # 11d REFUSES that phantom, so the phrase it must carry is the refusal's, and
+  # the discriminator is that the file names the session row and never the store.
+  grep -q 'NO session row' "$d/192d.err" \
+    || { echo "selftest: #192-damaged-store CONTROL a healthy store must still answer 'NO session row' for a phantom" >&2; exit 1; }
   grep -q 'DAMAGED' "$d/192d.err" \
     && { echo "selftest: #192-damaged-store CONTROL a healthy store must NOT be called damaged" >&2; exit 1; }
   echo "selftest OK"; exit 0
@@ -762,12 +807,20 @@ esac
 #                   unattributable; the fan-out reports the same fact from the
 #                   other side.
 #   `lane`          allowed, silent.
-#   `unknown`       WARNED, allowed. The uuid is in no store row — a coding agent
-#                   can invent one (issue #192's phantom). Not refused: an
-#                   UNKNOWN answer has too many innocent causes to gate a commit
-#                   on (a second profile, a rotated store, a session created
-#                   after this box's DB was last written), and the fan-out's
-#                   rc 2 `no_route` already reports the dead address.
+#   `unknown`       REFUSED rc 6 (the phantom, #192/#424). The uuid is in NO
+#                   store row: a coding agent can invent one (issue #192's
+#                   phantom was an 8-char model-padded sub-agent id), and a
+#                   commit stamped with it names a session nothing reads — the
+#                   fan-out journals `unresolved=1 reason:not-in-store` and
+#                   escalates instead of notifying the owning lane. Two remedies
+#                   are named in the diagnostic: OC_ACTOR=<your lane uuid> (the
+#                   normal case — the caller knows its lane), and the explicit
+#                   escape OC_COMMIT_ALLOW_UNKNOWN_ACTOR=1 for a genuinely fresh
+#                   profile / unregistered box, which restores the old
+#                   warn-and-proceed behaviour (the warning still prints).
+#                   Refused rather than warned because `unknown` is the shape a
+#                   FABRICATED id takes, and an invented id has no innocent
+#                   cause that OC_ACTOR cannot fix in one line.
 # A LOOKUP NEVER FAILS A COMMIT (the #65 discipline, same reasoning): a missing
 # library or an unreadable store WARNS by name and proceeds. The limit is
 # stated rather than hidden — when the fact source is absent this gate is
@@ -801,8 +854,25 @@ else
       # full-read confirmation before it will call an absent row absent, and
       # returns rc 3 (never `unknown`) when the store is damaged. So this arm
       # means the uuid is genuinely in no row — issue #192's phantom, an invented
-      # id — and the honest act is to say the commit will be unattributable.
-      printf 'gate-warn (#192): actor %s is in NO session row of this store — the commit will be unattributable (the fan-out will report rc 2 no_route). Harmless if this is a second profile or a fresh session; otherwise check OC_ACTOR.\n' "$OC_ACTOR" >&2 ;;
+      # id — and the honest act is to REFUSE: the trailer would name a session
+      # no lane reads, and the post-swap fan-out would journal `unresolved=1
+      # reason:not-in-store` and escalate instead of notifying the owning lane
+      # (#424). Same rc as the `child <lane>` arm above — 6 is already the
+      # gate-fail-ATTRIBUTION code, and inventing a second code for the same
+      # failure class would split the operator's diagnosis.
+      # Two remedies, because there are two real cases: the caller KNOWS its lane
+      # (normal), or the box genuinely has no row for this actor (a fresh
+      # profile / unregistered box) and says so explicitly.
+      if [ "${OC_COMMIT_ALLOW_UNKNOWN_ACTOR:-0}" = 1 ]; then
+        printf 'gate-warn (#192): actor %s is in NO session row of this store — the commit will be unattributable (the fan-out will report rc 2 no_route). Harmless if this is a second profile or a fresh session; otherwise check OC_ACTOR.\n' "$OC_ACTOR" >&2
+        printf '          (proceeding: OC_COMMIT_ALLOW_UNKNOWN_ACTOR=1 is set)\n' >&2
+      else
+        echo "gate-fail (#192): actor $OC_ACTOR is in NO session row of this store — a PHANTOM uuid, so the commit would be unattributable: its Session-Id names a session no lane reads, and the post-swap fan-out would journal unresolved=1 reason:not-in-store instead of notifying the owning lane (#424)." >&2
+        echo "          re-run with your lane: OC_ACTOR=<lane-uuid>" >&2
+        echo "          genuinely a fresh profile / unregistered box (no row can exist here)? OC_COMMIT_ALLOW_UNKNOWN_ACTOR=1 proceeds and prints the warning instead" >&2
+        echo "          (the work is still committed — only the ATTRIBUTION changes; --session-id-only is not an escape from this gate)" >&2
+        exit 6
+      fi ;;
     esac
   else
     # rc 3: the store exists but cannot be read. NOT an actor problem, and saying
