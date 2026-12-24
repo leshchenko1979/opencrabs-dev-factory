@@ -1,3 +1,29 @@
+## v0.4.418 — LEG5 carries the measured wait budget, not a handed-down figure
+
+`reference-ship-traps.md` still described the LEG5 ship-wait as **2700 s**, the pre-#418 value, and
+carried no worst-case figure at all. Both are now the measured numbers.
+
+`#418` was already CLOSED (`closedAt 2026-12-21T13:17:41Z`) and its constants are live:
+`oc-ship:1318` `WAIT="${OC_SHIPCHAIN_SHIP_WAIT:-3600}"`, `oc-ship:3652` `SWAP_WAIT="$((WAIT + 600))"`,
+`oc-build:648` `WAIT_SECS="${OC_BUILD_WAIT:-3600}"`, and `oc-ship:3396` passes `--wait "$WAIT"`
+explicitly, so both constants agree on every chain path. The GATE wait is a **separate** constant
+(`oc-ship:1276` `GATE_WAIT="${OC_SHIPCHAIN_GATE_WAIT:-2700}"`) and did not move — restating one as the
+other is the defect this entry closes.
+
+**The peer figure of 2994 s / 606 s spare does NOT survive its own census.** It rested on "only three
+success runs exist", from a `--limit 3` read. Measured over **22 success runs** of `ship-linux.yml`
+(`--limit 100`, this turn): durations run 1252–**2040 s**, median 1354 s. The max is `50809092125`
+(2026-12-21): 12 m queue wait + 21 m 38 s build. So the worst case is **2 × 2040 = 4080 s against
+3600 s — 480 s OVER, 606 s spare is wrong by 1086 s.** Both outliers were verified as real carrier
+builds, not queue artifacts, by reading their `Linux amd64` job spans.
+
+Law now reads 3600 s with the 4080 s / 480 s-over measurement, the two-constant split, and the
+`rc 8`-means-still-building note attached to the negative margin. `reference-ship-traps.md:74` (Exit 8)
+carried the same stale 2700 s and is corrected to 3600 s.
+
+`environment.md:311`'s 2700 s is `OC_SWAP_TRUNK_WAIT` (`oc-swap:738`), a different bounded wait that
+did not move — left as written.
+
 ## v0.4.417 — a child commits as its PARENT LANE; the sub-agent id is not a session id (#424)
 
 The gap was on this surface, not in the trailer emitter. `reference-fleet-attribution.md` governed who
