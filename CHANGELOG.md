@@ -1,14 +1,19 @@
 ## v0.4.420 — §A1bis names the upstream spawn gap (#1299) and the ambient route around it
 
-`stack_child_prompt()` (`src/brain/tools/subagent_host/brain.rs`) stacks the read-only capability note, the lean-brain
-note and the task — and carries **no session id**, so the child's only self-id was the 8-char `agent_id` that
-`generate_id()` (`src/brain/tools/subagent/manager.rs`) mints as a uuid prefix. That is the id that got padded into a phantom
-36-char trailer. Filed as fork#1299 (spawn-side: name the routable id first, label the agent id NOT a session id).
+The child prompt is assembled by two functions in `src/brain/tools/subagent_host/brain.rs` — `child_prompt()` (the
+read-only capability note / the lean-brain note) and `stack_child_prompt()` (notes + headless preamble +
+answer-channel line + task) — and **neither carries a session id**, so the child's only self-id was the 8-char
+`agent_id` that `generate_id()` (`src/brain/tools/subagent/manager.rs`) mints as a uuid prefix. That is the id
+that got padded into a phantom 36-char trailer. Filed as fork#1299 (spawn-side: name the routable id first, label
+the agent id NOT a session id).
 
 Until it lands, the ambient is the route and it is already correct: `bash.rs:188` writes
 `context.session_id`, so `oc_sessions_lane "$OPENCRABS_SESSION_ID"` resolves child -> lane in one lookup
 (verified 2026-12-24 on the #424 child `3b6b7e5b-...` -> `a38499fc-76a4-4aff-8953-fa5931ad0e5c`, rc 0; the
 same call on a lane returns it unchanged).
+
+Bundled: `c043a91da` (§A1bis gap + ambient route), `cd141371f` (cites moved to main's bytes —
+`subagent_host/brain.rs`, `create_child_session`), `91147cd2d` (v0.4.419 C8 naming).
 
 ## v0.4.419 — a child can READ its lane off its own ambient; it does not have to be told it
 
