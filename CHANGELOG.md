@@ -1,3 +1,15 @@
+## v0.4.420 — §A1bis names the upstream spawn gap (#1299) and the ambient route around it
+
+`child_prompt()` (`src/brain/tools/subagent/brain.rs:30`) stacks the read-only capability note, the lean-brain
+note and the task — and carries **no session id**, so the child's only self-id was the 8-char `agent_id` that
+`generate_id()` (`subagent/manager.rs:225`) mints as a uuid prefix. That is the id that got padded into a phantom
+36-char trailer. Filed as fork#1299 (spawn-side: name the routable id first, label the agent id NOT a session id).
+
+Until it lands, the ambient is the route and it is already correct: `bash.rs:188` writes
+`context.session_id`, so `oc_sessions_lane "$OPENCRABS_SESSION_ID"` resolves child -> lane in one lookup
+(verified 2026-12-24 on the #424 child `3b6b7e5b-...` -> `a38499fc-76a4-4aff-8953-fa5931ad0e5c`, rc 0; the
+same call on a lane returns it unchanged).
+
 ## v0.4.419 — a child can READ its lane off its own ambient; it does not have to be told it
 
 `reference-fleet-attribution.md` §A1bis said a child must pass the parent lane uuid, but gave it no way to
