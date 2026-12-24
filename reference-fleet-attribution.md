@@ -44,7 +44,7 @@ A child spawned by `spawn_agent` has **two different identifiers**, and only one
 
 | | what it is | in the store? | admissible as `Session-Id`? |
 |---|---|---|---|
-| `child_session_id` | the child's own session row, title `subagent: <label>`, `parent_session_id` = the lane | **yes** (`spawn.rs:481` → `create_session`) | **no** — `oc-commit` gate 2c refuses it, rc 6 |
+| `child_session_id` | the child's own session row, title `subagent: <label>`, `parent_session_id` = the lane | **yes** (`create_child_session(Some(format!("subagent: {}", label)), …)`, `src/brain/tools/subagent_host/spawn.rs`) | **no** — `oc-commit` gate 2c refuses it, rc 6 |
 | `agent_id` | `SubAgentManager::generate_id()` — **8 hex chars**, used for the worktree/branch name | never — it is not a uuid-namespace object | no, only because gate 2c cannot see an 8-char id at all |
 | **the parent lane uuid** | the session that called `spawn_agent` | yes, kind `lane` | **yes — this is the only correct value** |
 
@@ -56,7 +56,7 @@ A child spawned by `spawn_agent` has **two different identifiers**, and only one
 OC_ACTOR=<parent-lane-uuid> oc-commit -m "…"    # never `env -u OPENCRABS_SESSION_ID` + a hand-built id
 ```
 
-**A child does not have to be TOLD the lane — it can read it off its own ambient** (verified 2026-12-24: `oc_sessions_lane $OPENCRABS_SESSION_ID` → `a38499fc-76a4-4aff-8953-fa5931ad0e5c`, rc 0):
+**A child does not have to be TOLD the lane — it can read it off its own ambient** (measured 2026-12-24: `oc_sessions_lane 3b6b7e5b-e804-4382-831d-8a5c9e1e4c80` → `a38499fc-76a4-4aff-8953-fa5931ad0e5c`, rc 0 — the #424 child's own session uuid resolved to its lane; and `oc_sessions_lane "$OPENCRABS_SESSION_ID"` in a lane → that lane's own uuid, rc 0):
 
 ```bash
 OC_ACTOR="$(oc_sessions_lane "$OPENCRABS_SESSION_ID")" oc-commit -m "…"   # child -> its lane, one lookup
@@ -66,7 +66,7 @@ OC_ACTOR="$(oc_sessions_lane "$OPENCRABS_SESSION_ID")" oc-commit -m "…"   # ch
 
 **NEVER hand-assemble a uuid** (AGENTS.md rule 8). The measured failure: `generate_id()` truncates to 8 chars, a child's compaction note recorded that 8-char `agent_id`, the next turn padded it to a 36-char uuid and ran `env -u OPENCRABS_SESSION_ID OC_ACTOR=014cbc8a-0f6b-4f6c-9a3e-0f9d0e8b1c7a oc-commit …`. That padded id is in **no row of any of the nine profile stores**. Gate 2c's `unknown` arm found it, printed `gate-warn (#192): … the commit will be unattributable`, and **allowed it** — so the commit landed unattributed and the parent lane never heard its work shipped. The backwards arm (a recoverable child REFUSED, an unrecoverable phantom WAVED THROUGH) is filed as #424; until it flips, the `unknown` warning is the last line of defence and must be treated as a REFUSAL, not noise. An 8-char id is never a uuid — if you have one, you have an `agent_id` and you need the lane.
 
-**The upstream gap is the spawn prompt, and it is filed.** `child_prompt()` (`src/brain/tools/subagent/brain.rs:30`) stacks the capability note, the lean note and the task, and carries NO session id — so the 8-char `agent_id` was the only self-id the child had. Filed as fork#1299 (spawn-side fix: name the routable id first, label the agent id NOT a session id). Until it lands the ambient is the route: `oc_sessions_lane "$OPENCRABS_SESSION_ID"`.
+**The upstream gap is the spawn prompt, and it is filed.** `stack_child_prompt()` (`src/brain/tools/subagent_host/brain.rs`) stacks the notes, the headless preamble, the answer-channel line and the task, and carries NO session id — so the 8-char `agent_id` was the only self-id the child had. Filed as fork#1299 (spawn-side fix: name the routable id first, label the agent id NOT a session id). Until it lands the ambient is the route: `oc_sessions_lane "$OPENCRABS_SESSION_ID"`.
 
 ### A1c — a re-keyed topic re-keys the lane's identity; the trailer is a RETURN ADDRESS (lane 42a44908 ruling request, 2026-09-26)
 
