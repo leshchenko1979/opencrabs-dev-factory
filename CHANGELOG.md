@@ -1,3 +1,15 @@
+## v0.4.421 — §A1bis gets the NEGATIVE half: a child brief must not delete the ambient
+
+TOOLSMITH's measurement of the #424 child's own spawn prompt (a `messages` row, 8460 chars) shows the brief itself
+defeated the ambient route: it carries **zero uuids**, and pairs `env -u OPENCRABS_SESSION_ID OC_ACTOR=<your own
+session uuid> … oc-commit` with *"Your session uuid is in your runtime prompt/session context — read it from there."*
+`OPENCRABS_SESSION_ID` (`bash.rs:188`) is the only carrier of that uuid, so the brief removed the identity and then
+pointed at an empty place; the child found nothing and padded its 8-char `agent_id` into a phantom 36-char trailer.
+
+`reference-fleet-attribution.md` §A1bis now states the three rules for a lane briefing a child: do not write
+`env -u OPENCRABS_SESSION_ID`, do not say the uuid is in the runtime prompt, and do write
+`OC_ACTOR="$(oc_sessions_lane "$OPENCRABS_SESSION_ID")" oc-commit -m "…"`.
+
 ## v0.4.420 — §A1bis names the upstream spawn gap (#1299) and the ambient route around it
 
 The child prompt is assembled by two functions in `src/brain/tools/subagent_host/brain.rs` — `child_prompt()` (the

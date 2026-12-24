@@ -68,6 +68,12 @@ OC_ACTOR="$(oc_sessions_lane "$OPENCRABS_SESSION_ID")" oc-commit -m "…"   # ch
 
 **The upstream gap is the spawn prompt, and it is filed.** `stack_child_prompt()` (`src/brain/tools/subagent_host/brain.rs`) stacks the notes, the headless preamble, the answer-channel line and the task, and carries NO session id — so the 8-char `agent_id` was the only self-id the child had. Filed as fork#1299 (spawn-side fix: name the routable id first, label the agent id NOT a session id). Until it lands the ambient is the route: `oc_sessions_lane "$OPENCRABS_SESSION_ID"`.
 
+**And the BRIEF can defeat that route — a lane writing a child's task must not.** Measured on the #424 child's own spawn prompt (a `messages` row, 8460 chars): it carries **zero uuids** and two instructions that cancel each other — `env -u OPENCRABS_SESSION_ID OC_ACTOR=<your own session uuid> … oc-commit`, and *"Your session uuid is in your runtime prompt/session context — read it from there."* `OPENCRABS_SESSION_ID` is the only carrier of that uuid (`bash.rs:188`), so the brief deleted the identity and then pointed at an empty place: the child found nothing, and padded its 8-char `agent_id` into a phantom. So, for any lane briefing a child:
+
+- do **NOT** write `env -u OPENCRABS_SESSION_ID` into the brief;
+- do **NOT** tell the child its uuid is "in the runtime prompt" — it is not there;
+- **DO** write the working line: `OC_ACTOR="$(oc_sessions_lane "$OPENCRABS_SESSION_ID")" oc-commit -m "…"`.
+
 ### A1c — a re-keyed topic re-keys the lane's identity; the trailer is a RETURN ADDRESS (lane 42a44908 ruling request, 2026-09-26)
 
 When a topic binding is re-keyed mid-life — which happens on daemon restarts — the lane's **ambient session id and its ledger-enrolled id diverge**, and a cold continuation doc carries the old one.
