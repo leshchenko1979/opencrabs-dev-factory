@@ -56,6 +56,14 @@ A child spawned by `spawn_agent` has **two different identifiers**, and only one
 OC_ACTOR=<parent-lane-uuid> oc-commit -m "…"    # never `env -u OPENCRABS_SESSION_ID` + a hand-built id
 ```
 
+**A child does not have to be TOLD the lane — it can read it off its own ambient** (verified 2026-12-24: `oc_sessions_lane $OPENCRABS_SESSION_ID` → `a38499fc-76a4-4aff-8953-fa5931ad0e5c`, rc 0):
+
+```bash
+OC_ACTOR="$(oc_sessions_lane "$OPENCRABS_SESSION_ID")" oc-commit -m "…"   # child -> its lane, one lookup
+```
+
+`oc_sessions_lane` (`tools/lib/oc-sessions.sh:217`) walks `child -> lane` and returns the input unchanged when it is already a lane, so a lane can run the same line unconditionally. The child's ambient is its own `subagent:` session uuid — never an `agent_id`, and never a uuid you assembled yourself.
+
 **NEVER hand-assemble a uuid** (AGENTS.md rule 8). The measured failure: `generate_id()` truncates to 8 chars, a child's compaction note recorded that 8-char `agent_id`, the next turn padded it to a 36-char uuid and ran `env -u OPENCRABS_SESSION_ID OC_ACTOR=014cbc8a-0f6b-4f6c-9a3e-0f9d0e8b1c7a oc-commit …`. That padded id is in **no row of any of the nine profile stores**. Gate 2c's `unknown` arm found it, printed `gate-warn (#192): … the commit will be unattributable`, and **allowed it** — so the commit landed unattributed and the parent lane never heard its work shipped. The backwards arm (a recoverable child REFUSED, an unrecoverable phantom WAVED THROUGH) is filed as #424; until it flips, the `unknown` warning is the last line of defence and must be treated as a REFUSAL, not noise. An 8-char id is never a uuid — if you have one, you have an `agent_id` and you need the lane.
 
 ### A1c — a re-keyed topic re-keys the lane's identity; the trailer is a RETURN ADDRESS (lane 42a44908 ruling request, 2026-09-26)

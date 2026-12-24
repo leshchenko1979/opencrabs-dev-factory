@@ -1,3 +1,16 @@
+## v0.4.419 — a child can READ its lane off its own ambient; it does not have to be told it
+
+`reference-fleet-attribution.md` §A1bis said a child must pass the parent lane uuid, but gave it no way to
+learn that uuid. It can: `oc_sessions_lane $OPENCRABS_SESSION_ID` walks `child -> lane`
+(`tools/lib/oc-sessions.sh:217`) and returns the lane; verified this turn on the #424 child —
+`3b6b7e5b-…` → `a38499fc-76a4-4aff-8953-fa5931ad0e5c`, rc 0. The input is returned unchanged when it is
+already a lane, so one line is correct for a lane and a child alike.
+
+    OC_ACTOR="$(oc_sessions_lane "$OPENCRABS_SESSION_ID")" oc-commit -m "…"
+
+Closes the guess the phantom came from: the child's ambient is its own `subagent:` session uuid, never an
+`agent_id`, and never a uuid assembled by hand (AGENTS.md rule 8).
+
 ## v0.4.418 — LEG5 carries the measured wait budget, not a handed-down figure
 
 `reference-ship-traps.md` still described the LEG5 ship-wait as **2700 s**, the pre-#418 value, and
