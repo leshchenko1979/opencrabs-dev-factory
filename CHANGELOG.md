@@ -19,7 +19,9 @@ builds, not queue artifacts, by reading their `Linux amd64` job spans.
 
 Law now reads 3600 s with the 4080 s / 480 s-over measurement, the two-constant split, and the
 `rc 8`-means-still-building note attached to the negative margin. `reference-ship-traps.md:74` (Exit 8)
-carried the same stale 2700 s and is corrected to 3600 s.
+carried the same stale 2700 s and is corrected to 3600 s. The battery receipt is refreshed in
+`749350bfc` (1138 pass / 0 fail, `head_sha` 72eeddf01, `tree_changed` false — the prior receipt was
+stale at the sync gate).
 
 `environment.md:311`'s 2700 s is `OC_SWAP_TRUNK_WAIT` (`oc-swap:738`), a different bounded wait that
 did not move — left as written.
