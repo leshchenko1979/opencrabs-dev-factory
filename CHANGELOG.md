@@ -11,6 +11,9 @@ already a lane, so one line is correct for a lane and a child alike.
 Closes the guess the phantom came from: the child's ambient is its own `subagent:` session uuid, never an
 `agent_id`, and never a uuid assembled by hand (AGENTS.md rule 8).
 
+Bundled: `bf0a54c49` (this law edit), `567ee78db` (C8 naming of the v0.4.418 receipt commit),
+`749350bfc` (battery receipt, 1138 pass / 0 fail at `72eeddf01`).
+
 ## v0.4.418 — LEG5 carries the measured wait budget, not a handed-down figure
 
 `reference-ship-traps.md` still described the LEG5 ship-wait as **2700 s**, the pre-#418 value, and
