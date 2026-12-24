@@ -19,7 +19,8 @@
 #                                                                       (else 4)
 #
 # Exit codes: 0 PASS | 1 invocation | 2 NOT-ELF/MISSING | 3 MARKER-MISSING |
-#             4 SHA/PROVENANCE-MISMATCH | 5 VERSION-MISMATCH
+#             4 SHA/PROVENANCE-MISMATCH | 5 VERSION-MISMATCH |
+#             6 UNREADABLE (could not ask gh — retry the lookup, never a verdict)
 #
 # Deps: gh (only for --run-id), jq (only for --json), file or od, sha256sum,
 #       strings or grep -a.
@@ -34,7 +35,7 @@ _OC_LIB="$OC_TOOLS_DIR/lib/oc-log.sh"   # unified tools log (D0, 2026-08-28)
 if [ -f "$_OC_LIB" ]; then source "$_OC_LIB"; oc_log_init "oc-verify-artifact" "$@"; else oc_log_init() { :; }; oc_log_extra() { :; }; oc_log_finish() { :; }; oc_log_scan() { return 4; }; oc_log_rotate() { :; }; oc_log_flood_guard() { :; }; fi
 _OC_EMBED="$OC_TOOLS_DIR/lib/oc-embed.sh"
 [ -f "$_OC_EMBED" ] && source "$_OC_EMBED"   # single embed decoder (E2 finding 3, v0.4.72)
-trap 'oc_log_finish $?' EXIT
+trap 'rm -f "${OVA_ERRFILE:-}" "${OVA_PROBE_ERR:-}" "${OVA_PROBE_OUT:-}"; oc_log_finish $?' EXIT
 
 REPO="${OC_REPO:-leshchenko1979/opencrabs}"
 SOURCE=""      # source_ref sha the artifact was built from (authentication)
@@ -48,6 +49,85 @@ VERBOSE=0
 fail() { echo "oc-verify-artifact: $2" >&2; exit "$1"; }
 say()  { [ "$VERBOSE" = 1 ] && echo "$*" >&2 || true; }
 
+# ---- gh read seam: stderr kept, transport retried (#422) --------------------
+# THE SIBLING OF #383 (which fixed exactly this shape in oc-verify-job). THREE
+# COMPOUNDS, fixed together because any one alone leaves the defect:
+#   (1) `2>/dev/null` discarded the ONLY diagnostic, so the exit code was the
+#       whole evidence base — a TLS timeout, a rate-limit 403, a DNS blip and a
+#       genuinely missing run all arrived as an empty JOB_NAMES;
+#   (2) the message asserted a CAUSE ("no embed-carrying job") that was never
+#       established — gh exits non-zero for a dozen reasons and absence is one;
+#   (3) zero retries anywhere in the tool, so a single blip was final.
+# Measured 2026-12-23: CHAIN-ac9ad3c9 died rc 4 ARTIFACT-IDENTITY-UNBOUND on a
+# run that carried the embed and whose swap had already landed (SWAPPED=1); the
+# identical verification by hand minutes later returned rc 0.
+#
+# THE VOCABULARY IS THE SAME AS oc-verify-job BY DESIGN (one fleet vocabulary,
+# not two):
+#   the API ANSWERED 404  -> the run is ABSENT  (rc 4 here: this tool's rc 5 is
+#                            already VERSION-MISMATCH, so the verdict code that
+#                            is free is 4 — the same PROVENANCE family)
+#   anything else         -> the box could not ASK (rc 6 UNREADABLE)
+# Transport patterns stay NARROW (exact gh/Go wording, the same list
+# oc-verify-job's vj_gh_read and oc-gate's gh_retry use) so a genuine 404 / auth
+# refusal fails fast on the first attempt and is never retried into a
+# misleading success.
+OVA_TRANSPORT_RETRIES="${OC_VERIFY_ARTIFACT_TRANSPORT_RETRIES:-3}"
+OVA_TRANSPORT_DELAY="${OC_VERIFY_ARTIFACT_RETRY_DELAY:-2}"
+# The stderr carrier is a FILE, not a variable: `ova_gh_read` runs inside `$( )`,
+# so anything it assigns dies with the subshell (measured while writing #383 —
+# a variable read back as unbound under `set -u` and every transport failure
+# printed "<gh printed nothing on stderr>"). The path is minted in the PARENT,
+# so the child writes somewhere the parent can still read.
+OVA_ERRFILE=""
+OVA_PROBE_ERR=""
+OVA_PROBE_OUT=""
+
+ova_gh_read() { # "$@" = gh argv ; stdout = gh's stdout, rc preserved, stderr kept in $OVA_ERRFILE
+  local _attempt=0 _delay="$OVA_TRANSPORT_DELAY" _rc=0 _out="" _e=""
+  : > "$OVA_ERRFILE"
+  while :; do
+    _out="$(gh "$@" 2>"$OVA_ERRFILE")"; _rc=$?
+    _e="$(cat "$OVA_ERRFILE" 2>/dev/null)"
+    if [ "$_rc" -eq 0 ]; then
+      printf '%s' "$_out"; return 0
+    fi
+    case "$_e" in
+      *"TLS handshake timeout"*|*"i/o timeout"*|*"connection reset"*|*"Connection reset"*|*"unexpected EOF"*|*"net/http"*|*"dial tcp"*|*"no such host"*|*"502 Bad Gateway"*|*"503 Service"*|*"504 Gateway"*|*"connection refused"*)
+        _attempt=$((_attempt+1))
+        if [ "$_attempt" -gt "$OVA_TRANSPORT_RETRIES" ]; then
+          printf '%s' "$_out"; return "$_rc"
+        fi
+        printf 'oc-verify-artifact: gh transport error (attempt %s/%s) — retry in %ss: %s\n' \
+          "$_attempt" "$OVA_TRANSPORT_RETRIES" "$_delay" "$(printf '%s' "$_e" | head -1)" >&2
+        sleep "$_delay" 2>/dev/null || sleep 1
+        _delay=$((_delay*2)); [ "$_delay" -gt 30 ] && _delay=30 ;;
+      *) printf '%s' "$_out"; return "$_rc" ;;
+    esac
+  done
+}
+
+# Is a failed read an ANSWER (the run is absent) or a BLINDNESS (we could not
+# ask)? Only gh's own 404 wording may claim absence. A blind read is NEVER
+# allowed to say "no embed-carrying job": that sentence is what sends an
+# operator to re-dispatch a build that exists.
+ova_classify_failure() { # $OVA_ERRFILE holds stderr ; echoes "absent" or "unreadable"
+  case "$(cat "${OVA_ERRFILE:-/dev/null}" 2>/dev/null)" in
+    *404*|*"Not Found"*|*"not found"*) echo absent ;;
+    *) echo unreadable ;;
+  esac
+}
+
+ova_fail_read() { # $1 = gh rc ; never returns
+  local _rc="$1" _msg
+  _msg="$(cat "${OVA_ERRFILE:-/dev/null}" 2>/dev/null | tr '\n' ' ' | cut -c1-400)"
+  [ -n "$_msg" ] || _msg="<gh printed nothing on stderr>"
+  if [ "$(ova_classify_failure "$_rc")" = absent ]; then
+    fail 4 "PROVENANCE: the API answered 404 for run $RUN_ID on $REPO while reading the job list (gh exited $_rc with: $_msg) — the run is ABSENT, so it carries no embed-carrying job for this source. This IS a verdict: no such run on that repo."
+  fi
+  fail 6 "UNREADABLE: could not ASK for the job list of run $RUN_ID on $REPO — gh exited $_rc with: $_msg. This is a box/instrument fault (network, rate limit, auth, 5xx), NOT a verdict on the run: retry the lookup rather than re-dispatching a build (#422)."
+}
+
 usage() { # C-#3: --help/-h answers 0 on STDOUT; a usage error keeps this tool's LEGACY rc 1 on STDERR
   # Deliberately does NOT exit: the callers choose the rc (this register's usage
   # error is 1, not the fleet's 2 -- RC-CONTRACT legacy row), so only the STREAM
@@ -56,11 +136,11 @@ usage() { # C-#3: --help/-h answers 0 on STDOUT; a usage error keeps this tool's
   local fd=2
   [ "${1:-1}" = 0 ] && fd=1
   echo "Usage: oc-verify-artifact <artifact-path> [--source <sha>] [--run-id <id>] [--markers m1,m2] [--expect-sha <sha256>] [--expect-version <v>] [--repo R] [--json] [--verbose] [--selftest]" >&$fd
-  echo "Exit: 0 PASS | 1 invocation | 2 NOT-ELF/MISSING | 3 MARKER-MISSING | 4 SHA/PROVENANCE-MISMATCH | 5 VERSION-MISMATCH" >&$fd
+  echo "Exit: 0 PASS | 1 invocation | 2 NOT-ELF/MISSING | 3 MARKER-MISSING | 4 SHA/PROVENANCE-MISMATCH | 5 VERSION-MISMATCH | 6 UNREADABLE (could not ask — retry)" >&$fd
 }
 
 selftest() {
-  local passed=0 total=9 rc d jout perr
+  local passed=0 total=9 rc d jout perr _ova_att
   d="$(mktemp -d)"
   printf '\x7fELF\x02\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\x3e\x00\x01\x00\x00\x00' > "$d/fake-bin-x64"
   printf 'SOME_MARKER_ABC123\nregular text\n' >> "$d/fake-bin-x64"
@@ -115,8 +195,15 @@ selftest() {
   # stubbed on PATH, so the gate is driven with no network and no repo. Both
   # legs assert rc 4 AND the gate's own message — the two share a return code,
   # so the message is what pins each one to its own site.
+  #
+  # #422: the stub also carries the FAILURE seams the new legs need — an attempt
+  # log (so "the retry happened" is measured, not asserted), a fail-once that
+  # clears after its first use, and an always-fail with caller-chosen stderr.
   mkdir -p "$d/bin"
   printf '%s\n' '#!/bin/sh' \
+    '[ -n "${STUB_ATTEMPT_LOG:-}" ] && echo attempt >> "$STUB_ATTEMPT_LOG"' \
+    'if [ -n "${STUB_FAIL_ONCE:-}" ] && [ ! -f "${STUB_FAIL_ONCE}.done" ]; then : > "${STUB_FAIL_ONCE}.done"; printf "%s\n" "${STUB_ERR:-net/http: TLS handshake timeout}" >&2; exit 1; fi' \
+    'if [ -n "${STUB_GH_FAIL:-}" ]; then printf "%s\n" "${STUB_ERR:-net/http: TLS handshake timeout}" >&2; exit 1; fi' \
     '[ "$1" = run ] && [ "$2" = view ] && { printf "%s\n" "$STUB_JOBS"; exit 0; }' \
     'exit 1' > "$d/bin/gh"
   chmod +x "$d/bin/gh"
@@ -149,6 +236,89 @@ selftest() {
     "$0" "$d/fake-bin-x64" --source "$src" --run-id 42 2>&1 1>/dev/null)"
   rc=$?
   [ "$rc" = 4 ] && grep -qF 'PROVENANCE-MISMATCH' <<< "$perr" && passed=$((passed+1))
+
+  # (17-22) #422 — six legs, declared here so a short count cannot pass as OK.
+  total=$((total+6))
+
+  # (17-21) #422 — "the API ANSWERED" and "the box could not ASK" are DIFFERENT
+  # verdicts, the same split oc-verify-job carries since #383. Before this, ONE
+  # `gh run view ... 2>/dev/null` collapsed a TLS timeout, a 401 and a genuinely
+  # embed-less run into the single sentence "no embed-carrying job", and the
+  # chain stamped rc 4 ARTIFACT-IDENTITY-UNBOUND on a build that was SWAPPED and
+  # GREEN. Six legs here; the delay is 0 so the retry legs stay fast.
+  #
+  # (17) TRANSIENT THEN SUCCESS: first read blips with a Go TLS timeout, the
+  #      second answers -> rc 0. The attempt log is the proof the retry RAN
+  #      (without it a stub that never failed would satisfy the rc alone).
+  : > "$d/attempts.log"
+  perr="$(PATH="$d/bin:$PATH" STUB_FAIL_ONCE="$d/once" STUB_ATTEMPT_LOG="$d/attempts.log" \
+    STUB_ERR='Post "https://api.github.com/graphql": net/http: TLS handshake timeout' \
+    OC_VERIFY_ARTIFACT_RETRY_DELAY=0 \
+    STUB_JOBS="{\"jobs\":[{\"name\":\"ship / Linux amd64 ($src, telegram)\"}]}" \
+    "$0" "$d/fake-bin-x64" --source "$src" --run-id 42 2>&1 1>/dev/null)"
+  rc=$?
+  _ova_att="$(grep -c . "$d/attempts.log" 2>/dev/null || true)"
+  [ "$rc" = 0 ] && [ "${_ova_att:-0}" = 2 ] && passed=$((passed+1))
+  # (18) TRANSPORT FAULT, RETRIES EXHAUSTED -> rc 6, stderr ECHOED in the
+  #      message, and the absence sentence ABSENT. The negative half is a
+  #      MESSAGE control: "no embed-carrying job" is what sends an operator to
+  #      re-dispatch a build that exists. Its POSITIVE control in this same run
+  #      is leg (12), which proves the tool prints that phrase when it truly is
+  #      the absence verdict — a grep for a phrase the code never emits would
+  #      read as diligence and be worth nothing.
+  perr="$(PATH="$d/bin:$PATH" STUB_GH_FAIL=1 STUB_ATTEMPT_LOG="$d/attempts.log" \
+    STUB_ERR='Post "https://api.github.com/graphql": net/http: TLS handshake timeout' \
+    OC_VERIFY_ARTIFACT_RETRY_DELAY=0 \
+    "$0" "$d/fake-bin-x64" --source "$src" --run-id 42 2>&1 1>/dev/null)"
+  rc=$?
+  [ "$rc" = 6 ] && grep -qF 'UNREADABLE' <<< "$perr" \
+    && grep -qF 'TLS handshake timeout' <<< "$perr" \
+    && ! grep -qF 'no embed-carrying job' <<< "$perr" && passed=$((passed+1))
+  # (19) GENUINE ABSENCE — gh ANSWERED rc 0 and the job list carries no embed.
+  #      rc stays 4 (a real verdict) and the prose may not pretend gh failed:
+  #      positive "WAS READ", negative "UNREADABLE"/"could not ASK".
+  perr="$(PATH="$d/bin:$PATH" STUB_JOBS='{"jobs":[{"name":"ORDER gates"}]}' \
+    OC_VERIFY_ARTIFACT_RETRY_DELAY=0 \
+    "$0" "$d/fake-bin-x64" --source "$src" --run-id 42 2>&1 1>/dev/null)"
+  rc=$?
+  [ "$rc" = 4 ] && grep -qF 'no embed-carrying job' <<< "$perr" \
+    && grep -qF 'WAS READ' <<< "$perr" \
+    && ! grep -qF 'UNREADABLE' <<< "$perr" \
+    && ! grep -qF 'could not ASK' <<< "$perr" && passed=$((passed+1))
+  # (20) FAST-FAIL — a NON-transport refusal (401 bad credentials) is an ANSWER
+  #      from gh and must NOT be retried into a misleading success: rc 6 on the
+  #      FIRST attempt, so the attempt log reads exactly 1.
+  : > "$d/attempts.log"
+  perr="$(PATH="$d/bin:$PATH" STUB_GH_FAIL=1 STUB_ATTEMPT_LOG="$d/attempts.log" \
+    STUB_ERR='HTTP 401: Bad credentials (https://api.github.com/graphql)' \
+    OC_VERIFY_ARTIFACT_RETRY_DELAY=0 \
+    "$0" "$d/fake-bin-x64" --source "$src" --run-id 42 2>&1 1>/dev/null)"
+  rc=$?
+  _ova_att="$(grep -c . "$d/attempts.log" 2>/dev/null || true)"
+  [ "$rc" = 6 ] && [ "${_ova_att:-0}" = 1 ] \
+    && grep -qF 'Bad credentials' <<< "$perr" && passed=$((passed+1))
+  # (21) gh's OWN 404 wording IS an answer: the run is ABSENT -> rc 4 (the
+  #      verdict code this tool has free; rc 5 is VERSION-MISMATCH), the word
+  #      ABSENT is in the message, and the stderr is quoted rather than lost.
+  perr="$(PATH="$d/bin:$PATH" STUB_GH_FAIL=1 STUB_ERR='gh: Not Found (HTTP 404)' \
+    OC_VERIFY_ARTIFACT_RETRY_DELAY=0 \
+    "$0" "$d/fake-bin-x64" --source "$src" --run-id 42 2>&1 1>/dev/null)"
+  rc=$?
+  [ "$rc" = 4 ] && grep -qF 'ABSENT' <<< "$perr" \
+    && grep -qF 'Not Found (HTTP 404)' <<< "$perr" \
+    && ! grep -qF 'UNREADABLE' <<< "$perr" && passed=$((passed+1))
+  # (22) A PROBE ERROR IS NOT AN ABSENCE: a `strings` that exits non-zero is an
+  #      instrument fault (rc 6), never MARKER-MISSING (rc 3). Positive control
+  #      that the marker probe still reports FOUND/absent correctly is legs
+  #      (5)/(6) above, on the same fixtures.
+  mkdir -p "$d/badbin"
+  printf '%s\n' '#!/bin/sh' 'echo "strings: cannot open input file" >&2' 'exit 2' > "$d/badbin/strings"
+  chmod +x "$d/badbin/strings"
+  perr="$(PATH="$d/badbin:$d/bin:$PATH" \
+    "$0" "$d/fake-bin-x64" --markers SOME_MARKER_ABC123 2>&1 1>/dev/null)"
+  rc=$?
+  [ "$rc" = 6 ] && grep -qF 'could not PROBE' <<< "$perr" \
+    && ! grep -qF 'MARKER-MISSING' <<< "$perr" && passed=$((passed+1))
   rm -rf "$d"
   if [ "$passed" = "$total" ]; then
     echo "selftest OK: $passed/$total cases (no network)"
@@ -206,6 +376,11 @@ fi
 # ---- 5. PRESENCE (S1 gate) -------------------------------------------------
 declare -A MARK_FOUND
 if [ -n "$MARKERS" ]; then
+  # #422: the probe's stderr/stdout carriers are minted HERE, in the parent —
+  # the probe runs inside `$( )` / redirects, and the file lifetimes must be
+  # the parent's (the same reason OVA_ERRFILE is minted in the parent).
+  OVA_PROBE_ERR="$(mktemp)" || OVA_PROBE_ERR="/tmp/oc-verify-artifact.probe-err.$$"
+  OVA_PROBE_OUT="$(mktemp)" || OVA_PROBE_OUT="/tmp/oc-verify-artifact.probe-out.$$"
   # #401: a marker is a WHOLE PHRASE; the COMMA is the only separator. The old
   # `for m in $(printf '%s' "$MARKERS" | tr ',' ' ')` was an UNQUOTED command
   # substitution, so it word-split on IFS whitespace AS WELL AS on the
@@ -222,10 +397,30 @@ if [ -n "$MARKERS" ]; then
   for m in $MARKERS; do
     m="$(printf '%s' "$m" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
     [ -n "$m" ] || continue
+    # #422: a PROBE ERROR must not be indistinguishable from ABSENCE. The old
+    # form was `strings ... | grep -cF "$m" 2>/dev/null || true`, so a broken
+    # strings/grep, an unreadable file and "the phrase is not there" all
+    # arrived as c=0 and were reported as MARKER-MISSING — a verdict on the
+    # ARTIFACT for what is a fault in the INSTRUMENT. Capture the probe's own
+    # rc and stderr: grep 0/1 is the ANSWER (found / not found), anything
+    # else is UNREADABLE (rc 6, could not ask), never rc 3. The #401
+    # whole-phrase SEMANTICS are untouched — same grep -cF, same phrase.
+    _probe_rc=0
+    c=""
     if command -v strings >/dev/null 2>&1; then
-      c="$(strings "$BIN" | grep -cF "$m" 2>/dev/null || true)"
+      strings "$BIN" >"$OVA_PROBE_OUT" 2>"$OVA_PROBE_ERR" || _probe_rc=$?
+      if [ "$_probe_rc" = 0 ]; then
+        c="$(grep -cF "$m" "$OVA_PROBE_OUT" 2>>"$OVA_PROBE_ERR")" || _probe_rc=$?
+      fi
     else
-      c="$(grep -acF "$m" "$BIN" 2>/dev/null || true)"
+      c="$(grep -acF "$m" "$BIN" 2>"$OVA_PROBE_ERR")" || _probe_rc=$?
+    fi
+    # grep's 0 = found, 1 = no match: both are ANSWERS. Anything above 1 is an
+    # ERROR in the instrument, reported as such and never as MARKER-MISSING.
+    if [ "${_probe_rc:-0}" -gt 1 ]; then
+      _pm="$(cat "$OVA_PROBE_ERR" 2>/dev/null | tr '\n' ' ' | cut -c1-400)"
+      [ -n "$_pm" ] || _pm="<the probe printed nothing on stderr>"
+      fail 6 "UNREADABLE: could not PROBE the artifact for marker '$m' — the strings/grep probe exited $_probe_rc with: $_pm. This is a box/instrument fault, NOT a verdict that the marker is absent: retry the probe rather than concluding 'feature missing from build' (#422)."
     fi
     MARK_FOUND["$m"]="$c"
     [ "${c:-0}" -ge 1 ] || fail 3 "MARKER-MISSING: '$m' NOT FOUND in artifact (S1 gate) — NO SWAP, report 'feature missing from build'"
@@ -248,7 +443,28 @@ if [ -n "$RUN_ID" ] && [ -n "$SOURCE" ]; then
   # bare "(<sha>)" gates-job form — the ONLY 40-hex a GATE-MODE run carries,
   # since its build job is SKIPPED and that name never renders. The ORDER gates
   # job matches neither shape, so it still decodes empty.
-  JOB_NAMES="$(gh run view "$RUN_ID" -R "$REPO" --json jobs 2>/dev/null | jq -r '.jobs[] | .name')"
+  # The stderr carrier is created HERE, in the parent shell, because ova_gh_read
+  # runs inside `$( )`: a path minted there would be invisible to the parent and
+  # every diagnostic would read as empty (measured while writing #383).
+  OVA_ERRFILE="$(mktemp)" || OVA_ERRFILE="/tmp/oc-verify-artifact.$$.err"
+  # #422: NO `2>/dev/null` (it discarded the only diagnostic), and the read is
+  # RETRIED on narrow transport patterns before it may be called a failure. A
+  # non-zero rc is then CLASSIFIED: gh's own 404 wording = the run is ABSENT
+  # (rc 4, an answer); anything else = UNREADABLE (rc 6, could not ASK). The job
+  # list is only read below when gh actually ANSWERED, so the "no
+  # embed-carrying job" sentence is a statement about a list that WAS read.
+  JOBS_JSON="$(ova_gh_read run view "$RUN_ID" -R "$REPO" --json jobs)" \
+    || ova_fail_read $?
+  # gh ANSWERED rc 0, so a parse failure is an INSTRUMENT fault, not absence —
+  # an empty JOB_NAMES from an unparseable body would otherwise reach the
+  # "no embed-carrying job" sentence and lie about a list we never read.
+  _jrc=0
+  JOB_NAMES="$(printf '%s' "$JOBS_JSON" | jq -r '.jobs[] | .name' 2>"$OVA_ERRFILE")" || _jrc=$?
+  if [ "$_jrc" != 0 ]; then
+    _jm="$(cat "$OVA_ERRFILE" 2>/dev/null | tr '\n' ' ' | cut -c1-400)"
+    [ -n "$_jm" ] || _jm="<jq printed nothing on stderr>"
+    fail 6 "UNREADABLE: gh exited 0 for run $RUN_ID on $REPO but its job list did not PARSE as JSON (jq exited $_jrc, jq said: $_jm). This is a box/instrument fault, NOT a verdict on the run: retry the lookup rather than re-dispatching a build (#422)."
+  fi
   JOB=""
   EMBED=""
   while IFS= read -r jn; do
@@ -266,7 +482,14 @@ EOF
 $JOB_NAMES
 EOF
   fi
-  [ -n "$JOB" ] || fail 4 "PROVENANCE: no embed-carrying job (name with '(<sha>,' or a bare '(<sha>)' pattern) for run $RUN_ID"
+  if [ -z "$JOB" ]; then
+    # The read ANSWERED (gh rc 0, and the body parsed) — this is a verdict on a
+    # job list that WAS read, not a failed lookup. Keep the history's sentence
+    # so a reader (and the selftest) can tell it apart from UNREADABLE, and say
+    # how many names were inspected so "empty body" cannot hide as "no embed".
+    _jnames_n="$(printf '%s\n' "$JOB_NAMES" | grep -c . 2>/dev/null || true)"
+    fail 4 "PROVENANCE: no embed-carrying job (name with '(<sha>,' or a bare '(<sha>)' pattern) for run $RUN_ID — the job list WAS READ (gh rc 0, repo $REPO, ${_jnames_n:-0} job name(s) inspected) and NONE of them carries an embed. This is a verdict on a list that was read, not a failed lookup."
+  fi
   if [ -n "$EMBED" ]; then E="${EMBED%%|*}"; else E="$(oc_decode_job_sha_any "$JOB")"; fi
   if [ "$E" = "$SOURCE" ] || { [ -n "$E" ] && [ "${E:0:12}" = "${SOURCE:0:12}" ]; }; then
     SRC_MATCH="verified"
