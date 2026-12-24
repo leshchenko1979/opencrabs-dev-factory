@@ -10,6 +10,8 @@ pointed at an empty place; the child found nothing and padded its 8-char `agent_
 `env -u OPENCRABS_SESSION_ID`, do not say the uuid is in the runtime prompt, and do write
 `OC_ACTOR="$(oc_sessions_lane "$OPENCRABS_SESSION_ID")" oc-commit -m "…"`.
 
+Bundled: `4dfafd313` (§A1bis negative half — the brief rules and the measured prompt).
+
 ## v0.4.420 — §A1bis names the upstream spawn gap (#1299) and the ambient route around it
 
 The child prompt is assembled by two functions in `src/brain/tools/subagent_host/brain.rs` — `child_prompt()` (the
