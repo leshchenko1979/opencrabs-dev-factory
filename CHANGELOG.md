@@ -26,6 +26,9 @@ rc 6, while the `unknown` arm only WARNS and commits — measured in the child's
 printed and the commit landed 3.4 s later. Filed as #424 with a real-lane control arm. Until it flips,
 an `unknown` gate warning is a refusal in effect: the commit lands and no lane is told.
 
+Bundled in this sync: `3bfc5ce7c` (README: an out-of-repo AGENTS.md edit owes a named bump, #422),
+`74f740045` + `5356290de` (the stale-chain veto counts only chains NOT already deployed, #423).
+
 <!-- rotation: entries older than v0.4.379 are in tools/docs/archive/CHANGELOG-v0.4.354-v0.4.378.md and tools/docs/archive/CHANGELOG-pre-v0.4.354.md -->
 
 ## v0.4.416 — the out-of-repo AGENTS.md moved after the v0.4.415 stamp (rule 7 Controls bullet)
