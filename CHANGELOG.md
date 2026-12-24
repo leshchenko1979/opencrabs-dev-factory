@@ -1,3 +1,31 @@
+## v0.4.417 — a child commits as its PARENT LANE; the sub-agent id is not a session id (#424)
+
+The gap was on this surface, not in the trailer emitter. `reference-fleet-attribution.md` governed who
+acts and who is acted upon, but had **no rule at all** for a sub-agent's commit — so a child had to
+invent one, and the invented shape was a hand-assembled uuid.
+
+Measured today, on a live child's commit (`57474ed6`, fork main):
+- the child's session row `3b6b7e5b` (title `subagent: edit-diff-1296-r2`, parent `a38499fc`) EXISTS —
+  `spawn.rs:481` calls `create_session` for every child, so sub-agents are in the store after all
+- the trailer named `014cbc8a-0f6b-…` instead: `generate_id()` yields 8 hex chars, a compaction note
+  recorded that, and the next turn padded it to 36. That uuid is in **no row of any of the nine
+  profile stores** (`oc_sessions_kind` → `unknown`)
+- `oc_sessions_lane 3b6b7e5b` resolves the parent lane, rc 0 — child→parent resolution was never broken
+
+Two proposed fixes were driven and BOTH are wrong, recorded here so neither is retried:
+- **"carry the child session id in the trailer"** — that is `child <lane>`, and gate 2c REFUSES it at
+  rc 6. The child session id is the one value that looks right and is guaranteed rejected.
+- **"wire the child's context session id"** — already correct. `bash.rs:188` writes
+  `context.session_id`, the child's own `subagent:` row. The child `env -u`'d it per its own note.
+
+The admissible actor for a child's commit is the **parent lane uuid**, passed explicitly. Written as
+§A1bis in `reference-fleet-attribution.md`.
+
+The backwards arm that let it through is TOOLSMITH's: `oc-commit:794` refuses a RECOVERABLE child at
+rc 6, while the `unknown` arm only WARNS and commits — measured in the child's transcript, the warning
+printed and the commit landed 3.4 s later. Filed as #424 with a real-lane control arm. Until it flips,
+an `unknown` gate warning is a refusal in effect: the commit lands and no lane is told.
+
 <!-- rotation: entries older than v0.4.379 are in tools/docs/archive/CHANGELOG-v0.4.354-v0.4.378.md and tools/docs/archive/CHANGELOG-pre-v0.4.354.md -->
 
 ## v0.4.416 — the out-of-repo AGENTS.md moved after the v0.4.415 stamp (rule 7 Controls bullet)

@@ -38,6 +38,26 @@ Two traps are worth naming, because a grep alone reads them wrong:
 
 **Retired-but-winning is the worst of both shapes**, and it is what this paragraph used to record: the law tells a lane not to set `OC_ACTOR`, and if the lane has set it anyway the value beat the truth. That is the mechanism of the A1 incident, not an adjacent one — lane 63d775f9 exported `OC_ACTOR` in the `--by` spelling, the export won over its own `$OPENCRABS_SESSION_ID`, and the malformed actor reached the commit. A stale export is now inert at every stamping site: it speaks only where the ambient is absent, which is the fallback it was always meant to be.
 
+### A1bis — a SUB-AGENT id is not a session id: a child commits as its PARENT LANE (2026-12-24, #424)
+
+A child spawned by `spawn_agent` has **two different identifiers**, and only one of them is a session:
+
+| | what it is | in the store? | admissible as `Session-Id`? |
+|---|---|---|---|
+| `child_session_id` | the child's own session row, title `subagent: <label>`, `parent_session_id` = the lane | **yes** (`spawn.rs:481` → `create_session`) | **no** — `oc-commit` gate 2c refuses it, rc 6 |
+| `agent_id` | `SubAgentManager::generate_id()` — **8 hex chars**, used for the worktree/branch name | never — it is not a uuid-namespace object | no, only because gate 2c cannot see an 8-char id at all |
+| **the parent lane uuid** | the session that called `spawn_agent` | yes, kind `lane` | **yes — this is the only correct value** |
+
+**A child commits as its PARENT LANE.** Gate 2c (`oc-commit:743-798`) exists for exactly this: a `child <lane>` actor is REFUSED at rc 6 with the lane named in the remedy, because a trailer naming a sub-agent session attributes the commit to a session no lane reads and the post-swap fan-out wakes nobody. The child session id is therefore the ONE value that looks right and is guaranteed refused.
+
+**The ambient id a child receives is already correct** — `bash.rs:188` writes `context.session_id`, i.e. the child's own session row, so `$OPENCRABS_SESSION_ID` in a child's bash is the `subagent:` session. It is refused by gate 2c *by design*, so a child must pass the parent lane explicitly:
+
+```bash
+OC_ACTOR=<parent-lane-uuid> oc-commit -m "…"    # never `env -u OPENCRABS_SESSION_ID` + a hand-built id
+```
+
+**NEVER hand-assemble a uuid** (AGENTS.md rule 8). The measured failure: `generate_id()` truncates to 8 chars, a child's compaction note recorded that 8-char `agent_id`, the next turn padded it to a 36-char uuid and ran `env -u OPENCRABS_SESSION_ID OC_ACTOR=014cbc8a-0f6b-4f6c-9a3e-0f9d0e8b1c7a oc-commit …`. That padded id is in **no row of any of the nine profile stores**. Gate 2c's `unknown` arm found it, printed `gate-warn (#192): … the commit will be unattributable`, and **allowed it** — so the commit landed unattributed and the parent lane never heard its work shipped. The backwards arm (a recoverable child REFUSED, an unrecoverable phantom WAVED THROUGH) is filed as #424; until it flips, the `unknown` warning is the last line of defence and must be treated as a REFUSAL, not noise. An 8-char id is never a uuid — if you have one, you have an `agent_id` and you need the lane.
+
 ### A1c — a re-keyed topic re-keys the lane's identity; the trailer is a RETURN ADDRESS (lane 42a44908 ruling request, 2026-09-26)
 
 When a topic binding is re-keyed mid-life — which happens on daemon restarts — the lane's **ambient session id and its ledger-enrolled id diverge**, and a cold continuation doc carries the old one.
