@@ -3952,8 +3952,29 @@ if [ "$SHIP_VERIFY_ARTIFACT_RC" = "0" ]; then
   printf 'oc-ship: LEG5 artifact identity verified — %s source_match=%s sha256=%s\n' \
     "$SHA" "$SHIP_VERIFY_ARTIFACT_SRC" "$SHIP_VERIFY_ARTIFACT_SHA256" >&2
 else
-  journal "LEG5 verify-artifact REFUSED rc=$SHIP_VERIFY_ARTIFACT_RC sha=$SHA — $SHIP_VERIFY_ARTIFACT_WHY"
-  die "ARTIFACT-IDENTITY-UNBOUND (verify-artifact rc $SHIP_VERIFY_ARTIFACT_RC): ${SHIP_VERIFY_ARTIFACT_WHY}. The host IS swapped to $SHA, but the chain is NOT bound: no artifact verdict ties the installed bytes to the build it verified, so this run is not evidence that $SHA's build is what is running. Inspect with: oc-status status --json + oc-verify-artifact \${OC_SWAP_TARGET:-/usr/local/bin/opencrabs} --source $SHA --run-id <run> --verbose" 4
+  case "$SHIP_VERIFY_ARTIFACT_RC" in
+    6)
+      # #422: rc 6 is the verifier's UNREADABLE — it could not ASK (network, auth,
+      # rate limit, 5xx, an unparseable body), which is NOT a verdict on the
+      # bytes. Without this arm the verdict wording below is ACTIVELY WRONG:
+      # it stamps a GATE/ORDER verdict (rc 4) on a failed READ, chain_remedy[4]
+      # tells the lane to re-gate, and a green build is re-dispatched for an
+      # artifact whose swap had already landed. The same split LEG4 already
+      # carries for verify-job rc 6 (#383) — one vocabulary, not two.
+      #
+      # SHIP rc 6, per tools/docs/RC-CONTRACT.md's `oc-ship` row: 6 is
+      # "dispatch/poll infra", which is exactly what a failed identity READ is.
+      # chain_refusal_class() maps rc 6 to INFRA via REFUSAL_RC_CLASS, and
+      # chain_remedy[6] already carries the UNREADABLE/retry-the-read prose, so
+      # NO new class key is needed here. The re-arm supervisor is deliberately
+      # NOT engaged: chain_rearm_action() matches rc 6 by MESSAGE ("gate infra
+      # rc=..."), so this die stops the chain rather than re-arming it blind.
+      journal "LEG5 verify-artifact UNREADABLE rc=6 sha=$SHA — $SHIP_VERIFY_ARTIFACT_WHY"
+      die "ARTIFACT-IDENTITY-UNREADABLE (verify-artifact rc 6): ${SHIP_VERIFY_ARTIFACT_WHY}. The host IS swapped to $SHA, but the artifact gate could not be READ — the verifier could not ASK (transport, auth, rate limit, 5xx or an unparseable job list), so this is an INSTRUMENT fault and NOT a verdict that the installed bytes are the wrong artifact: the bytes are UNPROVEN, not disproven. Retry the SAME verification — oc-verify-artifact \${OC_SWAP_TARGET:-/usr/local/bin/opencrabs} --source $SHA --run-id <run> --verbose — and do NOT re-dispatch a build and do NOT re-arm the chain blind (#422)." 6 ;;
+    *)
+      journal "LEG5 verify-artifact REFUSED rc=$SHIP_VERIFY_ARTIFACT_RC sha=$SHA — $SHIP_VERIFY_ARTIFACT_WHY"
+      die "ARTIFACT-IDENTITY-UNBOUND (verify-artifact rc $SHIP_VERIFY_ARTIFACT_RC): ${SHIP_VERIFY_ARTIFACT_WHY}. The host IS swapped to $SHA, but the chain is NOT bound: no artifact verdict ties the installed bytes to the build it verified, so this run is not evidence that $SHA's build is what is running. Inspect with: oc-status status --json + oc-verify-artifact \${OC_SWAP_TARGET:-/usr/local/bin/opencrabs} --source $SHA --run-id <run> --verbose" 4 ;;
+  esac
 fi
 journal "DONE SWAPPED sha=$SHA" DEPLOYED
 # #205 P3b: this chain's terminal row is now written, so the EXIT trap must not

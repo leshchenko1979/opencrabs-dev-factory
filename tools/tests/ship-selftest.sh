@@ -310,7 +310,15 @@ while [ $# -gt 0 ]; do
   esac
 done
 if [ "${FAKE_VA_RC:-0}" != 0 ]; then
-  echo "oc-verify-artifact: SHA-MISMATCH: artifact ${FAKE_VA_SHA:-deadbeef} != expected ${exp:-?} (fake)" >&2
+  # #422: rc 6 is UNREADABLE (could not ask), rc 4 is a real provenance verdict.
+  # The stub must speak BOTH — a stub that answered every non-zero rc with
+  # SHA-MISMATCH wording would let the chain arm pass while quoting a mismatch
+  # for a read it never made (the same fixture-honesty rule the verify-job stub
+  # above records).
+  case "${FAKE_VA_RC}" in
+    6) echo "oc-verify-artifact: UNREADABLE: could not ASK for the job list of run 4242 on github.com — gh exited 1 with: net/http: TLS handshake timeout (fake)" >&2 ;;
+    *) echo "oc-verify-artifact: SHA-MISMATCH: artifact ${FAKE_VA_SHA:-deadbeef} != expected ${exp:-?} (fake)" >&2 ;;
+  esac
   exit "$FAKE_VA_RC"
 fi
 if [ "$json" = 1 ]; then
@@ -1305,6 +1313,40 @@ EOF
   grep -q "DONE SWAPPED" "$T/journal.log" \
     && bad "bind-artifact-mismatch-claimed-done: a refused artifact still printed the DONE/SWAPPED claim" \
     || ok "bind-artifact-mismatch-no-done-claim"
+  # #422 ARTIFACT UNREADABLE (verifier rc 6): the verifier could not ASK, so
+  # this is NOT a verdict on the bytes. The chain must die 6 (its existing
+  # cannot-tell / INFRA code, the same one LEG4 uses for verify-job rc 6) — NOT
+  # 4 — because chain_remedy[4] sends the lane to re-gate, which is exactly the
+  # wasted cycle: the swap had already landed and the build was green.
+  rm -f "$T/journal.log" "$T/vj.log" "$T/va.log" "$T/state/deployed.sha"
+  _b="$(fm_land)"
+  RC=0; OUT="$(FAKE_VA_RC=6 FAKE_VJ_LOG="$T/vj.log" FAKE_VA_LOG="$T/va.log" \
+    run_chain --from-main "$_b" --wait 5 2>&1)" || RC=$?
+  check_rc "bind-artifact-unreadable-dies-6" "$RC" 6
+  case "$OUT" in *"ARTIFACT-IDENTITY-UNREADABLE"*) ok "bind-artifact-unreadable-names-itself" ;;
+                 *) bad "bind-artifact-unreadable-names-itself: $OUT" ;; esac
+  case "$OUT" in *"ARTIFACT-IDENTITY-UNBOUND"*) bad "bind-artifact-unreadable-not-stamped-as-unbound: an unreadable READ was stamped as the rc-4 gate verdict" ;;
+                 *) ok "bind-artifact-unreadable-not-stamped-as-unbound" ;; esac
+  case "$OUT" in *"UNPROVEN"*) ok "bind-artifact-unreadable-says-unproven-not-disproven" ;;
+                 *) bad "bind-artifact-unreadable-says-unproven-not-disproven: $OUT" ;; esac
+  case "$OUT" in *"do NOT re-dispatch a build"*) ok "bind-artifact-unreadable-says-do-not-redispatch" ;;
+                 *) bad "bind-artifact-unreadable-says-do-not-redispatch: $OUT" ;; esac
+  case "$OUT" in *"verify-artifact rc 6"*) ok "bind-artifact-unreadable-names-its-class" ;;
+                 *) bad "bind-artifact-unreadable-names-its-class: $OUT" ;; esac
+  grep -q "LEG5 verify-artifact UNREADABLE rc=6" "$T/journal.log" \
+    && ok "bind-artifact-unreadable-journal-line" || bad "bind-artifact-unreadable-journal-line"
+  [ "$(cat "$T/state/deployed.sha" 2>/dev/null)" = "$_b" ] \
+    && ok "bind-artifact-unreadable-swap-did-happen" \
+    || bad "bind-artifact-unreadable-swap-did-happen: marker=$(cat "$T/state/deployed.sha" 2>/dev/null || echo '<absent>')"
+  grep -q "DONE SWAPPED" "$T/journal.log" \
+    && bad "bind-artifact-unreadable-claimed-done: an UNREADABLE artifact verdict still printed the DONE/SWAPPED claim" \
+    || ok "bind-artifact-unreadable-no-done-claim"
+  # The refusal-class the ledger files this under must be the INFRA class, not
+  # the gate verdict: chain_refusal_class(6) reads REFUSAL_RC_CLASS["6"]="INFRA"
+  # — no new class key. Pinned so a future re-code cannot silently re-file it.
+  _rcls="$(python3 "$TOOLS_DIR/lib/oc_chain_predicates.py" chain_refusal_class 6 "ARTIFACT-IDENTITY-UNREADABLE (verify-artifact rc 6)" 2>/dev/null || true)"
+  [ "$_rcls" = "INFRA" ] && ok "bind-artifact-unreadable-refusal-class-infra" \
+    || bad "bind-artifact-unreadable-refusal-class-infra: got '$_rcls'"
   # RUN IDENTITY, not just the sha: an artifact built by ANOTHER run is not the
   # build this chain verified, however green that other run was. The swap
   # records a different run in deployed.meta.json; nothing else differs.
