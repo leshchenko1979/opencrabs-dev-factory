@@ -1,8 +1,8 @@
 ## v0.4.420 — §A1bis names the upstream spawn gap (#1299) and the ambient route around it
 
-`child_prompt()` (`src/brain/tools/subagent/brain.rs:30`) stacks the read-only capability note, the lean-brain
+`stack_child_prompt()` (`src/brain/tools/subagent_host/brain.rs`) stacks the read-only capability note, the lean-brain
 note and the task — and carries **no session id**, so the child's only self-id was the 8-char `agent_id` that
-`generate_id()` (`subagent/manager.rs:225`) mints as a uuid prefix. That is the id that got padded into a phantom
+`generate_id()` (`src/brain/tools/subagent/manager.rs`) mints as a uuid prefix. That is the id that got padded into a phantom
 36-char trailer. Filed as fork#1299 (spawn-side: name the routable id first, label the agent id NOT a session id).
 
 Until it lands, the ambient is the route and it is already correct: `bash.rs:188` writes
