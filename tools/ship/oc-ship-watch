@@ -1955,6 +1955,33 @@ EOF
     return 2
   fi
 
+  # ---- n_stale_live: the STALE chains that are NOT already deployed (#423) --
+  # A STALE chain whose sha is an ANCESTOR of deployed.sha has ALREADY SHIPPED:
+  # the wake window drops it (n_deployed) while the census still counts it
+  # STALE -- and the probe used that raw census count as its VETO, so ONE such
+  # zombie, about work that shipped and can never be discharged, silenced the
+  # whole fleet's unarmed-delta alarm. Measured 2026-12-14: the fleet stood 13
+  # commits behind trunk with nothing armed, and the probe printed nothing
+  # because an unrelated deployed chain was still listed STALE.
+  #
+  # rc 2 from ship_watch_is_deployed means CANNOT TELL (absent marker, a sha
+  # this checkout never fetched): FAIL OPEN and keep the chain LIVE. A
+  # suppression inferred from something nobody could read is silence on no
+  # evidence -- the one output worse than noise, in a watchdog.
+  local n_stale_live=0 _sl _sl_sha _sl_rc
+  while IFS= read -r _sl; do
+    [ -n "$_sl" ] || continue
+    _sl_sha="$(printf '%s' "$_sl" | sed -n 's/.*sha=\([^ ]*\).*/\1/p')"
+    _sl_rc=0
+    ship_watch_is_deployed "$_sl_sha" || _sl_rc=$?
+    case "$_sl_rc" in
+      0) : ;;                                   # deployed ancestor: not live
+      *) n_stale_live=$((n_stale_live + 1)) ;;  # 1 = unshipped, 2 = cannot tell (fail open)
+    esac
+  done <<EOF_SL
+$stale_lines
+EOF_SL
+
   local summary="watch: chains=${n_chains} running=${n_running} stale=${n_stale} terminal=${n_terminal} unknown=${n_unknown} gaps=${gaps} inflight=${inflight}"
 
   # ---- the wake window (--wake ONLY) ---------------------------------------
@@ -2105,6 +2132,95 @@ EOF3
     fi
   fi
 
+  # ---- the repair ceiling (--apply ONLY) ------------------------------------
+  # A terminal row is stamped ONLY for a chain whose pid was recorded and is now
+  # provably gone (why=pid-dead). A chain with no pid (why=no-pid) is UNKNOWN's
+  # sibling: nothing observed it, so nothing may be recorded about it.
+  # --no-stamp keeps the wake write and drops THIS arm: the two --apply writes
+  # are independent, and #304 makes the stamp the one a lane may not want.
+  #
+  # IT RUNS BEFORE THE PROBE ARM, NOT AFTER IT (#423). The cron's invocation is
+  # exactly `--wake --apply --no-stamp --probe` / `--wake --apply --probe`, and
+  # the probe arm RETURNS as soon as it has composed its one line -- so a
+  # ceiling placed behind it was reachable only from a hand-run `--apply`, and
+  # the repair NEVER ran on the tick that was actually wired. Measured: a chain
+  # pid-dead for hours, the probe reporting it STALE every 15 minutes, and no
+  # terminal row ever recorded.
+  #
+  # ITS GATE IS THE RAW `n_stale` ON PURPOSE. What the counters ration is what
+  # the watchdog SAYS; the ceiling records what it OBSERVED. A pid-dead chain
+  # whose sha has already shipped is still an observed death and must still be
+  # recordable -- n_stale_live is the veto of the ALARMS, never of the repair.
+  if [ "$APPLY" = "1" ] && [ "$NO_STAMP" = "0" ] && [ "$n_stale" -gt 0 ]; then
+    # THE STAMP ANNOUNCEMENT IS AN ACTION LINE, NOT THE PAYLOAD (#423). Under
+    # --probe, stdout is a MACHINE CONTRACT of EXACTLY ONE LINE that the cron
+    # substitutes verbatim into a shell command, and under --json it is one
+    # parseable document; the announcement belongs on stderr in both, exactly
+    # as the wake lines already do (`_wake_fd` above).
+    local _st_fd=1
+    if [ "$PROBE" = "1" ] || [ "$JSON" = "1" ]; then _st_fd=2; fi
+    local led="${OC_WATCH_LEDGER:-}"
+    if [ -z "$led" ]; then
+      local here; here="$(cd "$(dirname "$SELF")" && pwd)"
+      led="$here/../state/oc-ledger"
+    fi
+    [ -x "$led" ] || { printf 'oc-ship-watch: no ledger tool at %s — refusing to claim a stamp\n' "$led" >&2; return 2; }
+    printf '%s' "$stale_lines" | while IFS= read -r line; do
+      [ -n "$line" ] || continue
+      case "$line" in *"why=pid-dead"*) : ;; *) continue ;; esac
+      local _cid _sha _pid
+      _cid="$(printf '%s' "$line" | sed -n 's/.*chain=\([^ ]*\).*/\1/p')"
+      _sha="$(printf '%s' "$line" | sed -n 's/.*sha=\([^ ]*\).*/\1/p')"
+      _pid="$(printf '%s' "$line" | sed -n 's/.*pid=\([^ ]*\).*/\1/p')"
+      # The row records an OBSERVED fact and nothing else: the chain's pid was
+      # gone at this instant. It does not claim the chain failed, and it does not
+      # retry anything -- both are outside this tool's ceiling.
+      #
+      # THE `[$_cid]` PREFIX IS LOAD-BEARING, NOT DECORATION (#304). This row is
+      # consumed by `oc-ship --in-flight`, whose `def cid` captures ONLY a leading
+      # `^\[(?<c>[^]]+)\]` prefix and whose filter then drops every row with an
+      # empty cid. Stamped without the brackets — as it was, with the id present
+      # only as `chain=<cid>` — the row grouped to "" and was DISCARDED, so the
+      # repair was a no-op against its own output: the very next tick reported the
+      # same chains STALE and stamped a duplicate row, forever. Measured live
+      # 2026-12-01 on the fleet ledger (n=23461, n=23463) while the 29/29 fixture
+      # battery was green, because a fixture that only asserts "the ledger was
+      # CALLED" never reads its own write back through the reader. The stamp must
+      # be legible to the reader that consumes it; a writer and a reader agreeing
+      # by coincidence is not a contract.
+      # The `chain=/sha=/pid=` fields stay: `oc-ship`'s `field()` helper reads them
+      # AFTER stripping the prefix, and they keep the row self-describing.
+      # NO `--state` HERE, AND THAT IS THE FIX (measured 2026-12-02, shipper's
+      # report). The block comment below has always said this row "does not
+      # claim the chain failed" -- and then passed `--state FAILED`, which is
+      # precisely such a claim, written durably into a field every reader KEYS
+      # ON. `state` is the typed SHIP-OUTCOME field; the fact this row records
+      # is a PROCESS OBSERVATION (the recorded pid is gone), which is not a ship
+      # outcome and has no value in that vocabulary -- the closest candidates
+      # were all wrong (FAILED claims a failed ship; ABANDONED is an AUTHOR act,
+      # per oc-ship:651; CANCELLED is a signal). Emitting a near-miss synonym is
+      # the semantic lie oc-ship:1528 tells us never to write to satisfy a
+      # classifier. Measured cost of the lie: 18 rows stamped state=FAILED, four
+      # of them chains whose sha had PROVABLY shipped (a GREEN/DONE row in the
+      # ledger for the same sha -- the DONE rows sat under a DIFFERENT chain id,
+      # two ids one sha, per the shipper's own correction 2026-12-02) -- so the
+      # record said the deployed build FAILED.
+      #
+      # Dropping the flag costs nothing the repair needs: `oc-ship --in-flight`
+      # classifies by the row's EVENT (`WATCHDOG` is a declared first-class
+      # terminal event, oc-ship:1466), never by `state`, so the chain still reads
+      # ENDED and the duplicate-stamp loop #304 fixed stays fixed. What the row
+      # now asserts is exactly what was observed.
+      if "$led" stamp shipchain "[$_cid] WATCHDOG observed DEAD chain=$_cid sha=$_sha pid=$_pid (no terminal row; the chain's process is gone — recorded, not repaired)" \
+           --chains "$_cid" 2>/dev/null; then
+        printf 'STAMPED chain=%s sha=%s\n' "$_cid" "$_sha" >&"$_st_fd"
+      else
+        printf 'oc-ship-watch: stamp FAILED for chain=%s — the observed fact is NOT recorded\n' "$_cid" >&2
+        return 2
+      fi
+    done
+  fi
+
   # --probe is the cron surface: ZERO BYTES on a healthy system. Only a STALE
   # chain (the one class that needs a human or the shipper) prints anything --
   # or an UNARMED DELTA, which is the class that has no chain to be seen in at
@@ -2122,7 +2238,7 @@ EOF3
     # the line is PRINTED below only when no louder arm owns stdout, so the
     # one-line contract the cron substitutes into a command still holds.
     _orph="$(ship_watch_fanout_orphan_line)" || _orph=""
-    if [ "$n_stale" -eq 0 ]; then
+    if [ "$n_stale_live" -eq 0 ]; then
       # THE RED TRUNK IS ASKED FIRST AND OWNS THE LINE WHEN IT SPEAKS (factory
       # #322). It outranks the unarmed arm because a red trunk is a STRONGER
       # statement about the same delta: `unarmed-delta=… action=arm` tells the
@@ -2130,7 +2246,7 @@ EOF3
       # person who needs to hear it is the author, not the shipper. Exactly one
       # of the two may print — the cron substitutes this stdout into a message,
       # so a second line is a broken payload.
-      if _red="$(ship_watch_red_trunk_line "$n_stale" "$n_running")"; then
+      if _red="$(ship_watch_red_trunk_line "$n_stale_live" "$n_running")"; then
         printf '%s\n' "$_red"
         return 0
       fi
@@ -2147,7 +2263,7 @@ EOF3
       # behind trunk with nothing in flight to close the gap? One line, rationed,
       # and SILENT when the delta cannot be measured -- it never prints a zero it
       # did not observe.
-      if _unarmed="$(ship_watch_unarmed_line "$n_stale" "$n_running")"; then
+      if _unarmed="$(ship_watch_unarmed_line "$n_stale_live" "$n_running")"; then
         printf '%s\n' "$_unarmed"
         return 0
       fi
@@ -2211,74 +2327,6 @@ EOF2
   printf '%s\n' "$summary"
   printf '%s' "$stale_lines"
 
-  # ---- the repair ceiling (--apply ONLY) ------------------------------------
-  # A terminal row is stamped ONLY for a chain whose pid was recorded and is now
-  # provably gone (why=pid-dead). A chain with no pid (why=no-pid) is UNKNOWN's
-  # sibling: nothing observed it, so nothing may be recorded about it.
-  # --no-stamp keeps the wake write and drops THIS arm: the two --apply writes
-  # are independent, and #304 makes the stamp the one a lane may not want.
-  if [ "$APPLY" = "1" ] && [ "$NO_STAMP" = "0" ] && [ "$n_stale" -gt 0 ]; then
-    local led="${OC_WATCH_LEDGER:-}"
-    if [ -z "$led" ]; then
-      local here; here="$(cd "$(dirname "$SELF")" && pwd)"
-      led="$here/../state/oc-ledger"
-    fi
-    [ -x "$led" ] || { printf 'oc-ship-watch: no ledger tool at %s — refusing to claim a stamp\n' "$led" >&2; return 2; }
-    printf '%s' "$stale_lines" | while IFS= read -r line; do
-      [ -n "$line" ] || continue
-      case "$line" in *"why=pid-dead"*) : ;; *) continue ;; esac
-      local _cid _sha _pid
-      _cid="$(printf '%s' "$line" | sed -n 's/.*chain=\([^ ]*\).*/\1/p')"
-      _sha="$(printf '%s' "$line" | sed -n 's/.*sha=\([^ ]*\).*/\1/p')"
-      _pid="$(printf '%s' "$line" | sed -n 's/.*pid=\([^ ]*\).*/\1/p')"
-      # The row records an OBSERVED fact and nothing else: the chain's pid was
-      # gone at this instant. It does not claim the chain failed, and it does not
-      # retry anything -- both are outside this tool's ceiling.
-      #
-      # THE `[$_cid]` PREFIX IS LOAD-BEARING, NOT DECORATION (#304). This row is
-      # consumed by `oc-ship --in-flight`, whose `def cid` captures ONLY a leading
-      # `^\[(?<c>[^]]+)\]` prefix and whose filter then drops every row with an
-      # empty cid. Stamped without the brackets — as it was, with the id present
-      # only as `chain=<cid>` — the row grouped to "" and was DISCARDED, so the
-      # repair was a no-op against its own output: the very next tick reported the
-      # same chains STALE and stamped a duplicate row, forever. Measured live
-      # 2026-12-01 on the fleet ledger (n=23461, n=23463) while the 29/29 fixture
-      # battery was green, because a fixture that only asserts "the ledger was
-      # CALLED" never reads its own write back through the reader. The stamp must
-      # be legible to the reader that consumes it; a writer and a reader agreeing
-      # by coincidence is not a contract.
-      # The `chain=/sha=/pid=` fields stay: `oc-ship`'s `field()` helper reads them
-      # AFTER stripping the prefix, and they keep the row self-describing.
-      # NO `--state` HERE, AND THAT IS THE FIX (measured 2026-12-02, shipper's
-      # report). The block comment below has always said this row "does not
-      # claim the chain failed" -- and then passed `--state FAILED`, which is
-      # precisely such a claim, written durably into a field every reader KEYS
-      # ON. `state` is the typed SHIP-OUTCOME field; the fact this row records
-      # is a PROCESS OBSERVATION (the recorded pid is gone), which is not a ship
-      # outcome and has no value in that vocabulary -- the closest candidates
-      # were all wrong (FAILED claims a failed ship; ABANDONED is an AUTHOR act,
-      # per oc-ship:651; CANCELLED is a signal). Emitting a near-miss synonym is
-      # the semantic lie oc-ship:1528 tells us never to write to satisfy a
-      # classifier. Measured cost of the lie: 18 rows stamped state=FAILED, four
-      # of them chains whose sha had PROVABLY shipped (a GREEN/DONE row in the
-      # ledger for the same sha -- the DONE rows sat under a DIFFERENT chain id,
-      # two ids one sha, per the shipper's own correction 2026-12-02) -- so the
-      # record said the deployed build FAILED.
-      #
-      # Dropping the flag costs nothing the repair needs: `oc-ship --in-flight`
-      # classifies by the row's EVENT (`WATCHDOG` is a declared first-class
-      # terminal event, oc-ship:1466), never by `state`, so the chain still reads
-      # ENDED and the duplicate-stamp loop #304 fixed stays fixed. What the row
-      # now asserts is exactly what was observed.
-      if "$led" stamp shipchain "[$_cid] WATCHDOG observed DEAD chain=$_cid sha=$_sha pid=$_pid (no terminal row; the chain's process is gone — recorded, not repaired)" \
-           --chains "$_cid" 2>/dev/null; then
-        printf 'STAMPED chain=%s sha=%s\n' "$_cid" "$_sha"
-      else
-        printf 'oc-ship-watch: stamp FAILED for chain=%s — the observed fact is NOT recorded\n' "$_cid" >&2
-        return 2
-      fi
-    done
-  fi
   return 0
 }
 
@@ -4937,6 +4985,115 @@ EOFF
   fi
   # clean up the fixture so nothing bleeds into the sentinel below
   rm -rf "$OJ"; rm -f "$T/orphan.stamp" "$T/orphan-state.json"; : > "$T/orphan-notify.log"
+
+  # ==== #423: THE STALE-CHAIN VETO AND THE REPAIR CEILING UNDER THE CRON ====
+  # THREE DEFECTS, ONE ROOT: the probe used the RAW census count (`n_stale`) as
+  # its veto, so ONE STALE chain whose sha was an ANCESTOR of deployed.sha --
+  # work that already shipped and can never be discharged -- silenced the whole
+  # fleet's unarmed-delta alarm; the repair ceiling sat BEHIND the probe arm,
+  # which returns as soon as it prints its one line, so the cron's own
+  # `--wake --apply --probe` invocation never reached the repair; and no leg
+  # here covered either fact.
+  #
+  # A fixture row is driven through the REAL seam (`OC_WATCH_SHIP` plus a real
+  # git repo for the ancestry question), the marker and trunk are the delta
+  # fixture's own (D_MARK at d0, dtrunk at d3 => delta=3 EXACT), every write is
+  # pinned at $T, and the gh seam is `gh-norun` (no network).
+  local Z_SHIP="$T/fake-ship-423" out423 rc423=0
+  cat > "$Z_SHIP" <<'EOFZ'
+#!/usr/bin/env bash
+printf 'CHAIN\tISSUE\tSHA\tPID\tLAST\tAT\tVERDICT\n'
+printf '%s\n' "${FAKE_INFLIGHT_ROWS:-}"
+EOFZ
+  chmod +x "$Z_SHIP"
+  # run_423 <sha> [extra flags...] -> probe output for ONE pid-dead STALE row.
+  run_423() {
+    local _sha="$1"; shift
+    rm -f "$T/unarmed423.stamp" "$T/unarmed423-fail.stamp" "$T/red423.stamp"
+    FAKE_INFLIGHT_ROWS="$(printf 'CHAIN-zombie\t7\t%s\t%s\tLEG5\t2026-12-01T10:00:00Z\tDEAD' "$_sha" "$DEAD")" \
+    OC_WATCH_SHIP="$Z_SHIP" OC_WATCH_RECONCILE="$T/fake-reconcile" \
+    OC_WATCH_LEDGER="$T/ledger" OC_WATCH_DEPLOYED="$T/d-deployed.sha" \
+    OC_WATCH_FORK_REPO="$T/drepo" OC_WATCH_TRUNK_REF="refs/heads/dtrunk" \
+    OC_WATCH_UNARMED_STAMP="$T/unarmed423.stamp" OC_WATCH_FAIL_STAMP="$T/unarmed423-fail.stamp" \
+    OC_WATCH_RED_TRUNK_STAMP="$T/red423.stamp" \
+    OC_WATCH_GH="$T/gh-norun" OC_WATCH_FORK_SLUG="fixture/repo" \
+      bash "$SELF" --probe "$@"
+  }
+
+  # (1) A DEPLOYED ZOMBIE MUST NOT VETO THE ALARM. stale=1 (the census is
+  #     faithful), live=0 (D_MARK IS deployed.sha), delta=3, nothing armed and
+  #     nothing running: the unarmed arm is the only thing that can speak, and
+  #     on the veto it did not. Mutating the gates back to `n_stale` reddens
+  #     this leg (mutation control 1).
+  out423="$(run_423 "$D_MARK")" || rc423=$?
+  case "$rc423:$(printf '%s' "$out423" | grep -c . || true):$out423" in
+    0:1:*"unarmed-delta=3"*"action=arm"*)
+      ok "423-deployed-zombie-does-not-veto-unarmed-delta" ;;
+    *) bad "423-deployed-zombie-does-not-veto-unarmed-delta (want ONE unarmed-delta line; rc=$rc423 out: $out423)" ;;
+  esac
+
+  # (2) ...AND A GENUINE STALE CHAIN STILL VETOES. D_TRUNK is a CHILD of the
+  #     deployed marker (not an ancestor), so the chain is live: the stale
+  #     summary line owns the tick and the unarmed arm must NOT speak over it.
+  #     Forcing n_stale_live=0 reddens this leg (mutation control 2).
+  out423="$(run_423 "$D_TRUNK")" || rc423=$?
+  case "$out423" in
+    *"stale-chains=CHAIN-zombie"*)
+      case "$out423" in
+        *"unarmed-delta="*) bad "423-genuine-stale-still-vetoes (an UNDEPLOYED stale chain failed to veto the alarm: $out423)" ;;
+        *) ok "423-genuine-stale-still-vetoes" ;;
+      esac ;;
+    *) bad "423-genuine-stale-still-vetoes (want stale-chains=CHAIN-zombie; rc=$rc423 out: $out423)" ;;
+  esac
+
+  # (3) THE CEILING IS REACHABLE UNDER THE CRON'S OWN INVOCATION. A pid-dead
+  #     chain and `--wake --apply --probe`: the ledger stub must receive
+  #     `stamp shipchain` AND stdout must stay EXACTLY ONE LINE (the cron's
+  #     payload) while the STAMPED announcement goes to stderr, like the wake
+  #     lines. Placing the ceiling back behind the probe arm reddens this leg
+  #     (mutation control 3).
+  : > "$T/notes423"; : > "$T/ledger423.log"; : > "$T/notify423.log"
+  local err423f="$T/err423c"; rc423=0
+  out423="$(FAKE_NOTE_STATE="$T/notes423" FAKE_LEDGER_LOG="$T/ledger423.log" \
+    OC_WATCH_SHIP="$Z_SHIP" OC_WATCH_RECONCILE="$T/fake-reconcile" \
+    OC_WATCH_LEDGER="$T/ledger-wake" \
+    OC_WATCH_NOTIFY="$T/notify" FAKE_NOTIFY_LOG="$T/notify423.log" FAKE_NOTIFY_DIR="$T/nd423" \
+    OC_WATCH_DEPLOYED="$T/d-deployed.sha" OC_WATCH_FORK_REPO="$T/drepo" \
+    OC_WATCH_TRUNK_REF="refs/heads/dtrunk" \
+    OC_WATCH_UNARMED_STAMP="$T/unarmed423.stamp" OC_WATCH_FAIL_STAMP="$T/unarmed423-fail.stamp" \
+    OC_WATCH_RED_TRUNK_STAMP="$T/red423.stamp" \
+    OC_WATCH_GH="$T/gh-norun" OC_WATCH_FORK_SLUG="fixture/repo" \
+    FAKE_INFLIGHT_ROWS="$(printf 'CHAIN-ceil\t8\t%s\t%s\tLEG5\t2026-12-01T10:00:00Z\tDEAD' "$D_TRUNK" "$DEAD")" \
+      bash "$SELF" --probe --apply --wake 2>"$err423f")" || rc423=$?
+  local n423l; n423l="$(printf '%s' "$out423" | grep -c . || true)"
+  if [ "$rc423" -eq 0 ] && [ "$n423l" -eq 1 ] \
+     && grep -q 'stamp shipchain' "$T/ledger423.log" 2>/dev/null \
+     && grep -q '^STAMPED chain=CHAIN-ceil' "$err423f" 2>/dev/null \
+     && ! printf '%s' "$out423" | grep -q 'STAMPED'; then
+    ok "423-ceiling-reachable-under-probe"
+  else
+    bad "423-ceiling-reachable-under-probe (rc=$rc423 stdout-lines=$n423l ledger=$(tr '\n' '|' < "$T/ledger423.log" 2>/dev/null) stdout: $out423 | stderr: $(head -c 400 "$err423f" 2>/dev/null))"
+  fi
+
+  # (4) CANNOT TELL FAILS OPEN, IN THE DIRECTION THAT MATTERS. A row naming a
+  #     sha this checkout never fetched makes is_deployed answer rc 2; rc 2
+  #     must count the chain LIVE. The marker, the trunk and the repo are all
+  #     readable here, so the delta IS measurable and the unarmed alarm WOULD
+  #     have spoken had the row been (wrongly) suppressed -- this leg is not
+  #     vacuous.
+  local UNSEEN; UNSEEN="ffffffffffffffffffffffffffffffffffffffff"
+  out423="$(run_423 "$UNSEEN")" || rc423=$?
+  case "$out423" in
+    *"stale-chains=CHAIN-zombie"*)
+      case "$out423" in
+        *"unarmed-delta="*) bad "423-cannot-tell-fails-open (rc 2 read as deployed — the alarm spoke over a chain nobody could resolve: $out423)" ;;
+        *) ok "423-cannot-tell-fails-open" ;;
+      esac ;;
+    *) bad "423-cannot-tell-fails-open (want stale-chains=CHAIN-zombie; rc=$rc423 out: $out423)" ;;
+  esac
+  # clean up the fixtures so nothing bleeds into the sentinel below
+  rm -rf "$T/nd423"; rm -f "$T/unarmed423.stamp" "$T/unarmed423-fail.stamp" "$T/red423.stamp" \
+    "$T/notes423" "$T/ledger423.log" "$T/notify423.log" "$err423f"
 
   # ---- the live-ledger sentinel, asserted LAST so every leg has run ---------
   # `absent` on both sides is a PASS only when the file was absent to begin
