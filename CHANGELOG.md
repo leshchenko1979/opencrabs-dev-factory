@@ -12,6 +12,11 @@ neither disarms it. The only bypass is deliberate and HQ-only: `git commit --no-
 `OC_MAIN_COMMIT_OK=1`.
 
 Installed at `/root/opencrabs/.git/hooks/pre-commit` (identical to source; every worktree resolves to it).
+
+Bundled commits in this window: `3ae1bec5c` (the guard + `editor.md` §Phase 2 text), `f11a1907d` (battery receipt
+at `3ae1bec5c` — 1139 passed, 0 failed, 17:16:42Z), plus other lanes' landings in the same range: `331d0aa3b`
++ `e4b66525f` (#424 — the phantom `oc-commit` actor refuses), `6ec2af0af` + `e6a98964e` (#422 — `oc-verify-artifact`
+does not read a transient gh failure as an absent job list), `8ff9e877a` (v0.4.421 C8 naming).
 Driven in a scratch repo before install: main checkout refused rc 1; `OC_PRECOMMIT_SKIP=1` still refused;
 `--no-verify` allowed; `OC_MAIN_COMMIT_OK=1` allowed; linked worktree on a feature branch allowed; linked
 worktree on main refused; a rebase replay does not fire pre-commit (so `oc-land`'s detached temp worktree at
