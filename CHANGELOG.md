@@ -1,3 +1,23 @@
+## v0.4.422 — the pre-commit hook now REFUSES a commit in the main checkout or on main
+
+Owner order 2026-12-24 ("how can we enforce that all editors work in their worktrees and no one touches main
+before landing?"). Nothing mechanical enforced it: the remote's only rule is the Ff-only ruleset (a plain
+ff-push to main from any lane passes), `pre-commit` was rustfmt only, `pre-push` is an inert freeze switch,
+and neither `oc-commit` nor `oc-land` looked at the checkout.
+
+`hooks/pre-commit` gains a MAIN-CHECKOUT GUARD that refuses (exit 1) when `git rev-parse --git-dir` equals
+`--git-common-dir` (the shared checkout, not a linked worktree) or when HEAD is on branch `main`/`master` in
+any tree. Hard gate: it runs BEFORE the `OC_PRECOMMIT_SKIP` escape and before the rebase/merge skip, so
+neither disarms it. The only bypass is deliberate and HQ-only: `git commit --no-verify` or
+`OC_MAIN_COMMIT_OK=1`.
+
+Installed at `/root/opencrabs/.git/hooks/pre-commit` (identical to source; every worktree resolves to it).
+Driven in a scratch repo before install: main checkout refused rc 1; `OC_PRECOMMIT_SKIP=1` still refused;
+`--no-verify` allowed; `OC_MAIN_COMMIT_OK=1` allowed; linked worktree on a feature branch allowed; linked
+worktree on main refused; a rebase replay does not fire pre-commit (so `oc-land`'s detached temp worktree at
+`oc-land:253` is untouched). `editor.md` §Phase 2 carries the guard, and "the one blocking path is partial
+staging" is corrected to two.
+
 ## v0.4.421 — §A1bis gets the NEGATIVE half: a child brief must not delete the ambient
 
 TOOLSMITH's measurement of the #424 child's own spawn prompt (a `messages` row, 8460 chars) shows the brief itself

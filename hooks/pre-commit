@@ -11,7 +11,12 @@
 # opencrabs-dev skill dir. Restore with:
 #     install -m 0755 hooks/pre-commit /root/opencrabs/.git/hooks/pre-commit
 #
-# BEHAVIOUR (owner order 2026-11-19: "auto fix"):
+# BEHAVIOUR (owner order 2026-11-19: "auto fix", guard added 2026-12-24):
+#   * MAIN-CHECKOUT GUARD (owner order 2026-12-24): REFUSES (exit 1) a commit
+#     in the MAIN checkout (git-dir == git-common-dir) or with HEAD on branch
+#     main/master. Hard gate: runs BEFORE the OC_PRECOMMIT_SKIP escape and
+#     before the rebase/merge skip, so neither disarms it. Bypass: git commit
+#     --no-verify, or OC_MAIN_COMMIT_OK=1 (HQ escape).
 #   * scope is only files staged for this commit ('*.rs', --diff-filter=ACMR)
 #   * a file carrying BOTH staged and unstaged hunks is never touched: format
 #     then 'git add' would pull the unstaged hunks into the commit. Name it,
@@ -22,10 +27,37 @@
 #   * bypass: git commit --no-verify, or OC_PRECOMMIT_SKIP=1
 set -uo pipefail
 
-[ "${OC_PRECOMMIT_SKIP:-0}" = "1" ] && exit 0
-
 REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
 cd "$REPO_ROOT" || exit 0
+
+# --- MAIN-CHECKOUT GUARD (owner order 2026-12-24) ----------------------------
+# Editors work in linked worktrees, NEVER in the shared checkout, and nobody
+# commits on main before landing. Hard gate: runs before OC_PRECOMMIT_SKIP and
+# before the rebase/merge skip, so neither disarms it. The one escape is
+# deliberate and named: git commit --no-verify, or OC_MAIN_COMMIT_OK=1.
+if [ "${OC_MAIN_COMMIT_OK:-0}" != "1" ]; then
+  _gd=$(git rev-parse --git-dir 2>/dev/null) || _gd=
+  _gc=$(git rev-parse --git-common-dir 2>/dev/null) || _gc=
+  _gd="$(cd "$_gd" 2>/dev/null && pwd -P)" || _gd=
+  _gc="$(cd "$_gc" 2>/dev/null && pwd -P)" || _gc=
+  _br=$(git symbolic-ref -q --short HEAD 2>/dev/null) || _br=
+  if [ -n "$_gd" ] && [ "$_gd" = "$_gc" ]; then
+    printf 'pre-commit: REFUSING — %s is the MAIN CHECKOUT, not a linked worktree.\n' "$REPO_ROOT" >&2
+    printf 'pre-commit: editors work in ~/.opencrabs/profiles/ops/worktrees/<task> (oc-start / oc-wt add).\n' >&2
+    printf 'pre-commit: landing to main is oc-land (branch -> gate -> ff-merge), never a commit here.\n' >&2
+    printf 'pre-commit: bypass (HQ only, deliberate): git commit --no-verify, or OC_MAIN_COMMIT_OK=1\n' >&2
+    exit 1
+  fi
+  case "$_br" in
+    main|master)
+      printf 'pre-commit: REFUSING — HEAD is on %s in %s: commit on a feature branch, land with oc-land.\n' "$_br" "$REPO_ROOT" >&2
+      printf 'pre-commit: bypass (HQ only, deliberate): git commit --no-verify, or OC_MAIN_COMMIT_OK=1\n' >&2
+      exit 1
+      ;;
+  esac
+fi
+
+[ "${OC_PRECOMMIT_SKIP:-0}" = "1" ] && exit 0
 
 # Never rewrite bytes mid-rebase/merge/cherry-pick: the index is not ours then.
 for marker in rebase-merge rebase-apply MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD; do
