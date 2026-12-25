@@ -22,7 +22,7 @@ any OTHER profile dialled over that profile's A2A `session/notify` gateway (`cro
 |---|---|
 | range | `579c29a8f..83400fe6e` |
 | law (declared) | 1 skill-repo file, +81 / −0 (`session-notify.md`) |
-| bundled commits | `5b960b189` (the wire shape + cross-profile targets), `c623cefe8` (the `here` correction), `83400fe6e` (battery receipt at `c623cefe8` — 1139 passed, 0 failed, 02:34:51Z) |
+| bundled commits | `5b960b189` (the wire shape + cross-profile targets), `c623cefe8` (the `here` correction), `83400fe6e` (battery receipt at `c623cefe8` — 1139 passed, 0 failed, 02:34:51Z), `0ee4c89a5` (v0.4.422 C8 naming) |
 | battery | 1139 passed, 6 skipped, 0 failed — run `local-20261225T022957Z-1813034`, tree_dirty=false |
 
 ## v0.4.422 — the pre-commit hook now REFUSES a commit in the main checkout or on main
