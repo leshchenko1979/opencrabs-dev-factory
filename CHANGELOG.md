@@ -1,3 +1,30 @@
+## v0.4.423 — the undeclared session-notify law edit is committed and published
+
+`session-notify.md` carried an 80-line uncommitted hunk (mtime 2026-12-24 21:23:38Z, same window as the
+#1301 smoke PASS at 21:20:05Z and the issue close at 21:20:09Z) documenting the #1301 wire shape and the
+cross-profile target grammar. A declared LAW_FILES member, so its uncommitted bytes moved the law digest
+off the v0.4.422 stamp (`1be2171a51ac` → `ef06beba2f27`) while SKILL.md, CHANGELOG and the newest tag
+still agreed at 0.4.422 — the heartbeat's UNBUMPED-LAW cause. The hunk was committed verbatim, then one
+row was corrected against main's bytes: the ambient target is the bare `here` token (`here`, no scheme);
+`oc://here` is a PARSE ERROR and was never served (`src/channels/target_resolver.rs:24`, the
+`TARGET_URL_GRAMMAR` list, `src/tests/target_grammar_served_test.rs:51`).
+
+The committed law now states: the three-line notify frame owned by
+`src/brain/agent/service/notify_header.rs` (`notify_frame`/`parse_notify_header`) — line 1 address only,
+line 2 `reply=no|sender|owner` + `name=` (max 64 chars, never derived from the address), line 3 the
+obligation sentence; `reply=sender` refused for a `cli:<label>` sender; the `oc://` grammar subset
+`session_notify` accepts (`oc://session/<uuid>`, `oc://profile/<name>/session/<uuid>`, FULL uuid only);
+any OTHER profile dialled over that profile's A2A `session/notify` gateway (`cross_profile.rs`,
+`[a2a] enabled`), with `confirm: true` refused cross-profile and a bare `oc://profile/<name>` refused;
+`bake_delivery_target` refusing a cross-profile cron target.
+
+| | |
+|---|---|
+| range | `579c29a8f..83400fe6e` |
+| law (declared) | 1 skill-repo file, +81 / −0 (`session-notify.md`) |
+| bundled commits | `5b960b189` (the wire shape + cross-profile targets), `c623cefe8` (the `here` correction), `83400fe6e` (battery receipt at `c623cefe8` — 1139 passed, 0 failed, 02:34:51Z) |
+| battery | 1139 passed, 6 skipped, 0 failed — run `local-20261225T022957Z-1813034`, tree_dirty=false |
+
 ## v0.4.422 — the pre-commit hook now REFUSES a commit in the main checkout or on main
 
 Owner order 2026-12-24 ("how can we enforce that all editors work in their worktrees and no one touches main
