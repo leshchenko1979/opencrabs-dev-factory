@@ -1,3 +1,27 @@
+## v0.4.424 — crate extraction gate (`§Coding & Testing Standards`)
+
+TOOLSMITH rule proposal, owner-approved 2026-12-25 after a workspace/crates review. A module becomes
+a workspace crate only when its outbound `crate::` edges are zero or invertible behind a `Host` trait
+— precedent `crates/subagent-core`, the only workspace member (`Cargo.toml` `[workspace] members`).
+The gate is a READ: `git grep -n 'crate::' <sha> -- 'src/<module>/**'`. Inbound edges are irrelevant;
+LOC and compile time are never a motive (the forge store dedupes the dependency graph). Never promote
+`pub(crate)` → `pub` to make an extraction compile — that is the extraction failing, not the
+visibility being wrong. Tests move with the module. Extract a seam that is already there,
+opportunistically, never as a dedicated campaign.
+
+Measured basis: TOOLSMITH's review counted 17 of `src`'s top-level modules in one strongly connected
+component (357k of 359k prod LOC). Re-measured at `origin/main` 2026-12-25 for this bump: 27
+top-level directories under `src/`; outbound `crate::` edges `relevance` 0 lines / `error` 0 lines /
+`rtk` 2 lines (control armed — `rtk` non-zero, so the same `git grep` reads the zeros); 3,611 lines
+carrying `pub(crate)`. `rtk` is the one live candidate, two refs from a seam.
+
+| | |
+|---|---|
+| file | `reference-fleet-build-ship.md`, +6 lines in `§Coding & Testing Standards [LANE]` (102 → 108 lines, 15,889 → 16,616 B) |
+| law (declared) | 1 skill-repo file |
+| commits | `75ba572c0` (the rule), `6f5b5f224` (battery receipt at `75ba572c0`) |
+| battery | 1140 passed, 6 skipped, 0 failed — run `local-20261225T201912Z-383980`, tree_changed=false |
+
 ## v0.4.423 — the undeclared session-notify law edit is committed and published
 
 `session-notify.md` carried an 80-line uncommitted hunk (mtime 2026-12-24 21:23:38Z, same window as the
