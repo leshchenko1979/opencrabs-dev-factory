@@ -66,10 +66,11 @@
   as a queue condition. `RC-CONTRACT.md` keeps the rc-9 row as history only.
 - **CI gate** — the `gate.yml` dispatch on a worktree/PR head branch: four jobs —
   `fmt` (soft-fail) + `clippy --all-features` + the blocking verdict `rust-tests`
-  (`cargo nextest run --cargo-profile ci --features <shipped set>`) + a SEPARATE
-  `cargo test --doc` step, because nextest never runs doctests. The ONLY code-test locus,
-  and it gates the way IN to a landing. Legacy synonyms "CI lint gate" / "lint gate" mean
-  THIS gate.
+  (`cargo nextest run --cargo-profile ci --features <shipped set>`). The separate
+  `cargo test --doc` step was DELETED 2026-12-25 (#427 — its 3 runnable doctests became
+  unit tests and the illustrative fences became `text`), so nextest is the whole test
+  verdict. The ONLY code-test locus, and it gates the way IN to a landing.
+  Legacy synonyms "CI lint gate" / "lint gate" mean THIS gate.
 - **ORDER gates** — the 4 pure-git pre-dispatch checks inside
   `oc-build ship` (SHAPE / EXISTENCE / CONTAINMENT / SIGNATURE); no cargo.
 - **S2 / S3** — deploy pipeline stages: S2 = sha-bound poll + auto-swap on
