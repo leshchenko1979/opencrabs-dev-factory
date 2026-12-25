@@ -1,0 +1,683 @@
+#!/usr/bin/env bash
+# =============================================================================
+# oc-opt-refresh — install an ALREADY-BUILT optimised OpenCrabs binary to a
+# SECOND path and restart ONLY the two user-facing daemons onto it
+# (leshchenko1979/opencrabs-dev-factory#426).
+#
+# WHY A SECOND PATH. The ops daemon runs /usr/local/bin/opencrabs and must keep
+# running it untouched. The optimised build serves the user-facing daemons
+# only, from $OC_OPT_INSTALL (default /usr/local/bin/opencrabs-opt). This tool
+# NEVER installs to /usr/local/bin/opencrabs and NEVER restarts the ops unit
+# (opencrabs-ops.service): the UNITS set below is the WHOLE reach of install
+# and restart, and selftest arm 426-ops-never-touched greps both this file's
+# CODE lines and the runtime systemctl log for the ops unit's name — the name
+# may appear in header prose (so the scan is not blind) but never in an
+# install or restart context.
+#
+# THE CONTRACT, in order (each a hard gate):
+#   1. TAG      resolve the release tag: --tag <t>, else $OC_OPT_TAG, else
+#               `opt-latest`. An explicit --tag ALWAYS beats the env fallback.
+#   2. DOWNLOAD `gh release download <tag> --repo <repo>` fetches BOTH the
+#               tarball opencrabs-opt-linux-amd64.tar.gz and its SHA256SUMS.
+#   3. DIGEST   sha256(tarball) is compared against the SHA256SUMS line FOR
+#               THAT EXACT FILENAME. A tag is a mutable locator; the digest is
+#               the identity — a mismatch is never "close enough".
+#   4. MEMBER   the tarball must carry the `opencrabs` member; it is extracted
+#               and its sha256 becomes the installed identity this tool prints.
+#   5. INSTALL  atomically: stage into a temp file in the DEST dir, chmod 0755,
+#               chown 0:0 (as root), re-verify the staged bytes, then mv. A
+#               partial download never reaches the install path.
+#   6. RESTART  systemctl --user restart on BOTH units in UNITS — skipped by
+#               --binary-only and --dry-run.
+#   7. VERIFY   per restarted unit: MainPID -> readlink -f /proc/<pid>/exe ->
+#               sha256sum, compared to the INSTALLED file's sha256. Any
+#               mismatch is a failure of this tool (rc 5), never a warning.
+#
+# rc contract (row `oc-opt-refresh` in tools/docs/RC-CONTRACT.md):
+#   0 installed AND post-verified, a clean no-op, or --dry-run verified
+#   1 usage error (unknown flag, missing value, bad tag shape)
+#   2 refused BEFORE any change (install dir not writable, systemctl --user
+#     unreachable)
+#   3 DOWNLOAD-OR-DIGEST (gh missing/failed, asset absent, sha256 mismatch,
+#     tarball lacks the opencrabs member)
+#   4 INSTALL (staged write or install failed)
+#   5 POST-VERIFY (a restarted unit's MainPID exe sha != the installed sha, or
+#     its restart command failed so the unit cannot be on the new binary)
+#
+# STDOUT carries EXACTLY ONE machine line on success (see usage()). Every
+# diagnostic — including the accepted tag, repo and digests — goes to STDERR.
+#
+# Env hooks (defaults in brackets): OC_OPT_TAG [opt-latest] ·
+# OC_OPT_INSTALL [/usr/local/bin/opencrabs-opt] ·
+# OC_OPT_REPO [leshchenko1979/opencrabs] · OC_OPT_GH [gh]. The unit set is NOT
+# overridable on purpose: the reach of a restart is a decision, not a knob.
+# =============================================================================
+set -u
+set -o pipefail   # F7 (lens F, v0.4.72): pipeline failures are never masked
+# --- oc-root bootstrap: resolve the tools dir at ANY depth (tools/lib/oc-root.sh)
+_oc_r="$(cd "$(dirname "$0")" 2>/dev/null && pwd)" || _oc_r="."; _oc_d="$_oc_r"; while [ "$_oc_r" != "/" ] && [ "$_oc_r" != "." ] && ! { [ -f "$_oc_r/lib/oc-root.sh" ] && [ ! -L "$_oc_r/lib" ]; } && [ "$(basename "$_oc_r")" != "tools" ]; do _oc_r="$(dirname "$_oc_r")"; done
+if [ "$(basename "$_oc_r")" = "tools" ]; then _oc_d="$_oc_r"; fi
+if [ -f "$_oc_r/lib/oc-root.sh" ] && [ ! -L "$_oc_r/lib" ]; then . "$_oc_r/lib/oc-root.sh"; else OC_TOOLS_DIR="$(cd "$_oc_d" && pwd)"; fi
+_OC_LIB="$OC_TOOLS_DIR/lib/oc-log.sh"   # unified tools log (D0, 2026-08-28)
+if [ -f "$_OC_LIB" ]; then source "$_OC_LIB"; oc_log_init "oc-opt-refresh" "$@"; else oc_log_init() { :; }; oc_log_extra() { :; }; oc_log_finish() { :; }; oc_log_scan() { return 4; }; oc_log_rotate() { :; }; oc_log_flood_guard() { :; }; fi
+
+PROG="oc-opt-refresh"
+REPO="${OC_OPT_REPO:-leshchenko1979/opencrabs}"
+GH="${OC_OPT_GH:-gh}"
+INSTALL="${OC_OPT_INSTALL:-/usr/local/bin/opencrabs-opt}"
+ASSET="opencrabs-opt-linux-amd64.tar.gz"
+SUMS="SHA256SUMS"
+# THE UNIT SET: the two daemons that serve users and get the optimised binary.
+# The ops unit is deliberately absent — see the header (arm 426-ops-never-touched).
+UNITS="opencrabs.service opencrabs-family.service"
+UNIT_N=0
+for _u in $UNITS; do UNIT_N=$((UNIT_N+1)); done
+TAG="${OC_OPT_TAG:-opt-latest}"
+TAG_FLAG=""; TAG_SET=0
+DRY=0; BIN_ONLY=0
+WORK=""; EXTRA_TMP=""; STAGE=""
+
+_oc_opt_cleanup() { # merged EXIT trap: temp dirs + the unified tools log
+  local _rc=$?
+  [ -n "$STAGE" ] && rm -f "$STAGE" 2>/dev/null
+  [ -n "$WORK" ] && rm -rf "$WORK" 2>/dev/null
+  [ -n "$EXTRA_TMP" ] && rm -rf "$EXTRA_TMP" 2>/dev/null
+  oc_log_finish "$_rc"
+}
+trap _oc_opt_cleanup EXIT
+
+fail() { local _frc="$1"; shift; echo "$PROG: $*" >&2; exit "$_frc"; }
+
+usage() { # C-#3: --help/-h answers 0 on STDOUT; a usage error is rc 1 on STDERR
+  local fd=2
+  [ "${1:-1}" = 0 ] && fd=1
+  {
+    echo "Usage: oc-opt-refresh [--tag <t>] [--dry-run] [--binary-only] [--selftest]"
+    echo "       oc-opt-refresh --help"
+    echo ""
+    echo "Install the already-built optimised OpenCrabs binary from a release to a SECOND path"
+    echo "and restart ONLY the two user-facing daemons onto it."
+    echo ""
+    echo "  install path  \$OC_OPT_INSTALL [${INSTALL}]"
+    echo "  release repo  \$OC_OPT_REPO [$REPO]  ·  gh binary \$OC_OPT_GH [$GH]"
+    echo "  units restarted (both, always): $UNITS"
+    echo "  NEVER installed to /usr/local/bin/opencrabs and NEVER restarted: the ops unit."
+    echo ""
+    echo "Release provenance: the asset $ASSET is downloaded with $SUMS and its sha256 is"
+    echo "compared with the $SUMS line FOR THAT EXACT FILENAME. A tag is a mutable locator;"
+    echo "the digest is the identity."
+    echo ""
+    echo "Flags:"
+    echo "  --tag <t>       release tag (default opt-latest; \$OC_OPT_TAG is the fallback and an"
+    echo "                  explicit --tag always beats it)"
+    echo "  --dry-run       download + verify + report the shas; change NOTHING"
+    echo "  --binary-only   install + verify the installed bytes; skip both restarts"
+    echo "  --selftest      hermetic selftest (stubbed gh/systemctl/ssh, no network)"
+    echo "  -h, --help      this text (rc 0 on stdout)"
+    echo ""
+    echo "Success lines (STDOUT, exactly one line, nothing else):"
+    echo "  OPT-DEPLOYED sha=<64 hex> units=2      installed AND post-verified (or a clean no-op)"
+    echo "  OPT-BINARY-ONLY sha=<64 hex> units=0   --binary-only: installed + byte-verified"
+    echo "  OPT-DRY-RUN sha=<64 hex> tarball=<64 hex> units=0   --dry-run: verified only"
+    echo "  sha= is the sha256 of the installed binary (the extracted opencrabs member)."
+    echo "  Every diagnostic goes to STDERR."
+    echo ""
+    echo "Exit: 0 installed and post-verified / clean no-op / dry-run verified"
+    echo "      1 usage error (unknown flag, missing value, bad tag shape)"
+    echo "      2 refused BEFORE any change (install dir not writable, systemctl --user unreachable)"
+    echo "      3 DOWNLOAD-OR-DIGEST (gh missing/failed, asset absent, sha256 mismatch, no opencrabs member)"
+    echo "      4 INSTALL (staged write or install failed)"
+    echo "      5 POST-VERIFY (a restarted unit's MainPID exe sha != the installed sha)"
+  } >&$fd
+}
+
+unit_exe_sha() { # $1=unit ; prints the sha256 of the exe its MainPID runs (rc 1 if unreadable)
+  local u="${1:-}" pid exe
+  pid="$(systemctl --user show "$u" -p MainPID --value 2>/dev/null | tr -d '[:space:]')" || return 1
+  case "${pid:-}" in ''|0|*[!0-9]*) return 1 ;; esac
+  exe="$(readlink -f "/proc/$pid/exe" 2>/dev/null)" || return 1
+  [ -n "$exe" ] && [ -f "$exe" ] || return 1
+  sha256sum "$exe" 2>/dev/null | awk '{print $1}'
+}
+
+# =============================================================================
+# selftest — FULLY HERMETIC: gh, systemctl and ssh are stubs in a temp PATH dir,
+# no network, every arm installs into a temp dir (never /usr/local/bin), and the
+# arm list is printed one `ok`/`bad` line per arm so the count is auditable.
+# =============================================================================
+selftest() {
+  # ---- #426: the ambient environment is stripped FIRST ----------------------
+  # factory#424: a previous worker lost an hour to an ambient variable
+  # outranking an explicit one. Every arm below starts from the same EMPTY
+  # slate, so nothing the caller's session exported can steer an arm.
+  local _orig_path="${PATH:-}"
+  unset OPENCRABS_SESSION_ID OC_ACTOR OC_DEPLOY_STAGE OC_DEPLOY_STATE_DIR \
+        OC_DEPLOY_REPO OC_OPT_TAG OC_OPT_INSTALL OC_OPT_REPO OC_OPT_GH \
+        OC_SWAP_UNIT OC_SWAP_IN_UNIT_CGROUP OC_LOG_FIXTURE OC_TOOLS_LOG \
+        BATTERY_IN_CHUNK OC_SELFTEST_TIMEOUT \
+        STUB426_LOG STUB426_GH_FIXTURES STUB426_GH_FAIL STUB426_NOBUS \
+        STUB426_EXE_FILE STUB426_DECOY_UNIT STUB426_DECOY_EXE STUB426_PIDDIR
+  PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin${_orig_path:+:$_orig_path}"
+  export PATH
+  export OC_TOOLS_NOLOG=1   # fixtures below never append a tools.log row
+
+  local npass=0 nfail=0 d="" SLEEP="" fx="" ip="" log="" o="" e="" rc=0 \
+        want="" tarsha="" why="" ENV426=()
+  d="$(mktemp -d 2>/dev/null)" || { echo "$PROG: selftest: mktemp failed" >&2; return 1; }
+  EXTRA_TMP="$d"
+
+  # The post-verify arms need a REAL ELF, so that /proc/<pid>/exe points AT the
+  # installed file (a shell script's exe would be the interpreter). `sleep` is
+  # an ELF64 on every Linux box; without one the post-verify arms cannot be
+  # driven at all, and this says so instead of passing vacuously.
+  SLEEP="$(command -v sleep 2>/dev/null || true)"
+  if [ -z "$SLEEP" ] \
+     || [ "$(head -c4 "$SLEEP" 2>/dev/null | od -An -tx1 | tr -d ' \n')" != "7f454c46" ]; then
+    echo "selftest: no ELF sleep binary on this host — the post-verify arms cannot be driven" >&2
+    rm -rf "$d"; EXTRA_TMP=""; return 1
+  fi
+
+  ok()  { npass=$((npass+1)); printf 'ok   %s\n' "$1"; }
+  bad() { nfail=$((nfail+1)); printf 'bad  %s: %s\n' "$1" "${2:-}"; }
+
+  # ---------------------------------------------------------------- stubs ---
+  mkdir -p "$d/bin" "$d/pids"
+  cat > "$d/bin/gh" <<'STUB426_GH'
+#!/usr/bin/env bash
+# 426 selftest stub: copies fixture assets, never opens a socket.
+[ -n "${STUB426_LOG:-}" ] && printf 'gh %s\n' "$*" >> "$STUB426_LOG"
+if [ "${STUB426_GH_FAIL:-0}" = "1" ]; then echo "gh: simulated transport failure" >&2; exit 1; fi
+if [ "${1:-}" = "release" ] && [ "${2:-}" = "download" ]; then
+  shift 2
+  dir=""; pats=()
+  while [ $# -gt 0 ]; do
+    case "${1:-}" in
+      --dir)     dir="${2:-}"; shift 2 ;;
+      --pattern) pats+=("${2:-}"); shift 2 ;;
+      --repo)    shift 2 ;;
+      --*)       shift ;;
+      *)         shift ;;
+    esac
+  done
+  miss=0
+  for p in ${pats[@]+"${pats[@]}"}; do
+    if [ -n "$dir" ] && [ -f "${STUB426_GH_FIXTURES:-}/$p" ]; then
+      cp -f "${STUB426_GH_FIXTURES:-}/$p" "$dir/$p" || exit 1
+    else
+      echo "no assets match the file pattern '$p'" >&2
+      miss=1
+    fi
+  done
+  [ "$miss" = 0 ] && exit 0
+  exit 1
+fi
+echo "gh: unsupported stub invocation: $*" >&2
+exit 1
+STUB426_GH
+
+  cat > "$d/bin/systemctl" <<'STUB426_SYSTEMCTL'
+#!/usr/bin/env bash
+# 426 selftest stub: records every invocation; `restart` spawns a real ELF so
+# /proc/<pid>/exe is measurable, `show -p MainPID` answers the recorded pid.
+[ -n "${STUB426_LOG:-}" ] && printf 'systemctl %s\n' "$*" >> "$STUB426_LOG"
+[ "${1:-}" = "--user" ] && shift
+case "${1:-}" in
+  show-environment)
+    if [ "${STUB426_NOBUS:-0}" = "1" ]; then
+      echo "Failed to connect to bus: No such file or directory" >&2
+      exit 1
+    fi
+    exit 0 ;;
+  show)
+    unit="${2:-}"; pf="${STUB426_PIDDIR:-}/$unit.pid"
+    if [ -n "$unit" ] && [ -f "$pf" ]; then cat "$pf"; else echo 0; fi
+    exit 0 ;;
+  restart)
+    unit="${2:-}"
+    exe="${STUB426_EXE_FILE:-}"
+    if [ -n "${STUB426_DECOY_UNIT:-}" ] && [ "$unit" = "$STUB426_DECOY_UNIT" ]; then
+      exe="${STUB426_DECOY_EXE:-}"
+    fi
+    if [ -n "$exe" ] && [ -x "$exe" ]; then
+      "$exe" 600 >/dev/null 2>&1 &   # >/dev/null: never hold the caller's pipe open
+      echo "$!" > "${STUB426_PIDDIR:-}/$unit.pid"
+      # APPEND, not overwrite: every arm restarts the same two units, so a
+      # per-unit pid file alone would forget the previous arm's process and the
+      # teardown would leak one sleep per arm (measured: 4 strays per run).
+      printf '%s\n' "$!" >> "${STUB426_PIDDIR:-}/all.pids"
+    fi
+    exit 0 ;;
+  *) exit 0 ;;
+esac
+STUB426_SYSTEMCTL
+
+  cat > "$d/bin/ssh" <<'STUB426_SSH'
+#!/usr/bin/env bash
+# 426 selftest stub: this tool must never open a remote shell.
+[ -n "${STUB426_LOG:-}" ] && printf 'ssh %s\n' "$*" >> "$STUB426_LOG"
+echo "ssh: stub — this tool must never open a remote shell" >&2
+exit 99
+STUB426_SSH
+  chmod 0755 "$d/bin/gh" "$d/bin/systemctl" "$d/bin/ssh"
+
+  # --------------------------------------------------- fixture + runner -----
+  mkfixture() { # $1=fixtures dir ; $2=good|bad-digest|no-asset|no-member
+    local xdir="$1" mode="${2:-good}" tw=""
+    mkdir -p "$xdir" || return 1
+    if [ "$mode" = no-asset ]; then : > "$xdir/$SUMS"; return 0; fi
+    tw="$(mktemp -d "$d/tw.XXXXXX")" || return 1
+    if [ "$mode" = no-member ]; then
+      cp -f "$SLEEP" "$tw/OTHERMEMBER" || { rm -rf "$tw"; return 1; }
+      ( cd "$tw" && tar -czf "$xdir/$ASSET" OTHERMEMBER ) || { rm -rf "$tw"; return 1; }
+    else
+      cp -f "$SLEEP" "$tw/opencrabs" || { rm -rf "$tw"; return 1; }
+      ( cd "$tw" && tar -czf "$xdir/$ASSET" opencrabs ) || { rm -rf "$tw"; return 1; }
+    fi
+    rm -rf "$tw"
+    ( cd "$xdir" && sha256sum "$ASSET" > "$SUMS" ) || return 1
+    if [ "$mode" = bad-digest ]; then
+      printf '%s  %s\n' "$(printf 'deadbeef%.0s' 1 2 3 4 5 6 7 8)" "$ASSET" > "$xdir/$SUMS" || return 1
+    fi
+    return 0
+  }
+
+  run426() { # $1=out $2=err $3=log $4=fixtures $5=install_path ; rest = tool argv
+    local out="$1" err="$2" logf="$3" fxs="$4" ipath="$5"; shift 5
+    env PATH="$d/bin:$PATH" STUB426_LOG="$logf" STUB426_GH_FIXTURES="$fxs" \
+        STUB426_PIDDIR="$d/pids" STUB426_EXE_FILE="$ipath" \
+        OC_OPT_INSTALL="$ipath" OC_OPT_REPO="stub/repo" \
+        ${ENV426[@]+"${ENV426[@]}"} \
+        "$0" "$@" >"$out" 2>"$err"
+  }
+
+  want="$(sha256sum "$SLEEP" | awk '{print $1}')"
+  FXGOOD="$d/fx-good"; mkfixture "$FXGOOD" good || { echo "selftest: fixture setup failed" >&2; rm -rf "$d"; EXTRA_TMP=""; return 1; }
+  tarsha="$(sha256sum "$FXGOOD/$ASSET" | awk '{print $1}')"
+
+  # ============================== 426-happy-path =============================
+  # stubbed gh serves a tarball + matching SHA256SUMS; install lands, both fake
+  # units restart, post-verify passes; rc 0 and stdout is EXACTLY the line.
+  ip="$d/inst-happy/bin/opencrabs-opt"; mkdir -p "$d/inst-happy/bin"
+  printf 'OPT-DEPLOYED sha=%s units=2\n' "$want" > "$d/exp-happy"
+  log="$d/log-happy.txt"; : > "$log"; o="$d/out-happy"; e="$d/err-happy"; ENV426=()
+  run426 "$o" "$e" "$log" "$FXGOOD" "$ip"; rc=$?
+  why=""
+  [ "$rc" = 0 ] || why="$why rc=$rc(want 0)"
+  cmp -s "$o" "$d/exp-happy" || why="$why stdout=$(head -c 160 "$o" | tr '\n' '~')"
+  [ -f "$ip" ] || why="$why install-missing"
+  [ -f "$ip" ] && [ "$(sha256sum "$ip" | awk '{print $1}')" = "$want" ] || why="$why install-sha"
+  [ "$(stat -c %a "$ip" 2>/dev/null)" = 755 ] || why="$why mode=$(stat -c %a "$ip" 2>/dev/null)"
+  if [ "$(id -u)" = 0 ]; then
+    [ "$(stat -c %u:%g "$ip" 2>/dev/null)" = 0:0 ] || why="$why owner=$(stat -c %u:%g "$ip" 2>/dev/null)"
+  fi
+  grep -qF 'systemctl --user restart opencrabs.service' "$log" || why="$why no-restart-opencrabs"
+  grep -qF 'systemctl --user restart opencrabs-family.service' "$log" || why="$why no-restart-family"
+  grep -qF 'gh release download opt-latest --repo stub/repo' "$log" || why="$why gh-argv=$(head -1 "$log")"
+  grep -q '^ssh ' "$log" && why="$why ssh-was-called"
+  if [ -z "$why" ]; then ok 426-happy-path; else bad 426-happy-path "$why | stderr=$(head -c 240 "$e" | tr '\n' ' ')"; fi
+
+  # ============================== 426-digest-mismatch ========================
+  # SHA256SUMS lists a WRONG digest for the tarball -> rc 3, install untouched.
+  ip="$d/inst-digest/bin/opencrabs-opt"; mkdir -p "$d/inst-digest/bin"
+  fx="$d/fx-baddigest"; mkfixture "$fx" bad-digest
+  log="$d/log-digest.txt"; : > "$log"; o="$d/out-digest"; e="$d/err-digest"; ENV426=()
+  run426 "$o" "$e" "$log" "$fx" "$ip"; rc=$?
+  why=""
+  [ "$rc" = 3 ] || why="$why rc=$rc(want 3)"
+  grep -qF 'DIGEST-MISMATCH' "$e" || why="$why no-DIGEST-MISMATCH"
+  [ -e "$ip" ] && why="$why install-path-touched"
+  grep -q '^systemctl --user restart ' "$log" && why="$why restart-attempted"
+  if [ -z "$why" ]; then ok 426-digest-mismatch; else bad 426-digest-mismatch "$why | stderr=$(head -c 200 "$e" | tr '\n' ' ')"; fi
+
+  # ============================== 426-asset-absent ===========================
+  # release has SHA256SUMS but NO tarball -> rc 3.
+  ip="$d/inst-absent/bin/opencrabs-opt"; mkdir -p "$d/inst-absent/bin"
+  fx="$d/fx-noasset"; mkfixture "$fx" no-asset
+  log="$d/log-absent.txt"; : > "$log"; o="$d/out-absent"; e="$d/err-absent"; ENV426=()
+  run426 "$o" "$e" "$log" "$fx" "$ip"; rc=$?
+  why=""
+  [ "$rc" = 3 ] || why="$why rc=$rc(want 3)"
+  grep -qF 'ABSENT' "$e" || why="$why no-ABSENT"
+  [ -e "$ip" ] && why="$why install-path-touched"
+  if [ -z "$why" ]; then ok 426-asset-absent; else bad 426-asset-absent "$why | stderr=$(head -c 200 "$e" | tr '\n' ' ')"; fi
+
+  # ============================== 426-tar-lacks-binary =======================
+  # digest matches, but the tarball carries no `opencrabs` member -> rc 3.
+  ip="$d/inst-nomember/bin/opencrabs-opt"; mkdir -p "$d/inst-nomember/bin"
+  fx="$d/fx-nomember"; mkfixture "$fx" no-member
+  log="$d/log-nomember.txt"; : > "$log"; o="$d/out-nomember"; e="$d/err-nomember"; ENV426=()
+  run426 "$o" "$e" "$log" "$fx" "$ip"; rc=$?
+  why=""
+  [ "$rc" = 3 ] || why="$why rc=$rc(want 3)"
+  grep -qF "'opencrabs' member" "$e" || why="$why no-member-diagnostic"
+  [ -e "$ip" ] && why="$why install-path-touched"
+  if [ -z "$why" ]; then ok 426-tar-lacks-binary; else bad 426-tar-lacks-binary "$why | stderr=$(head -c 200 "$e" | tr '\n' ' ')"; fi
+
+  # ============================== 426-post-verify-mismatch ===================
+  # one fake unit's MainPID runs a DIFFERENT ELF (a decoy with appended bytes),
+  # so its exe sha reads back != the installed sha -> rc 5, no success line.
+  ip="$d/inst-pv/bin/opencrabs-opt"; mkdir -p "$d/inst-pv/bin"
+  cp -f "$SLEEP" "$d/decoy-elf"; printf '\n#426 decoy payload\n' >> "$d/decoy-elf"; chmod 0755 "$d/decoy-elf"
+  log="$d/log-pv.txt"; : > "$log"; o="$d/out-pv"; e="$d/err-pv"
+  ENV426=("STUB426_DECOY_UNIT=opencrabs-family.service" "STUB426_DECOY_EXE=$d/decoy-elf")
+  run426 "$o" "$e" "$log" "$FXGOOD" "$ip"; rc=$?
+  why=""
+  # fixture controls first: the decoy must RUN and its sha must DIFFER
+  "$d/decoy-elf" 0 >/dev/null 2>&1 || why="$why decoy-does-not-run"
+  [ "$(sha256sum "$d/decoy-elf" | awk '{print $1}')" != "$want" ] || why="$why decoy-sha-equals-installed"
+  [ "$rc" = 5 ] || why="$why rc=$rc(want 5)"
+  grep -qF 'POST-VERIFY' "$e" || why="$why no-POST-VERIFY"
+  [ -s "$o" ] && why="$why stdout-not-empty-on-failure"
+  [ -f "$ip" ] && [ "$(sha256sum "$ip" | awk '{print $1}')" = "$want" ] || why="$why install-did-not-land"
+  if [ -z "$why" ]; then ok 426-post-verify-mismatch; else bad 426-post-verify-mismatch "$why | stderr=$(head -c 200 "$e" | tr '\n' ' ')"; fi
+
+  # ============================== 426-ops-never-touched ======================
+  # non-vacuity: the ops unit's name IS present in this tool's source (header
+  # prose), and the arm proves it is never named in CODE nor in the runtime log.
+  # The name is assembled from two pieces so THIS arm's own text is not a hit.
+  ops="opencrabs-""ops.service"
+  why=""
+  hits="$(grep -nF "$ops" "$0" 2>/dev/null || true)"
+  [ -n "$hits" ] || why="$why scan-blind(no-name-anywhere-in-source)"
+  noncode="$(printf '%s\n' "$hits" | awk '{ s=$0; sub(/^[0-9]+:/,"",s); sub(/^[[:space:]]+/,"",s); if (substr(s,1,1) != "#") print $0 }')"
+  [ -z "$noncode" ] || why="$why source-code-names-ops$(printf '%s' "$noncode" | head -c 120)"
+  nrest="$(grep -c '^systemctl --user restart ' "$d/log-happy.txt" 2>/dev/null || true)"
+  [ "${nrest:-0}" = 2 ] || why="$why restarts=${nrest:-0}(want exactly 2)"
+  grep -qF "$ops" "$d/log-happy.txt" && why="$why runtime-log-names-ops"
+  grep -qF 'OC_OPT_INSTALL:-/usr/local/bin/opencrabs-opt' "$0" || why="$why install-default-not-the-opt-path"
+  if [ -z "$why" ]; then ok 426-ops-never-touched; else bad 426-ops-never-touched "$why"; fi
+
+  # ============================== 426-dry-run-changes-nothing ================
+  # --dry-run: install path stays ABSENT, no restart; then a PRE-EXISTING file
+  # at the install path keeps its bytes AND its inode.
+  ip="$d/inst-dry/bin/opencrabs-opt"; mkdir -p "$d/inst-dry/bin"
+  printf 'OPT-DRY-RUN sha=%s tarball=%s units=0\n' "$want" "$tarsha" > "$d/exp-dry"
+  log="$d/log-dry.txt"; : > "$log"; o="$d/out-dry"; e="$d/err-dry"; ENV426=()
+  run426 "$o" "$e" "$log" "$FXGOOD" "$ip" --dry-run; rc=$?
+  why=""
+  [ "$rc" = 0 ] || why="$why rc=$rc(want 0)"
+  [ -e "$ip" ] && why="$why install-path-created"
+  cmp -s "$o" "$d/exp-dry" || why="$why stdout=$(head -c 160 "$o" | tr '\n' '~')"
+  grep -q '^systemctl --user restart ' "$log" && why="$why restart-logged"
+  grep -qF 'gh release download' "$log" || why="$why no-download(blind)"
+  printf 'preexisting-bytes\n' > "$ip"
+  local _pre_sha _pre_ino
+  _pre_sha="$(sha256sum "$ip" | awk '{print $1}')"; _pre_ino="$(stat -c %i "$ip")"
+  : > "$log"; o="$d/out-dry2"; e="$d/err-dry2"
+  run426 "$o" "$e" "$log" "$FXGOOD" "$ip" --dry-run; rc=$?
+  [ "$rc" = 0 ] || why="$why rc2=$rc(want 0)"
+  [ "$(sha256sum "$ip" | awk '{print $1}')" = "$_pre_sha" ] || why="$why preexisting-bytes-changed"
+  [ "$(stat -c %i "$ip")" = "$_pre_ino" ] || why="$why preexisting-inode-changed"
+  grep -q '^systemctl --user restart ' "$log" && why="$why restart-logged-2nd"
+  if [ -z "$why" ]; then ok 426-dry-run-changes-nothing; else bad 426-dry-run-changes-nothing "$why | stderr=$(head -c 200 "$e" | tr '\n' ' ')"; fi
+
+  # ============================== 426-tag-from-env ===========================
+  # $OC_OPT_TAG resolves, the built-in default resolves, and an explicit --tag
+  # BEATS the env fallback (the #426 addition).
+  ip="$d/inst-tag/bin/opencrabs-opt"; mkdir -p "$d/inst-tag/bin"
+  why=""
+  log="$d/log-tag-a.txt"; : > "$log"; o="$d/out-tag-a"; e="$d/err-tag-a"; ENV426=("OC_OPT_TAG=opt-latest")
+  run426 "$o" "$e" "$log" "$FXGOOD" "$ip" --dry-run; rc=$?
+  [ "$rc" = 0 ] || why="$why env-rc=$rc"
+  grep -qF 'gh release download opt-latest ' "$log" || why="$why env-not-resolved"
+  log="$d/log-tag-b.txt"; : > "$log"; o="$d/out-tag-b"; e="$d/err-tag-b"; ENV426=("OC_OPT_TAG=env-tag")
+  run426 "$o" "$e" "$log" "$FXGOOD" "$ip" --tag flag-tag --dry-run; rc=$?
+  [ "$rc" = 0 ] || why="$why flag-rc=$rc"
+  grep -qF 'gh release download flag-tag ' "$log" || why="$why flag-not-resolved"
+  grep -qF 'download env-tag' "$log" && why="$why env-beat-flag"
+  log="$d/log-tag-c.txt"; : > "$log"; o="$d/out-tag-c"; e="$d/err-tag-c"; ENV426=()
+  run426 "$o" "$e" "$log" "$FXGOOD" "$ip" --dry-run; rc=$?
+  [ "$rc" = 0 ] || why="$why default-rc=$rc"
+  grep -qF 'gh release download opt-latest ' "$log" || why="$why default-not-opt-latest"
+  if [ -z "$why" ]; then ok 426-tag-from-env; else bad 426-tag-from-env "$why"; fi
+
+  # ============================== 426-binary-only-skips-restarts =============
+  # --binary-only installs + byte-verifies and touches NO unit; it must not even
+  # need the user bus (STUB426_NOBUS=1 proves the preflight was skipped).
+  ip="$d/inst-bonly/bin/opencrabs-opt"; mkdir -p "$d/inst-bonly/bin"
+  printf 'OPT-BINARY-ONLY sha=%s units=0\n' "$want" > "$d/exp-bonly"
+  log="$d/log-bonly.txt"; : > "$log"; o="$d/out-bonly"; e="$d/err-bonly"; ENV426=("STUB426_NOBUS=1")
+  run426 "$o" "$e" "$log" "$FXGOOD" "$ip" --binary-only; rc=$?
+  why=""
+  [ "$rc" = 0 ] || why="$why rc=$rc(want 0)"
+  cmp -s "$o" "$d/exp-bonly" || why="$why stdout=$(head -c 160 "$o" | tr '\n' '~')"
+  [ -f "$ip" ] && [ "$(sha256sum "$ip" | awk '{print $1}')" = "$want" ] || why="$why install-sha"
+  grep -q '^systemctl' "$log" && why="$why systemctl-was-called"
+  if [ -z "$why" ]; then ok 426-binary-only-skips-restarts; else bad 426-binary-only-skips-restarts "$why | stderr=$(head -c 200 "$e" | tr '\n' ' ')"; fi
+
+  # ============================== 426-noop-already-deployed ==================
+  # a SECOND run against an already-deployed identical sha is a clean no-op:
+  # same success line, the install inode untouched, and zero restarts.
+  ip="$d/inst-noop/bin/opencrabs-opt"; mkdir -p "$d/inst-noop/bin"
+  log="$d/log-noop.txt"; : > "$log"; o="$d/out-noop1"; e="$d/err-noop1"; ENV426=()
+  run426 "$o" "$e" "$log" "$FXGOOD" "$ip"; rc=$?
+  why=""
+  [ "$rc" = 0 ] || why="$why rc1=$rc"
+  cmp -s "$o" "$d/exp-happy" || why="$why stdout1=$(head -c 120 "$o" | tr '\n' '~')"
+  local _noop_ino; _noop_ino="$(stat -c %i "$ip" 2>/dev/null || true)"
+  : > "$log"; o="$d/out-noop2"; e="$d/err-noop2"
+  run426 "$o" "$e" "$log" "$FXGOOD" "$ip"; rc=$?
+  [ "$rc" = 0 ] || why="$why rc2=$rc"
+  cmp -s "$o" "$d/exp-happy" || why="$why stdout2=$(head -c 120 "$o" | tr '\n' '~')"
+  [ "$(stat -c %i "$ip" 2>/dev/null || true)" = "$_noop_ino" ] || why="$why reinstall-moved-the-inode"
+  grep -q '^systemctl --user restart ' "$log" && why="$why restarted-on-noop"
+  if [ -z "$why" ]; then ok 426-noop-already-deployed; else bad 426-noop-already-deployed "$why | stderr=$(head -c 200 "$e" | tr '\n' ' ')"; fi
+
+  # ============================== 426-usage-rc1 ==============================
+  why=""
+  o="$d/out-u"; e="$d/err-u"
+  "$0" --bogus >"$o" 2>"$e"; rc=$?
+  [ "$rc" = 1 ] || why="$why unknown-flag-rc=$rc"
+  [ -s "$o" ] && why="$why unknown-flag-wrote-stdout"
+  "$0" --tag >"$o" 2>"$e"; rc=$?
+  [ "$rc" = 1 ] || why="$why missing-value-rc=$rc"
+  grep -qF 'unbound variable' "$e" && why="$why unbound-variable-leaked"
+  "$0" --tag 'bad/tag' >"$o" 2>"$e"; rc=$?
+  [ "$rc" = 1 ] || why="$why bad-tag-rc=$rc"
+  "$0" --tag '-x' >"$o" 2>"$e"; rc=$?
+  [ "$rc" = 1 ] || why="$why leading-dash-tag-rc=$rc"
+  "$0" --help >"$o" 2>"$e"; rc=$?
+  [ "$rc" = 0 ] || why="$why help-rc=$rc"
+  [ -s "$o" ] || why="$why help-wrote-nothing-to-stdout"
+  if [ -z "$why" ]; then ok 426-usage-rc1; else bad 426-usage-rc1 "$why"; fi
+
+  # ============================== 426-refused-rc2 ============================
+  # refused BEFORE any change: (a) install dir missing, (b) user bus unreachable.
+  # Both must leave the install path absent AND the gh log empty (no download).
+  why=""
+  log="$d/log-r2.txt"; : > "$log"; o="$d/out-r2"; e="$d/err-r2"; ENV426=()
+  run426 "$o" "$e" "$log" "$FXGOOD" "$d/inst-missing/bin/opencrabs-opt"; rc=$?
+  [ "$rc" = 2 ] || why="$why missing-dir-rc=$rc"
+  grep -q '^gh ' "$log" && why="$why downloaded-before-refusing"
+  grep -qF 'REFUSED' "$e" || why="$why no-REFUSED"
+  ip="$d/inst-nobus/bin/opencrabs-opt"; mkdir -p "$d/inst-nobus/bin"
+  log="$d/log-r2b.txt"; : > "$log"; ENV426=("STUB426_NOBUS=1")
+  run426 "$o" "$e" "$log" "$FXGOOD" "$ip"; rc=$?
+  [ "$rc" = 2 ] || why="$why nobus-rc=$rc"
+  [ -e "$ip" ] && why="$why install-path-touched-on-nobus"
+  grep -q '^gh ' "$log" && why="$why downloaded-before-bus-check"
+  if [ -z "$why" ]; then ok 426-refused-rc2; else bad 426-refused-rc2 "$why | stderr=$(head -c 200 "$e" | tr '\n' ' ')"; fi
+
+  # ---------------------------------------------------------------- verdict --
+  # Teardown: kill EVERY decoy ELF this run spawned (the append-only list), and
+  # then the per-unit pid files (which hold the last arm's pids). Reading only
+  # $unit.pid leaks the earlier arms' processes — they would outlive the run.
+  if [ -f "$d/pids/all.pids" ]; then
+    while IFS= read -r _ap; do
+      [ -n "$_ap" ] && kill "$_ap" 2>/dev/null
+    done < "$d/pids/all.pids"
+  fi
+  for _pf in "$d/pids"/*.pid; do
+    [ -f "$_pf" ] && kill "$(cat "$_pf" 2>/dev/null)" 2>/dev/null
+  done
+  local tot=$((npass+nfail))
+  if [ "$nfail" = 0 ] && [ "$npass" = "$tot" ] && [ "$tot" -ge 12 ]; then
+    echo "selftest OK: $npass/$tot arms (hermetic: stubbed gh/systemctl/ssh, no network)"
+    rm -rf "$d"; EXTRA_TMP=""
+    return 0
+  fi
+  echo "selftest FAIL: $npass/$tot arms passed, $nfail failed (hermetic: stubbed gh/systemctl/ssh)" >&2
+  rm -rf "$d"; EXTRA_TMP=""
+  return 1
+}
+
+# ----------------------------------------------------------------- arg loop --
+while [ $# -gt 0 ]; do
+  case "${1:-}" in
+    --tag)          [ $# -ge 2 ] || { usage; exit 1; }; TAG_FLAG="${2:-}"; TAG_SET=1; shift 2 ;;
+    --dry-run)      DRY=1; shift ;;
+    --binary-only)  BIN_ONLY=1; shift ;;
+    --selftest)     selftest; exit $? ;;
+    -h|--help)      usage 0; exit 0 ;;   # C-#3: help = 0 on STDOUT
+    *)              usage; exit 1 ;;     # rc 1: usage error (this tool's row)
+  esac
+done
+
+# An explicit --tag ALWAYS beats the env fallback (--tag, else $OC_OPT_TAG, else opt-latest).
+if [ "$TAG_SET" = 1 ]; then TAG="$TAG_FLAG"; fi
+printf '%s' "$TAG" | grep -qE '^[A-Za-z0-9][A-Za-z0-9._+-]*$' \
+  || fail 1 "usage: bad tag shape: '$TAG' (letters, digits, . _ + - ; must start with a letter or digit)"
+
+# ------------------------------------------------- preflight: REFUSE (rc 2) --
+if [ "$DRY" != 1 ]; then
+  _dir="$(dirname "$INSTALL")"
+  [ -d "$_dir" ] || fail 2 "REFUSED: install directory '$_dir' does not exist or is not a directory — nothing was downloaded or changed"
+  [ -d "$INSTALL" ] && fail 2 "REFUSED: install path '$INSTALL' is a directory — nothing was changed"
+  _probe="$_dir/.$(basename "$INSTALL").probe.$$"
+  if ! ( : > "$_probe" ) >/dev/null 2>&1; then
+    fail 2 "REFUSED: install directory '$_dir' is not writable (write probe failed) — nothing was changed"
+  fi
+  rm -f "$_probe"
+fi
+if [ "$DRY" != 1 ] && [ "$BIN_ONLY" != 1 ]; then
+  # WORK is created first: the probe's stderr must land in a private temp dir,
+  # never in a shared path (and never in the caller's cwd).
+  WORK="$(mktemp -d "${TMPDIR:-/tmp}/oc-opt-refresh.XXXXXX" 2>/dev/null)" \
+    || fail 4 "INSTALL: cannot create a work dir under ${TMPDIR:-/tmp}"
+  if ! systemctl --user show-environment >/dev/null 2>"$WORK/bus.err"; then
+    fail 2 "REFUSED: systemctl --user is unreachable ($(head -c 200 "$WORK/bus.err" 2>/dev/null | tr '\n' ' ')) — nothing was changed"
+  fi
+fi
+
+[ -n "$WORK" ] || WORK="$(mktemp -d "${TMPDIR:-/tmp}/oc-opt-refresh.XXXXXX" 2>/dev/null)" \
+  || fail 4 "INSTALL: cannot create a work dir under ${TMPDIR:-/tmp}"
+
+# --------------------------------------------------------- 1. DOWNLOAD (rc 3) --
+command -v "$GH" >/dev/null 2>&1 \
+  || fail 3 "DOWNLOAD: gh is not available ('$GH' not found on PATH) — nothing was changed"
+DL="$WORK/dl"; mkdir -p "$DL" || fail 4 "INSTALL: cannot create the download dir $DL"
+if ! "$GH" release download "$TAG" --repo "$REPO" --pattern "$ASSET" --pattern "$SUMS" --dir "$DL" \
+      >"$WORK/gh.out" 2>"$WORK/gh.err"; then
+  _ghmsg="$(head -c 300 "$WORK/gh.err" 2>/dev/null | tr '\n' ' ')"
+  if [ ! -f "$DL/$ASSET" ]; then
+    fail 3 "DOWNLOAD: asset $ASSET is ABSENT from release $TAG on $REPO (gh: ${_ghmsg:-no stderr})"
+  fi
+  fail 3 "DOWNLOAD: gh failed for release $TAG on $REPO: ${_ghmsg:-no stderr}"
+fi
+[ -f "$DL/$ASSET" ] || fail 3 "DOWNLOAD: asset $ASSET is ABSENT from release $TAG on $REPO (gh exited 0 without the file)"
+[ -f "$DL/$SUMS" ]  || fail 3 "DOWNLOAD: $SUMS is ABSENT from release $TAG on $REPO"
+
+# ----------------------------------------------------------- 2. DIGEST (rc 3) --
+TARSHA="$(sha256sum "$DL/$ASSET" | awk '{print $1}')"
+[ -n "$TARSHA" ] || fail 3 "DIGEST: cannot hash the downloaded tarball $DL/$ASSET"
+want_sha="$(awk -v f="$ASSET" '{ n=$2; sub(/^\*/,"",n); if (n == f) { print $1; exit } }' "$DL/$SUMS")"
+[ -n "$want_sha" ] || fail 3 "DIGEST: $SUMS carries no line for the exact filename $ASSET (a digest for some other file is no provenance for this one)"
+want_sha="$(printf '%s' "$want_sha" | tr 'A-F' 'a-f')"
+case "$want_sha" in *[!0-9a-f]*) fail 3 "DIGEST: malformed sha256 for $ASSET in $SUMS: '$want_sha'" ;; esac
+[ "${#want_sha}" = 64 ] || fail 3 "DIGEST: sha256 for $ASSET in $SUMS is ${#want_sha} chars, want 64"
+# A TAG IS A MUTABLE LOCATOR; THE DIGEST IS THE IDENTITY.
+if [ "$TARSHA" != "$want_sha" ]; then
+  fail 3 "DIGEST-MISMATCH: $ASSET from release $TAG on $REPO has sha256 $TARSHA but the $SUMS line for $ASSET says $want_sha — refusing (never trust the tag name for provenance)"
+fi
+echo "$PROG: tag=$TAG repo=$REPO asset=$ASSET tarball_sha=$TARSHA verified against $SUMS" >&2
+
+# ----------------------------------------------------------- 3. MEMBER (rc 3) --
+members="$(tar -tzf "$DL/$ASSET" 2>"$WORK/tar.err")" \
+  || fail 3 "DOWNLOAD: $ASSET is not a readable gzip tar ($(head -c 200 "$WORK/tar.err" 2>/dev/null | tr '\n' ' '))"
+member="$(printf '%s\n' "$members" | awk '$0 == "opencrabs" || $0 == "./opencrabs" { print; exit }')"
+[ -n "$member" ] || fail 3 "DOWNLOAD: tarball $ASSET carries NO 'opencrabs' member — nothing to install (members: $(printf '%s' "$members" | tr '\n' ' ' | head -c 200))"
+UNPACK="$WORK/unpack"; mkdir -p "$UNPACK" || fail 4 "INSTALL: cannot create the unpack dir $UNPACK"
+tar -xzf "$DL/$ASSET" -C "$UNPACK" "$member" >/dev/null 2>"$WORK/tar.err" \
+  || fail 3 "DOWNLOAD: cannot extract member '$member' from $ASSET ($(head -c 200 "$WORK/tar.err" 2>/dev/null | tr '\n' ' '))"
+BINSHA="$(sha256sum "$UNPACK/$member" 2>/dev/null | awk '{print $1}')"
+case "$BINSHA" in ""|*[!0-9a-f]*) fail 3 "DIGEST: cannot hash the extracted opencrabs member" ;; esac
+[ "${#BINSHA}" = 64 ] || fail 3 "DIGEST: extracted opencrabs member sha is ${#BINSHA} chars, want 64"
+
+# ---------------------------------------------------------- --dry-run stops --
+if [ "$DRY" = 1 ]; then
+  echo "$PROG: DRY RUN: tag=$TAG repo=$REPO install=$INSTALL binary_sha=$BINSHA — nothing installed, no unit restarted" >&2
+  printf 'OPT-DRY-RUN sha=%s tarball=%s units=0\n' "$BINSHA" "$TARSHA"
+  exit 0
+fi
+
+# ------------------------------------------------------- clean no-op (rc 0) --
+if [ -f "$INSTALL" ] && [ "$(sha256sum "$INSTALL" 2>/dev/null | awk '{print $1}')" = "$BINSHA" ]; then
+  if [ "$BIN_ONLY" = 1 ]; then
+    echo "$PROG: clean no-op: $INSTALL already carries artifact sha $BINSHA (--binary-only: no restart)" >&2
+    printf 'OPT-BINARY-ONLY sha=%s units=0\n' "$BINSHA"
+    exit 0
+  fi
+  _noop=1
+  for _nu in $UNITS; do
+    _ngot="$(unit_exe_sha "$_nu" || true)"
+    [ "$_ngot" = "$BINSHA" ] || { _noop=0; break; }
+  done
+  if [ "$_noop" = 1 ]; then
+    echo "$PROG: clean no-op: $INSTALL already carries sha $BINSHA and all $UNIT_N unit(s) already run it — nothing installed, nothing restarted" >&2
+    printf 'OPT-DEPLOYED sha=%s units=%s\n' "$BINSHA" "$UNIT_N"
+    exit 0
+  fi
+fi
+
+# ----------------------------------------------------------- 4. INSTALL (rc 4) --
+_dir="$(dirname "$INSTALL")"; _base="$(basename "$INSTALL")"
+STAGE="$(mktemp "$_dir/.$_base.stage.XXXXXX" 2>"$WORK/stage.err")" \
+  || fail 4 "INSTALL: cannot create a staging file in '$_dir' ($(head -c 200 "$WORK/stage.err" 2>/dev/null | tr '\n' ' '))"
+cp -f "$UNPACK/$member" "$STAGE" 2>"$WORK/cp.err" \
+  || fail 4 "INSTALL: cannot copy the verified binary into the staging file $STAGE ($(head -c 200 "$WORK/cp.err" 2>/dev/null | tr '\n' ' '))"
+chmod 0755 "$STAGE" || fail 4 "INSTALL: cannot chmod 0755 the staging file $STAGE"
+if [ "$(id -u)" = 0 ]; then
+  chown 0:0 "$STAGE" || fail 4 "INSTALL: cannot chown 0:0 the staging file $STAGE"
+fi
+_got_stage="$(sha256sum "$STAGE" 2>/dev/null | awk '{print $1}')"
+[ "$_got_stage" = "$BINSHA" ] || fail 4 "INSTALL: staged file sha $_got_stage != verified artifact sha $BINSHA"
+mv -f "$STAGE" "$INSTALL" 2>"$WORK/mv.err" \
+  || fail 4 "INSTALL: atomic mv into $INSTALL failed ($(head -c 200 "$WORK/mv.err" 2>/dev/null | tr '\n' ' '))"
+STAGE=""
+SHA="$(sha256sum "$INSTALL" 2>/dev/null | awk '{print $1}')"
+[ "$SHA" = "$BINSHA" ] || fail 4 "INSTALL: installed file $INSTALL has sha $SHA != verified artifact sha $BINSHA"
+
+if [ "$BIN_ONLY" = 1 ]; then
+  echo "$PROG: --binary-only: installed $INSTALL (sha $SHA); both restarts skipped on purpose" >&2
+  printf 'OPT-BINARY-ONLY sha=%s units=0\n' "$SHA"
+  exit 0
+fi
+
+# ------------------------------------------------- 5. RESTART + 6. POST-VERIFY --
+for _u in $UNITS; do
+  if ! systemctl --user restart "$_u" >/dev/null 2>"$WORK/restart.err"; then
+    fail 5 "POST-VERIFY: systemctl --user restart $_u failed ($(head -c 200 "$WORK/restart.err" 2>/dev/null | tr '\n' ' ')) — the unit is NOT on the installed binary"
+  fi
+done
+_nok=0
+for _u in $UNITS; do
+  _pid="$(systemctl --user show "$_u" -p MainPID --value 2>/dev/null | tr -d '[:space:]')"
+  case "${_pid:-}" in
+    ''|0|*[!0-9]*) fail 5 "POST-VERIFY: $_u has no live MainPID after restart (got '${_pid:-}') — it cannot be verified on the installed binary" ;;
+  esac
+  _exe="$(readlink -f "/proc/$_pid/exe" 2>/dev/null || true)"
+  if [ -z "$_exe" ] || [ ! -f "$_exe" ]; then
+    fail 5 "POST-VERIFY: $_u MainPID $_pid has no readable /proc/$_pid/exe (readlink gave '$_exe') — cannot verify the binary it runs"
+  fi
+  _got="$(sha256sum "$_exe" 2>/dev/null | awk '{print $1}')"
+  if [ "$_got" != "$SHA" ]; then
+    fail 5 "POST-VERIFY: $_u (MainPID $_pid) runs $_exe sha $_got, but the installed binary sha is $SHA — MISMATCH (a failure of this tool, not a warning)"
+  fi
+  _nok=$((_nok+1))
+done
+if [ "$_nok" != "$UNIT_N" ]; then
+  fail 5 "POST-VERIFY: only $_nok/$UNIT_N unit(s) post-verified against $SHA"
+fi
+echo "$PROG: installed $INSTALL (sha $SHA, tag $TAG); restarted and post-verified $_nok/$UNIT_N unit(s): $UNITS" >&2
+printf 'OPT-DEPLOYED sha=%s units=%s\n' "$SHA" "$_nok"
+exit 0

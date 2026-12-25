@@ -222,6 +222,7 @@ TOOLS = [
     # 600); the wall this leg contributes is unchanged by the bound, because a
     # bound only costs time when it FIRES.
     ("oc-ship-watch",           600),   # 143 s quiet / 243 s at 4x / fired at 300 s
+    ("oc-opt-refresh",          120),   # 5.9 s (12 hermetic arms, stub gh/systemctl/ssh)
 ]
 # DELIBERATELY ABSENT: `oc-questions`. Its selftest does not finish — it ran
 # past a 300 s wall and leaked /tmp/questions-selftest-* dirs (9 orphans, oldest
