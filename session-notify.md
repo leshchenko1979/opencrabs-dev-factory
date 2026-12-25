@@ -69,7 +69,8 @@ oc://telegram/<chat_id>[/<thread>]     thread=1 => General topic, delivered thre
 oc://discord/<channel_id>
 oc://slack/<channel_id>
 oc://whatsapp/<phone | jid>
-oc://here                              ambient — resolves against the origin stamp
+here (bare token, no scheme)          ambient — resolves against the origin stamp;
+                                       `oc://here` is a PARSE ERROR, never served
 ```
 
 `session_notify`'s `target_session` accepts only the session-shaped subset
