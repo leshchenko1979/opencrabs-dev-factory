@@ -93,7 +93,15 @@
 #                                          and names UNBUMPED-LAW (factory #47)
 #                                          — the failure a version string
 #                                          cannot see, because the missing bump
-#                                          IS the failure
+#                                          IS the failure; and reads the FIRST
+#                                          `^## v` heading of CHANGELOG.md,
+#                                          naming CHANGELOG-ORDER (2026-12-26)
+#                                          when the newest entry is not at the
+#                                          TOP — existence (the C8 gate's grep)
+#                                          never read POSITION, so a newest-
+#                                          first reader's `head` saw the
+#                                          previous version while every field
+#                                          agreed
 #   law-digest                             current law-file digest vs the
 #                                          newest stamped one (RO); rc 0
 #                                          MATCH or NO-BASELINE, 1 DRIFT, 3
@@ -3203,10 +3211,47 @@ cmd_check_version() {
   else
     echo "note: tag check skipped (skill dir is not a git repo) — unmeasurable, not clean"
   fi
+  # 2026-12-26 (measured by HQ): POSITION. The C8 gate greps CHANGELOG.md for the
+  # entry's EXISTENCE (`grep -Eq "^## v$v"`), and nothing read WHERE it sits —
+  # so `## v0.4.425` inserted at line 25, BELOW `## v0.4.424`, passed every check
+  # (all ledger fields agreed, the law digest matched, the tag existed) while a
+  # newest-first reader's `head` saw the PREVIOUS version. A newest-first file
+  # whose newest entry is not first is a record that lies to the reader who
+  # trusts its top. So the FIRST `^## v` heading is read and its version token
+  # (field 2: `v0.4.426` from `## v0.4.426 — ...`) compared to v$sv.
+  #
+  # ABSENCE IS SILENT, deliberately: no CHANGELOG.md, or one carrying no `^## v`
+  # heading at all (the pytest fixture writes `# fixture changelog\n`, and the
+  # selftest fixture starts the same way), is UNMEASURABLE — there is no
+  # position to judge — and it says so rather than reddening. Only a REAL
+  # heading that names another version is a verdict.
+  #
+  # The remedy is a REORDER, never a re-sync: the entry already exists and the
+  # gate that admitted it is an existence grep, so re-running sync re-runs the
+  # same check and cannot move a line. Same discriminator discipline as the tag
+  # shapes above — a remedy that cannot heal the state is worse than no remedy.
+  local orderbad=0 chgwhy="" chgfix="" chghead="" chgf="$SKILL_DIR/CHANGELOG.md"
+  if [ ! -f "$chgf" ]; then
+    echo "note: CHANGELOG order check skipped (no CHANGELOG.md in the skill dir) — unmeasurable, not clean"
+  else
+    chghead="$(grep -m1 '^## v' "$chgf" 2>/dev/null | awk '{print $2}')"
+    if [ -z "$chghead" ]; then
+      echo "note: CHANGELOG order check skipped (no '## v' heading in CHANGELOG.md) — unmeasurable, not clean"
+    elif [ "$chghead" != "v$sv" ]; then
+      orderbad=1
+      chgwhy="CHANGELOG-ORDER: the FIRST '## v' heading in CHANGELOG.md is $chghead but SKILL.md says v$sv — the newest entry belongs at the TOP, so a newest-first reader's head shows the previous version"
+      chgfix="reorder CHANGELOG.md — MOVE the v$sv entry block to the TOP of the file, above every older '## v' heading. A re-sync CANNOT fix position (its gate is an existence grep, so it re-runs the same check and moves no line), so do not re-sync for this"
+    fi
+  fi
   [ -n "$tagwhy" ] && echo "$tagwhy"
-  if [ "$bad" -eq 0 ] && [ "$lawbad" -eq 0 ] && [ "$tagbad" -eq 0 ]; then echo "ok: all fields agree at $sv"; return 0; fi
-  if [ "$bad" -eq 0 ] && [ "$lawbad" -eq 0 ]; then
+  [ -n "$chgwhy" ] && echo "$chgwhy"
+  if [ "$bad" -eq 0 ] && [ "$lawbad" -eq 0 ] && [ "$tagbad" -eq 0 ] && [ "$orderbad" -eq 0 ]; then echo "ok: all fields agree at $sv"; return 0; fi
+  if [ "$bad" -eq 0 ] && [ "$lawbad" -eq 0 ] && [ "$tagbad" -ne 0 ]; then
     echo "CAUSE HALF-LANDED-BUMP: every ledger field agrees with SKILL.md at $sv, but the RELEASE does not — $tagwhy. Heal it: $tagfix."
+    return 1
+  fi
+  if [ "$bad" -eq 0 ] && [ "$lawbad" -eq 0 ] && [ "$orderbad" -ne 0 ]; then
+    echo "CAUSE CHANGELOG-ORDER: every ledger field agrees with SKILL.md at $sv and the RELEASE is tagged, but the RECORD is not newest-first — $chgwhy. Heal it: $chgfix."
     return 1
   fi
   if [ "$bad" -eq 0 ]; then
@@ -3981,6 +4026,19 @@ cmd_selftest() {
     printf '{"verdict":"PASS","fail":0,"pass":499,"ts":"%s","head_sha":"%s","run_id":"selftest-run"%s}\n' \
       "$(now_iso)" "$sha" "$extra" > "$p"
   }
+  # 2026-12-26: the CHANGELOG entry a bump writes goes at the TOP (hq.md Duty 1),
+  # and check-version now READS that position (CHANGELOG-ORDER). So the fixture
+  # writer PREPENDS. An append would model the very record the gate refuses, and
+  # every rc-0 check-version leg below would then redden for the fixture's shape
+  # rather than for the code under test — the fixture-encodes-the-defect class.
+  # Line-based on purpose: the gate reads field 2 of the FIRST `## v` heading
+  # and never the prose under it, so a bare heading plus a title line is enough.
+  chgpre() { # $1 = CHANGELOG path, remaining args = lines placed ABOVE the file
+    local f="$1" tmp; shift
+    tmp="$(mktemp)"
+    { printf '%s\n' "$@"; cat "$f" 2>/dev/null; } > "$tmp"
+    mv "$tmp" "$f"
+  }
   local ME="$0"
   # 2026-12-02: law_digest now REFUSES (rc 1) a declared name that is absent, so
   # every fixture skill dir must carry the WHOLE declared corpus. A fixture that
@@ -4534,7 +4592,7 @@ PAYLOAD
   #     into a refusal. If the stray-guard ever stops refusing this, the arm goes
   #     red and the sentence must be re-derived rather than trusted.
   sed -i 's/^version: .*/version: 0.4.3/' "$R16/skill/SKILL.md"
-  printf '\n## v0.4.3\nrow16 naive remedy\n' >> "$R16/skill/CHANGELOG.md"
+  chgpre "$R16/skill/CHANGELOG.md" "## v0.4.3" "row16 naive remedy" ""
   _r16rcpt
   _r16sync --version 0.4.3 --why "row16 naive remedy, nothing committed" >"$R16/naive.out" 2>&1
   chk "r16-uncommitted-bump-refused" 7 $?
@@ -4572,7 +4630,7 @@ PAYLOAD
   bash "$ME" sync --version 0.4.9 >/dev/null 2>&1; chk "sync-step-gap" 6 $?
   # C8 (v0.4.65): sync refuses a bump whose CHANGELOG entry is missing
   bash "$ME" sync --version 0.4.2 >/dev/null 2>&1; chk "sync-changelog-missing" 6 $?
-  printf '\n## v0.4.2\nfixture receipt\n' >> "$T/skill/CHANGELOG.md"
+  chgpre "$T/skill/CHANGELOG.md" "## v0.4.2" "fixture receipt" ""
   # H-4 (factory #31): a skill-bump row must not ship without its why-text.
   # Every OTHER gate is satisfied here (receipt present, SKILL.md=0.4.2, equal
   # step) and no skill-bump event exists yet, so an empty --why is the ONLY thing
@@ -4638,7 +4696,7 @@ EOF
   mkrcpt "$D151/skill/tools/tests/battery-last.json" "$D151/skill"
   _d151() { OC_LEDGER="$D151/state/workers-ledger.json" OC_SKILL_DIR="$D151/skill" \
     OC_DEPLOY_STATE_DIR="$D151/state" bash "$ME" "$@"; }
-  printf '\n## v0.4.2\ndirty marker probe\n' >> "$D151/skill/CHANGELOG.md"
+  chgpre "$D151/skill/CHANGELOG.md" "## v0.4.2" "dirty marker probe" ""
   sed -i 's/^version: .*/version: 0.4.2/' "$D151/skill/SKILL.md"
   _d151 sync --version 0.4.2 --why "dirty marker control probe" >"$D151/clean.out" 2>&1
   chk "sync151-clean-receipt-rc" 0 $?
@@ -4653,7 +4711,7 @@ EOF
   esac
   jq '.tree_dirty = true' "$D151/skill/tools/tests/battery-last.json" > "$D151/r.json" \
     && mv "$D151/r.json" "$D151/skill/tools/tests/battery-last.json"
-  printf '\n## v0.4.3\ndirty marker probe\n' >> "$D151/skill/CHANGELOG.md"
+  chgpre "$D151/skill/CHANGELOG.md" "## v0.4.3" "dirty marker probe" ""
   sed -i 's/^version: .*/version: 0.4.3/' "$D151/skill/SKILL.md"
   _d151 sync --version 0.4.3 --why "dirty tree marker probe" >"$D151/dirty.out" 2>&1
   chk "sync151-dirty-receipt-rc" 0 $?
@@ -4793,7 +4851,7 @@ EOF
   # 17b-pre (v0.4.157): the stray-guard REFUSES an unrelated dirty path, names it,
   # and writes NO skill-bump event (a refused sync must leave no drift behind).
   sed -i 's/version: 0.4.2/version: 0.4.3/' "$T/skill/SKILL.md"
-  printf '\n## v0.4.3\npayload receipt\n' >> "$T/skill/CHANGELOG.md"
+  chgpre "$T/skill/CHANGELOG.md" "## v0.4.3" "payload receipt" ""
   echo "stray-leg" > "$T/skill/tools/stray-probe.sh"
   STRAY_OUT="$(bash "$ME" sync --version 0.4.3 --why "stray guard probe" 2>&1)"; chk "sync-stray-refused" 7 $?
   case "$STRAY_OUT" in *"stray-probe.sh"*) ok ;; *) bad "sync-stray-names-path" ;; esac
@@ -5025,6 +5083,59 @@ EOF
   git -C "$T/skill" tag -d v0.4.3 >/dev/null 2>&1
   git -C "$T/skill" tag v0.4.3 HEAD >/dev/null 2>&1
   bash "$ME" check-version >/dev/null 2>&1; chk "cv221-repaired-rc" 0 $?
+  # 2026-12-26: POSITION — the C8 gate greps CHANGELOG.md for the entry's
+  # EXISTENCE (`grep -Eq "^## v$v"`) and nothing read WHERE it sits. Measured:
+  # `## v0.4.425` at line 25, BELOW `## v0.4.424`, passed every field, digest and
+  # tag check while a newest-first reader's `head` saw the PREVIOUS version. The
+  # check reads the FIRST `^## v` heading and compares it to v$sv.
+  #   (a) newest entry at the TOP -> rc 0 (the control: without it the refusal
+  #       below could be a permanent false alarm);
+  #   (b) an OLDER heading above it -> rc 1, CHANGELOG-ORDER, remedy = REORDER;
+  #   (c) no `## v` heading at all -> rc 0 + a note (UNMEASURABLE, not clean);
+  #   (d) no CHANGELOG.md -> the same note;
+  #   (e) restored -> clean, so the arms are not a dead end.
+  cp "$T/skill/CHANGELOG.md" "$T/chg.bak"
+  bash "$ME" check-version >"$T/cvord0.out" 2>&1; chk "cvord-control-rc" 0 $?
+  grep -q "ok: all fields agree at 0.4.3" "$T/cvord0.out" && ok \
+    || bad "cvord-control-reads-clean"
+  chgpre "$T/skill/CHANGELOG.md" "## v0.4.1" "an older entry above the newest" ""
+  bash "$ME" check-version >"$T/cvord.out" 2>&1; chk "cvord-reordered-rc" 1 $?
+  grep -q "CHANGELOG-ORDER" "$T/cvord.out" && ok || bad "cvord-names-the-cause"
+  # BOTH versions named: what the head says and what SKILL.md claims. A cause
+  # that names one number leaves the operator to guess which side is wrong.
+  grep -q "is v0.4.1" "$T/cvord.out" && ok || bad "cvord-names-the-heading-it-read"
+  grep -q "SKILL.md says v0.4.3" "$T/cvord.out" && ok || bad "cvord-names-what-skillmd-claims"
+  # DISCRIMINATOR: this shape is NOT a clean verdict, NOT the tag's fault, and
+  # NOT unbumped law — the three other rc-1 branches must not claim it.
+  if grep -q "ok: all fields agree" "$T/cvord.out"; then bad "cvord-is-not-a-clean-verdict"; else ok; fi
+  if grep -q "HALF-LANDED-BUMP" "$T/cvord.out"; then bad "cvord-not-blamed-on-the-tag"; else ok; fi
+  if grep -q "UNBUMPED-LAW" "$T/cvord.out"; then bad "cvord-not-blamed-on-law"; else ok; fi
+  # THE REMEDY. A re-sync CANNOT fix position (its gate is an existence grep, so
+  # it re-runs the same check and moves no line), so the sentence must prescribe
+  # a REORDER and must not send the operator to sync.
+  grep -q "reorder CHANGELOG.md" "$T/cvord.out" && ok || bad "cvord-remedy-names-reorder"
+  grep -q "MOVE the v0.4.3 entry block to the TOP" "$T/cvord.out" && ok \
+    || bad "cvord-remedy-says-move-the-block"
+  if grep -q "equal-version re-sync" "$T/cvord.out"; then bad "cvord-remedy-is-not-resync"; else ok; fi
+  # (c) ZERO headings — the pytest fixture writes exactly this. No position to
+  #     judge is UNMEASURABLE, so it is disclosed and NOT reddened; reddening it
+  #     would be a claim the instrument cannot support.
+  printf '# fixture changelog\n' > "$T/skill/CHANGELOG.md"
+  bash "$ME" check-version >"$T/cvordnote.out" 2>&1; chk "cvord-no-heading-rc" 0 $?
+  grep -q "note: CHANGELOG order check skipped" "$T/cvordnote.out" && ok \
+    || bad "cvord-no-heading-discloses-the-skip"
+  grep -q "unmeasurable, not clean" "$T/cvordnote.out" && ok \
+    || bad "cvord-no-heading-says-unmeasurable"
+  grep -q "ok: all fields agree at 0.4.3" "$T/cvordnote.out" && ok \
+    || bad "cvord-no-heading-is-not-a-refusal"
+  # (d) NO FILE AT ALL — the other silent direction, measured the same way.
+  rm -f "$T/skill/CHANGELOG.md"
+  bash "$ME" check-version >"$T/cvordmiss.out" 2>&1; chk "cvord-missing-file-rc" 0 $?
+  grep -q "note: CHANGELOG order check skipped (no CHANGELOG.md" "$T/cvordmiss.out" && ok \
+    || bad "cvord-missing-file-discloses-the-skip"
+  # (e) RESTORED — the verdict must come back, or the leg is a false-alarm generator.
+  cp "$T/chg.bak" "$T/skill/CHANGELOG.md"; rm -f "$T/chg.bak"
+  bash "$ME" check-version >/dev/null 2>&1; chk "cvord-restored-rc" 0 $?
   # Hand the field mismatch back to the legs below, which manufacture it by
   # setting meta.skill_version alone — this block raised it to 0.4.3 for its
   # clean control, so leaving it there would make the #359 legs pass by never
@@ -5042,7 +5153,7 @@ EOF
   bash "$ME" cadence | grep -q "2/5 WAIT" && ok || bad "cadence-count"   # two skill-bumps (happy + payload-sweep; re-syncs were idempotent)
   for i in 3 4 5 6; do
     sed -i "s/^version: .*/version: 0.4.$i/" "$T/skill/SKILL.md"
-    printf '\n## v0.4.%s\npad receipt\n' "$i" >> "$T/skill/CHANGELOG.md"
+    chgpre "$T/skill/CHANGELOG.md" "## v0.4.$i" "pad receipt" ""
     _rereceipt
     bash "$ME" sync --version "0.4.$i" --why "cadence pad bump" >/dev/null 2>&1
   done
@@ -5079,7 +5190,7 @@ EOF
   bash "$ME" stamp note "0.4.6 ACCEPTED (fixture cycle close)" >/dev/null 2>&1
   bash "$ME" cadence | grep -q "0/5 WAIT" && ok || bad "cadence-reset-on-cycle-close"
   sed -i 's/^version: .*/version: 0.4.7/' "$T/skill/SKILL.md"
-  printf '\n## v0.4.7\nclose-boundary probe\n' >> "$T/skill/CHANGELOG.md"
+  chgpre "$T/skill/CHANGELOG.md" "## v0.4.7" "close-boundary probe" ""
   _rereceipt
   bash "$ME" sync --version 0.4.7 --why "cadence close boundary" >/dev/null 2>&1
   bash "$ME" cadence | grep -q "1/5 WAIT" && ok || bad "cadence-counts-after-close"
@@ -5087,7 +5198,7 @@ EOF
   # shipped-ahead dead zone gains a legal path — multi-step FORWARD jump with
   # mandatory --why; without the flag the old rc6 stands; downgrades refused.
   sed -i 's/^version: .*/version: 0.4.9/' "$T/skill/SKILL.md"
-  printf '\n## v0.4.9\ncatch-up receipt\n' >> "$T/skill/CHANGELOG.md"
+  chgpre "$T/skill/CHANGELOG.md" "## v0.4.9" "catch-up receipt" ""
   bash "$ME" sync --version 0.4.9 >/dev/null 2>&1; chk "sync-catchup-needs-flag" 6 $?
   bash "$ME" sync --version 0.4.9 --catch-up >/dev/null 2>&1; chk "sync-catchup-needs-why" 2 $?
   sed -i 's/^version: .*/version: 0.4.4/' "$T/skill/SKILL.md"
@@ -5310,7 +5421,7 @@ EOF
   }
   # (a) UNDERIVABLE anchor: no 'skill v...' commit exists in the fixture yet, so
   #     the comparison must be SKIPPED out loud and must not read as clean.
-  printf '\n## v0.4.2\nc8 receipt\n' >> "$C8S/CHANGELOG.md"
+  chgpre "$C8S/CHANGELOG.md" "## v0.4.2" "c8 receipt" ""
   C8U="$(c8sync 0.4.2)"; C8URC=$?
   chk "c8-naming-skip-rc" 0 "$C8URC"
   case "$C8U" in *"C8 naming check SKIPPED"*) ok ;; *) bad "c8-naming-skip-note-missing" ;; esac
@@ -5329,7 +5440,7 @@ EOF
   # (c) same commit NAMED in the entry -> SILENT. Both directions, because a
   #     one-way test cannot tell a working check from one that never fires.
   printf 'name: fixture\nversion: 0.4.3\n---\n' > "$C8S/SKILL.md"
-  printf '\n## v0.4.3\nc8 receipt naming %s and #778\n' "$C8SHA" >> "$C8S/CHANGELOG.md"
+  chgpre "$C8S/CHANGELOG.md" "## v0.4.3" "c8 receipt naming $C8SHA and #778" ""
   C8C="$(c8sync 0.4.3)"; chk "c8-naming-named-rc" 0 $?
   case "$C8C" in *"unnamed:"*) bad "c8-naming-not-silent-when-named" ;; *) ok ;; esac
   # (d) THE ANCHOR MUST BE A SYNC, not merely a commit whose subject starts
@@ -5343,7 +5454,7 @@ EOF
   C8D2SHA="$(git -C "$C8S" rev-parse --short HEAD)"
   git -C "$C8S" commit -q --allow-empty -m "skill v0.4.4: bump only (no sync commit here)"
   printf 'name: fixture\nversion: 0.4.4\n---\n' > "$C8S/SKILL.md"
-  printf '\n## v0.4.4\nc8 receipt\n' >> "$C8S/CHANGELOG.md"
+  chgpre "$C8S/CHANGELOG.md" "## v0.4.4" "c8 receipt" ""
   C8D2="$(c8sync 0.4.4)"
   case "$C8D2" in *"unnamed: $C8D2SHA"*) ok ;; *) bad "c8-anchor-not-sync-under-flags ($C8D2SHA)" ;; esac
   # (e) MULTI-WINDOW NOTE. The ledger is authoritative for what published — it
@@ -5353,7 +5464,7 @@ EOF
   #     with no such rows the NOTE must be ABSENT (a note that always fires
   #     carries no information).
   printf 'name: fixture\nversion: 0.4.5\n---\n' > "$C8S/SKILL.md"
-  printf '\n## v0.4.5\nc8 receipt\n' >> "$C8S/CHANGELOG.md"
+  chgpre "$C8S/CHANGELOG.md" "## v0.4.5" "c8 receipt" ""
   C8E0="$(c8sync 0.4.5)"
   case "$C8E0" in *"MORE THAN ONE version window"*) bad "c8-multi-window-note-false-positive" ;; *) ok ;; esac
   # NOTE the target: the C8 block's own ledger, NOT $OC_LEDGER — that variable
@@ -5375,7 +5486,7 @@ EOF
   git -C "$C8S" commit -q -m "runtime-artifacts sweep (B3): tools/tests/battery-last.json (oc-ledger commit-pending --bundle)"
   C8FSHA="$(git -C "$C8S" rev-parse --short HEAD)"
   printf 'name: fixture\nversion: 0.4.6\n---\n' > "$C8S/SKILL.md"
-  printf '\n## v0.4.6\nc8 receipt\n' >> "$C8S/CHANGELOG.md"
+  chgpre "$C8S/CHANGELOG.md" "## v0.4.6" "c8 receipt" ""
   C8F="$(c8sync 0.4.6)"
   case "$C8F" in *"unnamed: $C8FSHA"*) bad "c8-sweeper-listed-as-unnamed" ;; *) ok ;; esac
   case "$C8F" in *"skipped as this tool's own sweeper bookkeeping"*) ok ;; *) bad "c8-sweeper-skip-undisclosed" ;; esac
@@ -5388,7 +5499,7 @@ EOF
   git -C "$C8S" commit -q -m "law: fixture cycle commit (no issue ref)" -m "Session-Id: $OC_ACTOR"
   C8GSHA="$(git -C "$C8S" rev-parse --short HEAD)"
   printf 'name: fixture\nversion: 0.4.7\n---\n' > "$C8S/SKILL.md"
-  printf '\n## v0.4.7\nc8 receipt\n' >> "$C8S/CHANGELOG.md"
+  chgpre "$C8S/CHANGELOG.md" "## v0.4.7" "c8 receipt" ""
   C8G="$(c8sync 0.4.7)"
   case "$C8G" in *"unnamed: $C8GSHA"*) bad "c8-selfcommit-no-issue-listed" ;; *) ok ;; esac
   case "$C8G" in *"skipped as made by THIS syncing session"*) ok ;; *) bad "c8-selfskip-undisclosed" ;; esac
@@ -5399,7 +5510,7 @@ EOF
   git -C "$C8S" commit -q -m "fix(tools): a self-commit that ships real work (#780)" -m "Session-Id: $OC_ACTOR" -m "Issue-Ref: #780"
   C8HSHA="$(git -C "$C8S" rev-parse --short HEAD)"
   printf 'name: fixture\nversion: 0.4.8\n---\n' > "$C8S/SKILL.md"
-  printf '\n## v0.4.8\nc8 receipt\n' >> "$C8S/CHANGELOG.md"
+  chgpre "$C8S/CHANGELOG.md" "## v0.4.8" "c8 receipt" ""
   C8H="$(c8sync 0.4.8)"
   case "$C8H" in *"unnamed: $C8HSHA"*) ok ;; *) bad "c8-selfcommit-with-issue-hidden" ;; esac
   # (i) CORRECTED (2026-09-25, HQ report, verified first-hand): a self-commit
@@ -5413,7 +5524,7 @@ EOF
   git -C "$C8S" commit -q -m "law: name the four #781 commits bundled elsewhere (C8 leg)" -m "Session-Id: $OC_ACTOR"
   C8ISHA="$(git -C "$C8S" rev-parse --short HEAD)"
   printf 'name: fixture\nversion: 0.4.9\n---\n' > "$C8S/SKILL.md"
-  printf '\n## v0.4.9\nc8 receipt\n' >> "$C8S/CHANGELOG.md"
+  chgpre "$C8S/CHANGELOG.md" "## v0.4.9" "c8 receipt" ""
   C8I="$(c8sync 0.4.9)"
   case "$C8I" in *"unnamed: $C8ISHA"*) bad "c8-prose-mention-still-listed ($C8ISHA)" ;; *) ok ;; esac
   case "$C8I" in *"skipped as made by THIS syncing session"*) ok ;; *) bad "c8-prose-mention-skip-undisclosed" ;; esac
@@ -8218,7 +8329,7 @@ EOF
     "$([ -f "$W70/skill-wt/.git" ] && [ ! -d "$W70/skill-wt/.git" ] && echo file || echo other)"
   _cur="$(jq -r '.current_skill_version // "0.4.0"' "$OC_LEDGER")"
   _nxt="$(printf '%s' "$_cur" | awk -F. '{printf "%s.%s.%s", $1, $2, $3+1}')"
-  printf '\n## v%s\nworktree receipt\n' "$_nxt" >> "$W70/skill-wt/CHANGELOG.md"
+  chgpre "$W70/skill-wt/CHANGELOG.md" "## v$_nxt" "worktree receipt" ""
   mkrcpt "$W70/skill-wt/tools/tests/battery-last.json" "$W70/skill-wt"
   echo "wt-stray" > "$W70/skill-wt/tools/wt-stray-probe.sh"
   _wts_out="$(OC_SKILL_DIR="$W70/skill-wt" bash "$ME" sync --version "$_nxt" --why "git70 worktree stray" 2>&1)"; _wts_rc=$?

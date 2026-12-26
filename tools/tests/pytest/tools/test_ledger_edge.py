@@ -158,3 +158,132 @@ def test_sync_row_reads_a_pre_151_receipt_as_clean(ledger_sandbox, run_tool):
     assert "tree dirty" not in row, (
         "an absent tree_dirty read as DIRTY — every pre-#151 receipt would be "
         "relabelled: %r" % row)
+
+# ---------------------------------------------------------------------------
+# 2026-12-26 — POSITION: check-version reads the FIRST `## v` heading
+# ---------------------------------------------------------------------------
+# The C8 gate in `sync` greps CHANGELOG.md for the entry's EXISTENCE
+# (`grep -Eq "^## v$v"`). Nothing read WHERE the entry sits, so `## v0.4.425`
+# inserted at line 25 — BELOW `## v0.4.424` — passed every field check, the law
+# digest and the tag check, while a newest-first reader's `head` saw the
+# PREVIOUS version. A newest-first record whose newest entry is not first is a
+# record that lies to the reader who trusts its top.
+#
+# These legs are the ones the shell selftest cannot carry: they run against the
+# REAL pytest fixture, whose CHANGELOG.md is `# fixture changelog\n` — ONE
+# heading-less file in every other leg in this suite. That shape must keep
+# passing (absence is unmeasurable, not a verdict), and it is the measured
+# constraint the arms are written around.
+def _cv_ready(sandbox):
+    """Put the sandbox in a state where ONLY the changelog position varies.
+
+    Everything else check-version reads is satisfied: the three ledger fields
+    agree with SKILL.md (0.4.2), and the release is TAGGED at a commit whose
+    SKILL.md says 0.4.2 — otherwise the MISSING-TAG branch (rc 1 too) would be
+    the verdict these legs are measuring. The law digest has no baseline in a
+    fresh fixture, which check-version discloses as a note, never a failure.
+    """
+    import subprocess
+    doc = json.loads(sandbox.ledger.read_text())
+    doc["current_skill_version"] = "0.4.2"
+    doc.setdefault("meta", {})
+    doc["meta"]["skill_version"] = "0.4.2"
+    doc["meta"]["current_skill_version"] = "0.4.2"
+    sandbox.ledger.write_text(json.dumps(doc))
+    # commit first, THEN tag: the tag must point at a tree whose SKILL.md says
+    # 0.4.2, or the TAG-MISMATCH branch (rc 1 as well) would be the verdict this
+    # leg reads and it would measure the wrong gate.
+    subprocess.run(["git", "-C", str(sandbox.skill), "add", "-A"],
+                   capture_output=True, text=True, timeout=60)
+    subprocess.run(["git", "-C", str(sandbox.skill), "commit", "-q", "-m",
+                    "fixture at 0.4.2"], capture_output=True, text=True,
+                   timeout=60)
+    subprocess.run(["git", "-C", str(sandbox.skill), "tag", "-f", "v0.4.2"],
+                   capture_output=True, text=True, timeout=60, check=True)
+
+
+def test_check_version_accepts_a_heading_less_changelog(ledger_sandbox, run_tool):
+    """ABSENCE STAYS SILENT — the measured constraint, pinned positively.
+
+    ``ledger_sandbox`` writes ``# fixture changelog\\n``: no ``## v`` heading at
+    all. There is no position to judge, so the check must disclose that it
+    could not measure — and must NOT redden. Every other leg in this suite runs
+    against exactly this file; a check that reddened here would fail the whole
+    battery for a fixture's shape rather than for a defect.
+    """
+    _cv_ready(ledger_sandbox)
+    res = run_tool([str(TOOL), "check-version"], timeout=120)
+    assert res.rc == 0, (
+        "check-version reddened on the fixture's heading-less CHANGELOG.md — "
+        "absence is unmeasurable, not a verdict:\n%s" % res.combined[-800:])
+    assert "note: CHANGELOG order check skipped" in res.combined, (
+        "the skipped position check was not disclosed; silence reads as "
+        "measured:\n%s" % res.combined[-600:])
+    assert "ok: all fields agree at 0.4.2" in res.combined, (
+        "the clean verdict is missing:\n%s" % res.combined[-600:])
+
+
+def test_check_version_reddens_on_an_out_of_order_changelog(ledger_sandbox,
+                                                            run_tool):
+    """The 0.4.425 shape: the newest entry is NOT at the top -> rc 1.
+
+    Discriminating on BOTH sides: the previous leg proves rc 0 with the same
+    fixture and a heading at the top, this one proves rc 1 with an OLDER heading
+    above it. Without the pair a check that always refused would pass here.
+    """
+    _cv_ready(ledger_sandbox)
+    chg = ledger_sandbox.skill / "CHANGELOG.md"
+    # the CURRENT version first -> clean control inside this leg
+    chg.write_text("# fixture changelog\n## v0.4.2\ncurrent entry\n\n")
+    ok = run_tool([str(TOOL), "check-version"], timeout=120)
+    assert ok.rc == 0, (
+        "a NEWEST-FIRST changelog was refused:\n%s" % ok.combined[-800:])
+
+    # now the defect: an older heading inserted ABOVE the newest
+    chg.write_text("# fixture changelog\n## v0.4.1\nan older entry\n\n"
+                   "## v0.4.2\ncurrent entry\n\n")
+    res = run_tool([str(TOOL), "check-version"], timeout=120)
+    assert res.rc == 1, (
+        "an out-of-order CHANGELOG passed rc=%s — the newest entry is below an "
+        "older one, so a newest-first reader's head shows the previous "
+        "version:\n%s" % (res.rc, res.combined[-800:]))
+    assert "CHANGELOG-ORDER" in res.combined, (
+        "the verdict names no discriminator:\n%s" % res.combined[-600:])
+    # BOTH versions named, or the operator must guess which side is wrong
+    assert "v0.4.1" in res.combined and "v0.4.2" in res.combined, (
+        "the cause must name the heading it read AND what SKILL.md "
+        "claims:\n%s" % res.combined[-600:])
+    assert "ok: all fields agree" not in res.combined, (
+        "an out-of-order changelog reported a clean verdict:\n%s"
+        % res.combined[-600:])
+    # NOT the other rc-1 branches: the tag is fine and no law moved
+    assert "HALF-LANDED-BUMP" not in res.combined, (
+        "an out-of-order changelog was blamed on the tag:\n%s"
+        % res.combined[-600:])
+    assert "UNBUMPED-LAW" not in res.combined, (
+        "an out-of-order changelog was blamed on unbumped law:\n%s"
+        % res.combined[-600:])
+
+
+def test_check_version_changelog_order_remedy_is_reorder_not_resync(
+        ledger_sandbox, run_tool):
+    """The REMEDY must be one that CAN heal the state.
+
+    A re-sync cannot fix position: its gate is an existence grep, so it re-runs
+    the identical check and moves no line. Prescribing sync here would send the
+    operator to a command that cannot heal the state — the defect the tag
+    discriminator was split to avoid, one layer down.
+    """
+    _cv_ready(ledger_sandbox)
+    (ledger_sandbox.skill / "CHANGELOG.md").write_text(
+        "# fixture changelog\n## v0.4.1\nstale at top\n\n## v0.4.2\nnewest\n\n")
+    res = run_tool([str(TOOL), "check-version"], timeout=120)
+    assert res.rc == 1, "expected rc 1\n%s" % res.combined[-600:]
+    assert "reorder CHANGELOG.md" in res.combined, (
+        "the remedy does not say REORDER:\n%s" % res.combined[-600:])
+    assert "MOVE the v0.4.2 entry block to the TOP" in res.combined, (
+        "the remedy does not say WHICH block to move where:\n%s"
+        % res.combined[-600:])
+    assert "equal-version re-sync" not in res.combined, (
+        "the remedy prescribes a re-sync, which CANNOT move a line:\n%s"
+        % res.combined[-600:])
