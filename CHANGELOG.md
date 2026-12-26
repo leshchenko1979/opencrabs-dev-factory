@@ -1,3 +1,19 @@
+## v0.4.425 — the `cargo test --doc` leg is gone from the gate verdict (#427)
+
+TOOLSMITH's #427 (`3ba4b24b5`) deleted both `Doctests` steps from `ci-shared.yml`; the 3 runnable
+doc examples are unit tests and the illustrative fences are `text`. Two skill files still described
+the deleted leg: `triage.md` §F1 named `plus a separate cargo test --doc` in the blocking-verdict
+parenthetical, and `reference-glossary.md` §CI gate listed it as a fourth gate step ("because nextest
+never runs doctests"). Both now read the step as DELETED 2026-12-25 (#427), so nextest is the whole
+test verdict. `opt-linux.yml:35,185` still name the step — that file is TOOLSMITH's (#426).
+
+| | |
+|---|---|
+| file | `triage.md` (1 line), `reference-glossary.md` (CI gate bullet), `CHANGELOG.md` (v0.4.424 bundled-commit line) |
+| law (declared) | 2 skill-repo files |
+| commit | `1f48ba2c8` (both files, one commit) |
+| battery | see the bump commit's receipt |
+
 ## v0.4.424 — crate extraction gate (`§Coding & Testing Standards`)
 
 TOOLSMITH rule proposal, owner-approved 2026-12-25 after a workspace/crates review. A module becomes
@@ -22,22 +38,6 @@ carrying `pub(crate)`. `rtk` is the one live candidate, two refs from a seam.
 | commits | `75ba572c0` (the rule), `6f5b5f224` (battery receipt at `75ba572c0`) |
 | bundled, other lanes | `c1ffd5c26` (v0.4.423 C8 naming), `d9f4cd0f8` + `e218cf5f9` (#426 `oc-opt-refresh`) |
 | battery | 1140 passed, 6 skipped, 0 failed — run `local-20261225T201912Z-383980`, tree_changed=false |
-
-## v0.4.425 — the `cargo test --doc` leg is gone from the gate verdict (#427)
-
-TOOLSMITH's #427 (`3ba4b24b5`) deleted both `Doctests` steps from `ci-shared.yml`; the 3 runnable
-doc examples are unit tests and the illustrative fences are `text`. Two skill files still described
-the deleted leg: `triage.md` §F1 named `plus a separate cargo test --doc` in the blocking-verdict
-parenthetical, and `reference-glossary.md` §CI gate listed it as a fourth gate step ("because nextest
-never runs doctests"). Both now read the step as DELETED 2026-12-25 (#427), so nextest is the whole
-test verdict. `opt-linux.yml:35,185` still name the step — that file is TOOLSMITH's (#426).
-
-| | |
-|---|---|
-| file | `triage.md` (1 line), `reference-glossary.md` (CI gate bullet), `CHANGELOG.md` (v0.4.424 bundled-commit line) |
-| law (declared) | 2 skill-repo files |
-| commit | `1f48ba2c8` (both files, one commit) |
-| battery | see the bump commit's receipt |
 
 ## v0.4.423 — the undeclared session-notify law edit is committed and published
 
