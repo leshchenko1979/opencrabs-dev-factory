@@ -1,3 +1,18 @@
+## v0.4.426 — Duty 1 says PREPEND the CHANGELOG entry: the C8 gate reads EXISTENCE, not position
+
+The 2026-12-26 version heartbeat found `## v0.4.425` sitting at line 25, under
+`## v0.4.424`: the bump commit appended instead of prepending, and **every field
+check passed anyway** — `oc-ledger sync` grep `-Eq` for the entry's existence
+(hq.md, C8 gate) and `oc-ledger check-version` compares the version string, so
+neither reads WHERE the heading sits. A newest-first reader's `head` then saw the
+previous version. The heartbeat reordered the block (moving it to line 1, no bump,
+no new tag) and suggested a position gate at the bump.
+
+The law half is this entry: `hq.md` Duty 1 now says **PREPEND** at the TOP of
+`CHANGELOG.md`, with the 2026-12-26 measurement named inline. A mechanical
+position check would be a `tools/**` change — TOOLSMITH's authorship, not law —
+and is not written here.
+
 ## v0.4.425 — the `cargo test --doc` leg is gone from the gate verdict (#427)
 
 TOOLSMITH's #427 (`3ba4b24b5`) deleted both `Doctests` steps from `ci-shared.yml`; the 3 runnable

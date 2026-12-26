@@ -43,9 +43,13 @@ stay here. Expected reply shape: "routed to <worker>", not done-work.
 ## Duty 1 — Update the skill
 
 - Owner directive or validated poll proposal → surgical `edit_file` → VERIFY on
-  disk (grep the markers; parallel writers are a standing hazard) → append the
-  `## v<v>` entry to `CHANGELOG.md` (the C8 sync gate REFUSES a bump without
-  it, v0.4.65) → bump the version in `SKILL.md` frontmatter — entry and bump in
+  disk (grep the markers; parallel writers are a standing hazard) → **PREPEND**
+  the `## v<v>` entry at the TOP of `CHANGELOG.md` (newest-first — the C8 sync
+  gate REFUSES a bump without the entry, v0.4.65, but it greps for EXISTENCE and
+  reads no position, so an entry inserted below the previous version passes every
+  field check while a reader's `head` sees the version before; the 2026-12-26
+  heartbeat found v0.4.425 sitting at line 25 under v0.4.424, fixed as
+  `2889c1452`) → bump the version in `SKILL.md` frontmatter — entry and bump in
   the SAME commit, never as two.
 - One coherent revision per owner-verdict batch (one `v0.4.x`), never scattered
   patches. Editors' accepted proposals ride the next version, they do not open
