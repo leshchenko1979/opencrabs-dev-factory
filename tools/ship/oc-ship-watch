@@ -180,6 +180,58 @@ else
 fi
 trap 'oc_log_finish $?' EXIT
 
+# =============================================================================
+# A DIAGNOSTIC MUST NOT BE ABLE TO KILL THE TICK (factory #439)
+# =============================================================================
+# THE MEASURED DEFECT. The daemon runs this tool as a cron TRIGGER and caps the
+# trigger at 30 s (`src/cron/trigger.rs:88`, `kill_on_drop` at `:109`): the
+# `/bin/sh -c` that wraps the command is SIGKILLed, and the pipe that was this
+# process's STDERR loses its reader. The tool itself survives as an ORPHAN -- one
+# tick measured 34.4 s before it even reached the arm (`oc-ship-reconcile --json`
+# alone is 26.6 s) -- and then died of SIGPIPE on the very next write to stderr:
+#
+#   ship_watch_arm_chain: `auto-arm=verified` printed to fd 2
+#   -> SIGPIPE, default disposition -> the shell exits
+#   -> `printf ... > "$stamp_file"` NEVER RAN
+#   -> `unarmed-delta.stamp` stayed frozen at 1796450456 (2026-12-05) while
+#     four chains armed on 2026-12-28, because every tick minted a fresh chain.
+#
+# THE REPRODUCTION IS EXACT AND DETERMINISTIC: run the tool with its stderr on a
+# pipe whose read end is already closed. Pre-fix that gives rc 0, one dispatch
+# logged, and NO stamp file -- the tick dies at the diagnostic, one instruction
+# before the write it exists to make. Post-fix the stamp lands.
+#
+# WHY THIS SHAPE (a subshell per call) AND NOT THE TWO OBVIOUS ONES:
+#   * `trap '' PIPE` at the TOP LEVEL is a REGRESSION. With SIGPIPE ignored a
+#     `printf | grep -q` pipeline returns 1 instead of dying, and under
+#     `set -o pipefail` that reddens the tool's own pipelines -- measured rc=1
+#     on the wake-marker lookup, which is a `... | grep -qx`. A diagnostic
+#     helper must not change what the tool's pipelines return.
+#   * `printf ... >&2 || true` ALONE does not save the script either: the shell
+#     is KILLED BY THE SIGNAL, so `|| true` never runs -- measured rc=-13 with
+#     the write still unexecuted.
+#   * the two together, in a SUBSHELL, is what survives: the subshell ignores
+#     PIPE so printf returns EPIPE instead of dying, and `|| true` absorbs the
+#     non-zero return that `set -e` would otherwise turn into an exit. The
+#     parent's disposition is untouched.
+# Verified both ways: dead fd 2 -> the tick continues and stamps; live fd 2 ->
+# the message is still printed to stderr, byte for byte, exactly as before.
+#
+# EVERY diagnostic in this file goes through this helper. A diagnostic that can
+# kill the tick is not best-effort telemetry, it is a hidden control-flow edge,
+# and the stamp this tool writes is the ration that keeps the `*/15` cron from
+# minting a chain a tick.
+ship_watch_emit() { # $1=fd (1 payload stdout, 2 diagnostic stderr) printf-format [args...]
+  # FD 2 IS THE FRAGILE ONE: it is the pipe the killed cron trigger used to
+  # hold, so every byte written there can be an EPIPE that becomes a SIGPIPE.
+  # The subshell ignores PIPE and `|| true` absorbs the non-zero return that
+  # `set -e` would otherwise turn into an exit (factory #439).
+  local _fd="${1:-2}"; shift
+  if [ "$_fd" = "1" ]; then printf -- "$@"
+  else ( trap '' PIPE 2>/dev/null; printf -- "$@" >&2 ) || true; fi
+}
+ship_watch_diag() { ship_watch_emit 2 "$@"; }
+
 APPLY=0
 # --dry-run is STICKY (factory #326). It used to be nothing but `APPLY=0`, so
 # `--dry-run --apply --wake` re-enabled the write and the dry run ARMED A CHAIN
@@ -222,7 +274,12 @@ usage() { # #306 / C-#3: --help/-h answers 0 on STDOUT; a usage error keeps this
   # ruling, and an absolute window silently stopped reaching the synopsis at all
   # once a block was inserted above it (measured 2026-12-05 -- `--help` exited 0
   # writing NOTHING, caught by test_rc_help's empty-stdout sweep).
-  awk '/^# Usage:/{f=1} f && ($0 ~ /^#$/ || $0 !~ /^#/) {exit} f {sub(/^# ?/,""); print}' "$SELF" >&$fd
+  local _txt
+  _txt="$(awk '/^# Usage:/{f=1} f && ($0 ~ /^#$/ || $0 !~ /^#/) {exit} f {sub(/^# ?/,""); print}' "$SELF")"
+  # THROUGH ship_watch_emit: a usage error writes to fd 2, and fd 2 is the pipe
+  # the killed cron trigger used to hold (factory #439). `--help` (fd 1) keeps
+  # printing straight to stdout.
+  ship_watch_emit "$fd" '%s\n' "$_txt"
 }
 
 while [ $# -gt 0 ]; do
@@ -236,7 +293,7 @@ while [ $# -gt 0 ]; do
     --n) N="${2:?--n needs a value}"; shift 2 ;;
     --selftest) SELFTEST=1; shift ;;
     -h|--help) usage 0; exit 0 ;;   # C-#3: help = 0 on STDOUT (usage takes the stream)
-    *) printf 'oc-ship-watch: unknown argument %s\n' "$1" >&2; usage 2; exit 2 ;;
+    *) ship_watch_diag 'oc-ship-watch: unknown argument %s\n' "$1"; usage 2; exit 2 ;;
   esac
 done
 SELFTEST="${SELFTEST:-0}"
@@ -267,10 +324,10 @@ ship_watch_inflight() {
     local here; here="$(cd "$(dirname "$SELF")" && pwd)"
     ship="$here/oc-ship"
   fi
-  [ -x "$ship" ] || { printf 'oc-ship-watch: no oc-ship at %s\n' "$ship" >&2; return 2; }
+  [ -x "$ship" ] || { ship_watch_diag 'oc-ship-watch: no oc-ship at %s\n' "$ship"; return 2; }
   out="$("$ship" --in-flight --n "$N" 2>/dev/null)" || rc=$?
   if [ "$rc" -ne 0 ]; then
-    printf 'oc-ship-watch: oc-ship --in-flight failed rc=%s — this is NOT "nothing is shipping"\n' "$rc" >&2
+    ship_watch_diag 'oc-ship-watch: oc-ship --in-flight failed rc=%s — this is NOT "nothing is shipping"\n' "$rc"
     return 2
   fi
   # Drop the header row. The verb always prints it, so its absence means the
@@ -278,7 +335,7 @@ ship_watch_inflight() {
   # shape change as "no chains".
   case "$out" in
     "CHAIN	ISSUE	SHA	PID	LAST	AT	VERDICT"*) : ;;
-    *) printf 'oc-ship-watch: --in-flight output has no header row — reader is stale\n' >&2; return 2 ;;
+    *) ship_watch_diag 'oc-ship-watch: --in-flight output has no header row — reader is stale\n'; return 2 ;;
   esac
   printf '%s\n' "$out" | sed '1d' | tr '\t' '\037'
   return 0
@@ -292,9 +349,9 @@ ship_watch_reconcile() {
     local here; here="$(cd "$(dirname "$SELF")" && pwd)"
     rec="$here/oc-ship-reconcile"
   fi
-  [ -x "$rec" ] || { printf 'oc-ship-watch: no reconciler at %s\n' "$rec" >&2; return 2; }
+  [ -x "$rec" ] || { ship_watch_diag 'oc-ship-watch: no reconciler at %s\n' "$rec"; return 2; }
   "$rec" --json 2>/dev/null || {
-    printf 'oc-ship-watch: reconciler failed — this is NOT a clean reconciliation\n' >&2
+    ship_watch_diag 'oc-ship-watch: reconciler failed — this is NOT a clean reconciliation\n'
     return 2
   }
 }
@@ -572,10 +629,10 @@ ship_watch_source_identity() {
 ship_watch_wake_map() {
   local led raw
   led="$(ship_watch_ledger_tool)"
-  [ -x "$led" ] || { printf 'oc-ship-watch: no ledger tool at %s — cannot read the wake history\n' "$led" >&2; return 2; }
+  [ -x "$led" ] || { ship_watch_diag 'oc-ship-watch: no ledger tool at %s — cannot read the wake history\n' "$led"; return 2; }
   raw="$("$led" events --kind note --n "$N" --json 2>/dev/null)" || {
-    printf 'oc-ship-watch: ledger events unreadable — cannot read the wake history\n' >&2; return 2; }
-  [ -n "$raw" ] || { printf 'oc-ship-watch: ledger events returned nothing — cannot read the wake history\n' >&2; return 2; }
+    ship_watch_diag 'oc-ship-watch: ledger events unreadable — cannot read the wake history\n'; return 2; }
+  [ -n "$raw" ] || { ship_watch_diag 'oc-ship-watch: ledger events returned nothing — cannot read the wake history\n'; return 2; }
   printf '%s' "$raw" | jq -r --arg m "$WAKE_MARKER" '
     ((.events? // .) | if type=="array" then . else [] end)
     | map(select((.kind // "") == "note"
@@ -936,8 +993,8 @@ ship_watch_arm_chain() { # $1=tip
   # reader can tell "nothing to do" from "the dispatcher is broken".
   if ship_watch_delta_cycle_only "$(ship_watch_deployed_sha 2>/dev/null || true)" "$tip"; then
     SW_ARM_VERDICT="cycle-bump"
-    printf 'oc-ship-watch: auto-arm=skipped why=cycle-bump sha=%s — nothing to dispatch\n' \
-      "${tip:0:8}" >&2
+    ship_watch_diag 'oc-ship-watch: auto-arm=skipped why=cycle-bump sha=%s — nothing to dispatch\n' \
+      "${tip:0:8}"
     return 1
   fi
   _ship="${OC_WATCH_SHIP_BIN:-}"
@@ -946,7 +1003,7 @@ ship_watch_arm_chain() { # $1=tip
     _ship="$here/$_ac"
   fi
   if [ ! -x "$_ship" ]; then
-    printf 'oc-ship-watch: no %s to arm at %s — the arm cannot run\n' "$_ac" "$_ship" >&2
+    ship_watch_diag 'oc-ship-watch: no %s to arm at %s — the arm cannot run\n' "$_ac" "$_ship"
     return 1
   fi
   _log="${OC_WATCH_ARM_LOG:-$(ship_watch_state_dir)/arm-${tip:0:8}.log}"
@@ -965,7 +1022,7 @@ ship_watch_arm_chain() { # $1=tip
   #     honest place to answer "not dispatched" instead of stamping a window on
   #     a child that never existed.
   if ! : >"$_log" 2>/dev/null; then
-    printf 'oc-ship-watch: cannot write arm log %s — the arm cannot run\n' "$_log" >&2
+    ship_watch_diag 'oc-ship-watch: cannot write arm log %s — the arm cannot run\n' "$_log"
     return 1
   fi
   # THE ONE DISPATCH. `$_af` is the half-spelled flag, exactly like the arm
@@ -984,12 +1041,12 @@ ship_watch_arm_chain() { # $1=tip
     # DISPATCHED, NOT (YET) VISIBLE. rc stays 0: the dispatch is the act, and
     # the caller must stamp it. This report is the separate, best-effort fact.
     SW_ARM_VERDICT="unverified"
-    printf 'oc-ship-watch: auto-arm=dispatched sha=%s unverified after %ss — log %s\n' \
-      "${tip:0:8}" "$_budget" "$_log" >&2
+    ship_watch_diag 'oc-ship-watch: auto-arm=dispatched sha=%s unverified after %ss — log %s\n' \
+      "${tip:0:8}" "$_budget" "$_log"
     return 0
   fi
   SW_ARM_VERDICT="verified"
-  printf 'oc-ship-watch: auto-arm=verified sha=%s log=%s\n' "${tip:0:8}" "$_log" >&2
+  ship_watch_diag 'oc-ship-watch: auto-arm=verified sha=%s log=%s\n' "${tip:0:8}" "$_log"
   return 0
 }
 
@@ -1039,8 +1096,8 @@ ship_watch_unarmed_line() { # $1=n_stale $2=n_running
   # cycle-only; one real commit anywhere in the range and the tick arms as it
   # always did.
   if ship_watch_delta_cycle_only "$dep" "$tip"; then
-    printf 'oc-ship-watch: auto-arm=skipped why=cycle-bump sha=%s — the publish leg fork-cycle commit is not shippable work; nothing stamped, nothing sent\n' \
-      "${tip:0:8}" >&2
+    ship_watch_diag 'oc-ship-watch: auto-arm=skipped why=cycle-bump sha=%s — the publish leg fork-cycle commit is not shippable work; nothing stamped, nothing sent\n' \
+      "${tip:0:8}"
     return 1
   fi
 
@@ -1074,8 +1131,8 @@ ship_watch_unarmed_line() { # $1=n_stale $2=n_running
       # one-line contract would be broken by a second speaker. rc 2
       # (unreadable) lands here too: fail CLOSED toward silence rather than
       # dispatch a duplicate on an answer nobody read.
-      printf 'oc-ship-watch: auto-arm=skipped why=%s sha=%s — nothing stamped\n' \
-        "$_blk" "${tip:0:8}" >&2
+      ship_watch_diag 'oc-ship-watch: auto-arm=skipped why=%s sha=%s — nothing stamped\n' \
+        "$_blk" "${tip:0:8}"
       return 1
     fi
     if ship_watch_arm_chain "$tip"; then
@@ -1089,8 +1146,8 @@ ship_watch_unarmed_line() { # $1=n_stale $2=n_running
       # half an hour (two chains, two swap units, two PENDING manifest rows, one
       # sha). So the window is consumed HERE, on the dispatch.
       if ! printf '%s\n' "$now" > "$stamp_file" 2>/dev/null; then
-        printf 'oc-ship-watch: auto-arm=%s but cannot write %s — re-arming on the next tick\n' \
-          "${SW_ARM_VERDICT:-dispatched}" "$stamp_file" >&2
+        ship_watch_diag 'oc-ship-watch: auto-arm=%s but cannot write %s — re-arming on the next tick\n' \
+          "${SW_ARM_VERDICT:-dispatched}" "$stamp_file"
       fi
       if [ "${SW_ARM_VERDICT:-nodispatch}" = "verified" ]; then
         # THE ARM WORKS, SO THE FAILURE CLOCK IS OVER. Clearing it here is what
@@ -1146,8 +1203,8 @@ ship_watch_unarmed_line() { # $1=n_stale $2=n_running
         *) if [ $((now - _fs_s)) -ge $((FAIL_HOURS * 3600)) ]; then _fs_due=1; fi ;;
       esac
       if [ "$_fs_due" -ne 1 ]; then
-        printf 'oc-ship-watch: auto-arm=unverified — message HELD (last sent %ss ago, window %sh), delta stays DUE\n' \
-          "$((now - _fs_s))" "$FAIL_HOURS" >&2
+        ship_watch_diag 'oc-ship-watch: auto-arm=unverified — message HELD (last sent %ss ago, window %sh), delta stays DUE\n' \
+          "$((now - _fs_s))" "$FAIL_HOURS"
         return 1   # nothing on stdout: no cron trigger, no agent turn
       fi
     fi
@@ -1169,17 +1226,17 @@ ${_afail}"
         # Stamping the delta here would silence it for WAKE_HOURS over a
         # dispatch that never became a chain (factory #326, factory #319).
         if ! printf '%s\n' "$now" > "$fail_stamp" 2>/dev/null; then
-          printf 'oc-ship-watch: cannot write %s — the unverified-arm message is UNRATIONED (repeats every tick)\n' "$fail_stamp" >&2
+          ship_watch_diag 'oc-ship-watch: cannot write %s — the unverified-arm message is UNRATIONED (repeats every tick)\n' "$fail_stamp"
         fi
       elif ! printf '%s\n' "$now" > "$stamp_file" 2>/dev/null; then
-        printf 'oc-ship-watch: notify sent but cannot write %s — reporting unarmed delta UNRATIONED (repeats every tick)\n' "$stamp_file" >&2
+        ship_watch_diag 'oc-ship-watch: notify sent but cannot write %s — reporting unarmed delta UNRATIONED (repeats every tick)\n' "$stamp_file"
       fi
     else
-      printf 'oc-ship-watch: notify FAILED for the unarmed delta — nothing stamped, delta stays DUE\n' >&2
+      ship_watch_diag 'oc-ship-watch: notify FAILED for the unarmed delta — nothing stamped, delta stays DUE\n'
     fi
   elif [ "$APPLY" = "1" ]; then
     if ! printf '%s\n' "$now" > "$stamp_file" 2>/dev/null; then
-      printf 'oc-ship-watch: cannot write %s — reporting unarmed delta UNRATIONED (repeats every tick)\n' "$stamp_file" >&2
+      ship_watch_diag 'oc-ship-watch: cannot write %s — reporting unarmed delta UNRATIONED (repeats every tick)\n' "$stamp_file"
     fi
   fi
   printf '%s\n' "$_line"
@@ -1387,15 +1444,15 @@ EOF7
   if [ "$APPLY" = "1" ] && [ "$WAKE" = "1" ]; then
     if ship_watch_notify "shipper" "$_body"; then
       if ! printf '%s\n' "$sig_h" > "$stamp_file" 2>/dev/null; then
-        printf 'oc-ship-watch: fanout-orphan notify sent but cannot write %s — reporting it UNRATIONED (repeats every tick)\n' "$stamp_file" >&2
+        ship_watch_diag 'oc-ship-watch: fanout-orphan notify sent but cannot write %s — reporting it UNRATIONED (repeats every tick)\n' "$stamp_file"
       fi
     else
-      printf 'oc-ship-watch: notify FAILED for the fanout orphans — nothing stamped, they stay DUE\n' >&2
+      ship_watch_diag 'oc-ship-watch: notify FAILED for the fanout orphans — nothing stamped, they stay DUE\n'
     fi
   elif [ "$APPLY" = "1" ]; then
     # --apply WITHOUT --wake is a READ, not a dispatch: printing the line and
     # stamping would silence the shipper for a set nobody was told about.
-    printf 'oc-ship-watch: --apply without --wake — fanout-orphan line printed, nothing sent, nothing stamped\n' >&2
+    ship_watch_diag 'oc-ship-watch: --apply without --wake — fanout-orphan line printed, nothing sent, nothing stamped\n'
   fi
   printf '%s\n' "$_line"
 }
@@ -1686,17 +1743,17 @@ EOF8
     fi
     if [ "$_sent" = "1" ]; then
       if ! printf '%s\n' "$tip" > "$stamp_file" 2>/dev/null; then
-        printf 'oc-ship-watch: red-trunk notify sent but cannot write %s — reporting it UNRATIONED (repeats every tick)\n' "$stamp_file" >&2
+        ship_watch_diag 'oc-ship-watch: red-trunk notify sent but cannot write %s — reporting it UNRATIONED (repeats every tick)\n' "$stamp_file"
       fi
     else
-      printf 'oc-ship-watch: notify FAILED for the red trunk — nothing stamped, tip stays DUE\n' >&2
+      ship_watch_diag 'oc-ship-watch: notify FAILED for the red trunk — nothing stamped, tip stays DUE\n'
     fi
   elif [ "$APPLY" = "1" ]; then
     # --apply WITHOUT --wake IS A READ, NOT A DISPATCH. The unarmed arm stamps on
     # --apply alone; this one does not, because the stamp's only purpose here is
     # to record a WAKE, and a stamp written with no send silences the authors for
     # the whole of the next red state — the #319 harm in its purest form.
-    printf 'oc-ship-watch: --apply without --wake — red-trunk line printed, nothing sent, nothing stamped\n' >&2
+    ship_watch_diag 'oc-ship-watch: --apply without --wake — red-trunk line printed, nothing sent, nothing stamped\n'
   fi
   printf '%s\n' "$_line"
 }
@@ -1853,7 +1910,7 @@ ship_watch_notify() {
     target="${OC_WATCH_SHIPPER:-4d5b4684-6add-4931-aa1f-4a638678be42}" # Ship: Chain Owner
   fi
   if [ -z "$target" ]; then
-    printf 'oc-ship-watch: no notify target configured for tier=%s — the wake is NOT sent\n' "$tier" >&2
+    ship_watch_diag 'oc-ship-watch: no notify target configured for tier=%s — the wake is NOT sent\n' "$tier"
     return 2
   fi
   /usr/local/bin/opencrabs -p ops session notify "$target" \
@@ -1882,7 +1939,7 @@ ship_watch_notify() {
 ship_watch_notify_session() { # $1=uuid $2=text
   local uuid="${1:-}" text="${2:-}"
   if [ -z "$uuid" ]; then
-    printf 'oc-ship-watch: no session uuid for the red-trunk wake — NOT sent\n' >&2
+    ship_watch_diag 'oc-ship-watch: no session uuid for the red-trunk wake — NOT sent\n'
     return 2
   fi
   if [ -n "${OC_WATCH_NOTIFY_SESSION:-}" ]; then
@@ -1902,12 +1959,12 @@ ship_watch_tick() {
   # for classification -- the ledger rows are -- but a silent read failure there
   # would hide a coverage gap, so it is read and its failure is fatal.
   local recj; recj="$(ship_watch_reconcile)" || return 2
-  command -v jq >/dev/null 2>&1 || { printf 'oc-ship-watch: jq absent — cannot read the census\n' >&2; return 2; }
+  command -v jq >/dev/null 2>&1 || { ship_watch_diag 'oc-ship-watch: jq absent — cannot read the census\n'; return 2; }
   local gaps inflight
   gaps="$(printf '%s' "$recj" | jq -r '.counts.GAP // 0' 2>/dev/null)" || gaps=""
   inflight="$(printf '%s' "$recj" | jq -r '.counts.IN_FLIGHT // 0' 2>/dev/null)" || inflight=""
   if [ -z "$gaps" ] || [ -z "$inflight" ]; then
-    printf 'oc-ship-watch: reconciler JSON carries no counts — cannot read the census\n' >&2
+    ship_watch_diag 'oc-ship-watch: reconciler JSON carries no counts — cannot read the census\n'
     return 2
   fi
 
@@ -1924,7 +1981,7 @@ ship_watch_tick() {
     n_chains=$((n_chains + 1))
     if [ -z "${verdict:-}" ]; then
       n_malformed=$((n_malformed + 1))
-      printf 'oc-ship-watch: row for chain=%s carries no verdict column — reader is stale against the producer\n' "$cid" >&2
+      ship_watch_diag 'oc-ship-watch: row for chain=%s carries no verdict column — reader is stale against the producer\n' "$cid"
       continue
     fi
     # The verb prints '-' for an absent field; normalise so a missing pid reads
@@ -1951,7 +2008,7 @@ $rows
 EOF
 
   if [ "$n_malformed" -gt 0 ]; then
-    printf 'oc-ship-watch: %s row(s) had no verdict column — refusing to report a census built on rows it could not read\n' "$n_malformed" >&2
+    ship_watch_diag 'oc-ship-watch: %s row(s) had no verdict column — refusing to report a census built on rows it could not read\n' "$n_malformed"
     return 2
   fi
 
@@ -2038,7 +2095,7 @@ EOF_SL
         _oldest_s="$(date -u -d "$_oldest" +%s 2>/dev/null)" || _oldest_s=""
         # An unparseable stamp is a broken history, not "never woken".
         [ -n "$_newest_s" ] && [ -n "$_oldest_s" ] || {
-          printf 'oc-ship-watch: wake history for chain=%s carries an unparseable stamp (%s)\n' "$_cid" "$_bounds" >&2; return 2; }
+          ship_watch_diag 'oc-ship-watch: wake history for chain=%s carries an unparseable stamp (%s)\n' "$_cid" "$_bounds"; return 2; }
         _age_s=$((now_s - _oldest_s))
         local _since_last=$((now_s - _newest_s))
         # Escalation is measured from the FIRST wake, so a chain cannot escape it
@@ -2074,10 +2131,10 @@ EOF3
     local _wake_fd=1
     [ "$PROBE" = "1" ] && _wake_fd=2
     if [ "$n_due" -gt 0 ] || [ "$n_escalated" -gt 0 ]; then
-      printf '%s' "$wake_lines" >&"$_wake_fd"
-      printf '%s' "$escalate_lines" >&"$_wake_fd"
-      printf 'wake: due=%s suppressed=%s escalated=%s deployed=%s %s\n' \
-        "$n_due" "$n_suppressed" "$n_escalated" "$n_deployed" "$(ship_watch_source_identity)" >&"$_wake_fd"
+      ship_watch_emit "$_wake_fd" '%s' "$wake_lines"
+      ship_watch_emit "$_wake_fd" '%s' "$escalate_lines"
+      ship_watch_emit "$_wake_fd" 'wake: due=%s suppressed=%s escalated=%s deployed=%s %s\n' \
+        "$n_due" "$n_suppressed" "$n_escalated" "$n_deployed" "$(ship_watch_source_identity)"
     fi
 
     # --apply is what ACTS. Report-only decides and prints, and writes nothing --
@@ -2099,7 +2156,7 @@ EOF3
         # than falsely remembered as dispatched.
         if ship_watch_notify "$_tier" "$_text"; then
           local _led; _led="$(ship_watch_ledger_tool)"
-          [ -x "$_led" ] || { printf 'oc-ship-watch: no ledger tool at %s — wake sent but NOT recorded\n' "$_led" >&2; return 2; }
+          [ -x "$_led" ] || { ship_watch_diag 'oc-ship-watch: no ledger tool at %s — wake sent but NOT recorded\n' "$_led"; return 2; }
           # ONE call site, one note PER CHAIN: the dedupe reads the note back by
           # chain name, so an aggregate row would suppress a chain that was never
           # individually dispatched. The tier rides in the text so the reader can
@@ -2109,10 +2166,10 @@ EOF3
             _c="$(printf '%s' "$_row" | sed -n 's/^[A-Z]* chain=\([^ ]*\).*/\1/p')"
             [ -n "$_c" ] || continue
             "$_led" stamp note "${WAKE_MARKER} tier=${_tier} chain=${_c}" --by "oc-ship-watch" --allow-no-ref >/dev/null 2>&1 || {
-              printf 'oc-ship-watch: wake sent but the note for chain=%s FAILED to stamp\n' "$_c" >&2; return 2; }
+              ship_watch_diag 'oc-ship-watch: wake sent but the note for chain=%s FAILED to stamp\n' "$_c"; return 2; }
           done
         else
-          printf 'oc-ship-watch: notify FAILED for tier=%s — nothing recorded, chain stays due\n' "$_tier" >&2
+          ship_watch_diag 'oc-ship-watch: notify FAILED for tier=%s — nothing recorded, chain stays due\n' "$_tier"
           return 2
         fi
       done
@@ -2164,7 +2221,7 @@ EOF3
       local here; here="$(cd "$(dirname "$SELF")" && pwd)"
       led="$here/../state/oc-ledger"
     fi
-    [ -x "$led" ] || { printf 'oc-ship-watch: no ledger tool at %s — refusing to claim a stamp\n' "$led" >&2; return 2; }
+    [ -x "$led" ] || { ship_watch_diag 'oc-ship-watch: no ledger tool at %s — refusing to claim a stamp\n' "$led"; return 2; }
     printf '%s' "$stale_lines" | while IFS= read -r line; do
       [ -n "$line" ] || continue
       case "$line" in *"why=pid-dead"*) : ;; *) continue ;; esac
@@ -2213,9 +2270,9 @@ EOF3
       # now asserts is exactly what was observed.
       if "$led" stamp shipchain "[$_cid] WATCHDOG observed DEAD chain=$_cid sha=$_sha pid=$_pid (no terminal row; the chain's process is gone — recorded, not repaired)" \
            --chains "$_cid" 2>/dev/null; then
-        printf 'STAMPED chain=%s sha=%s\n' "$_cid" "$_sha" >&"$_st_fd"
+        ship_watch_emit "$_st_fd" 'STAMPED chain=%s sha=%s\n' "$_cid" "$_sha"
       else
-        printf 'oc-ship-watch: stamp FAILED for chain=%s — the observed fact is NOT recorded\n' "$_cid" >&2
+        ship_watch_diag 'oc-ship-watch: stamp FAILED for chain=%s — the observed fact is NOT recorded\n' "$_cid"
         return 2
       fi
     done
@@ -3172,6 +3229,64 @@ EOF
   rc=0; out="$(ARM_SAY="${D_TRUNK:0:8}" run_arm "$T/d-deployed.sha" --apply --wake)" || rc=$?
   chk "watch-autorearm-rationed-second-tick-silent" "${#out}" "0"
   chk "watch-autorearm-rationed-second-tick-no-dispatch" "$(n_arm_dispatched)" "$_n_before"
+
+  # ---- LEG 3c: A DEAD STDERR MUST NOT KILL THE TICK (factory #439) --------
+  #
+  # THE DEFECT. The daemon runs this tool as a cron TRIGGER with a 30 s cap
+  # (`src/cron/trigger.rs:88`, `kill_on_drop` at `:109`): the wrapping `/bin/sh
+  # -c` is SIGKILLed and the pipe that was this process's STDERR loses its
+  # reader. The tool survives that kill as an ORPHAN — a tick measured 34.4 s,
+  # and `oc-ship-reconcile --json` alone is 26.6 s — and then died of SIGPIPE on
+  # its own next diagnostic (`auto-arm=verified`), ONE INSTRUCTION BEFORE the
+  # `printf … > "$stamp_file"` that rations the `*/15` cron. Measured live:
+  # `unarmed-delta.stamp` frozen at 1796450456 (2026-12-05) while four chains
+  # armed on 2026-12-28, one per tick, for the same sha.
+  #
+  # THE FIXTURE IS A REAL DEAD PIPE, AND IT IS BUILT SO IT CANNOT RACE.
+  # `2> >(:)` is NOT usable here: the reader exits on its own schedule, so a
+  # small write can land in the pipe buffer before the read end closes — the
+  # first version of this leg asserted a bare `printf >&2` would be KILLED and
+  # it SURVIVED, which would have made every assertion here vacuous. A FIFO
+  # fixes the ordering: the reader opens it (the writer's open blocks until it
+  # does) and closes immediately, while the tool's first write is seconds away.
+  # A PLAIN CLOSED FD 2 DOES NOT REPRODUCE THE DEFECT EITHER (measured: the
+  # stamp still landed) — EBADF is a failure, not a signal, and `printf` inside
+  # a condition is exempt from `set -e`. The defect is exclusively the SIGNAL,
+  # so the fixture has to produce one; the control below proves it does.
+  dead_err_run() { # "$@": run it with stderr on a pipe whose reader is gone
+    local _f="$T/dead-$$-$RANDOM.err" _rp _rc
+    rm -f "$_f"; mkfifo "$_f" || return 125
+    ( exec 7<"$_f"; exec 7<&- ) &
+    _rp=$!
+    "$@" 2>"$_f"
+    _rc=$?
+    kill "$_rp" 2>/dev/null || true
+    wait "$_rp" 2>/dev/null || true
+    rm -f "$_f"
+    return "$_rc"
+  }
+  # NON-VACUITY, ASSERTED FIRST: a bare write through this fixture must be
+  # KILLED BY SIGPIPE (rc 141). If it survives, the pipe was not dead and every
+  # assertion below means nothing.
+  if dead_err_run bash -c 'sleep 0.2; printf "dead-pipe control\n" >&2'; then
+    bad "watch-autorearm-dead-stderr-fixture-honest (a bare write to >&2 SURVIVED the dead-pipe fixture — it is not measuring the defect)"
+  else ok "watch-autorearm-dead-stderr-fixture-honest"; fi
+  reset_arm; ARM_SAY="${D_TRUNK:0:8}"
+  rc=0
+  out="$(dead_err_run run_arm "$T/d-deployed.sha" --apply --wake)" || rc=$?
+  settle_arm 1
+  chk "watch-autorearm-dead-stderr-rc" "$rc" 0
+  chk "watch-autorearm-dead-stderr-dispatched" "$(n_arm_dispatched)" "1"
+  if [ -s "$T/arm.stamp" ]; then ok "watch-autorearm-dead-stderr-stamps"
+  else bad "watch-autorearm-dead-stderr-stamps (the tick died of SIGPIPE on its own diagnostic before the stamp — factory #439)"; fi
+  # ...AND THE SECOND TICK WITH THE SAME DELTA MINTS NO CHAIN. That is the
+  # rationing half: a stamp that lands is only useful if the next tick reads it.
+  local _n_dead; _n_dead="$(n_arm_dispatched)"
+  rc=0
+  out="$(dead_err_run run_arm "$T/d-deployed.sha" --apply --wake)" || rc=$?
+  chk "watch-autorearm-dead-stderr-rationed-rc" "$rc" 0
+  chk "watch-autorearm-dead-stderr-rationed-silent" "${#out}" "0"
+  chk "watch-autorearm-dead-stderr-rationed-no-dispatch" "$(n_arm_dispatched)" "$_n_dead"
 
   # LEG 3b — detached-log-is-parsed (factory #328).
   #
