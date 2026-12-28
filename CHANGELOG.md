@@ -1,3 +1,30 @@
+## v0.4.431 — a bare `Issue-Ref: #N` can no longer reach `main` (factory #436)
+
+A trailer of the form `Issue-Ref: #428` names nothing on the fork: GitHub autolinks it to the
+FORK's #428, a closed and unrelated issue. Three commits in one 60-commit window carried that form
+(`0c499562b`, `a926d4d38`, `2faa5a962`; control in the same run: 52 of 60 carried the qualified
+`leshchenko1979/opencrabs#N` form) and nothing downstream checked. The fleet's only fork-ref
+enforcement lived in `tools/archive/oc-harvest-sweep`, retired and on no live path, so the law in
+`oc-commit` was convention alone.
+
+The check now sits on the two paths that actually push to `refs/heads/main`, so a commit that
+carries a bare ref cannot land whether or not it went through `oc-commit`:
+
+- `tools/lib/oc-log.sh` — `oc_issue_ref_bare` (predicate) and `oc_issue_ref_bare_range` (walker),
+  one definition, `#284` single-definition row.
+- `tools/ship/oc-land` — P4 refuses rc 4 `BARE-ISSUE-REF` over the WHOLE landing range
+  `origin/main..<rebased tip>`, before the push, because a branch lands several commits at once.
+  `--scan-range <rev-range>` is the read-only measurement entry (rc 0 found / 1 clean / 3
+  instrument fault, and it says "NOT clean" on a fault so a broken walker never reads as a pass).
+- `tools/ship/oc-build` — the second pusher refuses rc 2 `OC_DEPLOY_GATE=bare-issue-ref` over
+  `MAIN_TIP..SHA`; a walker fault maps to rc 6, never to a clean citation.
+
+The predicate is exactly `^#[0-9]+$`. Measured over all 6,686 fork `origin/main` commits: 653
+qualified, 1,106 bare `#N`, 22 bare-integer (`Issue-Ref: 1300`), 0 other. The bare-integer sibling
+class is deliberately NOT refused — that is a separate disposition, one line if wanted.
+
+An absent `Issue-Ref` is still accepted: only a mangled citation is refused.
+
 ## v0.4.430 — one cycle derivation for every leg, and the publish bump is idempotent (factory #434)
 
 `fork-cycle` disagreed with the binary for a whole cycle, and the disagreement was structural, not a
