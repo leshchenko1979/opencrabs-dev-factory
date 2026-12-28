@@ -1,3 +1,20 @@
+## v0.4.432 — the fork-cycle bump commit carries the `Session-Id` trailer Gate 4 demands (factory #440)
+
+Every published release ends with a write-back bump: `publish_fork_release` mints a commit that
+raises `fork-cycle` and pushes it straight to `refs/heads/main`. That commit was built with one
+bare `-m` and no trailer — Gate 4 (`ci-shared.yml:275`, `:1043`) requires a `Session-Id`, so every
+publish redded the trunk the moment #434 let the bump land again (measured: `03e11c347` and
+`99b7301b0` carry zero trailers).
+
+`_publish_session_id` derives a REAL in-scope uuid, in order: `$OC_DEPLOY_SESSION_ID` (explicit
+override and fixture seam) -> `$OPENCRABS_SESSION_ID` -> `$OC_ACTOR` -> **the `Session-Id` trailer
+of the sha being published**. The fourth arm is the one that resolves in production: `oc-swap`
+runs in a transient systemd unit whose own rows read `actor=unknown` (324 of 354 `swap-execute`
+rows), so the environment carries no uuid into `publish_fork_release` — the commit being published
+is the source of truth. Only a shape-valid uuid is accepted, and when none of the four resolves
+the bump still lands and logs a loud WARNING naming Gate 4: a frozen counter is the #434 defect,
+and an invented uuid would be a lie in the record.
+
 ## v0.4.431 — a bare `Issue-Ref: #N` can no longer reach `main` (factory #436)
 
 A trailer of the form `Issue-Ref: #428` names nothing on the fork: GitHub autolinks it to the
