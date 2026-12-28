@@ -1,3 +1,44 @@
+## v0.4.428 — `tools/harvest/` is gone: the gate tools live in `tools/gate/`, the ship tools in `tools/ship/` (factory #435)
+
+`tools/harvest/` was a fossil of the retired HARVEST role — archived 2026-12-09 by #348/#353 —
+and none of the four tools still sitting in it harvested anything. The busiest of them is the CI
+gate every landing and every ship chain runs (`oc-gate`, 891 rows in the 90-day window). The name
+outlived the role that earned it.
+
+| From | To | Why |
+|---|---|---|
+| `tools/harvest/oc-gate`, `oc-pr-atomicity`, `oc-pr-fault-scope` | **`tools/gate/`** (new group) | all three are CI/PR gate logic |
+| `tools/harvest/oc-verify-lineage` | `tools/ship/` | it is the swap precondition (`lib/oc-deploy-lib.sh`) |
+| `tools/audit/oc-ship-reconcile` | `tools/ship/` | the reconciler behind `oc-ship-discover` — 1525 rows/90 d, the busiest tool in the tree outside `tools/ship/`, filed as an *audit* |
+
+`tools/harvest/` is deleted. All five moved by `git mv`, so history follows each file.
+
+**The move needed literal paths and nothing structural.** Resolution is depth-independent
+(`tools/lib/oc-root.sh` walks up; `oc-ship` resolves its tools dir at any depth) and the battery is
+path-transparent (`lib/receipt.py` iterates `TOOLS_DIR.iterdir()`), so the edits were the path
+strings that actually name a tool: `oc-gate`'s `OC_PRCHECKS_FAULT_SCOPE` default,
+`oc-ship`'s `OC_PRCHECKS_BIN` and its reconciler sibling, `oc-ship-watch` and `oc-ship-discover`'s
+reconciler cmd, `lib/oc-deploy-lib.sh` / `lib/oc-base-red` / `lib/oc_base_red.py` /
+`lib/oc-snap.sh` comments, `oc-ontology-coverage`'s DEFINED/EMITTED anchors,
+`oc-issue-dispatch`'s `AFFINITY_KEYWORDS`, and the law/register rows in `reference-tools.md`,
+`reference-fleet-routing.md`, `editor.md`, `shipper.md`, `tools/docs/RC-CONTRACT.md`.
+
+**Enforced, not stated.** `test_tool_placement.py` `ALLOWED_GROUPS` learns `gate` and drops
+`harvest` (the group rule asserts both directions, so an undeclared directory reddens the battery);
+`test_negctl_paths.py` `KIND_DIR` learns `gate`; the `SKILL.md` group enumeration — its SOLE home —
+reads `audit/ gate/ git/ issue/ notify/ ship/ smoke/ state/`; and the four test path literals
+(`test_entry_preamble`, `test_flood_guard`, `test_negctl_paths`, `negctl-33`) follow.
+
+Historic mentions are deliberately untouched: `tools/archive/**`, `tools/docs/archive/**`,
+`evidence/**`, `reports/**`, CHANGELOG history, and the archived harvest-tool names
+(`oc-harvest-census` / `-dispatch` / `-sweep`, `oc-upstream-delta`) that comments still quote.
+
+| | |
+|---|---|
+| battery | full run at `19f07bd0b`: **1143 passed, 0 failed**, receipt committed (`tree_dirty: false`) |
+| resolution (issue Done-when) | `oc-gate --selftest` 147/147 · `oc-ship --status` · `oc-ship-discover --dry-run` · `oc-verify-lineage --help` — all rc 0 |
+| lint | `oc-lint-laws` findings unchanged against main's (7 pre-existing, byte-identical) |
+
 ## v0.4.427 — ownership follows the surface: TOOLSMITH owns the workflows, the factory queue and the shipping process
 
 Owner order 2026-12-28, verbatim: *"let the toolsmith own the workflows, factory issues and the
