@@ -15,7 +15,7 @@ globs:
   - ~/opencrabs-wt/**
   - ~/oc-wt/**
   - ~/.opencrabs/profiles/*/projects/opencrabs-dev/**
-version: 0.4.426
+version: 0.4.427
 author: leshchenko1979
 metadata:
   tags: [opencrabs, rust, ci, quick-build, binary-swap, worktree, session-notify]
@@ -261,7 +261,10 @@ HARVEST role is RETIRED. Fork branch lifecycle is still Triage's
   counts SKILL-TREE files only. No list is kept here: `ls` the directory. Workers propose via poll format or
   direct notify; they never write. ONE exception: `tools/**` CODE is the TOOLSMITH lane's (v0.4.87 carve-out),
   shipped with battery receipts — README's tool-fleet section and `tools/docs/*.md` count as that surface; the
-  rest of README and all skill markdown stay HQ-only.
+  rest of README and all skill markdown stay HQ-only. **`.github/workflows/**` in the BINARY repo is that same
+  lane's** (owner decision 2026-12-28, `toolsmith.md` §Role boundaries): workflow CI is machinery, never skill law,
+  so it follows the CODE carve-out and not this file's rule — and by that same decision every factory-surface
+  issue is TOOLSMITH's too.
 - **EVERY ABSENCE ASSERTION NAMES A POSITIVE CONTROL (c31, 2026-12-02).** A claim that something is
   NOT there — `grep` → 0 hits, a file missing, a marker absent from a binary, a flag not supported —
   is admissible only where the SAME instrument prints non-zero on a known-present control in the
@@ -280,7 +283,7 @@ HARVEST role is RETIRED. Fork branch lifecycle is still Triage's
 
 | Rule | Applies to | Gate |
 |---|---|---|
-| **TWO TRACKERS, BOTH OURS: a BINARY issue (runtime behaviour, channels, providers, TUI, memory, tools) is filed on the FORK `leshchenko1979/opencrabs` — the single binary tracker; a FACTORY issue (tooling, CI, release automation, process) on `leshchenko1979/opencrabs-dev-factory`.** The fork takes EVERY binary issue; there is no "fork-only defect" class, and there is no third tracker. Mandatory duplicate sweep (open+closed, issues+PRs) BEFORE filing; core-surface changes carry `fix core` / `feat core` in the title | `leshchenko1979/opencrabs` (all binary) · `leshchenko1979/opencrabs-dev-factory` (factory) | owner 2026-10-09, revised 2026-12-09 |
+| **TWO TRACKERS, BOTH OURS: a BINARY issue (runtime behaviour, channels, providers, TUI, memory, tools) is filed on the FORK `leshchenko1979/opencrabs` — the single binary tracker; a FACTORY issue (tooling, CI, release automation, process) on `leshchenko1979/opencrabs-dev-factory`.** The fork takes EVERY binary issue; there is no "fork-only defect" class, and there is no third tracker. Mandatory duplicate sweep (open+closed, issues+PRs) BEFORE filing; core-surface changes carry `fix core` / `feat core` in the title. **The FACTORY-surface class includes `.github/workflows/**`, `tools/**` and the shipping process itself, and its fixes are TOOLSMITH's to make** (owner decision 2026-12-28 — the tracker that owns the issue also owns the repair; no factory fix is ever routed to an editor) | `leshchenko1979/opencrabs` (all binary) · `leshchenko1979/opencrabs-dev-factory` (factory) | owner 2026-10-09, revised 2026-12-09, surface owner 2026-12-28 |
 | PR body = detailed what/why. `Closes #N` is **FORBIDDEN everywhere** — same-repo included (owner 2026-12-10: closure is never a side effect of a push; see the closure row below) — so a PR body must never carry a close keyword, and a body that must reference the issue uses `Refs #N` | fork and factory PRs | owner 2026-10-09, closure half revised 2026-12-10 |
 | **ISSUE CLOSURE IS A DELIBERATE ACT, NEVER AUTO-CLOSE (owner 2026-12-10): NO commit or PR carries `Closes #N` / `Fixes #N` in any form, on either tracker, ever — GitHub's push-side auto-close would close the issue at LANDING while the finish line is still the smoke pass. Closure happens ONLY after the behavioural PASS, recorded as its own step with its own receipt (`oc-smoke` closes on PASS by default; `triage.md §Autonomous closure` class (d)); `--no-close` is the flag for a verdict that must not close. A landed-but-open issue is an intermediate state, not a defect.** The commit message may still NAME the issue it fixes in prose (`… for #N`) — that is a pointer, not a close keyword | every commit and PR on both trackers | owner 2026-12-10 |
 | Claiming = **assignment on the tracker** (the PUBLIC claim signal, owner 2026-10-03) **plus** the internal `Issue-Ref` trailer + workers-ledger `claim` row. **THE ASSIGNMENT LEG IS ATTEMPTED AND VERIFIED, NEVER ASSUMED:** both live trackers (fork + factory) assign to `leshchenko1979`, each tracker's ONLY assignable account. Where the platform denies it, RECORD the denial and let the `claim` row + `Issue-Ref` trailer BE the claim — a SILENT skip is a violation, because it is indistinguishable from a permission limit. NO tackling/status comments or labels; uniqueness sweeps stay read-only. **CARVE-OUT:** the item-7 approved-design comment and `oc-issue-log`'s per-commit note (owner 2026-08-28) are sanctioned — the prohibition governs CLAIMING chatter, not the design/implementation record | tracker assignment (attempted + verified) + ledger | owner 2026-10-03 |

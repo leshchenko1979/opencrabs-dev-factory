@@ -1,3 +1,55 @@
+## v0.4.427 — ownership follows the surface: TOOLSMITH owns the workflows, the factory queue and the shipping process
+
+Owner order 2026-12-28, verbatim: *"let the toolsmith own the workflows, factory issues and the
+shipping process."* Four passages had made a workflow defect look like editor work, so the shipper
+kept routing factory repairs to a lane that only touches `src/**`:
+
+- `editor.md:18` granted editors "CI/workflow config on the fork" wholesale.
+- `shipper.md:36` sent "a red whose cause is CODE" to an editor — and a workflow *is* code.
+- `shipper.md:71` forbade the shipper from editing what it operated, leaving the red with no owner.
+- `toolsmith.md:15,20` claimed only `tools/**` and noted the workflows live in the binary repo, so
+  nobody owned `.github/workflows/**` at all.
+
+Ownership is now a function of the **surface a defect lives on**, not of lane identity:
+
+| Surface / object | Owner |
+|---|---|
+| `src/**` | EDITOR |
+| `.github/workflows/**` (6 files) | **TOOLSMITH** |
+| all `tools/**`, `tools/ship/**` included | **TOOLSMITH** |
+| every factory-surface issue | **TOOLSMITH** |
+| the shipping process itself | **TOOLSMITH** |
+| Manifest, arming, verdict reading, per-site attribution, fan-out, `COVERED`, re-arm budget | SHIPPER |
+
+The shipper's scope is now pure operation — it decides *when* to ship and *what state a landing is
+in*, never *what the code says* — which finally makes "Never edits code" literally true instead of
+contradicted by the hand-off that told it to send code reds onward.
+
+**The rule a self-testing gate cannot carry (owner decision 2026-12-28): a tool cannot be the test
+of itself.** A change to the gate's own body or `on:` block takes effect only on the NEXT chain. A
+step/body edit is verified by the branch push carrying it; a **trigger-block** edit, or any workflow
+that only runs on `main`, is verified by the **first post-landing carrier run**, and the landing note
+records that green as **self-validating**. The asymmetry against a `src/**` fix is deliberate and is
+stated where the workflow change is made.
+
+| | |
+|---|---|
+| file | `toolsmith.md`, `shipper.md`, `editor.md`, `SKILL.md`, `triage.md` |
+| law (declared) | 5 skill-repo files, one version batch |
+| `toolsmith.md` | scope bullet names all six workflows; red-by-failing-site; the self-validating rule; "THE TWO REPOS SHIP DIFFERENTLY" |
+| `shipper.md` | hand-off and phase tables re-keyed on the failing SITE (`.github/**`/`tools/**` → TOOLSMITH, `src/**` → EDITOR); "Never edits code — any code"; `oc-ship-reconcile` = consumed, TOOLSMITH-owned; escalation set test "no owning lane answers" |
+| `editor.md` | one thing in CI: `ship-linux.yml`'s `features:` `default:` — a product decision; every other `.github/**` defect reported, not fixed |
+| `SKILL.md` | the `tools/**` CODE carve-out gains `.github/workflows/**`; the ISSUE ROUTING first row names the factory-surface class and states no factory fix is ever routed to an editor |
+| `triage.md` | §Pre-Dispatch Vetting gains the RECIPIENT gate: FACTORY surface → TOOLSMITH, BINARY → EDITOR, read off `oc-issue-scope`'s `resolved` |
+| battery | post-edit run, `1143 passed, 6 skipped`, receipt committed |
+| bundled | `b3d23c4b0` fix(oc-ledger): check-version reads the CHANGELOG top heading (factory #430) · `bc296b1f9` its battery receipt — this batch's check-version output is read through that fix |
+
+Filed as the next lane's work rather than done here: **factory #435** — retire the `tools/harvest/`
+folder name. It holds `oc-gate` (891 rows in 90 days, the CI gate every landing runs), not a harvest;
+the HARVEST role that named it was archived 2026-12-09 and the surviving verification tools kept the
+label. The issue proposes `tools/gate/` for the three gate tools and `tools/ship/` for
+`oc-verify-lineage` and `oc-ship-reconcile` (1525 rows/90 d, the busiest tool outside `tools/ship/`,
+filed under `audit/`).
 ## v0.4.426 — Duty 1 says PREPEND the CHANGELOG entry: the C8 gate reads EXISTENCE, not position
 
 The 2026-12-26 version heartbeat found `## v0.4.425` sitting at line 25, under
