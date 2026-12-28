@@ -509,6 +509,122 @@ oc_session_trailer() { # stdin/arg: commit message text; stdout: uuid or empty; 
   printf '%s\n' "$parsed" | sed -n 's/^[Ss]ession-[Ii][Dd]:[[:space:]]*//p' | tail -1
 }
 
+# oc_issue_ref_bare <commit-message-text> — factory #436: does the message carry
+# a BARE `Issue-Ref: #N` trailer (no `owner/repo` prefix)?
+#
+# WHY THIS PREDICATE EXISTS
+#   A bare `#N` trailer is not a "sloppy" reference that still points somewhere
+#   useful — it points at a DIFFERENT ISSUE SPACE. GitHub autolinks `#428` in a
+#   commit message to issue 428 of the repository the commit LANDS IN (the fork
+#   `leshchenko1979/opencrabs`), not to the factory issue of that number. So the
+#   citation is not vague, it is WRONG, and it is wrong silently.
+#   Measured 2026-12-28 over the last 60 commits of fork `origin/main`: 3 of 60
+#   carried a bare ref — 0c499562b `Issue-Ref: #428` (fork #428 is CLOSED and is
+#   another issue), a926d4d38 and 2faa5a962 `Issue-Ref: #1299` — against 52 of 60
+#   carrying the slug-qualified form, so the delta is visible to the instrument
+#   rather than inferred. All three came from a RAW `git commit` (no oc-commit row
+#   in the tools log), which is why the check has to live downstream of the
+#   wrapper: `oc-commit` derives a qualified ref, and nothing refused a lane that
+#   walked past it.
+#
+# WHAT COUNTS — a comma-separated value is judged PART BY PART, exactly the split
+#   `tools/lib/oc_claims.py:parse_issue_ref_value` already performs. So
+#   `Issue-Ref: leshchenko1979/opencrabs#1295, #1310` FIRES on the second part
+#   (it autolinks) while `Issue-Ref: leshchenko1979/opencrabs#1295, opencrabs#1310`
+#   does not. A value that carries a slug anywhere in the whole string is NOT
+#   cleared as a unit: that would let one qualified part launder a bare sibling.
+#
+# ABSENT IS NOT BARE. A message with NO Issue-Ref trailer at all returns 1, the
+#   same as a clean one — no new law is invented here. The existing law already
+#   tolerates it (`oc-commit --session-id-only` emits Session-Id alone with no
+#   Issue-Ref, and `tools/lib/oc_claims.py` accepts that), and the caller decides
+#   what absence means; this predicate only answers "is this citation mangled".
+#
+# rc: 0 = AT LEAST ONE bare value (stdout: one `Issue-Ref: <value>` line per
+#           offending trailer, so a caller can quote the evidence verbatim)
+#     1 = none — every value is slug-qualified, or there is no Issue-Ref at all
+#     3 = git interpret-trailers could not run, so the answer is UNKNOWN. Same
+#         discriminator as oc_session_trailer above and for the same reason
+#         (#266): an unreadable trailer set must never read as "clean", and the
+#         extraction stays INSIDE this function so no caller can mask the rc
+#         with a pipe.
+oc_issue_ref_bare() { # stdin/arg: commit message text; stdout: offending lines; rc 0/1/3
+  local msg="${1:-}" parsed line rest part digits found=0 hit=0
+  [ -n "$msg" ] || msg="$(cat)"
+  parsed="$(printf '%s\n' "$msg" | git interpret-trailers --parse 2>/dev/null)" || return 3
+  while IFS= read -r line; do
+    case "$line" in
+      [Ii]ssue-[Rr]ef:*) ;;
+      *) continue ;;
+    esac
+    rest="${line#*:}"
+    hit=0
+    while [ -n "$rest" ]; do
+      part="${rest%%,*}"
+      case "$rest" in
+        *,*) rest="${rest#*,}" ;;
+        *)   rest="" ;;
+      esac
+      part="$(printf '%s' "$part" | tr -d '[:space:]')"
+      [ -n "$part" ] || continue
+      case "$part" in
+        '#'[0-9]*)
+          digits="${part#\#}"
+          case "$digits" in
+            ''|*[!0-9]*) : ;;   # `#12a` / `#` — not a bare reference
+            *) hit=1 ;;
+          esac ;;
+        *) : ;;                 # slug-qualified (`owner/repo#N`) or not a ref
+      esac
+    done
+    # ONE line per OFFENDING TRAILER, not per offending part: `Issue-Ref: #1, #2`
+    # is one trailer with two bare parts, and quoting it twice reads like two
+    # separate defects.
+    if [ "$hit" = 1 ]; then printf '%s\n' "$line"; found=1; fi
+  done <<< "$parsed"
+  [ "$found" = 1 ]
+}
+
+# oc_issue_ref_bare_range <repo-dir> <rev-range> — factory #436: does ANY commit
+# in the range carry a BARE `Issue-Ref: #N` (var: oc_issue_ref_bare)?
+#
+#     rc 0  AT LEAST ONE offender (stdout: one `  <sha9> Issue-Ref: #N` line each)
+#     rc 1  clean — every Issue-Ref in the range is slug-qualified, or absent
+#     rc 3  INSTRUMENT fault — git could not LIST the range, or the predicate
+#           reported its own rc 3 on a commit. NEVER read as clean: an unreadable
+#           trailer set answering "properly cited" is the #266 class.
+#
+# THE RANGE, NOT THE TIP. A branch that rebases in carrying three commits lands
+# all three, so a tip-only check passes a branch whose first two are mangled.
+# On a one-commit branch `origin/main..HEAD` is the same set as the tip alone,
+# which is why the wider range costs nothing and closes the multi-commit case.
+#
+# Why it lives HERE and not in a caller: two tools push to `refs/heads/main`
+# (tools/ship/oc-land, and tools/ship/oc-build's ship leg reached through
+# oc-ship), and #284 was two copies of ONE helper answering differently. One
+# loop, one answer, so the number an operator measures with
+# `oc-land --scan-range` is the number both refusals read.
+oc_issue_ref_bare_range() { # $1=repo dir  $2=rev-range -> evidence on stdout; rc 0/1/3
+  local d="$1" rng="$2" revs bc row brc out=""
+  revs="$(git -C "$d" rev-list "$rng" 2>/dev/null)" || return 3
+  while IFS= read -r bc; do
+    [ -n "$bc" ] || continue
+    row="$(oc_issue_ref_bare "$(git -C "$d" log -1 --format=%B "$bc" 2>/dev/null)")" && brc=0 || brc=$?
+    case "$brc" in
+      # 9-hex: the abbreviation the fork repo's own `git log --oneline` prints,
+      # so an operator can paste the sha straight back into a git command.
+      0) out="${out:+$out
+}  ${bc:0:9} ${row}" ;;
+      1) : ;;
+      *) return 3 ;;
+    esac
+  done <<BARE_REVS
+$revs
+BARE_REVS
+  [ -n "$out" ] || return 1
+  printf '%s\n' "$out"
+}
+
 # oc_has <haystack> <needle> — LITERAL substring test; rc 0 present / 1 absent.
 # (#537) The SIGPIPE-free replacement for the fleet's `echo "$out" | grep -q PAT`
 # idiom, which under `set -o pipefail` is a latent FALSE NEGATIVE: `grep -q`

@@ -1985,6 +1985,64 @@ P363GIT
     OC_DEPLOY_VALIDATE="$SD/tools/val-ok" OC_DEPLOY_GH="$SD/gh" OC_DEPLOY_CARRIER="$SD/tools/carrier" \
     "$BUILD_BIN" ship --sha "$SHA2" --execute --wait 0 --gated-run 888 >/dev/null 2>&1); check_rc "gate-red-refused-rc" $? 2
 
+  # 7b-quater. factory #436 — A BARE `Issue-Ref: #N` MUST NOT LAND, on THIS push
+  #     path too. oc-land refuses one rc 4 BARE-ISSUE-REF; oc-build's ship leg
+  #     pushes the SAME refs/heads/main, so a lane that hands a sha straight to
+  #     ship (oc-ship LEG4, --allow-ungated-push, a hand-run ship) would land
+  #     the mislinked citation otherwise. An isolated fixture: the range is
+  #     MAIN_TIP..SHA, and the shared $T/repo's commits carry no trailers at
+  #     all (they would pass this check vacuously).
+  git init -q --bare -b main "$T/bare-remote.git"
+  git init -q -b main "$T/bare-repo"
+  git -C "$T/bare-repo" config user.email t@t; git -C "$T/bare-repo" config user.name t
+  echo a > "$T/bare-repo/a"; git -C "$T/bare-repo" add a; git -C "$T/bare-repo" commit -qm base
+  git -C "$T/bare-repo" push -q "$T/bare-remote.git" HEAD:refs/heads/main
+  echo b > "$T/bare-repo/b"; git -C "$T/bare-repo" add b
+  git -C "$T/bare-repo" commit -qm "feat: bare citation
+
+Session-Id: 00000000-0000-4000-8000-000000000009
+Issue-Ref: #428"
+  _BARE_SHA="$(git -C "$T/bare-repo" rev-parse HEAD)"
+  _BARE_TIP_BEFORE="$(git -C "$T/bare-remote.git" rev-parse refs/heads/main)"
+  out="$(cd "$T/bare-repo" && OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_REMOTE="$T/bare-remote.git" \
+    OC_DEPLOY_VALIDATE="$SD/tools/val-ok" OC_DEPLOY_GH="$SD/gh" OC_DEPLOY_CARRIER="$SD/tools/carrier" \
+    "$BUILD_BIN" ship --sha "$_BARE_SHA" --allow-ungated-push "selftest fixture: local temp repo, no live gate exists" --execute --wait 0 2>&1)"; rc=$?
+  check_rc "bare-issue-ref-refused-rc" $rc 2
+  check_has "bare-issue-ref-refused-token" "$out" "OC_DEPLOY_GATE=bare-issue-ref"
+  check_has "bare-issue-ref-quotes-trailer" "$out" "Issue-Ref: #428"
+  [ "$(git -C "$T/bare-remote.git" rev-parse refs/heads/main)" = "$_BARE_TIP_BEFORE" ] \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: bare-issue-ref-did-not-push: remote main MOVED on a refused landing"; }
+
+  # ...and the NEUTER control: with OC_DEPLOY_NEUTER_BARE=1 the SAME sha lands,
+  # which is what proves the refusal above came from this check and not from
+  # the fixture being broken in some other way.
+  out="$(cd "$T/bare-repo" && OC_DEPLOY_NEUTER_BARE=1 OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_REMOTE="$T/bare-remote.git" \
+    OC_DEPLOY_VALIDATE="$SD/tools/val-ok" OC_DEPLOY_GH="$SD/gh" OC_DEPLOY_CARRIER="$SD/tools/carrier" \
+    "$BUILD_BIN" ship --sha "$_BARE_SHA" --allow-ungated-push "selftest fixture: local temp repo, no live gate exists" --execute --wait 0 2>&1)"; rc=$?
+  check_rc "bare-issue-ref-neutered-rc" $rc 0
+  [ "$(git -C "$T/bare-remote.git" rev-parse refs/heads/main)" = "$_BARE_SHA" ] \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: bare-issue-ref-neutered: the neutered ship did not land"; }
+
+  # ...and the POSITIVE CONTROL: a QUALIFIED ref lands rc 0, so the check
+  # refuses the mangled citation and not every citation.
+  git init -q --bare -b main "$T/qual-remote.git"
+  git init -q -b main "$T/qual-repo"
+  git -C "$T/qual-repo" config user.email t@t; git -C "$T/qual-repo" config user.name t
+  echo a > "$T/qual-repo/a"; git -C "$T/qual-repo" add a; git -C "$T/qual-repo" commit -qm base
+  git -C "$T/qual-repo" push -q "$T/qual-remote.git" HEAD:refs/heads/main
+  echo b > "$T/qual-repo/b"; git -C "$T/qual-repo" add b
+  git -C "$T/qual-repo" commit -qm "feat: qualified citation
+
+Session-Id: 00000000-0000-4000-8000-00000000000a
+Issue-Ref: leshchenko1979/opencrabs#1295"
+  _QUAL_SHA="$(git -C "$T/qual-repo" rev-parse HEAD)"
+  out="$(cd "$T/qual-repo" && OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_REMOTE="$T/qual-remote.git" \
+    OC_DEPLOY_VALIDATE="$SD/tools/val-ok" OC_DEPLOY_GH="$SD/gh" OC_DEPLOY_CARRIER="$SD/tools/carrier" \
+    "$BUILD_BIN" ship --sha "$_QUAL_SHA" --allow-ungated-push "selftest fixture: local temp repo, no live gate exists" --execute --wait 0 2>&1)"; rc=$?
+  check_rc "qualified-issue-ref-lands-rc" $rc 0
+  [ "$(git -C "$T/qual-remote.git" rev-parse refs/heads/main)" = "$_QUAL_SHA" ] \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: qualified-issue-ref-did-not-land: a QUALIFIED ref was refused"; }
+
   # 7c. #258 — A GREEN RUN IS NOT ENOUGH; IT MUST BE GREEN *FOR THIS SHA*.
   #     gate_verdict_for_run reads `conclusion` and nothing else, so before this
   #     leg existed a run dispatched for somebody else's commit authorised this

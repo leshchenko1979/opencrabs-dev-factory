@@ -12,6 +12,18 @@
 # Usage:
 #   oc-land --sha <40-hex gated tip> --run <gate run id> [--repo <slug>]
 #           [--branch <name>] [--selftest] [--help]
+#   oc-land --scan-range <rev-range> [--repo <slug>]
+#
+# `--scan-range <rev-range>` (factory #436) is the READ-ONLY measurement entry
+# for the bare-`Issue-Ref` predicate that P4 refuses on: it runs the SAME
+# `bare_issue_ref_range` over any range you name (e.g. `origin/main~60..origin/main`)
+# in the fork checkout and lists every offending commit, so the acceptance
+# criteria are measurable by one command and the instrument is the same
+# instrument the refusal reads — never a second copy of the check.
+#   rc 0 at least one bare ref (grep semantics: a match, each listed)
+#   rc 1 none (the range is clean)
+#   rc 2 usage · 3 instrument fault (the range could not be listed or read)
+# It NEVER refuses/pushes anything: it reads and prints, nothing else.
 #
 # Preconditions, in order, all fail-closed:
 #   P1 instrument   sha shape; --repo verified against the tree's origin URL
@@ -38,6 +50,19 @@
 #                   a workers-ledger row with a non-empty role. Refused BEFORE
 #                   the push: a post-push refusal would leave an unattributed
 #                   commit on trunk with ledger surgery as the only repair.
+#                   BARE `Issue-Ref: #N` (factory #436): EVERY commit in the
+#                   landing range (origin/main..HEAD, not just the tip — a
+#                   branch may carry several) is read with
+#                   tools/lib/oc-log.sh:oc_issue_ref_bare, and a value with no
+#                   `owner/repo` prefix is refused rc 4 BARE-ISSUE-REF here,
+#                   BEFORE the push too. A bare `#428` is not vague, it is
+#                   WRONG: GitHub autolinks it to issue 428 of the repo the
+#                   commit LANDS IN (the fork), not the issue the lane meant —
+#                   measured 2026-12-28, 3 of the last 60 commits on fork main.
+#                   A commit with NO Issue-Ref at all is NOT refused: the
+#                   existing law tolerates an absent trailer (oc-commit
+#                   --session-id-only emits Session-Id alone) and this check
+#                   invents no new rule about absence.
 #   P5 push         git push origin HEAD:refs/heads/main — plain, with NO
 #                   flag of any force kind (measured 2026-12-03 on a fixture:
 #                   force-with-lease after a fetch returned rc 0 and DELETED
@@ -61,6 +86,7 @@
 #   OC_LAND_NEUTER_AUDIT=1  force the audit rc to 0   (control for AUDIT-LOSS)
 #   OC_LAND_NEUTER_MERGES=1 skip the --merges check   (control for MERGES-IN-RANGE)
 #   OC_LAND_NEUTER_COUNT=1  skip the count check      (control for NOTHING-TO-LAND)
+#   OC_LAND_NEUTER_BARE=1   skip the Issue-Ref shape  (control for BARE-ISSUE-REF)
 # Env seams: OC_GH (gh shim), OC_LEDGER_BIN, OC_REBASE_SAFETY_BIN,
 #            OC_FORK_REPO (the lane's fork checkout), OC_TOOLS_NOLOG/OC_TOOLS_LOG.
 
@@ -153,7 +179,7 @@ refuse() { # $1=rc $2=token $3=remedy  $4..=extra lines
 }
 
 usage() {
-  awk 'NR>=2 && NR<=68 { sub(/^# ?/,""); print }' "$SELF"
+  awk 'NR>=2 && NR<=91 { sub(/^# ?/,""); print }' "$SELF"
   exit 0
 }
 
@@ -299,9 +325,87 @@ p3_content() {
 }
 
 # --- P4: attribution, pre-push ------------------------------------------------
+# The range walker is tools/lib/oc-log.sh:oc_issue_ref_bare_range (factory #436)
+# — ONE copy, shared with oc-build's ship leg, which is the second path that
+# pushes to refs/heads/main. It lives in the lib rather than here because #284
+# was two copies of one helper answering differently (see the oc-log.sh note).
+
+# --- factory #436: the READ-ONLY measurement entry -----------------------------
+# `oc-land --scan-range <rev-range>` — prints the offending commits and nothing
+# else. It exists so "the check FIRES on 0c499562b" is provable by ONE command
+# against the REAL fork history, using the SAME `bare_issue_ref_range` P4
+# refuses on. A second scanner written for the test would grade itself; this is
+# the shipped instrument pointed at a different range.
+#
+# rc 0 = at least one bare ref (grep semantics: a match is the finding)
+# rc 1 = none · rc 2 = usage/shape · rc 3 = instrument fault (git could not list
+# the range, or the predicate could not parse a trailer set)
+scan_range() {
+  local rng="" out brc
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --repo) [ $# -ge 2 ] || die 2 "--repo needs a value"; LAND_REPO="$2"; shift 2 ;;
+      --*) die 2 "unknown arg: $1 (--scan-range takes a rev-range, optional --repo)" ;;
+      *) [ -z "$rng" ] || die 2 "--scan-range takes ONE rev-range (got '$rng' and '$1')"; rng="$1"; shift ;;
+    esac
+  done
+  [ -n "$rng" ] || die 2 "--scan-range needs a rev-range (e.g. origin/main~60..origin/main)"
+  FORK_TREE="${OC_FORK_REPO:-${HOME:-/root}/opencrabs}"
+  case "$rng" in
+    -*) die 2 "rev-range may not start with '-': $rng" ;;
+    *..*) : ;;
+    *) die 2 "rev-range must contain '..' (e.g. origin/main~60..origin/main): $rng" ;;
+  esac
+  [ -d "$FORK_TREE" ] || die 1 "fork tree not found: $FORK_TREE (set OC_FORK_REPO)"
+  git -C "$FORK_TREE" rev-parse --git-dir >/dev/null 2>&1 || die 1 "fork tree is not a git checkout: $FORK_TREE"
+  # The rev-parse below is the RANGE check, not the scan: a typo'd ref must die
+  # rc 3 as an instrument fault, never return "clean" (rc 1) — a scanner that
+  # cannot read its range reporting a perfect score is the exact failure class
+  # this whole change is about.
+  git -C "$FORK_TREE" rev-list "$rng" >/dev/null 2>&1 \
+    || die 3 "cannot list range '$rng' in $FORK_TREE (bad ref, shallow clone, or unborn branch) — this is NOT 'clean'"
+  out="$(oc_issue_ref_bare_range "$FORK_TREE" "$rng")" && brc=0 || brc=$?
+  case "$brc" in
+    0)
+      printf 'oc-land: BARE-ISSUE-REF in %s (%s):\n%s\n' "$rng" "$FORK_TREE" "$out"
+      printf '  a bare `Issue-Ref: #N` autolinks to the FORK issue of that number — a different issue.\n'
+      exit 0 ;;
+    1)
+      printf 'oc-land: clean — no bare Issue-Ref in %s (%s)\n' "$rng" "$FORK_TREE"
+      exit 1 ;;
+    *) die 3 "oc_issue_ref_bare_range rc=$brc on '$rng' — git could not read the range or parse a trailer set (an instrument fault is never read as clean)" ;;
+  esac
+}
+
 p4_attribution() {
   local msg sid wrc wout role
   msg="$(git -C "$LAND_WT" log -1 --format=%B "$LAND_REBASED")"
+  # (factory #436) BARE `Issue-Ref: #N` — refused BEFORE the push, over EVERY
+  # commit in the landing range and not only the tip: a branch that rebases in
+  # carrying three commits lands all three, and a check that reads only the tip
+  # would pass a branch whose first two carry `Issue-Ref: #428`. `oc_issue_ref_bare`
+  # (tools/lib/oc-log.sh) is the ONE predicate; rc 3 is git failing to parse the
+  # trailer set, which is an INSTRUMENT fault (rc 6), never "clean".
+  #
+  # Why the LANDING path and not the commit wrapper: the three measured offenders
+  # (0c499562b, a926d4d38, 2faa5a962 — 2026-12-28) were made with a RAW
+  # `git commit`, which no wrapper can see; the landing is the last point every
+  # commit passes through whatever wrote it.
+  #
+  # ABSENT IS NOT REFUSED. A commit with no Issue-Ref trailer at all passes: the
+  # existing law already tolerates that (oc-commit --session-id-only emits
+  # Session-Id alone), so this check closes the WRONG-citation hole and invents
+  # no new rule about a missing one.
+  if [ "${OC_LAND_NEUTER_BARE:-0}" != 1 ]; then
+    local bare_shas brc
+    bare_shas="$(oc_issue_ref_bare_range "$LAND_WT" "origin/main..$LAND_REBASED")" && brc=0 || brc=$?
+    case "$brc" in
+      0) refuse 4 BARE-ISSUE-REF "these commits carry a BARE \`Issue-Ref: #N\` (no owner/repo prefix), which autolinks to a DIFFERENT issue — the number is in the fork's space, not the one the lane meant:$bare_shas" \
+           "rewrite the citation in each commit's trailer to the qualified form \`Issue-Ref: <owner>/<repo>#<N>\` (e.g. leshchenko1979/opencrabs-dev-factory#436), re-gate, then land — a bare ref is not vague, it is wrong: measured 2026-12-28, fork #428 is CLOSED and is a different issue than the one the commit meant" ;;
+      1) : ;;
+      *) die 6 "oc_issue_ref_bare_range rc=$brc — git could not list the landing range or parse a trailer set, so the Issue-Ref shape was never checked (an instrument fault is never read as a clean citation)" ;;
+    esac
+  fi
   sid="$(oc_session_trailer "$msg")" && wrc=0 || wrc=$?
   [ "$wrc" = 0 ] || die 3 "Session-Id trailer unreadable (oc_session_trailer rc=$wrc — git could not run); refusing an unattributable tip"
   [ -n "$sid" ] || refuse 3 UNSIGNED "the rebased tip carries no Session-Id trailer — commit under the lane's session id and re-gate"
@@ -381,6 +485,7 @@ main() {
   case "${1:-}" in
     -h|--help) usage ;;
     --selftest) shift; selftest "$@"; exit $? ;;
+    --scan-range) shift; scan_range "$@"; exit $? ;;
   esac
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -759,6 +864,119 @@ Session-Id: 00000000-0000-4000-8000-000000000003"
     OC_FORK_REPO="$D/tree" OC_TOOLS_NOLOG=1 "$SELF" --sha "$SHA" --run 555 --repo "$ORIG"
   assert_refusal "refuses-on-unsigned-tip" "3" "UNSIGNED"
 
+  # --- 12c. factory #436: a BARE `Issue-Ref: #N` is refused rc 4 on the landing
+  # path (BARE-ISSUE-REF), and nothing is pushed. `#428` is not vague, it is
+  # WRONG: it autolinks to the FORK's issue 428, a different issue.
+  D="$T/l12c"; mkdir -p "$D"; ORIG="$(mk_repo "$D")"
+  mk_branch "$D" b
+  git -C "$D/tree" commit -q --amend -m "branch work
+
+Session-Id: 00000000-0000-4000-8000-000000000001
+Issue-Ref: #428"
+  SHA="$(git -C "$D/tree" rev-parse HEAD)"
+  mk_trunk_move "$D" b
+  mk_gh "$D/gh" green "$SHA"; mk_ledger "$D/led" ok "$D/tree"
+  T_SHA="$SHA"
+  run_land OC_GH="$D/gh" OC_LEDGER_BIN="$D/led" OC_REBASE_SAFETY_BIN="$TOOLS_DIR/git/oc-rebase-safety" \
+    OC_FORK_REPO="$D/tree" OC_TOOLS_NOLOG=1 "$SELF" --sha "$SHA" --run 555 --repo "$ORIG"
+  assert_refusal "refuses-on-bare-issue-ref" "4" "BARE-ISSUE-REF"
+  has "refuses-on-bare-issue-ref quotes the offending trailer" "$T_OUT" "Issue-Ref: #428"
+  nhas "refuses-on-bare-issue-ref did not land" "$T_OUT" "verdict carried"
+  BARE_MAIN="$(git -C "$D/tree" fetch -q origin 2>/dev/null; git -C "$D/tree" rev-parse origin/main)"
+  [ "$BARE_MAIN" != "$SHA" ] && say "refuses-on-bare-issue-ref did not push" || fail "refuses-on-bare-issue-ref did not push" "main advanced"
+
+  # --- 12d. the check reads EVERY commit in the range, not only the tip: the
+  # bare trailer sits on the FIRST of two branch commits and the tip is clean.
+  D="$T/l12d"; mkdir -p "$D"; ORIG="$(mk_repo "$D")"
+  mk_branch "$D" b
+  git -C "$D/tree" commit -q --amend -m "branch work one
+
+Session-Id: 00000000-0000-4000-8000-000000000001
+Issue-Ref: #1299"
+  BARE_FIRST="$(git -C "$D/tree" rev-parse HEAD)"
+  git -C "$D/tree" commit -q --allow-empty -m "branch work two
+
+Session-Id: 00000000-0000-4000-8000-000000000001
+Issue-Ref: leshchenko1979/opencrabs#1295"
+  SHA="$(git -C "$D/tree" rev-parse HEAD)"
+  mk_trunk_move "$D" b
+  mk_gh "$D/gh" green "$SHA"; mk_ledger "$D/led" ok "$D/tree"
+  T_SHA="$SHA"
+  run_land OC_GH="$D/gh" OC_LEDGER_BIN="$D/led" OC_REBASE_SAFETY_BIN="$TOOLS_DIR/git/oc-rebase-safety" \
+    OC_FORK_REPO="$D/tree" OC_TOOLS_NOLOG=1 "$SELF" --sha "$SHA" --run 555 --repo "$ORIG"
+  assert_refusal "refuses-on-bare-issue-ref-in-range" "4" "BARE-ISSUE-REF"
+  # The TIP carries `leshchenko1979/opencrabs#1295` and only the FIRST commit
+  # carries the bare `#1299`, so quoting `Issue-Ref: #1299` in the refusal is
+  # proof the check walked the RANGE and not just the tip.
+  has "refuses-on-bare-issue-ref-in-range names the NON-tip commit" "$T_OUT" "Issue-Ref: #1299"
+
+  # --- 12e. POSITIVE CONTROL for the same instrument: a QUALIFIED trailer lands
+  # rc 0. Without it every leg above would pass for a check that refuses every
+  # Issue-Ref (or every commit) rather than only the bare form.
+  D="$T/l12e"; mkdir -p "$D"; ORIG="$(mk_repo "$D")"
+  mk_branch "$D" b
+  git -C "$D/tree" commit -q --amend -m "branch work
+
+Session-Id: 00000000-0000-4000-8000-000000000001
+Issue-Ref: leshchenko1979/opencrabs#1295"
+  SHA="$(git -C "$D/tree" rev-parse HEAD)"
+  mk_trunk_move "$D" b
+  mk_gh "$D/gh" green "$SHA"; mk_ledger "$D/led" ok "$D/tree"
+  T_SHA="$SHA"
+  run_land OC_GH="$D/gh" OC_LEDGER_BIN="$D/led" OC_REBASE_SAFETY_BIN="$TOOLS_DIR/git/oc-rebase-safety" \
+    OC_FORK_REPO="$D/tree" OC_TOOLS_NOLOG=1 "$SELF" --sha "$SHA" --run 555 --repo "$ORIG"
+  chk "lands-on-qualified-issue-ref rc" "$T_RC" "0"
+  has "lands-on-qualified-issue-ref says carried" "$T_OUT" "verdict carried"
+
+  # --- 12f. NO Issue-Ref trailer at all is NOT refused — the existing law
+  # tolerates an absent trailer (oc-commit --session-id-only emits Session-Id
+  # alone), and #436 closes the WRONG-citation hole only, inventing no new rule
+  # about a missing one. Same fixture shape as leg 1, asserted here by name so
+  # the absence law is pinned rather than implied.
+  D="$T/l12f"; mkdir -p "$D"; ORIG="$(mk_repo "$D")"
+  mk_branch "$D" b; SHA="$(git -C "$D/tree" rev-parse HEAD)"
+  mk_trunk_move "$D" b
+  mk_gh "$D/gh" green "$SHA"; mk_ledger "$D/led" ok "$D/tree"
+  T_SHA="$SHA"
+  run_land OC_GH="$D/gh" OC_LEDGER_BIN="$D/led" OC_REBASE_SAFETY_BIN="$TOOLS_DIR/git/oc-rebase-safety" \
+    OC_FORK_REPO="$D/tree" OC_TOOLS_NOLOG=1 "$SELF" --sha "$SHA" --run 555 --repo "$ORIG"
+  chk "lands-with-no-issue-ref-trailer rc" "$T_RC" "0"
+  has "lands-with-no-issue-ref-trailer says carried" "$T_OUT" "verdict carried"
+
+  # --- 12g. factory #436: the `--scan-range` MEASUREMENT entry. It exists so
+  # the acceptance criterion "the check FIRES on the three known-bad shas" can
+  # be measured against REAL history by one command, and it must be the SAME
+  # instrument P4 refuses on (oc_issue_ref_bare_range), not a second scanner.
+  # 12g = it FINDS the bare commit; 12h = the qualified control passes; 12i =
+  # a range git cannot read is rc 3, never "clean" (a scanner that cannot read
+  # its input reporting a perfect score is the defect this issue is about).
+  D="$T/l12g"; mkdir -p "$D"; ORIG="$(mk_repo "$D")"
+  git -C "$D/tree" commit -q --allow-empty -m "good work
+
+Issue-Ref: leshchenko1979/opencrabs#1295"
+  git -C "$D/tree" commit -q --allow-empty -m "bad work
+
+Issue-Ref: #428"
+  BAD_SHA="$(git -C "$D/tree" rev-parse HEAD)"
+  run_land OC_FORK_REPO="$D/tree" OC_TOOLS_NOLOG=1 "$SELF" --scan-range 'HEAD~2..HEAD' --repo "$ORIG"
+  chk "scan-range-finds-bare rc" "$T_RC" "0"
+  has "scan-range-finds-bare names the commit" "$T_OUT" "BARE-ISSUE-REF"
+  has "scan-range-finds-bare quotes the trailer" "$T_OUT" "Issue-Ref: #428"
+  has "scan-range-finds-bare prints the sha" "$T_OUT" "${BAD_SHA:0:8}"
+  nhas "scan-range-finds-bare does not name the qualified commit" "$T_OUT" "${BAD_SHA:0:8} Issue-Ref: leshchenko1979"
+
+  # 12h: the SAME range narrowed to the qualified commit only — clean, rc 1.
+  run_land OC_FORK_REPO="$D/tree" OC_TOOLS_NOLOG=1 "$SELF" --scan-range 'HEAD~2..HEAD~1' --repo "$ORIG"
+  chk "scan-range-clean rc" "$T_RC" "1"
+  has "scan-range-clean says clean" "$T_OUT" "clean"
+
+  # 12i: a range that does not resolve is an INSTRUMENT fault (rc 3), never the
+  # rc 1 that means "clean". The negative control for the whole verb.
+  run_land OC_FORK_REPO="$D/tree" OC_TOOLS_NOLOG=1 "$SELF" --scan-range 'no-such-ref~3..no-such-ref' --repo "$ORIG"
+  chk "scan-range-bad-rev rc" "$T_RC" "3"
+  has "scan-range-bad-rev is not clean" "$T_OUT" "NOT 'clean'"
+  nhas "scan-range-bad-rev does not claim clean" "$T_OUT" "clean —"
+
   # --- 13. cleans-up-worktree-on-failure: after a P3 refusal the temp worktree
   # is gone from the fork's worktree list AND from /tmp.
   D="$T/l3"
@@ -841,6 +1059,25 @@ Session-Id: 00000000-0000-4000-8000-000000000001"
     OC_FORK_REPO="$D/tree" OC_TOOLS_NOLOG=1 "$SELF" --sha "$SHA" --run 555 --repo "$ORIG"
   chk "control-neutered-count rc" "$T_RC" "0"
   has "control-neutered-count false LANDED" "$T_OUT" "LANDED"
+
+  # control-neutered-bare (#436): with OC_LAND_NEUTER_BARE=1 the BARE fixture
+  # from leg 12c LANDS rc 0 — proof `refuses-on-bare-issue-ref` is guarded by
+  # the Issue-Ref shape check and not by luck of the fixture. The trailer is
+  # still bare on the landed commit, which is the point: the neuter removes the
+  # REFUSAL, not the evidence.
+  D="$T/n4"; mkdir -p "$D"; ORIG="$(mk_repo "$D")"
+  mk_branch "$D" b
+  git -C "$D/tree" commit -q --amend -m "branch work
+
+Session-Id: 00000000-0000-4000-8000-000000000001
+Issue-Ref: #428"
+  SHA="$(git -C "$D/tree" rev-parse HEAD)"
+  mk_trunk_move "$D" b
+  mk_gh "$D/gh" green "$SHA"; mk_ledger "$D/led" ok "$D/tree"
+  run_land OC_LAND_NEUTER_BARE=1 OC_GH="$D/gh" OC_LEDGER_BIN="$D/led" OC_REBASE_SAFETY_BIN="$TOOLS_DIR/git/oc-rebase-safety" \
+    OC_FORK_REPO="$D/tree" OC_TOOLS_NOLOG=1 "$SELF" --sha "$SHA" --run 555 --repo "$ORIG"
+  chk "control-neutered-bare rc" "$T_RC" "0"
+  has "control-neutered-bare LANDED despite the bare ref" "$T_OUT" "verdict carried"
 
   # --- 13/14/15. (#343) child -> owning LANE resolution before the roster read.
   #      A trailer written by a SUB-AGENT names the child, which never has a

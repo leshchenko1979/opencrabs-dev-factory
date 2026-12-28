@@ -40,6 +40,21 @@ EXCLUDED_DIRS = {"__pycache__", ".pytest_cache", "node_modules"}
 SINGLE_DEFINITION = {
     # shell: the #77 priority ladder
     "oc_priority_apply": ("tools/lib/oc-priority.sh", r"^oc_priority_apply\(\)"),
+    # shell: factory #436 — is an `Issue-Ref:` trailer BARE (`#N`, no
+    # owner/repo prefix)? ONE predicate for every lane: oc-land refuses on it
+    # (rc 4 BARE-ISSUE-REF). A second copy is exactly the fork #284 closed, and
+    # the three commits that landed mislinked prove a wrapper-only check is not
+    # enough — the refusal has to read the same answer everywhere.
+    "oc_issue_ref_bare": ("tools/lib/oc-log.sh", r"^oc_issue_ref_bare\(\)"),
+    # shell: factory #436 — the RANGE walker built on that predicate. It was
+    # first written inside tools/ship/oc-land and moved to the lib the moment a
+    # SECOND pusher called it: tools/ship/oc-build's ship leg lands on
+    # refs/heads/main too (reached through oc-ship), so one loop answers for
+    # both refusals rather than two scanners that can drift.
+    "oc_issue_ref_bare_range": (
+        "tools/lib/oc-log.sh",
+        r"^oc_issue_ref_bare_range\(\)",
+    ),
     # shell: what a carrier run BUILT (#72/#331; ONE copy for oc-status +
     # oc-build, moved to the lib by the 2026-12-21 DRY pass)
     "shipwait_candidate_built_sha": (
