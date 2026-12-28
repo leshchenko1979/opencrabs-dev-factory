@@ -724,17 +724,31 @@ a2a_notify_retry() { # $1=text — retry up to OC_A2A_TRIES (default 6), sleepin
 # Why it is load-bearing rather than cosmetic: `evolve` compares the running
 # binary's version against the release name, so a binary at fork.429 beside a
 # release named fork.430 reports an update forever and re-downloads in a loop.
-# Therefore VER/CYC are derived HERE, once, and both legs call this. Never
+# Therefore VER/CYC are derived HERE, once, and every leg calls this. Never
 # compute them a second time inline — that is exactly how the two diverge.
-# The legs differ ONLY by the offset, because the seal bumps the counter between
-# them: dispatch runs BEFORE the seal, so it injects cycle+1 (offset 1), the
-# value the seal is about to write; publish runs AFTER it, so the counter already
-# holds that value and it reads cycle as-is (offset 0). Dispatch injecting the
-# pre-seal cycle (offset 0) is the #72 off-by-one: the binary says fork.N while
-# the release is named fork.N+1, and evolve re-downloads forever.
-_fork_release_name() { # $1=sha $2=offset (default 0) -> "<upstream-version>+fork.<cycle+offset>"
-  # offset 0 = read AFTER the seal (publish leg: the counter already names this deploy).
-  # offset 1 = read BEFORE the seal (dispatch leg: the seal will write cycle+1).
+#
+# ONE OFFSET, NAMED ONCE (factory #434). The `fork-cycle` committed in a tree
+# names the cycle that tree's LAST publish produced; a build OF that tree
+# reports — and its release is named — the NEXT one. The carrier workflow
+# derives exactly that (`FV="${VER}+fork.$((CYC + 1))"`, ci-shared.yml, from the
+# same file in the same tree), so there is ONE value per sha and this constant
+# is the only place the +1 is spelled on the host side.
+#
+# It used to be an `offset` PARAMETER that the two legs passed DIFFERENTLY —
+# publish 0, dispatch 1 — on the belief that the publish leg runs after a seal
+# that already bumped the counter. It does not: the seal bumps only this host's
+# baseline.json, while the counter in the TREE is bumped at the END of the
+# publish leg itself, so at naming time the tree still holds the pre-publish
+# value for BOTH legs. Naming at offset 0 therefore put every release one cycle
+# BEHIND the binary it shipped — measured 2026-12-28, 27 of the last 30 releases
+# named fork.553 while their binaries reported fork.554 (the #162 defect, one
+# rung higher). A parameter is not a derivation, so it is now a constant and no
+# caller may pass one.
+_FORK_CYCLE_OFFSET=1   # a build at sha S reports/publishes fork.(counter(S) + 1)
+_fork_release_name() { # $1=sha -> "<upstream-version>+fork.<cycle+1>"
+  # THE ONE DERIVATION (#72/#434). Its only argument is the sha: the offset is
+  # the constant above, so the dispatch leg (oc-build) and the publish leg
+  # (publish_fork_release) cannot disagree about which cycle a tree names.
   #
   # THE COUNTER LIVES IN THE TREE, NOT ON THIS HOST (2026-12-01, task 15).
   # It used to be `baseline.json`'s `.cycle` — a file that exists only on the
@@ -750,7 +764,7 @@ _fork_release_name() { # $1=sha $2=offset (default 0) -> "<upstream-version>+for
   # formula, so the two cannot diverge by construction rather than by
   # agreement. baseline.json's `.cycle` stays as the FALLBACK for a tree that
   # predates the file, so a pre-migration sha still resolves.
-  local sha="${1:-}" offset="${2:-0}" repo base_dir baseline ver cyc
+  local sha="${1:-}" repo base_dir baseline ver cyc
   repo="${OC_DEPLOY_REPO:-${HOME:-/root}/opencrabs}"
   base_dir="$(dirname "$(readlink -f "$LEDGER" 2>/dev/null || echo "$LEDGER")")"
   baseline="$base_dir/baseline.json"
@@ -768,7 +782,7 @@ _fork_release_name() { # $1=sha $2=offset (default 0) -> "<upstream-version>+for
     [ -n "$cyc" ] || cyc=0
     echo "$0: NOTE — $sha carries no fork-cycle; falling back to baseline.json cycle=$cyc (a runner could not derive this value)" >&2
   fi
-  printf '%s+fork.%s\n' "$ver" "$((cyc + offset))"
+  printf '%s+fork.%s\n' "$ver" "$((cyc + _FORK_CYCLE_OFFSET))"
 }
 
 # Does the carrier workflow on the carrier ref DECLARE this dispatch input?
@@ -792,7 +806,7 @@ _carrier_declares_input() { # $1=input name -> 0 declared, 1 not declared, 2 rea
 #   assets : opencrabs-fork-linux-amd64.tar.gz · SHA256SUMS · build-flags.txt
 #   tags   : rolling `fork-latest` (force-moved each publish)
 #            immutable `fork-<sha7>` (created once, never moved)
-#   name   : <upstream-version>+fork.<cycle>   (Cargo.toml · baseline.json)
+#   name   : <upstream-version>+fork.<cycle+1>   (Cargo.toml · fork-cycle)
 #   url    : https://github.com/leshchenko1979/opencrabs/releases/download/fork-latest/opencrabs-fork-linux-amd64.tar.gz
 # Idempotence: republishing the same sha clobbers fork-latest's assets and
 #   SKIPS the immutable tag when it already exists.
@@ -885,71 +899,120 @@ publish_fork_release() { # $1=sha $2=run_id $3=features $4=binary-path $5=artifa
   # fork_version's counter used to live ONLY in baseline.json on this host.
   # Task 15 moved the derivation into the tree (`fork-cycle`, committed), so a
   # runner can compute the same string. That makes THIS leg the counter's only
-  # writer: after a publish SUCCEEDS, commit cycle+1 so the next build reports
-  # the next cycle. It is the LAST leg of the publish, after the releases exist,
-  # because the value must never name a cycle with no release behind it.
+  # writer: after a publish SUCCEEDS, the tree must hold the cycle the release
+  # was named with, so the next build of a descendant derives the next one.
+  # It is the LAST leg of the publish, after the releases exist, because the
+  # value must never name a cycle with no release behind it.
   #
   # WHY A COMMIT AND NOT A HOST FILE: the runner reads the TREE at the sha it
   # builds. A host file would leave the runner blind and the two sides diverge
   # -- the exact defect this migration exists to close.
   #
-  # FAILURE IS NON-FATAL BUT LOUD, and it repeats: a publish that released
-  # `+fork.N` but failed to commit `N` would leave the counter at `N-1`, and
-  # the NEXT publish would name `N` again -- a release at a cycle that already
-  # exists, which `is_newer_release` then reports forever. So it is retried on
-  # every publish until it lands, and each failure is stated on stderr.
+  # #434: THE BUMP IS BUILT ON THE REMOTE'S TIP, NOT ON THIS CHECKOUT. The old
+  # path wrote $REPO/fork-cycle, committed it on HEAD and pushed HEAD:main
+  # ff-only -- and HEAD is BEHIND origin/main on any box that has not pulled
+  # since the last landing, which is the normal state (the live checkout was 49
+  # behind). That push is rejected BY CONSTRUCTION, and the leg printed a
+  # warning and returned 0, so the counter froze at 553 for 49 commits and 27
+  # releases shared one name. The commit is now assembled in the object store
+  # ON TOP OF the fetched origin/main tip (read-tree / update-index --cacheinfo
+  # / write-tree / commit-tree with a throwaway index) and pushed by sha, so it
+  # is a fast-forward by construction whatever state this checkout is in; HEAD
+  # and the worktree are never touched (the tree is the counter's truth, and a
+  # local file left behind by a push is not).
   #
-  # The commit and the push are BOTH idempotent (up to date = rc 0), and the
-  # push is checked for a DIVERGED remote before it runs: another writer
-  # landing on main between this leg's fetch and push would be silently
-  # overwritten by a force, which is not a mode this leg has.
+  # THE VALUE IS THE PUBLISHED CYCLE, NOT CYC+1. `_fork_release_name` already
+  # added _FORK_CYCLE_OFFSET to the counter in $SHA's tree, so CYC is the cycle
+  # this release is named with; the invariant is "a release named fork.N leaves
+  # fork-cycle at N", and a tree holding N names N+1 on its next build.
+  #
+  # FAILURE IS LOUD AND NON-FATAL: a bump that cannot land leaves the counter
+  # frozen, so the NEXT publish reuses this cycle and `is_newer_release` cannot
+  # sequence the two. The push is retried (re-reading the tip each time, so a
+  # concurrent landing is rebased onto rather than overwritten -- force is not
+  # a mode this leg has), and if it still cannot land the leg says so on stderr
+  # and returns non-zero, which oc-swap journals as publish=rc=N and prints. A
+  # legacy tree with no fork-cycle in it is the one silent skip: there is no
+  # counter to advance, and that arm is what keeps the pre-migration fixtures
+  # publishing.
   if [ "${OC_DEPLOY_NOBUMP:-0}" != "0" ]; then
     echo "publish: cycle bump suppressed (OC_DEPLOY_NOBUMP)"
     return 0
   fi
-  local NEW_CYC=$((CYC + 1))
-  if git -C "$REPO" show "$SHA:fork-cycle" >/dev/null 2>&1; then
-    local CUR; CUR="$(git -C "$REPO" show "$SHA:fork-cycle" 2>/dev/null | tr -dc '0-9')"
-    if [ -n "$CUR" ] && [ "$CUR" = "$NEW_CYC" ]; then
-      echo "publish: fork-cycle already names $NEW_CYC -- bump is idempotent, skipped"
+  local NEW_CYC="$CYC"
+  if ! git -C "$REPO" show "$SHA:fork-cycle" >/dev/null 2>&1; then
+    echo "publish: WARNING -- fork-cycle missing from $SHA's tree, cycle bump skipped (next publish will retry)" >&2
+    return 0
+  fi
+  local ATTEMPT=0 TIP CUR BLOB TREE NEW_SHA PUSHED="" PU_RC=0 IDX="$STAGE/.idx"
+  while [ "$ATTEMPT" -lt 3 ]; do
+    ATTEMPT=$((ATTEMPT + 1))
+    PU_RC=0
+    git -C "$REPO" fetch origin main >/dev/null 2>&1 || PU_RC=$?
+    if [ "$PU_RC" != "0" ]; then
+      echo "publish: WARNING -- fork-cycle bump: fetch origin main rc=$PU_RC (attempt $ATTEMPT/3)" >&2
+      continue
+    fi
+    TIP="$(git -C "$REPO" rev-parse --verify origin/main 2>/dev/null || true)"
+    if [ -z "$TIP" ]; then
+      echo "publish: WARNING -- fork-cycle bump: origin/main resolves to no sha (attempt $ATTEMPT/3)" >&2
+      continue
+    fi
+    # Idempotence AND monotonicity: the tip's own counter is the authority. A
+    # tip already at (or past) NEW_CYC means a previous publish of this cycle
+    # landed -- re-committing would either duplicate it or REGRESS the counter.
+    CUR="$(git -C "$REPO" show "$TIP:fork-cycle" 2>/dev/null | tr -dc '0-9')"
+    case "$CUR" in
+      ''|*[!0-9]*) CUR="" ;;
+    esac
+    if [ -n "$CUR" ] && [ "$CUR" -ge "$NEW_CYC" ]; then
+      if [ "$CUR" -gt "$NEW_CYC" ]; then
+        echo "publish: WARNING -- origin/main:fork-cycle already at $CUR, ahead of this release's cycle $NEW_CYC -- bump skipped, counter left alone" >&2
+      else
+        echo "publish: fork-cycle already names $NEW_CYC -- bump is idempotent, skipped"
+      fi
       return 0
     fi
+    mkdir -p "$IDX" 2>/dev/null || true
+    if ! GIT_INDEX_FILE="$IDX/index" git -C "$REPO" read-tree "$TIP" >/dev/null 2>&1; then
+      echo "publish: WARNING -- fork-cycle bump: read-tree $TIP failed (attempt $ATTEMPT/3)" >&2
+      continue
+    fi
+    BLOB="$(printf '%s\n' "$NEW_CYC" | git -C "$REPO" hash-object -w --stdin 2>/dev/null || true)"
+    if [ -z "$BLOB" ]; then
+      echo "publish: WARNING -- fork-cycle bump: hash-object failed (attempt $ATTEMPT/3)" >&2
+      continue
+    fi
+    if ! GIT_INDEX_FILE="$IDX/index" git -C "$REPO" update-index --cacheinfo 100644,"$BLOB",fork-cycle >/dev/null 2>&1; then
+      echo "publish: WARNING -- fork-cycle bump: update-index failed (attempt $ATTEMPT/3)" >&2
+      continue
+    fi
+    TREE="$(GIT_INDEX_FILE="$IDX/index" git -C "$REPO" write-tree 2>/dev/null || true)"
+    if [ -z "$TREE" ]; then
+      echo "publish: WARNING -- fork-cycle bump: write-tree failed (attempt $ATTEMPT/3)" >&2
+      continue
+    fi
+    # commit.gpgsign=false on purpose: the bump must land on ANY box (a signing
+    # key is a per-host accident, and a signing failure here would freeze the
+    # counter again). The one previous bump commit in history is unsigned too.
+    NEW_SHA="$(git -C "$REPO" -c commit.gpgsign=false \
+        -c user.name="Alexey Leshchenko" -c user.email="leshchenko@gmail.com" \
+        commit-tree "$TREE" -p "$TIP" -m "chore(fork-cycle): bump to $NEW_CYC after publishing $NAME" 2>/dev/null || true)"
+    if [ -z "$NEW_SHA" ]; then
+      echo "publish: WARNING -- fork-cycle bump: commit-tree failed (attempt $ATTEMPT/3)" >&2
+      continue
+    fi
+    PU_RC=0
+    git -C "$REPO" push origin "$NEW_SHA:refs/heads/main" >/dev/null 2>&1 || PU_RC=$?
+    if [ "$PU_RC" = "0" ]; then PUSHED="$NEW_SHA"; break; fi
+    echo "publish: WARNING -- fork-cycle bump push (attempt $ATTEMPT/3) rc=$PU_RC -- re-reading origin/main" >&2
+  done
+  if [ -z "$PUSHED" ]; then
+    echo "publish: ERROR -- fork-cycle bump to $NEW_CYC did NOT land after 3 attempts (rc=$PU_RC); origin/main still names $NEW_CYC's predecessor, so the counter is FROZEN and the next publish will reuse cycle $NEW_CYC" >&2
+    return 1
   fi
-  if [ ! -f "$REPO/fork-cycle" ]; then
-    echo "publish: WARNING -- $REPO/fork-cycle missing, cycle bump skipped (next publish will retry)" >&2
-    return 0
-  fi
-  printf '%s\n' "$NEW_CYC" > "$REPO/fork-cycle"
-  if ! git -C "$REPO" add fork-cycle; then
-    echo "publish: WARNING -- fork-cycle git add failed rc=$? (next publish will retry)" >&2
-    return 0
-  fi
-  local BC_RC=0
-  git -C "$REPO" -c user.name="Alexey Leshchenko" -c user.email="leshchenko@gmail.com" \
-      commit -q fork-cycle -m "chore(fork-cycle): bump to $NEW_CYC after publishing $NAME" \
-      >/dev/null 2>&1 || BC_RC=$?
-  if [ "$BC_RC" != "0" ]; then
-    echo "publish: WARNING -- fork-cycle commit rc=$BC_RC (nothing to commit is the benign case; next publish will retry)" >&2
-    return 0
-  fi
-  # Push on the SAME checkout the release was staged from, ff-only, so a
-  # concurrent landing can never be overwritten by this bump.
-  # Push HEAD:main and let the SERVER enforce the fast-forward. A local
-  # ancestor pre-check is the wrong instrument here: the commit this leg just
-  # made sits ON HEAD (detached or not), so "is HEAD an ancestor of
-  # origin/main" is false BY CONSTRUCTION -- a plain descendant always fails
-  # it, and the leg reported a divergence that was not there (measured in the
-  # battery, 2026-12-01). The remote's own FF check rejects the one real
-  # hazard (another writer landed on main first) with the same rc this arm
-  # already reports as retry-next-publish.
-  local PU_RC=0
-  git -C "$REPO" push origin HEAD:main >/dev/null 2>&1 || PU_RC=$?
-  if [ "$PU_RC" = "0" ]; then
-    git -C "$REPO" fetch origin main >/dev/null 2>&1 || true   # refresh origin/main for the next tick's delta
-  else
-    echo "publish: WARNING -- fork-cycle push rc=$PU_RC (commit stands locally; next publish will retry)" >&2
-  fi
-  echo "publish: fork-cycle bumped to $NEW_CYC (commit $(git -C "$REPO" rev-parse --short HEAD 2>/dev/null || echo '?'))"
+  git -C "$REPO" fetch origin main >/dev/null 2>&1 || true   # refresh origin/main for the next tick's delta
+  echo "publish: fork-cycle bumped to $NEW_CYC (commit $PUSHED)"
   return 0
 }
 

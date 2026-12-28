@@ -4042,7 +4042,8 @@ NSTUB3
     "$SWAP_BIN" swap-execute --sha "$1" --run "$2" --features telegram --artifact-dir "$T/art" 2>&1
   }
   # 17r. create path: neither tag exists -> BOTH releases created; name carries
-  #      <upstream-version>+fork.<cycle> (0.5.4 from Cargo.toml, 352 from baseline).
+  #      <upstream-version>+fork.<cycle+1> (0.5.4 from Cargo.toml, 352 from
+  #      baseline -> 353; ONE derivation, #434).
   : > "$GH_LOG"; : > "$NOTIFY_LOG"; rm -f "$RELCAP/in"/*
   out="$(_oc766_pub e111111111111111111111111111111111111111 901 "" "")"; rc=$?
   check_rc "publish-create-rc" $rc 0
@@ -4051,8 +4052,8 @@ NSTUB3
     && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: publish did not create the immutable tag"; }
   grep -q "release create fork-latest" "$GH_LOG" \
     && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: publish did not create the rolling tag"; }
-  grep -q "0.5.4+fork.352" "$GH_LOG" \
-    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: release name is not <version>+fork.<cycle>"; }
+  grep -q "0.5.4+fork.353" "$GH_LOG" \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: release name is not <version>+fork.<cycle+1> (got: $(grep -o '0\.[0-9.]*+fork\.[0-9]*' "$GH_LOG" | head -1))"; }
   grep -q "publish=rc=0" "$SD7/workers-ledger.json" \
     && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: swap-result stamp does not carry publish=rc=0"; }
   # 17r-bis. the published tarball IS the verified binary (D1: build nothing).
@@ -4107,13 +4108,17 @@ NSTUB3
   else pass=$((pass+1)); fi
   grep -q "publish=skipped" "$SD7/workers-ledger.json" \
     && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: guard run did not record publish=skipped"; }
-  # 17w. TASK 15 — the publish leg commits the cycle bump. The counter moved
-  #      into the tree (`fork-cycle`), so the publish leg is its only writer:
-  #      after a successful publish it commits cycle+1 and pushes it, so the
-  #      NEXT build derives the next number from the tree the runner also sees.
-  #      A publish that releases +fork.N without committing N would make the
-  #      next publish name N again — a collision is_newer_release reports
-  #      forever — so the bump is retried every publish until it lands.
+  # 17w. TASK 15 + #434 — the publish leg writes the cycle bump into the TREE.
+  #      The counter moved into the tree (`fork-cycle`), so the publish leg is
+  #      its only writer: after a successful publish the tree must hold the
+  #      cycle the release was named with (N), so the NEXT build of a descendant
+  #      derives N+1 from the tree the runner also sees. A publish that releases
+  #      +fork.N without writing N would make the next publish name N again — a
+  #      collision is_newer_release reports forever — so the bump is retried
+  #      every publish until it lands.
+  #      #434: it is built ON the fetched origin/main tip in the object store and
+  #      pushed by sha, NOT committed on this checkout and pushed HEAD:main —
+  #      see 17w-e.
   local BREPO="$T/brepo" BREMOTE="$T/bremote.git" BSHA=""
   rm -rf "$BREPO" "$BREMOTE"
   git init -q --bare "$BREMOTE" 2>/dev/null
@@ -4142,8 +4147,10 @@ NSTUB3
   # below could pass against a repo that never had the counter.
   [ "$(cat "$BREPO/fork-cycle")" = "352" ] \
     && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: 17w positive control - fixture fork-cycle is not 352"; }
-  # 17w-a. publish of a tree at 352 -> release named 0.5.4+fork.352, THEN the
-  #        bump commit lands 353 locally AND on the remote's main.
+  # 17w-a. publish of a tree at 352 -> release named 0.5.4+fork.353 (offset 1),
+  #        THEN the bump commit puts 353 in origin/main's tree. The bump is NOT
+  #        committed on this checkout: HEAD and the worktree file stay put — the
+  #        tree on the remote is the counter's truth (#434).
   : > "$GH_LOG"; rm -f "$RELCAP/in"/*
   mkdir -p "$T/state7a/tools/ship" "$T/state7a/backups"
   printf '{"meta":{"oc_deploy_stage":"S2"},"events":[]}' > "$T/state7a/workers-ledger.json"
@@ -4151,13 +4158,13 @@ NSTUB3
   printf 'v1-artifact' > "$T/art/opencrabs"
   out="$(_pub2 "$BSHA" 911 "" "" "$T/state7a")"; rc=$?
   check_rc "17w-a publish rc" $rc 0
-  grep -q "0.5.4+fork.352" "$GH_LOG" \
-    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: 17w-a release not named from the pre-bump tree counter"; }
-  [ "$(cat "$BREPO/fork-cycle")" = "353" ] \
-    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: 17w-a fork-cycle not bumped to 353 (got '$(cat "$BREPO/fork-cycle")')"; }
+  grep -q "0.5.4+fork.353" "$GH_LOG" \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: 17w-a release not named from the pre-bump tree counter (got: $(grep -o '0\.[0-9.]*+fork\.[0-9]*' "$GH_LOG" | head -1))"; }
   _bc fetch -q origin >/dev/null 2>&1
   [ "$(_bc show origin/main:fork-cycle 2>/dev/null | tr -dc '0-9')" = "353" ] \
     && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: 17w-a bump commit not pushed to origin/main"; }
+  [ "$(cat "$BREPO/fork-cycle")" = "352" ] \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: 17w-a the bump wrote the LOCAL worktree file (got '$(cat "$BREPO/fork-cycle"') — the counter's truth is the tree, not this checkout)"; }
   grep -q "publish: fork-cycle bumped to 353" <<<"$out" \
     && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: 17w-a bump not announced: $(grep -i 'fork-cycle' <<<"$out" | head -2 | tr '\n' ' ')"; }
   # 17w-b. idempotent re-publish of the SAME sha: the tree now names 353 and the
@@ -4170,9 +4177,12 @@ NSTUB3
   out="$(_pub2 "$BSHA" 912 "" "" "$T/state7b")"; rc=$?
   check_rc "17w-b republish rc" $rc 0
   [ "$(_bc rev-parse HEAD)" = "$B_HEAD1" ] \
-    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: 17w-b idempotent republish committed AGAIN (HEAD moved)"; }
-  [ "$(cat "$BREPO/fork-cycle")" = "353" ] \
-    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: 17w-b fork-cycle moved on the idempotent republish"; }
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: 17w-b idempotent republish moved HEAD"; }
+  _bc fetch -q origin >/dev/null 2>&1
+  [ "$(_bc show origin/main:fork-cycle 2>/dev/null | tr -dc '0-9')" = "353" ] \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: 17w-b origin/main:fork-cycle moved on the idempotent republish (got '$(_bc show origin/main:fork-cycle 2>/dev/null | tr -dc '0-9')')"; }
+  grep -q "publish: fork-cycle already names 353" <<<"$out" \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: 17w-b the idempotent skip was silent: $(grep -i 'fork-cycle' <<<"$out" | head -2 | tr '\n' ' ')"; }
   # 17w-c. OC_DEPLOY_NOBUMP=1 -> no bump commit: the release still publishes.
   _bc reset -q --hard "$BSHA" >/dev/null 2>&1   # tree back to 352
   _bc push -q -f origin HEAD:main >/dev/null 2>&1
@@ -4186,8 +4196,62 @@ NSTUB3
   [ "$(cat "$BREPO/fork-cycle")" = "352" ] \
     && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: 17w-c NOBUMP bumped anyway"; }
   grep -q "release create fork-$(_bc rev-parse --short=7 HEAD 2>/dev/null || echo none)" "$GH_LOG" \
-    || grep -q "0.5.4+fork.352" "$GH_LOG" \
+    || grep -q "0.5.4+fork.353" "$GH_LOG" \
     && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: 17w-c NOBUMP suppressed the release itself"; }
+  # 17w-e. #434 — THE DEFECT ITSELF: a checkout BEHIND origin/main. That is the
+  #        NORMAL state of the live box after any landing (measured: 49 commits
+  #        behind). The old leg wrote the local file, committed on HEAD and
+  #        pushed HEAD:main ff-only — rejected BY CONSTRUCTION, warned, returned
+  #        0, so the counter froze at 553 across 49 commits and 27 releases
+  #        shared one name. The bump is now built on the FETCHED origin/main tip
+  #        in the object store and pushed by sha. Asserted: it LANDS, it lands ON
+  #        the advanced tip (so it cannot race the next landing), and this
+  #        checkout's HEAD does NOT move.
+  local BREPO2="$T/brepo2" ADV_TIP="" B_HEAD2=""
+  rm -rf "$BREPO2"
+  # Deterministic, not `git clone`: $BREMOTE was `git init --bare`'d so its HEAD
+  # may name a branch that does not exist, and a clone of that leaves an unborn
+  # checkout whose commit would be an ORPHAN — the ancestry assertion below
+  # would then be measuring the wrong thing.
+  git init -q -b main "$BREPO2" 2>/dev/null
+  git -C "$BREPO2" remote add origin "$BREMOTE" 2>/dev/null
+  git -C "$BREPO2" fetch -q origin main 2>/dev/null
+  git -C "$BREPO2" reset -q --hard origin/main 2>/dev/null
+  printf 'advance\n' > "$BREPO2/landing.txt"
+  git -C "$BREPO2" -c user.email=t@t -c user.name=t -c commit.gpgsign=false \
+      add -A >/dev/null 2>&1
+  git -C "$BREPO2" -c user.email=t@t -c user.name=t -c commit.gpgsign=false \
+      commit -q -m "another landing" >/dev/null 2>&1
+  ADV_TIP="$(git -C "$BREPO2" rev-parse HEAD 2>/dev/null)"
+  git -C "$BREPO2" push -q origin HEAD:main >/dev/null 2>&1
+  B_HEAD2="$(_bc rev-parse HEAD)"
+  # $BREPO must have SEEN the new tip, without merging it: that is the live box
+  # after a landing (it fetched, its HEAD is behind). Without this fetch the
+  # object does not exist here and the ancestry assertion below dies with rc 128
+  # ("Not a valid commit name") instead of measuring anything.
+  _bc fetch -q origin main >/dev/null 2>&1
+  # POSITIVE CONTROL: the fixture really IS behind its remote. Without it the
+  # leg could pass against a checkout that was up to date all along.
+  if [ -n "$ADV_TIP" ] && [ "$B_HEAD2" != "$ADV_TIP" ] \
+     && _bc merge-base --is-ancestor "$B_HEAD2" "$ADV_TIP" >/dev/null 2>&1; then
+    pass=$((pass+1))
+  else
+    fail=$((fail+1)); echo "SELFTEST FAIL: 17w-e fixture is not behind origin/main (HEAD=$B_HEAD2 tip=$ADV_TIP)"
+  fi
+  : > "$GH_LOG"
+  mkdir -p "$T/state7e/tools/ship" "$T/state7e/backups"
+  printf '{"meta":{"oc_deploy_stage":"S2"},"events":[]}' > "$T/state7e/workers-ledger.json"
+  echo prev > "$T/state7e/deployed.sha"
+  printf 'v1-artifact' > "$T/art/opencrabs"
+  out="$(_pub2 "$BSHA" 915 "" "" "$T/state7e")"; rc=$?
+  check_rc "17w-e behind-checkout publish rc" $rc 0
+  _bc fetch -q origin >/dev/null 2>&1
+  [ "$(_bc show origin/main:fork-cycle 2>/dev/null | tr -dc '0-9')" = "353" ] \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: 17w-e the bump did NOT land from a behind checkout (origin/main:fork-cycle='$(_bc show origin/main:fork-cycle 2>/dev/null | tr -dc '0-9')') — the counter is frozen"; }
+  [ "$(_bc rev-parse origin/main^ 2>/dev/null)" = "$ADV_TIP" ] \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: 17w-e the bump was not built ON the remote tip (parent=$(_bc rev-parse origin/main^ 2>/dev/null) tip=$ADV_TIP) — it would race a concurrent landing"; }
+  [ "$(_bc rev-parse HEAD 2>/dev/null)" = "$B_HEAD2" ] \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: 17w-e the bump moved this checkout's HEAD"; }
   # 17w-d. NEGATIVE CONTROL for the whole family: the OLD legs' repo (no
   #        fork-cycle file) must still publish and still SKIP the bump quietly,
   #        which is what makes 17r pass unchanged.
@@ -4225,9 +4289,11 @@ NSTUB3
   # 17v. #72 — the carrier dispatch carries the fork release identity, and it is
   #      the SAME string the publish leg names the release with. Both legs are
   #      driven from ONE fixture ($SD7: version 0.5.4, cycle 352), so "same by
-  #      construction" is MEASURED rather than agreed. The stub seal never bumps
-  #      the counter, so the test simulates it between the legs (jq .cycle += 1):
-  #      dispatch injects 353 (cycle+1), publish reads 353 after the seal. The
+  #      construction" is MEASURED rather than agreed. Both legs now name 353
+  #      (352 + the ONE _FORK_CYCLE_OFFSET) from the same untouched fixture;
+  #      the seal simulation that used to sit between them is GONE (#434)
+  #      because it only existed to paper over the two legs disagreeing.
+  #      The
   #      flag is gated on the
   #      carrier's own declaration: an undeclared input is a hard 422 that would
   #      break EVERY ship, so a transition carrier must get the OLD form + a NOTE.
@@ -4250,11 +4316,12 @@ NSTUB3
   FV72="$(grep -o 'fork_version=[^ ]*' "$GH_LOG" | head -1 | sed 's/^fork_version=//')"
   [ "$FV72" = "0.5.4+fork.353" ] \
     && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: #72 dispatch did not carry -f fork_version=0.5.4+fork.353 (got '${FV72:-<none>}')"; }
-  # Simulate the seal between the legs (oc-swap:452 writes --cycle CYC+1; the
-  # stub seal is exit 0 and never bumps). Without this the publish leg reads the
-  # pre-seal counter and the equality below is vacuous.
-  jq '.cycle += 1' "$SD7/baseline.json" > "$SD7/baseline.json.tmp" && mv "$SD7/baseline.json.tmp" "$SD7/baseline.json"
-  # publish leg, SAME fixture, post-seal: the release title must be the identical string
+  # NO seal simulation here any more (#434). It existed ONLY because the two
+  # legs disagreed by construction: dispatch applied the +1, publish applied 0,
+  # so the fixture had to move the counter between them to make the two strings
+  # meet. With ONE offset, both legs read the SAME counter and name the SAME
+  # string — a simulation would now BUY a mismatch rather than hide one.
+  # publish leg, SAME fixture, same counter: the release title must be the identical string
   out="$(_oc766_pub e555555555555555555555555555555555555555 905 "" "")"; rc=$?
   check_rc "72-publish-rc" $rc 0
   PN72="$(grep 'release create fork-latest' "$GH_LOG" | sed -n 's/.*--title \([^ ]*\) .*/\1/p' | head -1)"

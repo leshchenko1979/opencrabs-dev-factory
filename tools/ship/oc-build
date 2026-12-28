@@ -1040,7 +1040,7 @@ case "$MODE" in
         FV_PROBE=0
         _carrier_declares_input fork_version || FV_PROBE=$?
         case "$FV_PROBE" in
-          0) FORK_VERSION="$(_fork_release_name "$SHA" 1)"   # dispatch precedes the seal: inject cycle+1
+          0) FORK_VERSION="$(_fork_release_name "$SHA")"   # the +1 is _FORK_CYCLE_OFFSET inside the namer (#434: one derivation, no caller argument)
              FV_ARGS=(-f "fork_version=$FORK_VERSION")
              echo "carrier fork_version=$FORK_VERSION" ;;
           1) echo "$OC_DEPLOY_PROG: NOTE — carrier $WF@$CARRIER_REF declares no fork_version input; dispatching without it (the binary reports the bare upstream version until the carrier ships the input, #72)" >&2 ;;
@@ -1279,7 +1279,7 @@ case "$MODE" in
             plan "would: REFUSE — the push-triggered carrier run for $SHA already concluded $ADOPT_LAST_CONCL; no gh workflow run issued (the owning editor fixes the tree and re-lands, #1167)"
           fi
         else
-          plan "would: $GH workflow run $WF --repo $FORK --ref $CARRIER_REF -f source_ref=$SHA -f features=$FEATURES -f fork_version=$(_fork_release_name "$SHA" 1) (only if the carrier declares the input, #72)"
+          plan "would: $GH workflow run $WF --repo $FORK --ref $CARRIER_REF -f source_ref=$SHA -f features=$FEATURES -f fork_version=$(_fork_release_name "$SHA") (only if the carrier declares the input, #72)"
         fi
       fi
       plan "would: shadow journal appended; fanout notifies contributors on swap"
