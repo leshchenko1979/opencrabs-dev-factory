@@ -1798,7 +1798,7 @@ OLDIFS="$IFS"; IFS='
 '
 # tool_path <name> — resolve a tool to its real path.
 # tools/ is structured by KIND (owner order 2026-09-25): the oc-* executables live
-# in functional subdirs (ship/ harvest/ issue/ state/ audit/ git/ notify/ smoke/).
+# in functional subdirs (ship/ gate/ issue/ state/ audit/ git/ notify/ smoke/).
 # A flat-only test therefore reports EVERY documented tool as UNKNOWN-TOOL.
 # Flat is still tried FIRST so the selftest fixture ($T/tools, deliberately flat)
 # keeps working.

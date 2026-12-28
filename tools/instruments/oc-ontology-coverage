@@ -101,8 +101,8 @@ CONTRACT = {
     },
     "GateVerdict": {
         "kind": "object",
-        "defined_by": ("tools/harvest/oc-gate", r"receipt|tested_sha"),
-        "emitted_by": ("tools/harvest/oc-gate", r"receipt"),
+        "defined_by": ("tools/gate/oc-gate", r"receipt|tested_sha"),
+        "emitted_by": ("tools/gate/oc-gate", r"receipt"),
     },
     "TrunkVerdict": {
         "kind": "object",
@@ -153,10 +153,10 @@ CONTRACT = {
     "DEPLOYED":          {"kind": "state", "defined_by": ("tools/state/oc-ledger", r"STATE_RE=.*DEPLOYED"),
                           "emitted_by": ("tools/ship/oc-ship", r'journal "[^"]*" DEPLOYED\b')},
     "COVERED":           {"kind": "state", "defined_by": ("tools/state/oc-ledger", r"STATE_RE=.*COVERED"),
-                          "emitted_by": ("tools/audit/oc-ship-reconcile",
+                          "emitted_by": ("tools/ship/oc-ship-reconcile",
                                          r"'--state', 'COVERED'")},
-    "COVERED_BY":        {"kind": "edge", "defined_by": ("tools/audit/oc-ship-reconcile", r"COVERED"),
-                          "emitted_by": ("tools/audit/oc-ship-reconcile",
+    "COVERED_BY":        {"kind": "edge", "defined_by": ("tools/ship/oc-ship-reconcile", r"COVERED"),
+                          "emitted_by": ("tools/ship/oc-ship-reconcile",
                                          r"'COVERED_BY %s -- %s'|COVERED_BY %s")},
     "FAILED_GATE_RED":   {"kind": "state", "defined_by": ("tools/state/oc-ledger", r"FAILED_\[A-Z_\]\+"),
                           # Phase 2 landed: oc-ship has exactly TWO arms that refuse on a RED

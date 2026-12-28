@@ -83,7 +83,7 @@ lane's to reconcile inside its repair ceiling.
   run; LEG4 **adopts** it by `head_sha` (`adoptable_push_run_for_sha` in `oc-build`) and
   dispatches only when no run exists for that sha. Two builds for one sha is the defect
   this replaces; a run that already concluded RED is a refusal, never a retry.
-- **Never touches `tools/audit/oc-ship-reconcile`.** It is consumed by the tick, **owned by
+- **Never touches `tools/ship/oc-ship-reconcile`.** It is consumed by the tick, **owned by
   TOOLSMITH**; a defect in it is reported to that lane like any other `tools/**` red.
 - **Never acks.** There is no handshake to answer: acknowledgement is a *state
   transition* in the ledger, never a message, and never a call from a contributing lane.
@@ -189,8 +189,8 @@ culprit's `Session-Id`. Use it; do not hand-roll attribution.
 | What is shipping now | `./tools/ship/oc-ship --in-flight [--n <rows>]` (TSV) |
 | **Ship a landed sha (THE tick verb)** | `./tools/ship/oc-ship --from-main <sha>` — enters at LEG4 (adopt the push build), runs LEG5 swap + fan-out; **no `--branch`** |
 | Rehearse without acting | `./tools/ship/oc-ship --sha <sha> --branch <branch> --dry-run` |
-| Coverage gaps, report-only | `./tools/audit/oc-ship-reconcile --json` |
-| Stamp `COVERED` | `./tools/audit/oc-ship-reconcile --write-coverage` — **the reconciler's flag, not `oc-ship`'s** |
+| Coverage gaps, report-only | `./tools/ship/oc-ship-reconcile --json` |
+| Stamp `COVERED` | `./tools/ship/oc-ship-reconcile --write-coverage` — **the reconciler's flag, not `oc-ship`'s** |
 | **Recovery only** — chain already reached LEG4, died at LEG5 | `./tools/ship/oc-status poll --sha <sha> --execute --wait <sec>` (swap **and** fan-out). Never a substitute for the ship verb: on an unbuilt sha it swaps nothing and skips the build |
 
 **None of these resolve on `PATH`** — they are repo files under `tools/`, so every

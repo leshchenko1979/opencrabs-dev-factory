@@ -66,7 +66,7 @@ New branches mirror the type in the slug: `fix/<slug>` / `feat/<slug>` / `chore/
 **1 Intent = 1 Unit.** Features and bug fixes MUST NEVER be bundled into the same issue, branch, or PR.
 - Never mix `feat:` and `fix:` in one PR: a feature PR must carry exclusively feature commits, and a bugfix PR must carry exclusively fix commits.
 - If a bug is uncovered while working on a feature: do NOT fix it inline on the feature branch. File a separate issue on the tracker that OWNS it, per the routing table in `SKILL.md` §Hard rules (binary behaviour → the FORK `leshchenko1979/opencrabs`; factory tooling/CI/process → `leshchenko1979/opencrabs-dev-factory`), claim it in a clean worktree/branch (or hand it to Triage), fix and smoke it independently, and land it atomically.
-- Bundling a "convenient small fix" into an active feature PR forces binary review on a mixed diff, poisons git bisect, muddles changelogs, and breaches the one-intent-one-unit rule. Gate: `./tools/harvest/oc-pr-atomicity <pr>` enforces issue and trailer boundaries. Canonical procedure: `editor.md`.
+- Bundling a "convenient small fix" into an active feature PR forces binary review on a mixed diff, poisons git bisect, muddles changelogs, and breaches the one-intent-one-unit rule. Gate: `./tools/gate/oc-pr-atomicity <pr>` enforces issue and trailer boundaries. Canonical procedure: `editor.md`.
 
 ## Direct dispatch — no relay hops (owner order 2026-09-10 ~02:4xZ "Go", discussion 02:30Z) [LANE]
 

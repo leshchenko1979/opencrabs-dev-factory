@@ -228,7 +228,7 @@ lineage_verdict() { # <repo> <prev_sha> <sha>
 }
 
 # Post-rewrite runbook line, shared by the swap's inline guard and
-# tools/harvest/oc-verify-lineage (the read-only verb, #168 cut 5).
+# tools/ship/oc-verify-lineage (the read-only verb, #168 cut 5).
 lineage_next_step() { # <verdict> <prev> <sha> <twin>
   case "$1" in
     monotonic) echo "next: proceed — the incoming build is a descendant of the deployed sha." ;;
@@ -306,7 +306,7 @@ features_run() { # [--repo P] [--ref B]
 # ----------------------------------------------------------------------------
 # lineage-check — MOVED OUT of the library (factory #168 cut 5).
 # ----------------------------------------------------------------------------
-# The verb body now lives in its own tool, tools/harvest/oc-verify-lineage,
+# The verb body now lives in its own tool, tools/ship/oc-verify-lineage,
 # because it was never shared: the dispatcher was its ONLY caller, and the
 # SWAP does not call it — oc-swap runs `lineage_verdict` inline (see the guard
 # at its step 6). A library function with one caller, in a file every stage

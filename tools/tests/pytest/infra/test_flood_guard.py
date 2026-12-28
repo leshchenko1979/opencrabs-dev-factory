@@ -169,8 +169,8 @@ print('; '.join(bad))
 _NAIVE_RE = re.compile(r'\.ts // "" \| fromdateiso8601')
 
 
-@pytest.mark.parametrize("rel", ["lib/oc-log.sh", "harvest/oc-gate"],
-                         ids=["lib-oc-log-sh", "harvest-oc-gate"])
+@pytest.mark.parametrize("rel", ["lib/oc-log.sh", "gate/oc-gate"],
+                         ids=["lib-oc-log-sh", "gate-oc-gate"])
 def test_no_naive_ts_read_in_code(rel):
     """The ts read must go through the shared parser; comments may QUOTE the
     naive form, so the detector reads CODE only and is paired with the positive."""

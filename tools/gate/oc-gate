@@ -220,7 +220,7 @@ RESOLVE_POLL="${OC_PRCHECKS_RESOLVE_POLL:-15}"
 LOCK_DIR="${OC_DEPLOY_STATE_DIR:-${OC_DEV_STATE:-$HOME/.opencrabs/profiles/ops/opencrabs-dev}}"
 LOCK_FILE="$LOCK_DIR/.oc-gate-dispatch.lock"
 LOCK_WAIT="${OC_PRCHECKS_LOCK_WAIT:-90}"
-FAULT_TOOL="${OC_PRCHECKS_FAULT_SCOPE:-$OC_TOOLS_DIR/harvest/oc-pr-fault-scope}"   # E5: RED triage backend
+FAULT_TOOL="${OC_PRCHECKS_FAULT_SCOPE:-$OC_TOOLS_DIR/gate/oc-pr-fault-scope}"   # E5: RED triage backend
 
 # In-flight run checkpoint directory and state file
 CHECKPOINT_DIR="$LOCK_DIR/runs/in-flight"

@@ -2189,7 +2189,7 @@ EOF
   # printed command could not succeed for ANY input.
   #
   # The stub below is a faithful model of that refusal: it fails rc 2 on a
-  # non-40-char hex argument, exactly as tools/harvest/oc-gate:811 does. So this
+  # non-40-char hex argument, exactly as tools/gate/oc-gate:811 does. So this
   # leg asserts the NORMALISATION (the chain must hand it 40 chars), not merely
   # that some chain ran.
   # MUTATION KILL: delete the entry normalisation block and this leg reddens —
@@ -2199,7 +2199,7 @@ EOF
   # route.
   cat > "$T/fake-prchecks-sha-bound" <<'EOF2'
 #!/usr/bin/env bash
-# Model oc-gate's OWN refusal (tools/harvest/oc-gate:811): carrier inputs are
+# Model oc-gate's OWN refusal (tools/gate/oc-gate:811): carrier inputs are
 # FULL-sha-bound. ONLY the first positional argument is the ref — the invocation
 # is `<bin> <ref> [--repo R] --wait N [--fast]`, and a blanket "every all-hex
 # argument" test misfires on a wait value like 2700;  `--wait` numbers and the

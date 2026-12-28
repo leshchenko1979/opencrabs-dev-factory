@@ -3,7 +3,7 @@
 # oc-base-red — CLI over the BASE-RED marker store (#630).
 #
 # Sits in tools/lib/ because the store is SHARED CODE: two fleet tools consume
-# it (tools/harvest/oc-pr-fault-scope WRITES, tools/harvest/oc-harvest-census
+# it (tools/gate/oc-pr-fault-scope WRITES, tools/harvest/oc-harvest-census
 # READS), and the BASE RESOLVER below is the single owner of "which sha is a
 # unit cut from" — two private copies of that guess is precisely the drift
 # defect lib/oc-wt-resolve.sh exists to prevent.

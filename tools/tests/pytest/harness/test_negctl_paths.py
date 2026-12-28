@@ -45,7 +45,7 @@ INVOCATION = re.compile(r"\$[A-Za-z_][A-Za-z0-9_]*/([A-Za-z0-9_.-]+/)?oc-[a-z0-9
 
 # The kind subdirectories the fleet regroup created. A path carrying one of these
 # resolves; a path without one is flat.
-KIND_DIR = re.compile(r"/(state|git|audit|ship|issue|harvest|smoke|notify|tests|lib|tools)/")
+KIND_DIR = re.compile(r"/(state|git|audit|ship|gate|issue|smoke|notify|tests|lib|tools)/")
 
 
 def flat_invocations(text: str) -> list[str]:
@@ -105,7 +105,7 @@ def test_the_predicate_flags_a_flat_path():
     # backstop that catches those regardless of how the path is spelled.
     for fine in ('"$SRC/state/oc-health" --selftest',
                  '"$SRC/issue/oc-issue-create" --create',
-                 '"$SRC/harvest/oc-gate" --selftest',
+                 '"$SRC/gate/oc-gate" --selftest',
                  '"$TOOLS_DIR/lib/oc-root" --resolve'):
         assert not flat_invocations(fine), (
             "the predicate flagged the resolvable path %r" % fine)

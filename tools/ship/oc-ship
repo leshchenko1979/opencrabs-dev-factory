@@ -263,7 +263,7 @@
 #    non-existent retrieval path reads "no rows" as "chain never ran".)
 #
 # Env (selftest hooks — never needed in production):
-#   OC_PRCHECKS_BIN  default tools/harvest/oc-gate
+#   OC_PRCHECKS_BIN  default tools/gate/oc-gate
 #   OC_SHIPCHAIN_NO_DOCS_SKIP=1  force the LEG1 gate even for a docs-only sha
 #                    (test/debug hook — the skip is AUTO-DETECTED, never
 #                    lane-declared; see the #20 note at leg 1)
@@ -1144,7 +1144,7 @@ SWAP_DISPATCHED=0
 # anti-inheritance guard covers it: a wrapper exporting SWAPPED_LANDED=1 must
 # not make a chain that measured nothing claim it measured a landing.
 SWAPPED_LANDED=0
-PRCHECKS_BIN="${OC_PRCHECKS_BIN:-$TOOLS_DIR/harvest/oc-gate}"
+PRCHECKS_BIN="${OC_PRCHECKS_BIN:-$TOOLS_DIR/gate/oc-gate}"
 # #168 cut 5: the dispatcher is GONE, so LEG4 and LEG5 name their OWN tools.
 # ONE env override (`OC_DEPLOY_BIN`) still drives both, because the fixtures need
 # a single fake that answers all three verbs (ship / poll / status) and splitting
@@ -1910,7 +1910,7 @@ ship_status() {
   # fixture copy must keep its own tree and cannot be redirected by env. A
   # hermetic leg therefore needs a path it can point at a stub.
   local watch="${OC_SHIP_STATUS_WATCH:-$here/oc-ship-watch}"
-  local rec="${OC_SHIP_STATUS_RECONCILE:-$here/../audit/oc-ship-reconcile}"
+  local rec="${OC_SHIP_STATUS_RECONCILE:-$here/oc-ship-reconcile}"
 
   local wjson="" rjson="" wrc=0 rrc=0
   if [ ! -x "$watch" ]; then

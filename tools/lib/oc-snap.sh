@@ -172,7 +172,7 @@ oc_snap_guard() {
 
   # Universal verification hook: OC_SNAP_VERBOSE=1 proves, for ANY tool, that
   # this run came off an immutable copy — without adding selftest code to each.
-  #   OC_SNAP_VERBOSE=1 bash tools/harvest/oc-gate --selftest 2>&1 | grep 'oc-snap:'
+  #   OC_SNAP_VERBOSE=1 bash tools/gate/oc-gate --selftest 2>&1 | grep 'oc-snap:'
   [ -n "${OC_SNAP_VERBOSE:-}" ] && \
     printf 'oc-snap: running from %s (pid %s, tool %s)\n' \
       "$_os_mir/$_os_rel" "$$" "$_os_sn" >&2

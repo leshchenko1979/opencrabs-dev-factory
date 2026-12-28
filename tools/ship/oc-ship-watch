@@ -290,7 +290,7 @@ ship_watch_reconcile() {
   local rec="${OC_WATCH_RECONCILE:-}"
   if [ -z "$rec" ]; then
     local here; here="$(cd "$(dirname "$SELF")" && pwd)"
-    rec="$here/../audit/oc-ship-reconcile"
+    rec="$here/oc-ship-reconcile"
   fi
   [ -x "$rec" ] || { printf 'oc-ship-watch: no reconciler at %s\n' "$rec" >&2; return 2; }
   "$rec" --json 2>/dev/null || {

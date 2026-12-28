@@ -71,7 +71,7 @@ import conftest as cf
 SAMPLES = (
     ("state/oc-ledger", "--help"),
     ("ship/oc-build", "--help"),
-    ("harvest/oc-gate", "--help"),
+    ("gate/oc-gate", "--help"),
     ("audit/oc-lint-laws", "--help"),
     ("smoke/oc-smoke", "--help"),
     ("git/oc-commit", "--help"),

@@ -133,7 +133,7 @@ INSERT INTO sessions VALUES ('e2222222-2222-4222-8222-222222222222','subagent: f
   # legs go to it DIRECTLY. They used to run through the dispatcher, which made
   # them pass on a shim while the tool they claimed to cover could be broken —
   # the leg must name the file that owns the verdict.
-  local LV_BIN="$OC_TOOLS_DIR/harvest/oc-verify-lineage"
+  local LV_BIN="$OC_TOOLS_DIR/ship/oc-verify-lineage"
   # #168 cut 5: `recover-receipt` left the library for a MODE of oc-status, so
   # its legs name that tool directly. Reached through the dispatcher they would
   # pass on the shim and prove nothing about the file that owns the repair.

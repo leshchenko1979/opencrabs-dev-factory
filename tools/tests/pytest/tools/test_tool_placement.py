@@ -50,8 +50,8 @@ TOOLS_DIR = cf.TOOLS_DIR
 # Groups that MAY hold ``oc-*`` tools: one level per FUNCTION (SKILL.md).
 ALLOWED_GROUPS = {
     "audit",
+    "gate",
     "git",
-    "harvest",
     "issue",
     "notify",
     "ship",

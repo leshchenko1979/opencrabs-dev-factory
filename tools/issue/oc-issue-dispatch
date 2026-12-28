@@ -305,7 +305,7 @@ AFFINITY_KEYWORDS = {
     # src/brain/tools/** (Editor), so the prefix spans two repos and decides
     # nothing on its own. A body that names a REAL oc-* script still claims the
     # domain (`_names_fleet_tool`) -- that is a surface, not a label.
-    "tools": ["tools/oc-", "tools/lib/", "tools/tests/", "tools/ship/", "tools/harvest/", "tools/state/", "tools/audit/", "tools/git/", "tools/notify/", "tools/issue/", "tools/smoke/"],
+    "tools": ["tools/oc-", "tools/lib/", "tools/tests/", "tools/ship/", "tools/gate/", "tools/state/", "tools/audit/", "tools/git/", "tools/notify/", "tools/issue/", "tools/smoke/"],
     # The plan tool (fork #529). Chosen by MEASUREMENT, same method as `tools`
     # above. Ground truth = the issue TITLE carries the `(plan)` scope prefix
     # (3 open issues: #374, #506, #510). Scored over the 159 open fork issues:

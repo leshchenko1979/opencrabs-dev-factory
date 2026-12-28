@@ -58,7 +58,7 @@
 #
 # WHY THE PER-CHAIN VERDICT MAP COMES FROM `--verbose`, NOT FROM `--json`. The
 # JSON census carries per-chain detail for TWO verdicts only: `gaps[]` (GAP) and
-# `in_flight[]` (IN_FLIGHT). Measured against tools/audit/oc-ship-reconcile:1193
+# `in_flight[]` (IN_FLIGHT). Measured against tools/ship/oc-ship-reconcile:1193
 # (main()): the report keys are journal, deployed_marker, chains_total,
 # chains_landed, counts{}, gaps[], in_flight[], chains_with_no_terminal_row,
 # terminal_row_rate, coverage_write -- there is NO per-chain OK_* list. So a
@@ -176,9 +176,9 @@ resolve_cmds() {
   REPO="$(cd "$REPO" 2>/dev/null && pwd)" || return 1
   local tools="$OC_TOOLS_DIR"
   : "${OC_DISCOVER_ARM:=$tools/ship/oc-ship --from-main}"
-  : "${OC_DISCOVER_COVER:=$tools/audit/oc-ship-reconcile --write-coverage}"
+  : "${OC_DISCOVER_COVER:=$tools/ship/oc-ship-reconcile --write-coverage}"
   : "${OC_DISCOVER_INFLIGHT:=$tools/ship/oc-ship --in-flight}"
-  : "${OC_DISCOVER_RECONCILE:=$tools/audit/oc-ship-reconcile}"
+  : "${OC_DISCOVER_RECONCILE:=$tools/ship/oc-ship-reconcile}"
   : "${OC_DISCOVER_LEDGER:=$tools/state/oc-ledger}"
   return 0
 }

@@ -2,7 +2,7 @@
 
 A BASE-RED marker records that a fork gate run FAILED on a file OUTSIDE the
 gated PR's own diff: the failure belongs to the BASE the unit is cut from, not
-to the unit. `tools/harvest/oc-pr-fault-scope` already DECIDES that
+to the unit. `tools/gate/oc-pr-fault-scope` already DECIDES that
 (IN-SCOPE vs BASE-FAULT by failing-files n PR-files); before #630 the decision
 was only printed, so nothing a later run could read.
 

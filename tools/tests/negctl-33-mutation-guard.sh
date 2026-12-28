@@ -52,7 +52,7 @@ ulimit -u $(( $(ps -e --no-headers | wc -l) + 200 )) 2>/dev/null || true
 SKILL_DIR="/root/.opencrabs/profiles/ops/skills/opencrabs-dev"
 SRC="$SKILL_DIR/tools"
 #: One home for the location (v0.4.255 regroup moved the fleet into kind subdirs).
-TOOL_REL="harvest/oc-gate"
+TOOL_REL="gate/oc-gate"
 AIMED="test_threads/dispatched"
 AIMED_FAIL="test_threads/contract"
 export OC_TOOLS_NOLOG=1
