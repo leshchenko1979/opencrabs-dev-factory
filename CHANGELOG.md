@@ -20,6 +20,10 @@ points at the editor tool table), and `environment.md` (the `pre-commit` pointer
 trimmed with the paragraph). The PATH-anchoring rule from the deleted drift section survives as
 one line above the tool table; the `oc-drift-check` table row was re-worded.
 
+The version bundles four commits: `6ed20cc9f` (the trim itself), `a9d286f0b` (this bump),
+`742aa5114` (the battery receipt at `a9d286f0b` — 1193 passed, 0 failed) and `bbbad72f2`
+(the v0.4.433 CHANGELOG C8 commit, landed just before this sync).
+
 ## v0.4.433 — SKILL.md trimmed per the owner's 8 review notes (313 → 273 lines)
 
 The owner read `SKILL.md` on an annotatable page and left 8 notes: one "seems outdated", seven
