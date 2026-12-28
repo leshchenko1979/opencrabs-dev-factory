@@ -696,9 +696,47 @@ _chain_wake_arming_lane() { # $1 = exit code
     *[!0-9]*) : ;;
     *) _rearm_note=" This run was already RE-ARMED ${OC_SHIPCHAIN_REARM_ATTEMPT} time(s) in-tool (budget ${OC_SHIPCHAIN_REARM_MAX:-2}) and the restart did not clear it, so the cause is NOT transient." ;;
   esac
+  # #434 (part 3): the wake is READ ON A CHAT CARD, which collapses consecutive
+  # spaces — so giving it ONE paragraph meant the state sentence (which carries
+  # the ` -- ` separator AND em-dashes of its own) and the cause ran together
+  # into an unparseable line: measured 2026-12-28 12:01:40Z, "…the work may be
+  # landed but UNSHIPPED -- deployed.sha carries 07774a9c…, NOT 5d9bedda… --
+  # fork checkout dirty — clean before chaining: M fork-cycle This wake exists
+  # because a settled lane is not resumed…". The cause (the chain's OWN die
+  # text, which is where the fix is) was buried in the middle of the state and
+  # had no handle on it. So each of the three is now its OWN line, in this
+  # order:
+  #
+  #   <title>  SHIP-CHAIN <id>: EXITED rc=<rc>          (unchanged)
+  #   STATE:   the existing _state sentence, verbatim
+  #   CAUSE:   the chain's own die text (or the rc legend fallback)
+  #   HANDLES: CHAIN=… FORK_REPO=… journal=…            <- the addresses the
+  #            lane needs to go read the trail; "the chain journal" with no
+  #            path was the third defect this issue named
+  #   <settled-lane sentence><rearm note>
+  #
+  # The ONLY change is the layout: every sentence is byte-identical to what the
+  # selftest pins (deployed.sha claims, the #370 post-mortem branch, the #55
+  # die-text-beats-legend rule, the #78 spent-budget note), because those legs
+  # match substrings with `case` and a reworded sentence would redden them.
+  #
+  # journal= is DERIVED, never guessed: journal() writes to $OC_SHIPCHAIN_LEDGER
+  # when that is set, else stamps through $TOOLS_DIR/state/oc-ledger, whose own
+  # parse_global (oc-ledger:309-315) resolves $OC_LEDGER -> an explicit
+  # --ledger -> $OC_DEPLOY_STATE_DIR/events.jsonl -> $STATE_DIR_DEFAULT, where
+  # STATE_DIR_DEFAULT="${OC_DEV_STATE:-$HOME/.opencrabs/profiles/ops/opencrabs-dev}"
+  # (oc-ledger:239). The precedence below is the WRITER's, in the writer's own
+  # order, so the handle names the file the chain actually wrote its rows to —
+  # and not the file it would have written to on a different host.
+  _wake_state_dir="${OC_DEPLOY_STATE_DIR:-${OC_DEV_STATE:-${STATE_DIR:-$HOME/.opencrabs/profiles/ops/opencrabs-dev}}}"
+  _wake_journal="${OC_SHIPCHAIN_LEDGER:-${OC_LEDGER:-${_wake_state_dir}/events.jsonl}}"
+  _wake_body="STATE: ${_state}
+CAUSE: ${_rem:-Re-read the chain journal for ${SHA:-the failing leg} before re-arming.}
+HANDLES: CHAIN=${CHAIN:-?} FORK_REPO=${FORK_REPO:-?} journal=${_wake_journal}
+This wake exists because a settled lane is not resumed by the boot classifier.${_rearm_note}"
   oc_notify_session "$bin" "$prof" "oc-ship" "$uuid" \
     "SHIP-CHAIN ${CHAIN:-?}: EXITED rc=$rc" \
-    "The chain armed by this lane has STOPPED with rc=$rc. ${_state} -- ${_rem:-Re-read the chain journal for ${SHA:-the failing leg} before re-arming.} This wake exists because a settled lane is not resumed by the boot classifier.${_rearm_note}" >/dev/null 2>&1 || true
+    "$_wake_body" >/dev/null 2>&1 || true
 }
 
 # ---- #78: Class A re-arm supervisor ----------------------------------------
@@ -2990,6 +3028,112 @@ EOS
 }
 
 
+# ---- factory #434 (part 3): say the SHAPE of the dirt, in WORDS -------------
+# `git status --porcelain` carries the state in its first two COLUMNS:
+#
+#     M  f   X=M, Y=' '  index modified, worktree clean  -> STAGED-ONLY
+#      M f   X=' ', Y=M  unstaged edit, index clean      -> UNSTAGED-ONLY
+#     MM f   X=M, Y=M    a staged change AND a further    -> BOTH
+#                        unstaged one on the same path
+#     ?? f               nothing tracked yet             -> UNTRACKED
+#
+# The chat card the wake is read on COLLAPSES consecutive spaces, so `M  f`
+# renders as `M f` — indistinguishable from ` M f` or `MM f` — and the lane
+# could not tell whether its staged bump was intact. The columns therefore
+# cannot be the message: the class is NAMED in words, and the raw porcelain
+# rows are NOT echoed into the die text at all (echoing them is what made the
+# old message lie after collapse).
+#
+# The remedy changed with it. The old text said "clean before chaining", and
+# both motions that invites are wrong for a STAGED entry: `git checkout -- f`
+# DISCARDS the bump that should have been committed, and a commit in
+# /root/opencrabs is REFUSED by the main-checkout pre-commit guard (the #434
+# blocker), so the fix is the WORKTREE route, named in the text.
+#
+# Both helpers are top-level so the narrowest pytest leg can awk-extract them
+# (tools/tests/pytest/tools/test_ship_wake_legible.py) and drive the real text.
+fork_dirty_shape() { # $1 = one `git status --porcelain` row -> staged-only|unstaged-only|both|untracked|other
+  local _l="${1:-}" _x="" _y=""
+  case "$_l" in
+    '') printf 'other'; return 0 ;;
+    # `??` is the untracked arm. `!!` needs --ignored, which this tool never
+    # passes, so it falls through to `other` rather than being claimed untracked.
+    '??'*) printf 'untracked'; return 0 ;;
+  esac
+  _x="${_l:0:1}"; _y="${_l:1:1}"
+  if [ -z "$_y" ]; then printf 'other'; return 0; fi
+  if [ "$_x" != " " ] && [ "$_y" != " " ]; then printf 'both'
+  elif [ "$_x" != " " ]; then printf 'staged-only'
+  elif [ "$_y" != " " ]; then printf 'unstaged-only'
+  else printf 'other'; fi
+  return 0
+}
+
+fork_dirty_die_text() { # $1 = `git status --porcelain` output -> the ONE-LINE rc-3 die text
+  # ONE line on purpose: die() takes ONE string and journal() writes ONE line,
+  # so a multi-line die text would corrupt every journal reader. The line breaks
+  # belong at the wake template, never here.
+  local _l="" _k="" _p="" _n=0 _more=0
+  local _so="" _uo="" _bo="" _ut="" _ot="" _msg="" _fix=""
+  while IFS= read -r _l; do
+    [ -n "$_l" ] || continue
+    _n=$((_n + 1))
+    if [ "$_n" -gt 5 ]; then _more=$((_more + 1)); continue; fi
+    _k="$(fork_dirty_shape "$_l")"
+    _p="${_l:3}"
+    case "$_k" in
+      staged-only)   _so="${_so:+$_so, }$_p" ;;
+      unstaged-only) _uo="${_uo:+$_uo, }$_p" ;;
+      both)          _bo="${_bo:+$_bo, }$_p" ;;
+      untracked)     _ut="${_ut:+$_ut, }$_p" ;;
+      *)             _ot="${_ot:+$_ot, }$_p" ;;
+    esac
+  done <<< "${1:-}"
+  # The pinned substring `fork checkout dirty` OPENS the message and must stay:
+  # chain_refusal_class keys rc 3 on the code (PRECONDITION) and ship-selftest /
+  # test_chain_predicates feed that substring in as INPUT.
+  _msg="fork checkout dirty — SHAPE in WORDS (porcelain columns collapse on the card, so the shape is named, not columns)"
+  if [ -n "$_so" ]; then
+    _msg="$_msg; STAGED-ONLY: $_so — index modified, worktree clean, i.e. a half-finished commit"
+  fi
+  if [ -n "$_uo" ]; then
+    _msg="$_msg; UNSTAGED-ONLY: $_uo — worktree edits, index clean"
+  fi
+  if [ -n "$_bo" ]; then
+    _msg="$_msg; BOTH: $_bo — a staged change AND a further unstaged one on the same path"
+  fi
+  if [ -n "$_ut" ]; then
+    _msg="$_msg; UNTRACKED: $_ut — git tracks none of it yet"
+  fi
+  if [ -n "$_ot" ]; then
+    _msg="$_msg; UNREADABLE: $_ot — not a porcelain row this reader knows"
+  fi
+  if [ "$_n" -eq 0 ]; then
+    _msg="$_msg; UNREADABLE: no porcelain row could be read"
+  fi
+  if [ "$_more" -gt 0 ]; then _msg="$_msg (+$_more more not listed)"; fi
+  # Remedy, per class actually present — never a blanket "clean".
+  if [ -n "$_so" ]; then
+    _fix="STAGED-ONLY: commit it (oc-commit) or unstage it — do NOT run 'git checkout -- <path>', which DISCARDS the staged change."
+  fi
+  if [ -n "$_uo" ]; then
+    _fix="${_fix:+$_fix }UNSTAGED-ONLY: inspect the edits and commit them; 'git checkout -- <path>' discards worktree edits only."
+  fi
+  if [ -n "$_bo" ]; then
+    _fix="${_fix:+$_fix }BOTH: it holds a staged change AND a further unstaged one — commit or stash deliberately, never discard both."
+  fi
+  if [ -n "$_ut" ]; then
+    _fix="${_fix:+$_fix }UNTRACKED: add-and-commit it, or remove it."
+  fi
+  if [ -n "$_fix" ]; then _msg="$_msg. FIX: $_fix"; fi
+  if [ -n "$_so$_bo" ]; then
+    _msg="$_msg A commit in /root/opencrabs is REFUSED by the main-checkout pre-commit guard (#434), so a staged change is committed from a linked worktree (git worktree add /tmp/wt-<name> -b <branch>) — do not discard it to satisfy this gate."
+  fi
+  _msg="$_msg rc 3 = PRECONDITION, nothing was dispatched."
+  printf '%s' "$_msg"
+  return 0
+}
+
 # worktree pinned to another branch — git forbids main twice)
 MAIN_WT="$(git -C "$FORK_REPO" worktree list --porcelain | awk '/^worktree /{wt=$2} /^branch refs\/heads\/main$/{found=wt} END{if (found) print found}')"
 if [ -n "$MAIN_WT" ] && [ "$MAIN_WT" != "$FORK_REPO" ]; then
@@ -2997,7 +3141,7 @@ if [ -n "$MAIN_WT" ] && [ "$MAIN_WT" != "$FORK_REPO" ]; then
   FORK_REPO="$MAIN_WT"
 fi
 DIRTY="$(git -C "$FORK_REPO" status --porcelain)"
-[ -z "$DIRTY" ] || die "fork checkout dirty — clean before chaining: $(printf '%s\n' "$DIRTY" | head -5)" 3
+[ -z "$DIRTY" ] || die "$(fork_dirty_die_text "$DIRTY")" 3
 # CHECKOUT PRE-FLIGHT (factory #48 defect 2). LEG3's `[ "$CUR" = main ]` was the
 # FIRST reader of this condition, and it runs AFTER LEG1 has dispatched and
 # polled the gate: measured 2026-10-19, a chain held ~35 minutes before refusing
