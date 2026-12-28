@@ -1,3 +1,25 @@
+## v0.4.434 — editor.md trimmed per the owner's 10 review notes (441 → 368 lines)
+
+The owner read `editor.md` on the annotatable page and left 10 notes: nine "Remove" and one
+question (note 9: does a zero-match `grep -c` exit 1 and cancel an `&&` chain). Nine blocks went;
+note 9 was spiked against the live shell and **kept**, because the claim reproduces: a zero-match
+`grep -c` exits 1 and the next command in the `&&` chain did not run, while the positive control
+(with a match) ran it.
+
+Removed: Box law's rustfmt provenance chain (the 1.100.0→1.100.1 history, the 2015-file
+measurement, the incident tail on the `#[cfg(test)]` boundary); the **Execution isolation — the
+cgroup boundary** section; items 3 and 7 of the direct-dispatch list (Run identity check, PR-state
+claims), renumbered; the **Mid-cycle skill drift — pull-check on every detached resume** section;
+the **Decision Rollcall duty** section; the `Rules that outlive any table` paragraph; the
+measured-checkout anecdote under the Phase 3 CHECKOUT BOUND; and the local-fmt paragraph with the
+`pre-commit` hook description and the 45-minute-dispatch provenance.
+
+Three inbound citations were repaired where their target left: `triage.md` (no longer cites
+`§Mid-cycle skill drift` or `§Decision Rollcall duty`), `reference-tools.md` (`oc-drift-check` row
+points at the editor tool table), and `environment.md` (the `pre-commit` pointer to `§Phase 4`
+trimmed with the paragraph). The PATH-anchoring rule from the deleted drift section survives as
+one line above the tool table; the `oc-drift-check` table row was re-worded.
+
 ## v0.4.433 — SKILL.md trimmed per the owner's 8 review notes (313 → 273 lines)
 
 The owner read `SKILL.md` on an annotatable page and left 8 notes: one "seems outdated", seven
