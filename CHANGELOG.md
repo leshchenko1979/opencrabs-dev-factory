@@ -1,3 +1,24 @@
+## v0.4.430 — one cycle derivation for every leg, and the publish bump is idempotent (factory #434)
+
+`fork-cycle` disagreed with the binary for a whole cycle, and the disagreement was structural, not a
+typo. The publish leg named at offset 0 while the carrier's compile (`FV="${VER}+fork.$((CYC + 1))"`)
+and the dispatch injection both named at offset 1, so a release whose binary said `fork.554` was
+published as `fork.553` and every chain that compared the two reported `UNSHIPPED` forever.
+
+The offset is no longer a per-leg argument. `_fork_release_name` derives from the sha alone
+(`_FORK_CYCLE_OFFSET=1`, one constant, one line to change), and every caller now gets the same
+answer: a build at sha S names `fork.(counter(S) + 1)`, which is what the counter means — a build
+SEALS the next cycle, it does not consume the current one. Verified on the live box before landing:
+the fixed derivation names binary `origin/main` (`702871af8`, counter `553`) as `0.5.4+fork.554`,
+exactly the binary already running.
+
+The write-back bump is idempotent and commits from a detached worktree (`NEW_CYC="$CYC"`, fetch
+`origin/main` up to 3 attempts, raw-sha push). The old form re-bumped `CYC + 1` and had to compare
+against the live file to decide whether it had already run, which is the shape that leaves a staged
+half-written counter behind and reds every later chain with `fork checkout dirty`.
+
+Nothing here rewrites history: the misnamed releases already published keep their names.
+
 ## v0.4.429 — a ship-chain wake you can read: STATE / CAUSE / HANDLES on their own lines, and the dirty-checkout die names the SHAPE of the dirt (factory #434)
 
 The rc-3 wake is read on a **chat card**, and that surface collapses consecutive spaces. The
