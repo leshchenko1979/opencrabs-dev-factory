@@ -802,6 +802,53 @@ _carrier_declares_input() { # $1=input name -> 0 declared, 1 not declared, 2 rea
   return 1
 }
 
+# _publish_session_id <sha> <repo> -> echoes a session uuid ; rc 1 when none is
+# reachable. THE BUMP COMMIT'S ATTRIBUTION (factory #440).
+#
+# Gate 4 (ci-shared.yml:275 `order-gates`, :1043 pre-merge) demands a
+# `Session-Id: <uuid>` trailer on EVERY commit that lands on main, and its
+# predicate is SHAPE ONLY: `grep -Eq '^Session-Id:[[:space:]]*[0-9a-fA-F-]{36}'`.
+# The publish leg's fork-cycle bump IS a commit on main -- it is pushed straight
+# to refs/heads/main -- and it was minted with ONE bare `-m` and no trailer, so
+# every publish redded the trunk the moment #434 made the bump land again
+# (measured 2026-12-28: 03e11c347 and 99b7301b0 carry 0 trailers).
+#
+# NO UUID IS HARDCODED AND NONE IS INVENTED. The identity is DERIVED, in order:
+#   1. $OC_DEPLOY_SESSION_ID -- explicit override, for a caller that already
+#      knows the session doing the publish (and for fixtures).
+#   2. $OPENCRABS_SESSION_ID -- the ambient session, which WINS over OC_ACTOR
+#      by owner order (A1b, tools/ship/oc-ship:644-667).
+#   3. $OC_ACTOR -- the same fallback tools/lib/oc-log.sh:442 takes.
+#   4. the `Session-Id` trailer of the sha BEING PUBLISHED -- the derivation
+#      oc-ship:2814 already makes for the same reason ("the owning session is
+#      ON DISK, inside a sha the chain already holds"). THIS is the arm that
+#      resolves in production: oc-swap runs in a transient systemd unit whose
+#      own tools.log rows read actor=unknown, so the env carries no uuid there.
+# Only a shape-valid uuid is accepted -- a lane label or a lane name would be a
+# trailer that attributes the commit to nobody, and the gate would refuse it
+# anyway. When NONE of the four resolves, the caller lands the bump UNATTRIBUTED
+# and says so loudly: a frozen counter is the #434 defect, which is worse than
+# an unattributed commit, and an invented uuid would be a lie in the record.
+_publish_session_id() { # $1=sha $2=repo
+  local sha="${1:-}" repo="${2:-${OC_DEPLOY_REPO:-${HOME:-/root}/opencrabs}}" cand=""
+  for cand in "${OC_DEPLOY_SESSION_ID:-}" "${OPENCRABS_SESSION_ID:-}" "${OC_ACTOR:-}"; do
+    cand="$(printf '%s' "$cand" | tr -d '[:space:]')"
+    # `<<<` not a pipe: under pipefail an early-exiting grep SIGPIPEs printf, so
+    # the match would read as a failure (#691 lint leg).
+    if grep -Eqx '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}' <<< "$cand"; then
+      printf '%s\n' "$cand"; return 0
+    fi
+  done
+  [ -n "$sha" ] || return 1
+  # A commit may carry more than one Session-Id; the LAST is the one git itself
+  # reports, so this mirrors `%(trailers:key=Session-Id,valueonly)` + tail -1.
+  cand="$(git -C "$repo" log -1 --format='%(trailers:key=Session-Id,valueonly)' "$sha" 2>/dev/null \
+          | grep -Eio '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' | tail -1 || true)"
+  [ -n "$cand" ] || return 1
+  printf '%s\n' "$cand"
+  return 0
+}
+
 # Contract (D1=P2 / D2=I2 / D3=A1 / D4=amd64-only):
 #   assets : opencrabs-fork-linux-amd64.tar.gz · SHA256SUMS · build-flags.txt
 #   tags   : rolling `fork-latest` (force-moved each publish)
@@ -995,9 +1042,36 @@ publish_fork_release() { # $1=sha $2=run_id $3=features $4=binary-path $5=artifa
     # commit.gpgsign=false on purpose: the bump must land on ANY box (a signing
     # key is a per-host accident, and a signing failure here would freeze the
     # counter again). The one previous bump commit in history is unsigned too.
+    #
+    # factory #440: the bump ALSO carries `Session-Id: <uuid>`, because this
+    # commit lands on `main` and Gate 4 (ci-shared.yml:275/:1043) demands the
+    # trailer on every commit that does. Its predicate is shape-only, but the
+    # value is never invented: _publish_session_id() derives a REAL in-scope
+    # uuid (env override -> ambient session -> OC_ACTOR -> the Session-Id
+    # trailer of the sha being published) and returns 1 when none resolves. A
+    # SECOND `-m` is how git writes a trailer from commit-tree --
+    # the blank line separates subject from trailer block, so `%(trailers)`
+    # reads it back the way Gate 4 reads it.
+    local BUMP_SID="" BUMP_MSG
+    BUMP_MSG="chore(fork-cycle): bump to $NEW_CYC after publishing $NAME"
+    BUMP_SID="$(_publish_session_id "$SHA" "$REPO")" || true
+    if [ -n "$BUMP_SID" ]; then
+      BUMP_MSG="$BUMP_MSG
+
+Session-Id: $BUMP_SID"
+    else
+      # THE BUMP STILL LANDS, UNATTRIBUTED, AND SAYS SO LOUDLY. Refusing here
+      # would freeze the counter, which is the #434 defect and is worse: the
+      # bump is the tree's own truth, while a missing trailer is a gate that
+      # refuses the commit downstream and is trivially remedied. Inventing a
+      # uuid would be a lie in the record, so this is the one place the leg
+      # writes a bump that Gate 4 will refuse -- and it names that in the
+      # journal-able note instead of hiding it.
+      echo "publish: WARNING -- fork-cycle bump to $NEW_CYC carries NO Session-Id trailer: no uuid reachable (OC_DEPLOY_SESSION_ID, OPENCRABS_SESSION_ID, OC_ACTOR unset; $SHA carries no Session-Id trailer). The bump STILL LANDS unattributed, and Gate 4 (ci-shared.yml:275/:1043) will refuse it on main. Remedy: export OC_DEPLOY_SESSION_ID=<the lane uuid> and re-publish" >&2
+    fi
     NEW_SHA="$(git -C "$REPO" -c commit.gpgsign=false \
         -c user.name="Alexey Leshchenko" -c user.email="leshchenko@gmail.com" \
-        commit-tree "$TREE" -p "$TIP" -m "chore(fork-cycle): bump to $NEW_CYC after publishing $NAME" 2>/dev/null || true)"
+        commit-tree "$TREE" -p "$TIP" -m "$BUMP_MSG" 2>/dev/null || true)"
     if [ -z "$NEW_SHA" ]; then
       echo "publish: WARNING -- fork-cycle bump: commit-tree failed (attempt $ATTEMPT/3)" >&2
       continue

@@ -36,6 +36,7 @@ EVERY LEG IS FALSIFIABLE
 
 from __future__ import annotations
 
+import re
 import subprocess
 
 import pytest
@@ -53,17 +54,24 @@ def _git(cwd, *args, check=True):
         capture_output=True, text=True, check=check)
 
 
-def _commit(cwd, msg, files=None):
+def _commit(cwd, msg, files=None, trailers=()):
     for name, body in (files or {}).items():
         (cwd / name).write_text(body)
     _git(cwd, "add", "-A")
-    _git(cwd, "commit", "-q", "-m", msg)
+    # A second -m is how git writes a trailer paragraph: the blank line it
+    # inserts separates the trailers from the subject, so %(trailers) reads
+    # them back the way Gate 4 (ci-shared.yml:277) reads them.
+    args = ["-m", msg]
+    for t in trailers:
+        args += ["-m", t]
+    _git(cwd, "commit", "-q", *args)
 
 
 class Fixture:
     """A bare remote, a work repo BEHIND it, and the sha that repo names."""
 
-    def __init__(self, root, seed_cycle=SEED_CYCLE, version=VERSION):
+    def __init__(self, root, seed_cycle=SEED_CYCLE, version=VERSION,
+                 seed_trailers=()):
         self.root = root
         self.remote = root / "remote.git"
         self.work = root / "work"
@@ -75,7 +83,7 @@ class Fixture:
         files = {"Cargo.toml": 'version = "%s"\n' % version}
         if seed_cycle is not None:
             files["fork-cycle"] = "%s\n" % seed_cycle
-        _commit(self.work, "seed", files)
+        _commit(self.work, "seed", files, trailers=seed_trailers)
         self.seed = _git(self.work, "rev-parse", "HEAD").stdout.strip()
         _git(self.work, "remote", "add", "origin", str(self.remote))
         _git(self.work, "push", "-q", "origin", "HEAD:main")
@@ -307,3 +315,117 @@ def test_legacy_tree_without_a_counter_skips_the_bump(scratch, publish_leg):
     # Nothing was created on the remote: there was no counter to advance.
     assert _git(fx.remote, "show", "main:fork-cycle", check=False).returncode != 0, \
         "the bump created a fork-cycle in a tree that had none"
+
+
+# ---------------------------------------------------------------------------
+# 4. the bump commit's ATTRIBUTION — factory #440 (Gate 4)
+# ---------------------------------------------------------------------------
+# Gate 4 (ci-shared.yml:277 order-gates, :1043 pre-merge) demands a trailer on
+# EVERY commit that lands on main:
+#
+#     git log -1 --format=%B <sha> | grep -Eq '^Session-Id:[[:space:]]*[0-9a-fA-F-]{36}'
+#
+# The publish leg's fork-cycle bump IS such a commit (it is pushed straight to
+# refs/heads/main) and it was minted with ONE bare `-m`, so EVERY publish redded
+# the trunk gate once #434 made the bump land again. The identity is DERIVED --
+# never hardcoded, never invented -- by _publish_session_id(): an explicit
+# OC_DEPLOY_SESSION_ID, else the ambient OPENCRABS_SESSION_ID, else OC_ACTOR
+# (A1b precedence, oc-ship:644-667), else the `Session-Id` trailer of the sha
+# being published (the derivation oc-ship:2814 already makes, and the ONLY arm
+# that resolves on the fleet: oc-swap runs in a transient systemd unit whose own
+# tools.log rows read actor=unknown).
+# NOTE: the gate's own predicate is a `grep -E` on the message body and spells
+# the whitespace class as `[[:space:]]`; Python's `re` has no POSIX classes and
+# reads `[[:space:]]` as a NESTED set, so the same expression is written `\s`
+# here. The character set and the {36} quantifier are otherwise identical.
+GATE_TRAILER_RE = r"^Session-Id:\s*[0-9a-fA-F-]{36}"
+PUB_UUID = "0117dd29-5f4b-4184-9bf4-d19dc74ac266"
+ACTOR_UUID = "b6b1f1c0-3d28-4f6e-9a11-7c0e5d2a9f38"
+
+
+def _bump_body(repo):
+    """The message body of the commit now sitting on the remote's main."""
+    return _git(repo, "log", "-1", "--format=%B", "main").stdout
+
+
+def test_bump_carries_the_published_shas_session_id(scratch, publish_leg):
+    """#440, the PRODUCTION arm: the trailer is derived from the published sha.
+
+    No session env is set (as on the box), so the only identity in scope is the
+    published sha's own trailer. The bump must carry it, in a shape Gate 4
+    accepts, without disturbing the bump's diff (oc-ship-watch classifies the
+    bump by "diff is exactly fork-cycle, content a bare integer").
+    """
+    fx = Fixture(scratch.path / "fx-trailer-sha",
+                 seed_trailers=("Session-Id: %s" % PUB_UUID,))
+    res = publish_leg(fx.work, fx.seed, extra_env={
+        "OC_DEPLOY_SESSION_ID": "", "OPENCRABS_SESSION_ID": "", "OC_ACTOR": ""})
+    assert "PUBLISH_RC=0" in res.out, res.combined[-800:]
+    assert fx.remote_counter() == "353", \
+        "the bump did not land: origin/main:fork-cycle is %r" % fx.remote_counter()
+
+    body = _bump_body(fx.remote)
+    assert re.search(GATE_TRAILER_RE, body, re.M), \
+        "the bump commit carries no Gate-4 Session-Id trailer:\n%s" % body
+    assert ("Session-Id: %s" % PUB_UUID) in body, \
+        "the trailer is not the published sha's own session (invented?):\n%s" % body
+    # A real TRAILER, not merely a line the gate's grep would match.
+    trailers = _git(fx.remote, "log", "-1", "--format=%(trailers)", "main").stdout
+    assert PUB_UUID in trailers, "git does not read it back as a trailer: %r" % trailers
+    # The bump's diff is unchanged: exactly fork-cycle, a bare integer.
+    names = _git(fx.remote, "diff-tree", "--no-commit-id", "--name-only", "-r",
+                 "main").stdout.split()
+    assert names == ["fork-cycle"], "the trailer edit disturbed the bump's diff: %r" % names
+    assert fx.remote_counter().isdigit()
+
+
+def test_bump_trailer_falls_back_to_the_actor_env(scratch, publish_leg):
+    """The sha carries no trailer, but OC_ACTOR is in scope -> it is used."""
+    fx = Fixture(scratch.path / "fx-trailer-actor")
+    res = publish_leg(fx.work, fx.seed,
+                      extra_env={"OC_ACTOR": ACTOR_UUID,
+                                 "OPENCRABS_SESSION_ID": "",
+                                 "OC_DEPLOY_SESSION_ID": ""})
+    assert "PUBLISH_RC=0" in res.out, res.combined[-800:]
+    assert fx.remote_counter() == "353"
+    body = _bump_body(fx.remote)
+    assert re.search(GATE_TRAILER_RE, body, re.M), "no trailer:\n%s" % body
+    assert ("Session-Id: %s" % ACTOR_UUID) in body, body
+
+
+def test_bump_trailer_prefers_the_ambient_session_over_the_actor(scratch, publish_leg):
+    """A1b precedence: OPENCRABS_SESSION_ID wins over OC_ACTOR (oc-ship:644-667)."""
+    fx = Fixture(scratch.path / "fx-trailer-prec")
+    res = publish_leg(fx.work, fx.seed,
+                      extra_env={"OC_ACTOR": ACTOR_UUID,
+                                 "OPENCRABS_SESSION_ID": PUB_UUID,
+                                 "OC_DEPLOY_SESSION_ID": ""})
+    assert "PUBLISH_RC=0" in res.out, res.combined[-800:]
+    body = _bump_body(fx.remote)
+    assert ("Session-Id: %s" % PUB_UUID) in body, \
+        "the ambient session did not outrank OC_ACTOR:\n%s" % body
+    assert ACTOR_UUID not in body, \
+        "both identities were written into the trailer block:\n%s" % body
+
+
+def test_bump_without_any_identity_is_loud_and_still_lands(scratch, publish_leg):
+    """NEGATIVE CONTROL: nothing reachable -> WARNING, and the bump STILL lands.
+
+    A frozen counter is the #434 defect and is strictly worse than an
+    unattributed commit; and inventing a uuid would be a lie in the record. The
+    leg therefore keeps the bump, prints exactly what Gate 4 will say, and
+    writes NO Session-Id line.
+    """
+    fx = Fixture(scratch.path / "fx-trailer-none")
+    res = publish_leg(fx.work, fx.seed, extra_env={
+        "OC_DEPLOY_SESSION_ID": "", "OPENCRABS_SESSION_ID": "", "OC_ACTOR": ""})
+    assert "PUBLISH_RC=0" in res.out, res.combined[-800:]
+    assert fx.remote_counter() == "353", \
+        "an unresolvable identity froze the counter: %r" % fx.remote_counter()
+    assert "publish: WARNING -- fork-cycle bump" in res.err, \
+        "the unattributed bump was silent on stderr:\n%s" % res.err[-600:]
+    assert "NO Session-Id trailer" in res.err, res.err[-600:]
+    assert "Gate 4" in res.err, res.err[-600:]
+    body = _bump_body(fx.remote)
+    assert not re.search(GATE_TRAILER_RE, body, re.M), \
+        "a uuid was INVENTED where none was reachable:\n%s" % body
