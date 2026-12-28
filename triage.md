@@ -100,7 +100,7 @@ Verify the law-carrying
 
 **Trigger:** (1) every time the Triage lane itself resumes from a context
 compaction (post-compaction turns are otherwise skill-blind — the same gap
-editor.md §Mid-cycle skill drift + Phase 1 step 0 and the #125 skill-stamp
+editor.md §Phase 1 step 0 and the #125 skill-stamp
 fix address for editors), FIRST action after reloading the skill: sweep the
 backlog for unclaimed work. (2) **Daily sweep (v0.4.112):** run the same
 procedure once per day regardless of compactions — the closure authority
@@ -298,8 +298,7 @@ rows, event notes, roster enrollment (T3), `confirmed` flags.
 
 **Trigger:** the owner's word "run a Decision Rollcall" — on demand, never
 self-scheduled (a cron/hook is a future owner decision). Full law:
-reference-fleet-routing.md §Decision Rollcall; editor-side duty: editor.md
-§Decision Rollcall duty.
+reference-fleet-routing.md §Decision Rollcall — lane-direct is the only legal delivery.
 
 **Your role is coverage + stamp, NOTHING more:**
 1. Announce the Rollcall to every holding lane (`session_notify`, quiet

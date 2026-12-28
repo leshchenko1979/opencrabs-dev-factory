@@ -27,21 +27,11 @@ is reported to the toolsmith, never fixed here. A feature is COMPLETE only when 
 
 cargo/rustc/clippy are FORBIDDEN in ANY form — PATH prepends, explicit paths (`~/.cargo/bin/*`, `~/.rustup/toolchains/*/bin/*`), `source ~/.cargo/env`, any bypass. The `/usr/local/bin` BLOCKED stubs are the floor, not the rule: `/root/.rustup` is gone and **no compiler exists on this host — an invocation that WORKS is still a violation.**
 
-**One sanctioned exception — `rustfmt`, pinned to the gate's own release (v0.4.315, owner order 2026-11-19; repinned to 1.100.1 at v0.4.406).** Installed at `/opt/rustfmt-1.100.1`, Rust **1.100.1 / commit `20ddd01716`**. It was `1.100.0` / `0ef1bc3860` until 2026-12-17, when the CI `lint` job's `1.100.0` override was dropped so every job runs `1.100.1` — safe because the two releases emit byte-identical output on this tree (measured over all 2015 `*.rs` files, 0 differing). Local output and CI output therefore still agree byte-for-byte, and the pin must move in BOTH places at once. It carries **no compiler**: only `librustc_driver` + `libLLVM` were extracted from the rustc tarball, so `rustc`/`cargo`/`clippy` stay impossible — the pin is re-verified on every call by `/usr/local/bin/rustfmt` (`--pin` prints it; a mismatch exits 3). **Invoke it through `oc-fmt`, never directly.** `oc-fmt` scopes to the files a lane actually changed (vs merge-base with `origin/main`, plus untracked), reads the edition from `Cargo.toml`, and refuses to sweep: `oc-fmt --check` reports, `oc-fmt` applies, `oc-fmt --all` is the repo-wide sweep and is **not** per-lane work. **Edition is load-bearing:** the crate is `edition = "2024"` while `.rustfmt.toml` still says `2021`, and under 2021 rustfmt SKIPS files containing let-chains while reporting **zero diffs** — a false clean (measured 2026-11-19: 0 vs the true 589 diffs across 215 files). `oc-fmt` therefore takes the edition from `Cargo.toml`; never hand-run `rustfmt --edition 2021` and read its silence as a pass.
+**One sanctioned exception — `rustfmt`, pinned to the gate's own release.** Installed at `/opt/rustfmt-1.100.1` (Rust 1.100.1 / commit `20ddd01716`); local and CI output agree byte-for-byte, and the pin must move in BOTH places at once. It carries **no compiler** — only `librustc_driver` + `libLLVM` are extracted from the rustc tarball, so `rustc`/`cargo`/`clippy` stay impossible. The pin is re-verified on every call by `/usr/local/bin/rustfmt` (`--pin` prints it; a mismatch exits 3). **Invoke it through `oc-fmt`, never directly.** `oc-fmt` scopes to the files a lane actually changed (vs merge-base with `origin/main`, plus untracked), reads the edition from `Cargo.toml`, and refuses to sweep: `oc-fmt --check` reports, `oc-fmt` applies, `oc-fmt --all` is the repo-wide sweep and is **not** per-lane work. **Edition is load-bearing:** the crate is `edition = "2024"` while `.rustfmt.toml` still says `2021`, and under 2021 rustfmt SKIPS files containing let-chains while reporting **zero diffs** — a false clean. `oc-fmt` therefore takes the edition from `Cargo.toml`; never hand-run `rustfmt --edition 2021` and read its silence as a pass.
 
 CODE TESTS = the CI gate (`gate.yml`, fired by the PUSH — Phase 5 is push → watch → fix → land and the editor arms no chain). Everything else — build, test, clippy — is CI: need `cargo test`? Push and read the run. Iterating clippy? Edit, PUSH — the gate re-fires on the new head and the `gate-${{ github.ref }}` concurrency group cancels the superseded run. Never compile locally.
 
-**`#[cfg(test)]` boundary — both directions, and the cost asymmetry is the point.** A test-only fn must never be called from production code: it reads as the production API and, with no local cargo, fails only at CI as `error[E0599]` — one ~30 min gate cycle. Mirror: a fn used ONLY by `src/tests` needs a `#[cfg(test)]` gate, not deletion (clippy `dead_code` fires in the non-test lib target). Incidents: `war-stories.md §OpenCrabs fork ops — tooling lessons` (brain dir — `load_brain_file`).
-
-## Execution isolation — the cgroup boundary (declared 2026-10-15)
-
-**cgroup isolation is a property of the BATTERY RUNNER only** (opencrabs-dev ruling 2026-10-15). Every other invocation a lane makes — a tool, a probe, a script — is KNOWINGLY UNISOLATED and lands in the daemon's own cgroup. Do not assume isolation you were not given. Measured 2026-10-15: `memory.current` at **99.5 %** of `memory.max` with **10.4 MiB** headroom and `memory.high == memory.max` (one wall, no throttle band — `max` counts reclaim contact, `high` excursions past it); the load was the cgroup's own children, not battery runs.
-
-**The accounting domain is a USER unit — query the user manager.** The daemon runs as `opencrabs-ops.service` under `user@0.service` (`/user.slice/user-0.slice/user@0.service/app.slice/opencrabs-ops.service`). A plain `systemctl show opencrabs-ops.service` (SYSTEM manager) answers `ActiveState=inactive SubState=dead ControlGroup=` and `MemoryMax=infinity` — a FALSE NEGATIVE that reads exactly like "no cgroup, no limits, no problem". Use `XDG_RUNTIME_DIR=/run/user/0 systemctl --user show opencrabs-ops.service`, or read the cgroup files directly.
-
-**A ratchet is measured with `memory.events`, never with `memory.peak`** (c29 2026-11-19). `memory.peak` records how high demand REACHED; it cannot distinguish demand that was MET from demand that was REFUSED. `memory.events high` counts the times the kernel was forced to reclaim, which is the symptom a "memory grows until it is killed" report actually describes. Read all four together — `memory.current`, `memory.peak`, `memory.high`/`max`, `memory.events` — and treat `high > 0` as the finding. Corollary: a `memory.peak` at the wall with `high 0` is a ceiling that was touched and met, not a leak. Measured: pre-reduction `memory.peak` 2.751 GiB with `memory.events high` **5,813** (63.9/min over 91 min) vs post-reduction 2.036 GiB with **0** (58 min); `memory.max` and `oom_kill` 0 in both arms.
-
-**The structural closure is FILED, not assumed:** fork [#776](https://github.com/leshchenko1979/opencrabs/issues/776) — launch every detached job in its own transient scope at the harness's own spawn point. Until it lands, a lane spawning heavy work spends the daemon's memory budget; #504 (8 h of jobs starved, silent) is the measured cost.
+**`#[cfg(test)]` boundary — both directions, and the cost asymmetry is the point.** A test-only fn must never be called from production code: it reads as the production API and, with no local cargo, fails only at CI as `error[E0599]` — one ~30 min gate cycle. Mirror: a fn used ONLY by `src/tests` needs a `#[cfg(test)]` gate, not deletion (clippy `dead_code` fires in the non-test lib target).
 
 ## Telegram surface — editor duties (delta of SKILL.md §Telegram surface law)
 
@@ -78,72 +68,15 @@ editor-facing duties:
 
 1. **Detached execution & actor attribution:** W1/W2/W6 of `reference-fleet-ops.md §CI-wait discipline & actor attribution` bind unchanged. **A fix is a PUSH, not a dispatch.** `gate.yml` runs on `push` under `concurrency: group: gate-<ref>`, `cancel-in-progress: true`, so pushing the fix re-fires the gate and auto-cancels the superseded run — the mechanism that makes a second dispatch not merely redundant but harmful. a second `oc-gate` dispatch survives in ONE case only: a gate on the SAME sha must be re-run and no run on that ref is live. Dispatching onto a live run CANCELS it, and the fix loop then reads a cancelled run instead of a verdict.
 2. **Checkout-ref is terminal truth (Duty-4 P2, v0.4.77):** the job NAME only identifies the DISPATCH; the run's checkout log line identifies the TESTED TREE — only the checkout-ref is terminal truth for code-level verdicts. Verify the run checked out your head sha before reading any verdict as lane evidence — `tools/ship/oc-verify-job <run-id> <source-ref>`, rc 4 = identity reported but never trusted; a mismatch is a carrier bug against the dispatch path — come straight to HQ with run id + checkout-ref + ledger incident stamp (suspect the single-flight dispatch lock adoption).
-3. **Run identity check (Duty-4 P3, v0.4.77):** after pushing, verify the run carries your head (its job NAME embeds the head sha) before waiting — a run on the wrong ref wastes the whole wait; `oc-gate` binds the pin with `oc_job_sha` over the job name and writes `journal/gate-<run>.json` (`tested_sha`); `headSha` is the carrier head and is never the pin. **The two obvious queries are BLIND to a PR-lane sha by construction** — `--branch` and a `headSha` scan both return EMPTY for a gated ref, because a `workflow_dispatch` run carries the CARRIER head: read the sha out of the **JOB NAME**. A PUSH run is the exception that proves the rule — its own `head_sha` IS the tested sha — but read the name anyway, because it is the one field both trigger kinds carry. General counter rule: `environment.md §Environment facts (all roles)` (binds every role that checks a gate, not editors only).
-4. **Dispatch-receipt gate:** a dispatch is not dispatchable-upon until its receipt is IN HAND — the dispatch command returned rc==0 AND an adopted run id is witnessed (API run-search / job-name decode for a recovered mid-flight invocation).
-5. **Full shas from rev-parse only:** any 40-char sha in a command or report is copied from SAME-TURN `git rev-parse` / `gh api` output — never completed from a remembered prefix. A lookup failure right after a from-memory sha means SELF-FABRICATION — re-derive before blaming GitHub.
-6. **Solo-surface rule:** a SIDE-EFFECT command whose output is the only receipt of the action it took (`gh pr create`, `gh issue create`, dispatch verbs, anything minting an identifier) runs SOLO in its tool call so its output is witnessed. Batched into a call whose tail output was truncated or lost → the identifier is UNFILED until a fresh verification call names it in a same-turn receipt.
-7. **PR-state claims need a same-turn `gh pr view` receipt (Duty-6/#1431 lesson, v0.4.91):** any claim that a PR was created, updated, re-pointed, or "auto-updated" by a push is UNVERIFIED until `gh pr view <n> --json headRefOid,headRefName,state` names the EXPECTED head sha and repo — a force-push to a fork branch does NOT move a PR whose head branch lives on another repo (#1431, 2026-09-07: "PR head auto-updated" dissolved on first-hand check; headRefOid was still the old rider sha). Check event + branch + head sha ALL match before concluding PR state.
-
-## Mid-cycle skill drift — pull-check on every detached resume (v0.4.52)
-
-Claim-time re-read (Phase 1 step 0) covers the START of a task; bumps keep
-shipping mid-flight (cadence is FIRE territory — FIRE = the release window
-between version bump and prod swap, defined here lens A8 v0.4.89). Skill files are plain disk
-files read on demand — nothing is cached in-session — so "reload" = re-read:
-
-1. On every turn that resumes from a detached long command (result injection)
-   or wakes to a `session_notify`, FIRST run
-   `tools/state/oc-drift-check <your-uuid> [--ack]` (canonical, omit-arg — it reads your OWN
-   `last_acked` from the roster; the legacy `<claimed-ver>` form still works. mechanical:
-   version-shape validated; `--ack` stamps the adoption record directly).
-2. Drift → re-run the **Fresh Re-read** in §Phase 1 step 0 (the reload set, named there) — then stamp
-   `oc-ledger ack <your-roster-uuid> <new-version>` (shape `0.N.N`, `v` prefix
-   tolerated — the regex validates that shape only) — **ONLY when step 1 ran WITHOUT `--ack`**. With
-   `--ack`, step 1 already wrote the adoption row (`oc-drift-check`'s `--ack` arm
-   delegates to `oc-ledger ack`), so stamping here is a SECOND row for ONE
-   adoption: **`--ack` IS the ack** — one `oc-ledger ack` row, written by
-   `--ack` if it was passed, otherwise by this hand-stamp (HQ Duty 3 reads it for skew-chase). **ORDERING — a DRIFT verdict printed
-   right after a `--ack` run does NOT mean the ack failed (v0.4.166; lane `329bf3a3`).**
-   The `--ack` block runs BEFORE the verdict comparison, so ONE invocation both stamps
-   the new version and reports DRIFT against the `last_acked` it read a moment earlier.
-   The sensor fires exactly once per version, and its own firing writes the state that
-   silences it: re-run WITHOUT `--ack` to confirm (`NO-DRIFT`). Do NOT re-run with `--ack`
-   to "retry" — the row is already written (the M2-4 idempotent re-ack guard makes a
-   second attempt a no-op, `oc-ledger` §`cmd_ack`).
-3. Apply changed rules from the NEXT phase boundary — a phase already in
-   flight finishes under the rules it started under. Doc-only drift adopts
-   immediately; workflow-shape drift waits for the boundary.
-4. `tools/*` need NO reload: every invocation is a fresh process off disk,
-   always the newest version — that is also why tool-level fixes (vocabulary,
-   sweep lists) never strand a running lane.
-5. **Tool discovery (owner order 2026-09-07, v0.4.94):** the table below is the
-   role-DAILY subset — the full inventory (invocation, rc register, selftest owner)
-   lives in `tools/docs/RC-CONTRACT.md`. Before hand-rolling any check — verification,
-   audit, smoke, artifact and log work especially — grep it: a purpose-built tool likely exists.
-6. **PATH anchoring (v0.4.130, ruling n=2369):** the oc-* tools are NOT on
-   the lane shell's PATH — never invoke them bare and never `which` them
-   (empty result ⇒ the rc=127 discovery class, first catalogued 2026-09-06).
-They are path-invoked skill scripts. Canonical anchor:
-`~/.opencrabs/profiles/ops/skills/opencrabs-dev/tools/<group>/<tool>` — the fleet is
-grouped one level per FUNCTION (the group list's SOLE home is `SKILL.md §Directory layout`);
-relative `tools/<group>/<tool>` forms in these docs assume the skill
-dir as cwd. ALWAYS
-invoke that CANONICAL copy — never a worktree's `tools/` copy, and never
-the invoking script's own location (worktree self-resolution produced
-contradicting same-day drift verdicts; `oc-drift-check` resolves the
-canonical profile copy by default).
-
-No reload volley is owed to you (v0.4.19 disk absorption stands) — the
-pull-check is YOUR duty; HQ notifies stay targeted per Duty 3.
-
-## Decision Rollcall duty — owner decisions post direct, in YOUR topic
-
-When Triage announces a **Decision Rollcall**, follow `reference-fleet-routing.md §Decision Rollcall` — lane-direct is the only legal delivery.
-
+3. **Dispatch-receipt gate:** a dispatch is not dispatchable-upon until its receipt is IN HAND — the dispatch command returned rc==0 AND an adopted run id is witnessed (API run-search / job-name decode for a recovered mid-flight invocation).
+4. **Full shas from rev-parse only:** any 40-char sha in a command or report is copied from SAME-TURN `git rev-parse` / `gh api` output — never completed from a remembered prefix. A lookup failure right after a from-memory sha means SELF-FABRICATION — re-derive before blaming GitHub.
+5. **Solo-surface rule:** a SIDE-EFFECT command whose output is the only receipt of the action it took (`gh pr create`, `gh issue create`, dispatch verbs, anything minting an identifier) runs SOLO in its tool call so its output is witnessed. Batched into a call whose tail output was truncated or lost → the identifier is UNFILED until a fresh verification call names it in a same-turn receipt.
 
 ## Tool reference — editor's daily table
 
 Canonical descriptions + selftest contracts: `tools/docs/RC-CONTRACT.md` (full inventory) + SKILL.md tool table. The editor-relevant daily subset, invocation forms only (paths relative to the skill dir; actor derived from ambient `$OPENCRABS_SESSION_ID`):
+
+`oc-*` tools are NOT on the lane shell's PATH — invoke them by path (`tools/<group>/<tool>` from the skill dir), never bare and never via `which` (rc=127).
 
 | Tool | Invocation | For |
 |------|-----------|-----|
@@ -152,13 +85,11 @@ Canonical descriptions + selftest contracts: `tools/docs/RC-CONTRACT.md` (full i
 | `oc-ship` | `tools/ship/oc-ship --from-main <sha>` | **THE SHIPPER's verb, not yours** — listed so you recognise it in a hand-back. You never invoke it |
 | `oc-smoke` | `tools/smoke/oc-smoke <issue-N> [--probe "<cmd>"] [--no-close] [--close-repo <owner/repo>]` | Milestone 3: unified 4-leg smoke verification & verdict logging; **closes the issue on PASS by default** |
 | `oc-commit` | `tools/git/oc-commit -m "<msg>" [--issue N] [--tracker <binary\|factory>]` | Gated SIGNED commit: Session-Id + Issue-Ref trailers derived from session ID + ledger claim. **NEVER emit `Closes #N` / `Fixes #N` — owner 2026-12-10 retired auto-close on BOTH trackers** (SKILL.md §ISSUE CLOSURE row): a push must not close an issue; closure is the smoke pass's own step. Name the issue in prose (`… for #N`) if the message needs the pointer, and `--tracker` stays mandatory whenever the message names ANY issue number |
-| `oc-drift-check` | `tools/state/oc-drift-check <your-uuid> [--ack]` | §Mid-cycle skill drift pull-check on detached resume |
+| `oc-drift-check` | `tools/state/oc-drift-check <your-uuid> [--ack]` | Drift check on every detached resume; `--ack` stamps the adoption row |
 | `oc-issue-sweep` | `tools/issue/oc-issue-sweep '<query>' [--fork R]` | Phase 1 uniqueness gate (open+closed on the owning tracker) |
 | `oc-ledger` | `stamp claim --what "…"` · `ack <uuid> <0.N.N>` | Roster receipts + version ack |
 
 *Plumbing (`oc-wt`, `oc-build`, `oc-gate`, `oc-issue-log`, `oc-attrib`, `oc-pr-fault-scope`) is orchestrated internally by `oc-start`, `oc-smoke` and — on the SHIPPER's side only — `oc-ship`. **`oc-gate` is the ONE entry in this list the editor calls directly**, and in exactly two shapes: the Phase-5 beat-2 detached wait (`oc-gate resume <run-id>`, the only dispatch-free verb; `oc-gate wait <ref>` dispatches, so it cancels a live run) and the same-sha re-gate after a `cancelled` run when nothing is live on the ref (§Phase 5 beats 2–3, `reference-fleet-ops.md` W7). In the normal push → watch flow it is plumbing and you never touch it.*
-
-Rules that outlive any table: journal read-back after every `oc-ledger` claim/stamp; terminal truth = `gh run view --json conclusion`, never a tool's exit code alone; the ≥30s detached-poll floor (`reference-fleet-ops.md §CI-wait discipline & actor attribution`).
 
 ## Phase 0 — Fresh base
 
@@ -221,7 +152,7 @@ Fetch the remote: `git -C ~/opencrabs fetch origin`.
 
 **Using `index_search scope="files"` is STRICTLY IMPERATIVE before writing or editing any code.** Three obligations: (1) **map the symbol graph** — `"who calls <Fn>"`, `"where is <Symbol> defined"`, `"who implements <Trait>"` — and enumerate all callers, callees and consumers before touching a file; (2) **DRY** — assume a helper/parser/abstraction already exists, so search before writing any new one; copy-pasting or a redundant parallel abstraction is a direct violation; (3) **no blind grep** — plain `grep` is for literal text only, and editing code from literal `grep` alone without the structural map is strictly prohibited.
 
-**CHECKOUT BOUND — the index covers ONE working tree, not "the code".** `extra_paths` names the single absolute path `/root/opencrabs/src` (`config.toml` `[memory]`), and that path resolves to whatever branch `/root/opencrabs` happens to have CHECKED OUT — which is frequently not `main` and is never your worktree. Measured 2026-12-09: that tree sat on a feature branch **511 commits behind `origin/main`**, so `scope="files"` returned "No matches" for `canonical_tool_name`, a symbol that exists at `origin/main` (`src/brain/tools/registry.rs`, 5 occurrences). **A zero therefore means *not in that checkout*, never *not present*** — and a HIT is authoritative only for the branch checked out there. Run the gate anyway: it is still the cheapest structural map for code that has not diverged. For your worktree's own delta, and whenever the checkout is behind the base you are editing, the structural map is `grep` + `read_file` over YOUR tree — the fallback is named here so the gate cannot silently measure nothing. A `scope="files"` zero with no fallback read is a DRY gate that did not run. The stale-index half is [opencrabs#1213](https://github.com/leshchenko1979/opencrabs/issues/1213).
+**CHECKOUT BOUND — the index covers ONE working tree, not "the code".** `extra_paths` names the single absolute path `/root/opencrabs/src` (`config.toml` `[memory]`), and that path resolves to whatever branch `/root/opencrabs` happens to have CHECKED OUT — which is frequently not `main` and is never your worktree. **A zero therefore means *not in that checkout*, never *not present*** — and a HIT is authoritative only for the branch checked out there. Run the gate anyway: it is still the cheapest structural map for code that has not diverged. For your worktree's own delta, and whenever the checkout is behind the base you are editing, the structural map is `grep` + `read_file` over YOUR tree — the fallback is named here so the gate cannot silently measure nothing. A `scope="files"` zero with no fallback read is a DRY gate that did not run. The stale-index half is [opencrabs#1213](https://github.com/leshchenko1979/opencrabs/issues/1213).
 - **Library APIs & Traits**:
    - Verify external/crate traits and version-specific methods with `grep_docs` (Context7) before calling them.
 - **Module Sizing**:
@@ -254,7 +185,6 @@ Fetch the remote: `git -C ~/opencrabs fetch origin`.
   `read_file` before trusting it — the tool's line report and rendered diff are
   UNTRUSTED UI.
 
-
 **Branch-attached HEAD before signing (v0.4.14, proposal P5)**: confirm
 `git symbolic-ref -q HEAD` resolves (non-empty) BEFORE committing + signing — a
 detached HEAD commits silently to a nameless sha, invisible to branch pushes and
@@ -270,11 +200,7 @@ any gate or push (a hand-rolled `git interpret-trailers --parse` is agent-memory
 
 **Test placement & coding standards** — the register is `reference-fleet-build-ship.md §Coding & Testing Standards` (items 1–3, 5–6: no inline `#[cfg(test)]` in `src/`, `mod.rs` declarations-only, zero `Co-Authored-By`, zero `#[allow(dead_code)]`/`#[allow(unused)]`, `ONTOLOGY.md` sync). Two fork-discipline nuances are NOT CI gates and must not be cited as one: the `mod.rs` zero-`fn` rule, and the `ONTOLOGY.md` sync (v0.4.211/v0.4.213).
 
-**Local fmt EXISTS and is pinned (v0.4.315) — use `oc-fmt --check` before you chain.** The formatter matches the gate's release byte-for-byte (§Box law), so a clean local check IS the verdict the gate will print — one 45-minute dispatch saved per formatting slip. **A green fmt leg is NOT evidence of a formatted tree:** `gate.yml` runs fmt with `continue-on-error: true`, and its step reads `success` while the log prints the diffs. So never cite that leg as proof, and never read its greenness as "nothing to fix". What is still absent is a local **compile** path: the first real COMPILE check of a change remains the CI gate. A formatting-only diff on code that was already green stays **KEEP AS-IS; fix only what you introduced yourself**.
-
-**A `pre-commit` hook formats what you stage (v0.4.316, owner order 2026-11-19: "auto fix").** Installed at `/root/opencrabs/.git/hooks/pre-commit`, which **every worktree resolves to** (`git rev-parse --git-path hooks`), so one file covers all lanes. Source of record: `hooks/pre-commit` in this skill dir; restore with `install -m 0755 hooks/pre-commit /root/opencrabs/.git/hooks/pre-commit`. It formats only the `*.rs` files the commit stages (`--diff-filter=ACMR`) with the pinned formatter and restages them, so the commit carries the bytes rustfmt produced. **One blocking path is partial staging:** a file carrying BOTH staged and unstaged hunks is refused and named — format-then-`git add` would pull the unstaged hunks into the commit. Stage the whole file or stash the rest. Everything else **fails open**: missing or mismatched formatter, no `Cargo.toml`, a rebase/merge/cherry-pick in progress → warn on stderr and allow the commit. Bypass for the formatter: `git commit --no-verify` or `OC_PRECOMMIT_SKIP=1` — `OC_PRECOMMIT_SKIP` does NOT disarm the main-checkout guard below. **It sees only what you stage** — an unstaged or generated file is still your own `oc-fmt` call before a chain.
-
-**MAIN-CHECKOUT GUARD (v0.4.422, owner order 2026-12-24).** The same hook REFUSES (exit 1) any commit made in the MAIN checkout (`git rev-parse --git-dir` equals `--git-common-dir`) or with HEAD on branch `main`/`master` in ANY tree — a linked worktree on a feature branch is the only place an editor commits. It is a HARD gate: it runs BEFORE `OC_PRECOMMIT_SKIP` and before the rebase/merge skip, so neither disarms it. Bypass is deliberate and HQ-only: `git commit --no-verify`, or `OC_MAIN_COMMIT_OK=1`. Measured safe for the sanctioned landing path: `oc-land` rebases in its own detached temp worktree (`oc-land:253`, `git worktree add --detach`), and a rebase replay does not fire pre-commit at all (driven in a scratch repo). Honest limit: `--no-verify` exists, so it kills the habit, not a determined lane — and the remote cannot tell lanes apart (one GitHub identity), so no server rule can replace it.
+**MAIN-CHECKOUT GUARD (v0.4.422, owner order 2026-12-24).** The `pre-commit` hook REFUSES (exit 1) any commit made in the MAIN checkout (`git rev-parse --git-dir` equals `--git-common-dir`) or with HEAD on branch `main`/`master` in ANY tree — a linked worktree on a feature branch is the only place an editor commits. It is a HARD gate: it runs BEFORE `OC_PRECOMMIT_SKIP` and before the rebase/merge skip, so neither disarms it. Bypass is deliberate and HQ-only: `git commit --no-verify`, or `OC_MAIN_COMMIT_OK=1`. Measured safe for the sanctioned landing path: `oc-land` rebases in its own detached temp worktree (`oc-land:253`, `git worktree add --detach`), and a rebase replay does not fire pre-commit at all (driven in a scratch repo). Honest limit: `--no-verify` exists, so it kills the habit, not a determined lane — and the remote cannot tell lanes apart (one GitHub identity), so no server rule can replace it.
 
 **fmt-clean ≠ compiles — audit CALL-SITE SHAPE before you chain (v0.4.141).**
 `which cargo` prints a path, but running it prints `BLOCKED` — *the presence of a
