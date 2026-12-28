@@ -1,3 +1,26 @@
+## v0.4.433 — SKILL.md trimmed per the owner's 8 review notes (313 → 273 lines)
+
+The owner read `SKILL.md` on an annotatable page and left 8 notes: one "seems outdated", seven
+"Remove". All eight are applied, nothing added — the router got 46 lines shorter (6 insertions,
+46 deletions) by dropping what already lives elsewhere:
+
+- **Binding owner directives** (note 1) no longer enumerates a parenthetical that drifted: it now
+  says the file is an INDEX whose law sits in the seven `reference-fleet-*.md` companions.
+- STEP ZERO's compaction-ritual prose (note 2) and its `mark_aux_seen` explanation (note 3) are
+  gone — the step now just says to load the role file and follow it.
+- The `TOPIC NAMES … <= 22 characters` bullet (note 4) is gone.
+- The `### session_notify mechanics — see session-notify.md` pointer block (note 5) is gone; the
+  mechanics stayed where they always lived.
+- **Context Manifest Curation** (note 6) shrinks to a one-line pointer at
+  `reference-fleet-reload.md`.
+- The `war-stories.md is HQ-owned too …` census paragraph (note 7) is gone.
+- The CONSENT REGISTER bullet and its MODE-register sub-bullet (note 8) are gone — the register
+  was retired 2026-12-09.
+
+Every section cited from another file (`§Telegram surface law` at `editor.md:46,48` and
+`triage.md:76`, `STEP ZERO` at `reference-fleet-reload.md:12,62`) still exists, so no inbound
+citation broke.
+
 ## v0.4.432 — the fork-cycle bump commit carries the `Session-Id` trailer Gate 4 demands (factory #440)
 
 Every published release ends with a write-back bump: `publish_fork_release` mints a commit that
