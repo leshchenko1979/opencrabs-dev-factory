@@ -21,6 +21,12 @@ Every section cited from another file (`§Telegram surface law` at `editor.md:46
 `triage.md:76`, `STEP ZERO` at `reference-fleet-reload.md:12,62`) still exists, so no inbound
 citation broke.
 
+The version bundles four commits: `27def9e7a` (the trim itself), `a768270d9` (this bump),
+`71cc7cc39` (the battery receipt at `27def9e7a` — 1193 passed, 0 failed) and `12e3024c5`
+(another lane's `chore(skill): repoint citations after AGENTS.md renumber to 1-15` — 5 files,
+7 insertions / 6 deletions, the `AGENTS.md` hard-rule renumber's citation sweep; it landed in
+this tree while the bump was in flight and is named here because it rides this sync).
+
 ## v0.4.432 — the fork-cycle bump commit carries the `Session-Id` trailer Gate 4 demands (factory #440)
 
 Every published release ends with a write-back bump: `publish_fork_release` mints a commit that
