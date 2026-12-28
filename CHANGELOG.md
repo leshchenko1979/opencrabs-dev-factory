@@ -1,3 +1,46 @@
+## v0.4.429 — a ship-chain wake you can read: STATE / CAUSE / HANDLES on their own lines, and the dirty-checkout die names the SHAPE of the dirt (factory #434)
+
+The rc-3 wake is read on a **chat card**, and that surface collapses consecutive spaces. The
+wake was one paragraph carrying three different things — the state sentence (which has its own
+` -- ` separator and em-dashes inside it), the chain's own die text, and the boilerplate — so they
+arrived fused:
+
+```
+...the work may be landed but UNSHIPPED -- deployed.sha carries 07774a9c…, NOT 5d9bedda… --
+fork checkout dirty — clean before chaining: M fork-cycle This wake exists because a settled
+lane is not resumed by the boot classifier.
+```
+
+The cause was buried mid-line with no handle on it, and the dirt it complained about could not be
+read at all: `git status --porcelain` carries the state in its first two **columns**, so `M  f`
+(staged, worktree clean) and ` M f` (unstaged) and `MM f` (both) all render as `M f` once the card
+collapses the spaces. The lane could not tell that a half-finished bump was sitting intact in its
+index. The remedy the text offered — "clean before chaining" — was wrong for that shape in both
+directions: `git checkout -- <path>` **discards** the change that should have been committed, and
+committing it in `/root/opencrabs` is refused by the main-checkout pre-commit guard.
+
+| Site | Before | After |
+|---|---|---|
+| wake body (`oc-ship`, `_chain_wake_arming_lane`) | one paragraph, `state` + `cause` + boilerplate fused by ` -- ` | four lines: `STATE:` / `CAUSE:` / `HANDLES: CHAIN=… FORK_REPO=… journal=…` / the settled-lane sentence |
+| dirty die (`oc-ship`, pre-flight rc 3) | `clean before chaining: <head -5 of porcelain>` — rows echoed raw, count silently truncated | `fork checkout dirty — SHAPE in WORDS`, one labelled clause per class: `STAGED-ONLY:` / `UNSTAGED-ONLY:` / `BOTH:` / `UNTRACKED:` / `UNREADABLE:`, an explicit `(+N more not listed)`, a per-class FIX clause, and the linked-worktree route for a staged change |
+
+**Nothing pinned was reworded.** The die text stays ONE line, because `die()` takes one string and
+`journal()` writes one line — a newline there splits the journal row and every reader that keys on
+the prefix. Line breaks live only in the wake template. `fork checkout dirty` still opens the
+message, so `chain_refusal_class` still returns `PRECONDITION` for rc 3 and `test_chain_predicates.py`
+and `ship-selftest.sh` keep consuming that substring as **input**, unedited. `journal=` is
+**derived** through the writer's own precedence (`$OC_SHIPCHAIN_LEDGER` → `$OC_LEDGER` →
+`$OC_DEPLOY_STATE_DIR`/`$OC_DEV_STATE`/`$STATE_DIR`), not guessed.
+
+**Tests:** a new module drives the real helpers (awk-extracted, the way `ship-selftest` does), and
+the mixed-checkout case asserts one clause per class. Battery **1171 passed / 0 failed, 6 skipped**
+on a clean tree (`tree_dirty false`, receipt in `tools/tests/battery-last.json`). The 633-leg
+`oc-ship --selftest`, which pins 55 `wake-*` legs, was run standalone: **633/633**.
+
+**Found, not fixed (filed separately):** `oc-ship` is a member of the battery's `SLOW` set, and the
+gate runs `-m "not slow"` — so the 633 legs that pin this wake never run in the gate that a landing
+depends on. A green battery proves nothing about a wake regression.
+
 ## v0.4.428 — `tools/harvest/` is gone: the gate tools live in `tools/gate/`, the ship tools in `tools/ship/` (factory #435)
 
 `tools/harvest/` was a fossil of the retired HARVEST role — archived 2026-12-09 by #348/#353 —
