@@ -34,19 +34,13 @@ procedures live in FIVE role files (`editor.md` / `hq.md` / `triage.md` / `tools
 with the editor's Phase 6 body split out as `editor-smoke.md`; the ship chain's trap stack is
 `reference-ship-traps.md` (reference, not a role file); load ONLY the one matching the session's role.
 
-**Binding owner directives** (standalone policy, carriers/builds, cargo prohibition, telegram
-surface law, gates, editor creation, tool-problem triage (Triage lane), cadence) live in
-`fleet-directives.md` — re-homed from ops AGENTS.md/MEMORY.md per owner order 2026-09-02.
-Load it before ANY opencrabs-dev work.
+**Binding owner directives** live in `fleet-directives.md` — an INDEX since 2026-12-11: the law
+itself is in its seven `reference-fleet-*.md` companions, and the `[LANE]` sections there are the
+must-read set. Load it before ANY opencrabs-dev work.
 
 ## STEP ZERO — establish the role (mandatory on every session start AND after every compaction)
 
-**The skill body survives a compaction mechanically; the ANSWER does not.** `tool_loop.rs:1498`
-re-injects active skill bodies into `system_brain` on every turn (#219), so a lane keeps this whole
-file — including this section — and has still lost its role, because the role lived in conversation
-history that the compaction cleared. Measured 2026-12-11: 192 of 206 factory-lane compactions (93.2%)
-had the skill body back on the very next turn, and the lanes still forgot what they were. So resolve
-the role mechanically, in this order, BEFORE any work:
+Resolve the role mechanically, in this order, BEFORE any work:
 
 1. **Ask yourself: what role am I?** — at session start and again after any compaction.
 2. **Read `session_context`** — `operation="get"`, `key="role"`. The store is keyed by the session id,
@@ -54,10 +48,7 @@ the role mechanically, in this order, BEFORE any work:
 3. **If it is absent, ask the operator** which role this session employs, then **store it** —
    `session_context operation="set" key="role" value="<ROLE>"`. Never proceed on a guess; never re-ask
    once it is stored.
-4. **Load the role file through a TOOL read** (`read_file` / `load_brain_file`) — never as prose.
-   That read is what fires `mark_aux_seen`, and that record is what makes the role file body
-   re-inject after the next compaction. A lane merely *told* "you are the EDITOR" in conversation
-   has nothing recorded, so nothing survives.
+4. **Load the role file** (`read_file` / `load_brain_file`) and follow it.
 
 Valid values: `EDITOR` · `HQ` · `TRIAGE` · `TOOLSMITH` · `SHIPPER`. Never invent a sixth.
 
@@ -122,18 +113,6 @@ rules and verified jq recipes: **`tools/docs/RC-CONTRACT.md` §Unified tools log
 
 Editors live in a Telegram forum group: one topic = one editor = one live session = ONE feature.
 
-- **TOPIC NAMES stay in sync with their lane, are `<Area>: <Qualifier>`, and are
-  <= 22 characters** (owner order 2026-09-25). A lane that REPURPOSES a topic
-  renames it in the SAME turn — that pairing is the sync the order asks for. The
-  22-char bound is where the owner's CLIENT truncates the sidebar; Triage measured
-  it 2026-09-25 and it is NOT derivable from this box, so re-derive it rather than
-  assume it if the client changes. **THE AUTHORITATIVE NAME IS THE NEWEST `topic
-  renamed to "<x>"` / `topic created "<x>"` EVENT ROW — never the `topic_name`
-  COLUMN, which ECHOES whatever was newest when that message was written and can
-  propagate a superseded name indefinitely.** Never re-type a name: emit it from
-  the event row. (`sessions.title` is a bind-time label that does not follow
-  renames, and `session_bindings` has no name column.)
-
 - Every Editor commit carries a git trailer: `Session-Id: <full session uuid>`
   (`git commit --trailer "Session-Id: <uuid>"`). FULL uuid — the 8-char display
   form cannot drive routing. Each session READS ITS OWN UUID straight from its
@@ -153,14 +132,6 @@ Editors live in a Telegram forum group: one topic = one editor = one live sessio
   above), which asks the guilty editors for fixes.
 - Separation holds inside the loop: the fan-out notifies + attributes but NEVER
   fixes code; Editors fix + re-push but NEVER attribute others' failures.
-
-### session_notify mechanics — see `session-notify.md`
-
-The `session_notify` TOOL mechanics (same-process scope, delivery-vs-queue-acceptance,
-sender identity, per-surface rate limits, refusal handling, the CLI form, and the
-`from`-is-a-return-address rule) live in **`session-notify.md`**. The delivery LAW is
-canonical at `reference-fleet-delivery.md` §Cross-lane message delivery discipline.
-
 
 ### Telegram surface law (v0.4.31)
 
@@ -250,21 +221,12 @@ HARVEST role is RETIRED. Fork branch lifecycle is still Triage's
   (Editor/HQ/Triage/Toolsmith/Shipper/Reviewer lenses), gate colors (GREEN/RED with run
   receipt), phases, tool names. No ad-hoc synonyms; a NEW concept is proposed via the poll
   format and named on owner word. Reviewer A (REDUNDANCY + ONTOLOGY) enforces this lens-side.
-- **Context Manifest Curation:** on compaction the manifest MUST retain this skill, `fleet-directives.md` (an INDEX since 2026-12-11 — the `[LANE]` law is in the `reference-fleet-*` companions) and the active role file (plus `opencrabs-dev/editor-smoke.md` for an editor lane — the ONLY surviving phase appendix, since `editor-ship.md` was deleted 2026-12-02) — the set, its reasoning and the measured caveat are `reference-fleet-reload.md §Post-compaction skill reload & context manifest curation`. **Retention is mechanical: `tool_loop.rs:1498` re-injects the active skill body every turn** (93.2% measured — 192 of 206 factory compactions had it back on the very next turn), so the SKILL returns by itself; the ROLE ANSWER does not, which is why STEP ZERO resolves it mechanically. Reload with `load_brain_file` only for a file that is still missing.
+- **Context Manifest Curation (`reference-fleet-reload.md`).** What survives compaction and what does not is stated there.
 - ONLY HQ edits skill files. **The set is DERIVED, never enumerated:** every `*.md` in the skill
   directory, plus `war-stories.md` at the profile root. A hand-maintained list goes stale silently —
   **the enumeration below is a convenience INDEX, never the authority**: a file on disk is HQ-only
   whether or not it appears here.
 
-  `war-stories.md` is HQ-owned too but is a BRAIN-DIR file
-  (`~/.opencrabs/profiles/ops/`), not one of this tree's — the census above
-  counts SKILL-TREE files only. No list is kept here: `ls` the directory. Workers propose via poll format or
-  direct notify; they never write. ONE exception: `tools/**` CODE is the TOOLSMITH lane's (v0.4.87 carve-out),
-  shipped with battery receipts — README's tool-fleet section and `tools/docs/*.md` count as that surface; the
-  rest of README and all skill markdown stay HQ-only. **`.github/workflows/**` in the BINARY repo is that same
-  lane's** (owner decision 2026-12-28, `toolsmith.md` §Role boundaries): workflow CI is machinery, never skill law,
-  so it follows the CODE carve-out and not this file's rule — and by that same decision every factory-surface
-  issue is TOOLSMITH's too.
 - **EVERY ABSENCE ASSERTION NAMES A POSITIVE CONTROL (c31, 2026-12-02).** A claim that something is
   NOT there — `grep` → 0 hits, a file missing, a marker absent from a binary, a flag not supported —
   is admissible only where the SAME instrument prints non-zero on a known-present control in the
@@ -290,8 +252,6 @@ HARVEST role is RETIRED. Fork branch lifecycle is still Triage's
 | **PR SHIPMENT LAW (single home): the feature BEHAVES CORRECTLY on the live binary with a smoke PASS (v0.4.104 4-Leg Smoke Rubric) → the EDITOR records that evidence AND CLOSES THE FORK ISSUE on it (owner 2026-11-15; `triage.md §Autonomous closure` class (d)) — that IS the finish line. Nothing is filed elsewhere — there is no upstream channel. All other references point HERE** — procedure: `editor.md`; `triage.md` T4 | mechanical gates | standing process |
 | APPROVAL = Alexey's reply or a positive Telegram reaction to the explicit request in the forum topic; silence is NOT consent; spontaneous / ad-hoc PRs remain forbidden | owner word | v0.4.1 |
 
-- CONSENT REGISTER — **Never rule from codified memory — grep the live record (chat / ledger) before denying any permission** (v0.4.17, 2026-08-26). Deploy consent RETIRED 2026-08-28: GREEN carrier run + artifact verify IS the authorization. APPROVAL above governs everything owner-gated.
-  - **THE MODE REGISTER IS RETIRED (owner order 2026-12-09 — "we are now standalone and don't sync with opencrabs/opencrabs anymore").** There is no filing state to resolve: nothing is ever filed outside our own two trackers, so `FORK-STANDING` is not a policy choice but a platform fact. **No lane reads, stamps or re-implements a MODE declaration** — the register is retired as POLICY regardless of what the tool still carries. **The `oc-ledger mode` verb itself was REMOVED at `29f8edd71` (2026-12-09), its absence pinned by `test_ledger_mode_scope.py:188`** — the residue v0.4.379 named as owed has been discharged, so a lane reading this must not re-derive a MODE state from the tool. **The retired vocabulary (`DEGRADED` / `HIGH-TRUST` / `FORK-STANDING` as a state) must not be reintroduced** in a report, a ruling or a commit message: keeping a change in the fork is not a state, it is the only thing there is.
 - ROLE-SCOPED BROADCASTS: messages reach non-owning roles ONLY when tagged
   [ALL]; otherwise send strictly to the owning role. CC-everyone is noise.
 - ONE formal SMOKE verdict per editor-feature lane: exactly one PASS/FAIL;
