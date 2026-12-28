@@ -553,6 +553,6 @@ reaches the reader wherever the claim is read. Until it lands, the writer carrie
 the superseded `n` in the correcting row's text, and when you quote an old row, grep for a later
 row naming it first.
 
-This is rule 8's law one surface over — a row's `n` MOVES on re-mint, so cite the subject, never
+This is rule 2's law one surface over — a row's `n` MOVES on re-mint, so cite the subject, never
 the number, in *another* row's durable text; but a correction must name the `n` of the exact row
 it kills, because that row is the thing being withdrawn.

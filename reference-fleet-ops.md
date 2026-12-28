@@ -145,6 +145,6 @@ When a lane sends HQ work that belongs to an executing lane — editor-lane fixe
 
 **A row's `ts` records when the row was WRITTEN, never the instant of the act it records** — so a row written AFTER the work can never pair with it, and a census keyed on that pairing reports a false positive. Where a leg pairs a dispatch to a claim and reports "dispatched N ago and NEVER CLAIMED", the pairing is between two ROWS: a dispatch row minted after the lane already answered has no claim row to pair with, so the unit reads OWED while the work is done. Read the row's stamp against the target's own message store — it carries when the brief LANDED. The fix is a row recording the taking, never a minted park token.
 
-## Worktree-scoped process kills (rule 23, factory clause)
+## Worktree-scoped process kills (rule 13, factory clause)
 
 **Every lane runs the same `tools/` names out of its OWN worktree**, so a `pgrep -f` / `pkill -f` pattern carries no lane identity and a cleanup aimed at your own run kills a peer's. Scope the kill to YOUR run: `kill -TERM -- -<pgid>` on its process group, or filter on the worktree — `for p in $(pgrep -f gate_select); do [ "$(readlink /proc/$p/cwd)" = "$PWD" ] && kill -TERM "$p"; done`.

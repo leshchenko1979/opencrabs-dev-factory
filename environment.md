@@ -339,7 +339,8 @@ codegen-units=16 — carrier yml since fork 8994be14)*. Feature subsets compile 
 
 - **`EAGAIN` / `Errno 11` / `can't start new thread` in a gate is BOX SATURATION, never a gate
   defect (c29 brain-scrub-2, from the 2026-10-30 incident).** A failure where the INSTRUMENT
-  cannot start is not a finding about the SUBJECT (rule 7, one surface over). The diagnosis is
+  cannot start is not a finding about the SUBJECT — an instrument that cannot start
+  has not measured anything. The diagnosis is
   a SAME-TURN read of the leaf cgroup's own `pids.current` / `pids.max` at the cgroup the
   process actually runs in (`/proc/self/cgroup`), walked UPWARD — the leaf is not always the
   binding one, and `systemctl show` can be answering confidently about a unit that does not
