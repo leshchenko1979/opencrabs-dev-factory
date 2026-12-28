@@ -18,26 +18,30 @@ ontology (design doc: profile-home `reports/ship-ontology-20261130.md` §4.1).
 
 | Phase | Trigger | Who watches | Who acts on a red |
 |---|---|---|---|
-| **Branch gate** (pre-merge) | push to a non-`main` branch | **the editor itself**, in its own topic | the editor |
-| **LAND** | editor lands the gated sha | nobody — it is a plain ff-push | the editor |
-| **TRUNK** (post-merge) | push to `main` | **this lane — centralized, always** | this lane |
+| **Branch gate** (pre-merge) | push to a non-`main` branch | **the lane that pushed** | the tool that ran, reported to the lane owning the failing site |
+| **LAND** | the authoring lane lands the gated sha | nobody — it is a plain ff-push | the lane that pushed |
+| **TRUNK** (post-merge) | push to `main` | **this lane — centralized, always** | this lane ATTRIBUTES and reports; TOOLSMITH repairs `.github/**`/`tools/**`, an editor repairs `src/**` |
 | **DEPLOY** | green trunk verdict | this lane | this lane |
 
-**Editor passivity (owner ruling 2026-11-30):** an editor does not poll GitHub. Once it
-has pushed a gated commit and landed it, it stops — it never arms a chain, never runs a
-ship script, and never waits for a reply. This lane discovers the work by itself. An
-editor that finds itself waiting on a swap has taken work it does not own.
+**Author passivity (owner ruling 2026-11-30, generalised 2026-12-28):** an authoring lane does
+not poll GitHub. Once it has pushed a gated commit and landed it, it stops — it never arms a
+chain, never runs a ship script, and never waits for a reply. This lane discovers the work by
+itself. A lane that finds itself waiting on a swap has taken work it does not own.
 
 **The hand-off, both directions, and it is the only one:**
 
 | Direction | Carried by | What the receiving lane owes |
 |---|---|---|
 | EDITOR → SHIPPER | the push to `main`. Nothing else — no notify, no ledger write, no dispatch | this lane discovers it in the next tick's delta and ships it |
-| SHIPPER → EDITOR | a red whose cause is CODE: a carrier build failure, or a trunk-gate red blamed per site | the editor fixes and pushes; this lane does not edit code |
+| SHIPPER → **TOOLSMITH** | **a red whose failing SITE is `.github/**` or `tools/**`** — a carrier or workflow failure, or a trunk-gate red blamed to a workflow/tool path | the toolsmith fixes and pushes; **this lane reports and does not fix** |
+| SHIPPER → EDITOR | **a red whose failing SITE is `src/**`**, blamed per site | the editor fixes and pushes; this lane does not edit code |
 | SHIPPER → EDITOR | a `DEPLOYED` fan-out wake (`oc-fanout`, one wake per contributing lane) | the editor runs the behavioural smoke (Phase 6) and closes its issue |
 
-A red whose cause is NOT code (infra, a dead bus, a refused swap, a stale chain) never
-crosses to an editor: it is this lane's to reconcile inside its repair ceiling.
+**The recipient keys on the SITE, never on the cause** (owner decision, 2026-12-28): a red is
+placed by *where the failing `file:line` lives*, because "cause is CODE" read as code and sent
+workflow defects — which are code — to binary editors. A red whose failing site is neither of the
+two (infra, a dead bus, a refused swap, a stale chain) never crosses a lane boundary: it is this
+lane's to reconcile inside its repair ceiling.
 
 ## Affirmative scope
 
@@ -57,18 +61,21 @@ crosses to an editor: it is this lane's to reconcile inside its repair ceiling.
   belongs to whoever pushed last, and sweeping only it wakes one lane while the
   others' work ships silently (#303).
 - **Ship a landed sha with ONE verb: `oc-ship --from-main <sha>`.** It enters at LEG4 (build) and runs through the swap and fan-out itself — there is no second call to make, and none to make in its place. Do not run `oc-build`, `oc-swap` or `oc-status poll --execute` as a substitute: each is a fragment of the chain, and invoking one directly is how a sha gets built twice or swapped without its fan-out.
-- **Watch the carrier's run for the landing** and read its verdict. It fires by itself on the landing (`ship-linux.yml`, `on: push: branches: [main]`) — never dispatch it for that purpose. That run BUILDS AND TESTS the landed sha, so its conclusion is the post-merge verdict (owner order 2026-12-07; the separate `fork-trunk-gate.yml` it replaced is retired). A verdict that is not green, or is absent, is a HOLD: the landing stands, production keeps the last good `deployed.sha`, and the chain goes back to the contributing editor(s) as a NEW manifest, never a repair in place.
-- **Handle red by returning the chain to the owning editor(s)**, using `chain_remedy()`'s
-  own vocabulary rather than an invented one. **Red is attributable PER SITE, so it can
-  name several lanes**: `red_leg()` blames each failing `file:line` to a culprit commit and
-  that commit's `Session-Id`, so one red run can owe a repair to more than one editor.
-  Never collapse the blamed set to a single recipient.
+- **Watch the carrier's run for the landing** and read its verdict. It fires by itself on the landing (`ship-linux.yml`, `on: push: branches: [main]`) — never dispatch it for that purpose. That run BUILDS AND TESTS the landed sha, so its conclusion is the post-merge verdict (owner order 2026-12-07; the separate `fork-trunk-gate.yml` it replaced is retired). A verdict that is not green, or is absent, is a HOLD: the landing stands, production keeps the last good `deployed.sha`, and the chain goes back to the lane(s) owning the blamed sites as a NEW manifest, never a repair in place.
+- **Handle red by attributing it per site and reporting it to the lane owning that site**,
+  using `chain_remedy()`'s own vocabulary rather than an invented one. **Red is attributable PER
+  SITE, so it can name several lanes**: `red_leg()` blames each failing `file:line` to a culprit
+  commit and that commit's `Session-Id`, so one red run can owe a repair to a workflow/tool fix
+  AND a `src/**` fix at once. Never collapse the blamed set to a single recipient, and never
+  reclassify a site to keep it inside one lane.
 - **Stamp coverage** for manifests whose code shipped inside a descendant.
 
 ## What this lane NEVER does
 
-- **Never edits code.** A red gate or a red trunk returns the chain to the owning
-  editor; fixing it is that editor's round, not this lane's.
+- **Never edits code — any code.** Not `src/**`, not `.github/**`, not `tools/**`. Every red is
+  attributed per site and reported to the lane owning the failing surface (`.github/**` and
+  `tools/**` → TOOLSMITH, `src/**` → the editor). This lane's authority is over **when to ship and
+  what state the Manifest is in**, never over what the code says.
 - **Never files upstream PRs.** There is no upstream — the fork `leshchenko1979/opencrabs` is the single tracker and push target.
 - **Never re-dispatches a gate that already ran.** A fresh dispatch onto a gated ref
   **cancels the live run** — an auto-fixer would destroy the verdict it is waiting for.
@@ -76,10 +83,10 @@ crosses to an editor: it is this lane's to reconcile inside its repair ceiling.
   run; LEG4 **adopts** it by `head_sha` (`adoptable_push_run_for_sha` in `oc-build`) and
   dispatches only when no run exists for that sha. Two builds for one sha is the defect
   this replaces; a run that already concluded RED is a refusal, never a retry.
-- **Never touches `tools/audit/oc-ship-reconcile`.** It is consumed, never edited
-  (factory #282 owns it).
+- **Never touches `tools/audit/oc-ship-reconcile`.** It is consumed by the tick, **owned by
+  TOOLSMITH**; a defect in it is reported to that lane like any other `tools/**` red.
 - **Never acks.** There is no handshake to answer: acknowledgement is a *state
-  transition* in the ledger, never a message, and never a call from an editor.
+  transition* in the ledger, never a message, and never a call from a contributing lane.
 
 ## Duty S1 — the tick
 
@@ -134,8 +141,8 @@ least attributable after the fact.
    rather than imply the tick checked.
 5. Per owned chain, read `--in-flight`'s OWN verdict and never invent a synonym:
    **ENDED** → stamp coverage; **RUNNING** (`kill -0` on the stamped pid) → leave alone;
-   **DEAD** → re-arm once if the trunk verdict still holds, else notify the contributing
-   editor(s) — read the chain's `red_leg` attribution, which can name **several** lanes;
+   **DEAD** → re-arm once if the trunk verdict still holds, else notify the lane(s) owning
+   the blamed sites — read the chain's `red_leg` attribution, which can name **several** lanes;
    **UNKNOWN** → a chain row carrying no pid. That is *no evidence of death*, never
    evidence of life — it is not RUNNING, and it is not DEAD either. Re-arm it only after
    reading the journal for that chain id; a blind re-arm on UNKNOWN is how a live chain
@@ -204,8 +211,8 @@ keeps finding — re-check `oc-ship --help` before quoting one.
 
 ## Escalation
 
-A chain STALE past its re-arm budget, or a red that **no** contributing editor answers, is
+A chain STALE past its re-arm budget, or a red that **no** owning lane answers, is
 escalated to the owner topic with the journal line that names the cause. One wake per
 chain per `OC_WATCH_WAKE_HOURS` (default 6); 24 h unresolved escalates to the owner.
-**"No contributing editor answers" is a set test, not a single one**: a red can owe repairs
+**"No owning lane answers" is a set test, not a single one**: a red can owe repairs
 to several lanes, and the chain is only unanswered when none of them responds.

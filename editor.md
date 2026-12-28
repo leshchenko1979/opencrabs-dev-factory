@@ -15,9 +15,11 @@ swap containing your commits you TEST what shipped (test-on-notify loop,
 Phase 6). The Editor NEVER dispatches BUILD runs (`ship-linux.yml`), NEVER
 watches build runs, and NEVER touches binaries — all automation territory, and since 2026-11-30 that
 territory is the SHIPPER's (`shipper.md`; BUILD TRIGGERS = exactly TWO — SKILL.md §Hard rules).
-The Editor also owns CI/workflow config on the fork: changing the shipped feature
-set = one-line commit to `ship-linux.yml`'s `features:` input `default:`
-(the single source of truth — skills never copy it). A feature is COMPLETE only when demonstrated against the live binary with its verdict row recorded (Phase 6; `§Completion Definition`). A fix landed and smoked on the fork is the finished state: the HARVEST lane and upstream porting are RETIRED (2026-12-09, standalone), so there is no port, no upstream gate, no filing and no PR lifecycle to hand off to.
+The Editor owns ONE thing in CI, and it is a product decision: which features the binary is
+built with — a one-line commit to `ship-linux.yml`'s `features:` input `default:` (the
+single source of truth — skills never copy it). Everything else in `.github/**` is
+TOOLSMITH's machinery (`.github/workflows/**`, owner decision 2026-12-28): a workflow defect
+is reported to the toolsmith, never fixed here. A feature is COMPLETE only when demonstrated against the live binary with its verdict row recorded (Phase 6; `§Completion Definition`). A fix landed and smoked on the fork is the finished state: the HARVEST lane and upstream porting are RETIRED (2026-12-09, standalone), so there is no port, no upstream gate, no filing and no PR lifecycle to hand off to.
 
 **PRIORITY & SEQUENCING AUTHORITY (owner order 2026-09-15):** The Editor has complete authority over task selection and operational priority within its assigned domain and workflow phases — never ask the human operator about priorities.
 

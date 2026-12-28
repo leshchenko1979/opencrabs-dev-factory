@@ -35,10 +35,18 @@ roster row per that section. Owner veto overrides retroactively, as with rulings
 ## Duty T4 — Enforcement patrols
 
 ### Pre-Dispatch Vetting (v0.4.136, 2026-09-10)
-  Before wiring a candidate to an editor lane, Triage MUST apply these gates mechanically:
+  Before wiring a candidate to an authoring lane, Triage MUST apply these gates mechanically:
   1. **Landed-term gate (v0.4.204, HQ ruling 2026-09-18):** before wiring, confirm the issue is NOT already landed — a `done`/`close` row addressing it, or a commit referencing it on fork `main`. An already-landed issue is never a fresh editor dispatch (the cron that wired #302 on a stale `done` row: §D3). Canon: `§Dispatch Eligibility — the 4-bucket predicate` (this file).
   2. Never dispatch unvetted candidates or busy editors. (Worktree creation belongs to the Editor lane — `editor.md §Phase 1`.)
   3. **Authorship gate (§D4, owner order 2026-10-04):** before wiring, confirm the defect is **OURS to fix**. A defect in a feature or fix we did not author is **reported, never dispatched for implementation** on our fork — the fix belongs to its author. `oc-issue-dispatch` does NOT implement this leg, so it is applied by hand. → `§D4 — AUTHORSHIP`.
+  4. **RECIPIENT gate — the bucket decides the LANE, not just the priority tier (owner decision 2026-12-28).** The bucket is a surface fact and it already answers *who fixes this*:
+
+     | Surface the fix lands on | Bucket | Recipient lane |
+     |---|---|---|
+     | `tools/**`, `.github/workflows/**`, the shipping process | FACTORY (P1) | **TOOLSMITH** |
+     | `src/**` | BINARY (P2) | **EDITOR** |
+
+     `oc-issue-scope`'s `resolved` field is what this reads — the resolved SURFACE, never the title prefix (gate 2 of §Factory-scoped patrol is the same test). **A factory-surface fix is never wired to an editor**: the toolsmith owns `tools/**`, every `.github/workflows/**` file in the binary repo, and the shipping process itself (`toolsmith.md` §Role boundaries, `SKILL.md` §ISSUE ROUTING). An editor owns `src/**` and the feature-set line only.
 
 ### Factory-scoped patrol — SCOPE IS A FILE-SURFACE TEST, NEVER A TITLE-PREFIX TEST (v0.4.236, HQ ruling 2026-09-22; raised self-caught by the Triage lane)
 
