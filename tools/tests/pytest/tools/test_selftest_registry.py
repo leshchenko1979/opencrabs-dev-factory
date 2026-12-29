@@ -93,6 +93,7 @@ EXCLUDED_DIRS = {"__pycache__", ".git", "node_modules", "target"}
 # filename, or a neighbouring suite as ``../e2e/...``.
 DRIVEN_ELSEWHERE = {
     "oc-health": "test_health.py",
+    "oc-skill": "test_oc_skill.py",
     "oc-vendor-drift": "test_vendor_drift.py",
     "oc-verify-tools-live": "test_verify_tools_live.py",
     # ``run_selftest(CHEAP_SELFTEST)`` -- the wiring leg, chosen for its 0.5 s

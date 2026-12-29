@@ -1,0 +1,765 @@
+#!/usr/bin/env python3
+"""oc-skill — validate SKILL.md frontmatter against the Agent Skills spec.
+
+WHY THIS EXISTS (#1314 plan step 7)
+    The skills corpus is now spread over four tiers (the shared `~/.agents/skills`
+    tier, `<profile>/skills`, `<profile>/projects/*/skills`, and any `<repo>/.agents/skills`),
+    and NOTHING checked the frontmatter of a single one of them. A skill with a
+    65-char `name`, a name that is not the directory's, or a missing `description`
+    loads silently as nothing for every profile and no gate says a word. The
+    reference implementation is `agentskills/agentskills` `skills-ref validate`
+    (read at 83021e2be); this tool ports its six checks WITHOUT the third-party
+    YAML dependency, because `tools/` is stdlib-only on this box.
+
+RULES (the six `skills-ref validate` checks, with the two SOFT ones demoted)
+    1  SKILL.md exists in the directory                           ERROR
+    2  frontmatter is fenced by --- and parses as a YAML mapping  ERROR
+    3  `name` present, <=64 chars, [a-z0-9-], no edge/double hyphen ERROR
+    4  `description` present, non-empty, <=1024 chars              ERROR
+    5  `name` equals the containing directory name                 WARNING (error under --strict)
+    6  no unknown top-level frontmatter keys                       WARNING (error under --strict)
+
+    Rules 5 and 6 are WARNINGS by default ON PURPOSE, and that decision is a
+    measurement, not timidity: the live corpus carries FIVE rule-5 mismatches
+    (`ai-antispam`, `kostja94-marketing-skills`, `miidas`, `inferhub`, `joke`)
+    and 47 skills with a non-standard top-level key (`globs`, `version`,
+    `author`, `argument-hint`, `disable-model-invocation`, `alwaysApply`) —
+    keys the harness itself reads. Making either an error makes the corpus
+    permanently red and the tool gets muted, which is the failure mode plan
+    step 7 names in as many words.
+
+NEVER PASSES VACUOUSLY
+    A run that enumerated zero skills is rc 2, never rc 0. "Nothing checked"
+    and "everything clean" must not be the same verdict — the same rule
+    `oc-vendor-drift` rc 3 exists for.
+
+Usage:
+    oc-skill validate [<path>...] [--json] [--strict]
+    oc-skill --selftest | --help
+
+    <path> may be a SKILLS ROOT (a directory of skill dirs) or a single SKILL
+    DIRECTORY (one holding SKILL.md). With no <path> every root the loader
+    reads is validated:
+        ~/.agents/skills                         (shared tier)
+        ~/.opencrabs/skills                      (default profile overlay)
+        ~/.opencrabs/profiles/*/skills
+        ~/.opencrabs/projects/*/skills
+        ~/.opencrabs/profiles/*/projects/*/skills
+        <cwd>/../*/  ->  the nearest <dir>/.agents/skills found by walking UP
+                         from the current directory (bounded: 8 levels)
+
+Exit:  0 no ERRORS (warnings allowed) | 1 at least one error
+       2 usage / bad path / ZERO skills checked
+"""
+import glob
+import json
+import os
+import re
+import sys
+
+SELF = os.path.abspath(__file__)
+
+MAX_NAME_LENGTH = 64
+MAX_DESCRIPTION_LENGTH = 1024
+
+# The Agent Skills Spec's allowed top-level fields (skills-ref validator.py).
+ALLOWED_FIELDS = {
+    "name",
+    "description",
+    "license",
+    "allowed-tools",
+    "metadata",
+    "compatibility",
+}
+
+# Never descended into: this is not a skim — it is the prune that keeps a walk
+# over a skills root off the measured multi-minute path (a bare `find /root`
+# took 15m47s on this box). A skill dir may legitimately CARRY a `.git`
+# (ai-antispam does); it must be skipped, not entered and not crashed on.
+EXCLUDED_DIRS = {".git", "__pycache__", "node_modules", "target", ".pytest_cache"}
+
+# How far up from the cwd the `<repo>/.agents/skills` probe walks. Bounded on
+# purpose: a filesystem-root walk is the unbounded-walk class above.
+MAX_UP_LEVELS = 8
+
+SELFTEST_SKILL_MD = """---
+name: %(name)s
+description: %(description)s
+---
+
+Body.
+"""
+
+
+def _resolve_tools_dir(here):
+    """The tools ROOT that owns lib/ — the Python port of tools/lib/oc-root.sh.
+
+    Walk UP to the first ancestor holding `lib/oc-root.sh` (the marker is that
+    file, not a bare lib/, so an unrelated project's lib/ is never our root),
+    rejecting a SYMLINKED lib/ (a borrowed lib/ means the ancestor is not ours),
+    stopping at any directory named `tools`, and falling back to the script's own
+    directory — which is the fixture case and is load-bearing: a selftest copies
+    the tool beside FAKE siblings and asserts it uses THOSE.
+    """
+    d = here
+    while d != os.sep:
+        lib = os.path.join(d, "lib")
+        if os.path.isfile(os.path.join(lib, "oc-root.sh")) and not os.path.islink(lib):
+            return d
+        if os.path.basename(d) == "tools":
+            return d
+        d = os.path.dirname(d)
+    return here
+
+
+TOOLS_DIR = _resolve_tools_dir(os.path.dirname(SELF))
+sys.path.insert(0, os.path.join(TOOLS_DIR, "lib"))
+
+# SILENCE on import failure is DELIBERATE: scanning is this tool's job and a
+# missing log lib must never change a verdict (lib/oc_log.py's own contract).
+try:
+    from oc_log import oc_log_init, oc_log_extra, oc_log_finish  # noqa: E402
+except Exception:  # pragma: no cover - the no-lib fixture case
+
+    def oc_log_init(*_a, **_k):
+        return None
+
+    def oc_log_extra(*_a, **_k):
+        return None
+
+    def oc_log_finish(*_a, **_k):
+        return None
+
+
+# ---------------------------------------------------------------------------
+# frontmatter: a MINIMAL YAML-mapping reader (stdlib only, no PyYAML)
+# ---------------------------------------------------------------------------
+# It is deliberately NOT a YAML implementation. It reads exactly the shapes the
+# skills corpus actually contains — `key: value`, a quoted scalar, a block
+# scalar (`|` / `>` with its indented continuation), and a nested block (the
+# `metadata:` map) which is kept as raw text because nothing here inspects its
+# inside. Anything else is rule 2, and that is the honest verdict: a frontmatter
+# this cannot read is one a stricter validator will reject too.
+
+_KEY_RE = re.compile(r"^([A-Za-z0-9_][A-Za-z0-9_.-]*)\s*:(.*)$")
+_BLOCK_SCALARS = ("|", ">", "|-", ">-", "|+", ">+")
+
+
+def parse_frontmatter(text):
+    """Return ``(metadata_dict, error_or_None)``.
+
+    On any failure the metadata is None and the error string starts with
+    ``rule 2:`` — the fence/mapping rule this check belongs to.
+    """
+    lines = text.split("\n")
+    if not lines or lines[0].strip() != "---":
+        first = lines[0][:40] if lines and lines[0].strip() else "(empty file)"
+        return None, "rule 2: SKILL.md must start with a `---` frontmatter fence (line 1 is %r)" % first
+    end = None
+    for i in range(1, len(lines)):
+        if lines[i].strip() == "---":
+            end = i
+            break
+    if end is None:
+        return None, "rule 2: frontmatter fence is never closed with a `---` line"
+
+    body = lines[1:end]
+    meta = {}
+    idx = 0
+    while idx < len(body):
+        ln = body[idx]
+        if not ln.strip() or ln.lstrip().startswith("#"):
+            idx += 1
+            continue
+        if ln[0] in " \t":
+            return None, "rule 2: unexpected indentation at frontmatter line %d: %r" % (
+                idx + 2, ln[:60])
+        m = _KEY_RE.match(ln)
+        if not m:
+            return None, (
+                "rule 2: frontmatter line %d is not a `key: value` mapping: %r"
+                % (idx + 2, ln[:60]))
+        key, val = m.group(1), m.group(2).strip()
+        idx += 1
+        cont = []
+        while idx < len(body) and (not body[idx].strip() or body[idx][0] in " \t"):
+            cont.append(body[idx])
+            idx += 1
+        if val in _BLOCK_SCALARS:
+            joiner = "\n" if val.startswith("|") else " "
+            meta[key] = joiner.join(c.strip() for c in cont if c.strip())
+        elif val == "":
+            # a nested block (the `metadata:` map) — kept as raw indented text.
+            meta[key] = "\n".join(c.rstrip() for c in cont).strip()
+        else:
+            if len(val) >= 2 and val[0] == val[-1] and val[0] in "\"'":
+                val = val[1:-1]
+            if cont:
+                # a quoted scalar split over lines, or trailing junk: join it,
+                # so a wrapped `description:` is not read as a value of 40 chars.
+                tail = " ".join(c.strip() for c in cont if c.strip())
+                val = (val + " " + tail).strip() if tail else val
+            meta[key] = val
+    return meta, None
+
+
+# ---------------------------------------------------------------------------
+# the six rules
+# ---------------------------------------------------------------------------
+def _skill_md_path(skill_dir):
+    """The skill's SKILL.md path, or None.
+
+    Uppercase wins; a lowercase `skill.md` is accepted the way the reference
+    implementation accepts it (`find_skill_md`), so a tree is not graded broken
+    on a case difference alone.
+    """
+    for name in ("SKILL.md", "skill.md"):
+        p = os.path.join(skill_dir, name)
+        if os.path.isfile(p):
+            return p
+    return None
+
+
+def _check_name_problems(name):
+    """The rule-3 predicates, each its own message so a fix is obvious."""
+    out = []
+    if len(name) > MAX_NAME_LENGTH:
+        out.append(
+            "rule 3: skill name %r exceeds the %d character limit (%d chars)"
+            % (name, MAX_NAME_LENGTH, len(name)))
+    if name != name.lower():
+        out.append("rule 3: skill name %r must be lowercase" % name)
+    if name.startswith("-") or name.endswith("-"):
+        out.append("rule 3: skill name %r cannot start or end with a hyphen" % name)
+    if "--" in name:
+        out.append("rule 3: skill name %r cannot contain consecutive hyphens" % name)
+    if not re.fullmatch(r"[a-z0-9-]+", name):
+        out.append(
+            "rule 3: skill name %r contains invalid characters — only letters, "
+            "digits and hyphens are allowed ([a-z0-9-]+)" % name)
+    return out
+
+
+def _read_text(path):
+    with open(path, "rb") as fh:
+        return fh.read().decode("utf-8", "replace")
+
+
+def validate_dir(skill_dir, strict=False):
+    """One skill dir -> the JSON record the CLI and the fixture legs both read."""
+    d = os.path.abspath(skill_dir)
+    base = os.path.basename(d.rstrip(os.sep))
+    rec = {
+        "path": None,
+        "dir": d,
+        "name": base,
+        "frontmatter_name": None,
+        "ok": True,
+        "errors": [],
+        "warnings": [],
+    }
+    md = _skill_md_path(d)
+    if md is None:
+        rec["errors"].append(
+            "rule 1: no SKILL.md in %s — a skill directory without one is not a skill" % d)
+        rec["ok"] = False
+        return rec
+    rec["path"] = md
+
+    try:
+        text = _read_text(md)
+    except OSError as e:
+        rec["errors"].append("rule 1: SKILL.md is unreadable (%s)" % e)
+        rec["ok"] = False
+        return rec
+
+    meta, err = parse_frontmatter(text)
+    if err:
+        rec["errors"].append(err)
+        rec["ok"] = False
+        return rec
+
+    name = meta.get("name")
+    if not isinstance(name, str) or not name.strip():
+        rec["errors"].append("rule 3: frontmatter is missing a non-empty `name`")
+    else:
+        name = name.strip()
+        rec["frontmatter_name"] = name
+        rec["errors"].extend(_check_name_problems(name))
+
+    desc = meta.get("description")
+    if not isinstance(desc, str) or not desc.strip():
+        rec["errors"].append("rule 4: frontmatter is missing a non-empty `description`")
+    elif len(desc.strip()) > MAX_DESCRIPTION_LENGTH:
+        rec["errors"].append(
+            "rule 4: description is %d chars, over the %d character limit"
+            % (len(desc.strip()), MAX_DESCRIPTION_LENGTH))
+
+    # rule 5 — name vs containing directory. SOFT unless --strict.
+    mismatch = (
+        bool(rec["frontmatter_name"])
+        and rec["frontmatter_name"] != base
+    )
+    if mismatch:
+        msg = (
+            "rule 5: directory name %r does not match the frontmatter name %r"
+            % (base, rec["frontmatter_name"]))
+        (rec["errors"] if strict else rec["warnings"]).append(msg)
+
+    # rule 6 — unknown TOP-LEVEL keys. SOFT unless --strict.
+    unknown = sorted(k for k in meta if k not in ALLOWED_FIELDS)
+    if unknown:
+        msg = (
+            "rule 6: unknown top-level frontmatter key(s) %s — the spec allows only %s"
+            % (", ".join(unknown), ", ".join(sorted(ALLOWED_FIELDS))))
+        (rec["errors"] if strict else rec["warnings"]).append(msg)
+
+    rec["ok"] = not rec["errors"]
+    return rec
+
+
+# ---------------------------------------------------------------------------
+# roots and enumeration
+# ---------------------------------------------------------------------------
+def _home():
+    return os.path.expanduser("~")
+
+
+def _cwd_agents_root():
+    """The nearest `<dir>/.agents/skills` walking UP from the cwd, or None.
+
+    BOUNDED (MAX_UP_LEVELS) and stat-only: no walk, so a repo tree costs one
+    stat per level. The cwd case is the one the loader reads for a repo-local
+    skill tree, and it is why a lane working inside a repo can validate THAT
+    repo's skills without naming them.
+    """
+    d = os.path.abspath(os.getcwd())
+    for _ in range(MAX_UP_LEVELS):
+        cand = os.path.join(d, ".agents", "skills")
+        if os.path.isdir(cand):
+            return cand
+        parent = os.path.dirname(d)
+        if parent == d:
+            break
+        d = parent
+    return None
+
+
+def default_roots(home=None):
+    """Every skills root the loader reads, in a stable order, deduplicated."""
+    h = _home() if home is None else home
+    out = []
+    cands = [
+        os.path.join(h, ".agents", "skills"),
+        os.path.join(h, ".opencrabs", "skills"),
+    ]
+    cands += sorted(glob.glob(os.path.join(h, ".opencrabs", "profiles", "*", "skills")))
+    cands += sorted(glob.glob(os.path.join(h, ".opencrabs", "projects", "*", "skills")))
+    cands += sorted(glob.glob(
+        os.path.join(h, ".opencrabs", "profiles", "*", "projects", "*", "skills")))
+    cwd_root = _cwd_agents_root()
+    if cwd_root:
+        cands.append(cwd_root)
+    seen = set()
+    for c in cands:
+        if not os.path.isdir(c):
+            continue
+        real = os.path.realpath(c)
+        if real in seen:
+            continue
+        seen.add(real)
+        out.append(c)
+    return out
+
+
+def enumerate_skill_dirs(paths):
+    """Expand the args (roots OR single skill dirs) into skill directories.
+
+    A path that ITSELF holds SKILL.md is one skill; any other directory is read
+    as a ROOT whose immediate children are the skills. `.git`/`__pycache__` and
+    friends are skipped, never entered (see EXCLUDED_DIRS).
+    """
+    skills = []
+    seen = set()
+    for p in paths:
+        ap = os.path.abspath(p)
+        if not os.path.isdir(ap):
+            continue
+        if _skill_md_path(ap) is not None:
+            if ap not in seen:
+                seen.add(ap)
+                skills.append(ap)
+            continue
+        try:
+            names = sorted(os.listdir(ap))
+        except OSError:
+            continue
+        for name in names:
+            if name in EXCLUDED_DIRS:
+                continue
+            child = os.path.join(ap, name)
+            if not os.path.isdir(child):
+                continue
+            if child in seen:
+                continue
+            seen.add(child)
+            skills.append(child)
+    return skills
+
+
+def validate_all(skill_dirs, strict=False):
+    return [validate_dir(d, strict=strict) for d in skill_dirs]
+
+
+# ---------------------------------------------------------------------------
+# output
+# ---------------------------------------------------------------------------
+def _emit_records(records, strict, as_json):
+    checked = len(records)
+    n_err = sum(len(r["errors"]) for r in records)
+    n_warn = sum(len(r["warnings"]) for r in records)
+    if as_json:
+        payload = {
+            "tool": "oc-skill",
+            "strict": bool(strict),
+            "checked": checked,
+            "errors": n_err,
+            "warnings": n_warn,
+            "skills": records,
+        }
+        sys.stdout.write(json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
+        return
+    for r in records:
+        for e in r["errors"]:
+            sys.stdout.write("ERROR  %s  %s\n" % (r["dir"], e))
+        for w in r["warnings"]:
+            sys.stdout.write("WARN   %s  %s\n" % (r["dir"], w))
+    bad = [r for r in records if r["errors"]]
+    sys.stdout.write(
+        "%s: %d skill(s) checked — %d with errors, %d error(s), %d warning(s)%s\n"
+        % ("FAIL" if bad else "ok", checked, len(bad), n_err, n_warn,
+           " [--strict]" if strict else ""))
+
+
+# ---------------------------------------------------------------------------
+# selftest — hermetic, no network, no live HOME required
+# ---------------------------------------------------------------------------
+def selftest():
+    import shutil
+    import subprocess
+    import tempfile
+
+    legs = []
+
+    def ck(name, cond, detail=""):
+        legs.append((name, bool(cond), detail))
+
+    def write_skill(root, name, content=None, dirname=None):
+        d = os.path.join(root, dirname or name)
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "SKILL.md"), "w", encoding="utf-8") as fh:
+            fh.write(content if content is not None
+                     else SELFTEST_SKILL_MD % {"name": name, "description": "a fixture skill"})
+        return d
+
+    def run_cli(*args):
+        p = subprocess.run([sys.executable, SELF, *args],
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           text=True, timeout=60)
+        return p.returncode, p.stdout, p.stderr
+
+    tmp = tempfile.mkdtemp(prefix="oc-skill-selftest-")
+    try:
+        # ---- group 1: the clean path ---------------------------------------
+        clean = os.path.join(tmp, "clean")
+        write_skill(clean, "good-skill")
+        recs = validate_all(enumerate_skill_dirs([clean]))
+        ck("clean skill: zero errors, zero warnings",
+           recs[0]["errors"] == [] and recs[0]["warnings"] == [], repr(recs[0]))
+        ck("clean skill: frontmatter name is reported",
+           recs[0]["frontmatter_name"] == "good-skill", repr(recs[0]["frontmatter_name"]))
+        rc, out, _err = run_cli("validate", clean)
+        ck("clean skill: CLI exits 0", rc == 0, "rc=%d out=%s" % (rc, out.strip()[:120]))
+        ck("clean skill: the summary states the count", "1 skill(s) checked" in out,
+           out.strip()[:160])
+
+        # ---- group 2: rule 3 (name charset) ---------------------------------
+        bad = os.path.join(tmp, "badname")
+        write_skill(bad, "Bad_Name")
+        recs = validate_all(enumerate_skill_dirs([bad]))
+        errs = " ".join(recs[0]["errors"])
+        ck("bad name charset: an ERROR fires", bool(recs[0]["errors"]), repr(recs[0]["errors"]))
+        ck("bad name charset: the message names rule 3", "rule 3" in errs, errs[:160])
+        rc, out, _err = run_cli("validate", bad)
+        ck("bad name charset: CLI exits 1", rc == 1, "rc=%d out=%s" % (rc, out.strip()[:120]))
+
+        # ---- group 3: rule 5 is a WARNING, then an ERROR under --strict -----
+        mism = os.path.join(tmp, "mismatch")
+        write_skill(mism, "declared-name", dirname="actual-dir")
+        recs = validate_all(enumerate_skill_dirs([mism]))
+        ck("rule-5 mismatch: a WARNING by default (no error)",
+           recs[0]["warnings"] and not recs[0]["errors"], repr(recs[0]))
+        rc, out, _err = run_cli("validate", mism)
+        ck("rule-5 mismatch: CLI exits 0 by default (warnings are not errors)",
+           rc == 0, "rc=%d" % rc)
+        recs_s = validate_all(enumerate_skill_dirs([mism]), strict=True)
+        ck("rule-5 mismatch under --strict: becomes an ERROR",
+           bool(recs_s[0]["errors"]) and "rule 5" in " ".join(recs_s[0]["errors"]),
+           repr(recs_s[0]["errors"]))
+        rc, _out, _err = run_cli("validate", mism, "--strict")
+        ck("rule-5 mismatch under --strict: CLI exits 1", rc == 1, "rc=%d" % rc)
+
+        # ---- group 4: rule 6 is a WARNING, then an ERROR under --strict -----
+        unk = os.path.join(tmp, "unknownkey")
+        write_skill(unk, "unknownkey",
+                    content="---\nname: unknownkey\ndescription: fixture\nglobs:\n  - \"**/*.md\"\n---\n\nBody.\n")
+        recs = validate_all(enumerate_skill_dirs([unk]))
+        ck("unknown top-level key: WARNING by default, naming rule 6",
+           recs[0]["warnings"] and not recs[0]["errors"]
+           and "rule 6" in " ".join(recs[0]["warnings"]), repr(recs[0]))
+        recs_s = validate_all(enumerate_skill_dirs([unk]), strict=True)
+        ck("unknown top-level key under --strict: becomes an ERROR",
+           bool(recs_s[0]["errors"]) and "rule 6" in " ".join(recs_s[0]["errors"]),
+           repr(recs_s[0]["errors"]))
+
+        # ---- group 5: rule 1 (no SKILL.md) and rule 2 (no fence) ------------
+        # A ROOT whose NAME is the skill name, carrying nothing — a path with no
+        # SKILL.md is read as a root, so the leg names the root as the skill's
+        # parent on purpose: a directory that is named in the corpus but holds no
+        # SKILL.md must be an ERROR, never silently dropped.
+        noskillmd_root = os.path.join(tmp, "noskillmd")
+        empty_skill = os.path.join(noskillmd_root, "skillet")
+        os.makedirs(empty_skill, exist_ok=True)
+        recs = validate_all(enumerate_skill_dirs([noskillmd_root]))
+        ck("missing SKILL.md: the child dir was enumerated, not skipped",
+           len(recs) == 1, "checked=%d" % len(recs))
+        ck("missing SKILL.md: rule 1 ERROR",
+           bool(recs) and "rule 1" in " ".join(recs[0]["errors"]),
+           repr(recs[0]["errors"]) if recs else "no records")
+        nofence = os.path.join(tmp, "nofence")
+        write_skill(nofence, "nofence",
+                    content="# no frontmatter here\n\njust markdown\n")
+        recs = validate_all(enumerate_skill_dirs([nofence]))
+        ck("no frontmatter fence: rule 2 ERROR",
+           "rule 2" in " ".join(recs[0]["errors"]), repr(recs[0]["errors"]))
+
+        # ---- group 6: rule 4 (description) ----------------------------------
+        nodesc = os.path.join(tmp, "nodesc")
+        write_skill(nodesc, "nodesc", content="---\nname: nodesc\n---\n\nBody.\n")
+        recs = validate_all(enumerate_skill_dirs([nodesc]))
+        ck("missing description: rule 4 ERROR",
+           "rule 4" in " ".join(recs[0]["errors"]), repr(recs[0]["errors"]))
+        longdesc = os.path.join(tmp, "longdesc")
+        write_skill(longdesc, "longdesc",
+                    content="---\nname: longdesc\ndescription: %s\n---\n\nBody.\n" % ("x" * 1025))
+        recs = validate_all(enumerate_skill_dirs([longdesc]))
+        ck("over-long description: rule 4 ERROR",
+           "rule 4" in " ".join(recs[0]["errors"]), repr(recs[0]["errors"]))
+
+        # ---- group 7: the block-scalar and nested-block shapes the LIVE -----
+        # corpus actually carries. `avito-realty-bot` uses `description: >` and
+        # `inferhub-auto-route` carries a nested `metadata:` map; a parser that
+        # only understood single-line scalars would grade BOTH as rule 4 errors.
+        blocked = os.path.join(tmp, "block")
+        write_skill(blocked, "block",
+                    content="---\nname: block\ndescription: >\n  a folded\n  description\nmetadata:\n"
+                            "  version: \"1.3.0\"\n---\n\nBody.\n")
+        recs = validate_all(enumerate_skill_dirs([blocked]))
+        ck("block scalar description: read, not lost (no rule 4)",
+           "rule 4" not in " ".join(recs[0]["errors"]), repr(recs[0]["errors"]))
+        ck("nested `metadata:` is a KNOWN key (no rule 6)",
+           not recs[0]["warnings"] and not recs[0]["errors"], repr(recs[0]))
+        ck("block scalar: 0 errors on the whole record", recs[0]["ok"], repr(recs[0]))
+
+        # ---- group 8: ZERO skills is rc 2, never rc 0 -----------------------
+        emptydir = os.path.join(tmp, "emptydir")
+        os.makedirs(emptydir, exist_ok=True)
+        rc, out, err = run_cli("validate", emptydir)
+        ck("empty root: rc 2 (never a vacuous 0)", rc == 2, "rc=%d out=%s err=%s" % (
+            rc, out.strip()[:80], err.strip()[:80]))
+        ck("empty root: says ZERO skills checked",
+           "0 skill" in (out + err).lower(), (out + err).strip()[:160])
+
+        # ---- group 9: usage contract ---------------------------------------
+        rc, _out, _err = run_cli("validate", "--bogus")
+        ck("unknown flag: rc 2", rc == 2, "rc=%d" % rc)
+        rc, out, _err = run_cli("--help")
+        ck("--help: rc 0 and text on STDOUT", rc == 0 and bool(out.strip()), "rc=%d" % rc)
+        rc, _out, _err = run_cli("validate", os.path.join(tmp, "no-such-path"))
+        ck("nonexistent path: rc 2", rc == 2, "rc=%d" % rc)
+
+        # ---- group 10: --json shape ----------------------------------------
+        tree = os.path.join(tmp, "json")
+        write_skill(tree, "alpha-skill")
+        write_skill(tree, "beta-skill", dirname="beta-dir")
+        rc, out, _err = run_cli("validate", tree, "--json")
+        try:
+            payload = json.loads(out)
+        except Exception as e:  # pragma: no cover
+            payload = {}
+            ck("--json: parses", False, repr(e))
+        ck("--json: parses as one JSON document", isinstance(payload, dict), repr(type(payload)))
+        ck("--json: carries the per-skill records", len(payload.get("skills", [])) == 2,
+           repr(len(payload.get("skills", []))))
+        first = (payload.get("skills") or [{}])[0]
+        ck("--json: each record carries the declared keys",
+           set(["path", "dir", "name", "frontmatter_name", "ok", "errors", "warnings"])
+           <= set(first), repr(sorted(first)))
+        ck("--json: rc reflects the errors (warning-only tree is 0)",
+           rc == 0 and payload.get("warnings", 0) >= 1, "rc=%d warnings=%s" % (
+               rc, payload.get("warnings")))
+
+        # ---- group 11: the LIVE corpus, OPT-IN and DISCLOSED ---------------
+        # HERMETIC BY DEFAULT. This leg reads a real skills corpus, so it is
+        # armed ONLY by an explicit OC_SKILL_LIVE_HOME. Defaulting it to $HOME
+        # would make the selftest's verdict a function of whatever happens to be
+        # on the box — the battery's own env_guard restores the real HOME, so a
+        # scratch-home assumption would have been false and the leg would have
+        # been measuring THIS host on every run. Run by hand with the env var
+        # set, it is the non-vacuity receipt plan step 7 asks for: a live run
+        # that finds none of the known mismatches means the walk or the rule is
+        # wrong, not that the corpus is clean.
+        live_home = os.environ.get("OC_SKILL_LIVE_HOME", "").strip()
+        live_roots = default_roots(home=live_home) if live_home else []
+        if not live_roots:
+            sys.stdout.write(
+                "SKIP  live corpus leg — set OC_SKILL_LIVE_HOME=<home> to arm it "
+                "(the leg is hermetic by default: it must not depend on the box's "
+                "real skills)\n")
+        else:
+            live = validate_all(enumerate_skill_dirs(live_roots))
+            ck("LIVE corpus: enumerated more than 10 skills",
+               len(live) > 10, "checked=%d roots=%d" % (len(live), len(live_roots)))
+            by_dir = {r["dir"]: r for r in live}
+            known = [
+                ("profiles/ops/skills/ai-antispam", "ai-antispam-factory"),
+                ("profiles/ops/skills/kostja94-marketing-skills", "marketing-seo-skills"),
+                ("profiles/ops/skills/miidas", "miidas-factory"),
+                ("profiles/family/skills/nonexistent", None),
+            ]
+            for suffix, want in known:
+                if want is None:
+                    continue
+                d = os.path.join(live_home, ".opencrabs", suffix)
+                if d not in by_dir:
+                    continue
+                warns = " ".join(by_dir[d]["warnings"])
+                ck("LIVE corpus: %s carries the rule-5 warning naming %r"
+                   % (os.path.basename(suffix), want),
+                   "rule 5" in warns and want in warns, repr(by_dir[d]["warnings"]))
+            # The WALK's non-vacuity, measured against an INDEPENDENT census of
+            # the same roots rather than against a claim about corpus content.
+            # An assertion like "the corpus has a rule-5 warning" would rot into
+            # a red the day someone fixes the last mismatch — a tool reddening
+            # for a corpus IMPROVEMENT teaches the next lane to mute it. The
+            # census below cannot rot: it compares what enumerate_skill_dirs
+            # returned against a hand-rolled one-level listdir, so a walk that
+            # stopped descending, or a dedupe that swallowed roots, is a red.
+            indep = set()
+            for root in live_roots:
+                try:
+                    children = sorted(os.listdir(root))
+                except OSError:
+                    continue
+                for child in children:
+                    if child in EXCLUDED_DIRS:
+                        continue
+                    cd = os.path.join(root, child)
+                    if os.path.isdir(cd) and _skill_md_path(cd) is not None:
+                        indep.add(os.path.abspath(cd))
+            seen_dirs = {r["dir"] for r in live}
+            ck("LIVE corpus: the walk found every SKILL.md the independent "
+               "census sees (no silent empty walk)",
+               seen_dirs == indep,
+               "walk=%d independent=%d missing=%r extra=%r" % (
+                   len(seen_dirs), len(indep),
+                   sorted(indep - seen_dirs)[:5], sorted(seen_dirs - indep)[:5]))
+            ck("LIVE corpus: every record is a well-formed verdict",
+               all(isinstance(r.get("errors"), list)
+                   and isinstance(r.get("warnings"), list)
+                   and r.get("dir") and r.get("path") for r in live),
+               "records=%d" % len(live))
+            sys.stdout.write(
+                "REPORT live corpus: %d skill(s), %d error(s), %d warning(s), "
+                "%d with a rule-5 mismatch, %d with an unknown key\n" % (
+                    len(live),
+                    sum(len(r["errors"]) for r in live),
+                    sum(len(r["warnings"]) for r in live),
+                    sum(1 for r in live if any("rule 5" in w for w in r["warnings"])),
+                    sum(1 for r in live if any("rule 6" in w for w in r["warnings"]))))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    failed = [x for x in legs if not x[1]]
+    for name, _cond, detail in failed:
+        sys.stdout.write("FAIL  %s  %s\n" % (name, detail))
+    sys.stdout.write("selftest: %d/%d OK\n" % (len(legs) - len(failed), len(legs)))
+    return 2 if failed else 0
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+def main(argv):
+    args = list(argv[1:])
+    as_json = False
+    strict = False
+    paths = []
+    verb = None
+    while args:
+        a = args.pop(0)
+        if a == "--selftest":
+            return selftest()
+        if a in ("-h", "--help"):
+            sys.stdout.write(__doc__.strip() + "\n")
+            return 0
+        if a == "--json":
+            as_json = True
+        elif a == "--strict":
+            strict = True
+        elif a.startswith("-"):
+            sys.stderr.write("oc-skill: unknown argument: %s (try --help)\n" % a)
+            return 2
+        elif verb is None:
+            verb = a
+        else:
+            paths.append(a)
+
+    if verb != "validate":
+        sys.stderr.write(
+            "oc-skill: the only verb is `validate` (got %s) — try --help\n"
+            % ("nothing" if verb is None else repr(verb)))
+        return 2
+
+    roots = [os.path.abspath(p) for p in paths] if paths else default_roots()
+    if paths:
+        missing = [p for p in roots if not os.path.isdir(p)]
+        if missing:
+            sys.stderr.write("oc-skill: not a directory: %s\n" % ", ".join(missing))
+            return 2
+
+    skill_dirs = enumerate_skill_dirs(roots)
+    if not skill_dirs:
+        sys.stderr.write(
+            "oc-skill: 0 skill(s) checked under %s — nothing was validated, so "
+            "there is no verdict to give (rc 2, never a vacuous 0)\n"
+            % (", ".join(roots) if roots else "(no skills root found)"))
+        if as_json:
+            sys.stdout.write(json.dumps(
+                {"tool": "oc-skill", "strict": strict, "checked": 0,
+                 "errors": 0, "warnings": 0, "skills": []}, indent=2) + "\n")
+        return 2
+
+    records = validate_all(skill_dirs, strict=strict)
+    oc_log_extra("checked", str(len(records)))
+    _emit_records(records, strict, as_json)
+    return 1 if any(r["errors"] for r in records) else 0
+
+
+if __name__ == "__main__":
+    # Armed before main() so the rc the process ACTUALLY exits with is the rc
+    # the tools.log row carries — including a usage error (rc 2) (#739).
+    oc_log_init("oc-skill")
+    _rc = main(sys.argv)
+    oc_log_finish(_rc)
+    sys.exit(_rc)
