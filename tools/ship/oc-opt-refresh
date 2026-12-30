@@ -47,6 +47,27 @@
 # STDOUT carries EXACTLY ONE machine line on success (see usage()). Every
 # diagnostic — including the accepted tag, repo and digests — goes to STDERR.
 #
+# THE STDOUT CONTRACT (#438) — the line is parsed by its FIRST TOKEN, so the
+# two rc-0 paths must not share one, and the two sha fields are not
+# interchangeable:
+#   OPT-DEPLOYED bin_sha=<64 hex> source_sha=<40 hex> units=<n>
+#                        a REAL install: the binary was replaced, both units
+#                        restarted, then post-verified
+#   OPT-ALREADY  bin_sha=<64 hex> source_sha=<40 hex> units=<n>
+#                        a CLEAN NO-OP: the installed binary and both units
+#                        already carried the published sha — nothing was
+#                        installed, nothing was restarted
+#   OPT-BINARY-ONLY ... / OPT-DRY-RUN ...   (see usage())
+# `units=` is always the LAST field of the two lines above, and there is never
+# a second stdout line. `bin_sha` is the sha256 of the INSTALLED FILE (64 hex).
+# `source_sha` is the 40-hex GIT sha the release was built from, read from the
+# release's `SHA` asset; when the release carries no readable one the field
+# says `unknown` — provenance, not a gate: its absence never fails an install.
+# The widths are the cheap identity check: 64 hex = a file digest, 40 hex = a
+# git sha, so a swapped pair is visible without trusting either value.
+# (The bare `sha=` key is gone from both lines: it named a binary digest with a
+# word that reads like a git sha, which is how the two got confused.)
+#
 # Env hooks (defaults in brackets): OC_OPT_TAG [opt-latest] ·
 # OC_OPT_INSTALL [/usr/local/bin/opencrabs-opt] ·
 # OC_OPT_REPO [leshchenko1979/opencrabs] · OC_OPT_GH [gh]. The unit set is NOT
@@ -67,6 +88,9 @@ GH="${OC_OPT_GH:-gh}"
 INSTALL="${OC_OPT_INSTALL:-/usr/local/bin/opencrabs-opt}"
 ASSET="opencrabs-opt-linux-amd64.tar.gz"
 SUMS="SHA256SUMS"
+# The release's own claim of the SOURCE sha it was built from (#438). Read
+# best-effort: it is provenance for the printed line, never a gate.
+SRC_ASSET="SHA"
 # THE UNIT SET: the two daemons that serve users and get the optimised binary.
 # The ops unit is deliberately absent — see the header (arm 426-ops-never-touched).
 UNITS="opencrabs.service opencrabs-family.service"
@@ -87,6 +111,29 @@ _oc_opt_cleanup() { # merged EXIT trap: temp dirs + the unified tools log
 trap _oc_opt_cleanup EXIT
 
 fail() { local _frc="$1"; shift; echo "$PROG: $*" >&2; exit "$_frc"; }
+
+# source_sha: the 40-hex GIT sha this release was built from, from the release's
+# own `SHA` asset (#438). NOT a gate — a release without the asset still
+# installs and the field says `unknown`. NOT from the state file either: that
+# file is the DISPATCHER's memory and is stale in exactly the case that
+# produces a clean no-op, so reading it would report the PREVIOUS deploy's
+# source. Prints exactly one word: 40-hex, or `unknown`.
+resolve_source_sha() {
+  local sd="$WORK/srcsha" s=""
+  case "$WORK" in ''|*/) echo unknown; return 0 ;; esac
+  mkdir -p "$sd" 2>/dev/null || { echo unknown; return 0; }
+  if [ ! -f "$sd/$SRC_ASSET" ]; then
+    "$GH" release download "$TAG" --repo "$REPO" --pattern "$SRC_ASSET" --dir "$sd" \
+      >"$WORK/srcgh.out" 2>"$WORK/srcgh.err" || { echo unknown; return 0; }
+  fi
+  [ -f "$sd/$SRC_ASSET" ] || { echo unknown; return 0; }
+  s="$(tr -d ' \n\r\t' < "$sd/$SRC_ASSET" 2>/dev/null || true)"
+  s="$(printf '%s' "$s" | tr 'A-F' 'a-f')"
+  case "$s" in *[!0-9a-f]*) s="" ;; esac
+  [ "${#s}" = 40 ] || s=""
+  printf '%s\n' "${s:-unknown}"
+  return 0
+}
 
 usage() { # C-#3: --help/-h answers 0 on STDOUT; a usage error is rc 1 on STDERR
   local fd=2
@@ -116,10 +163,20 @@ usage() { # C-#3: --help/-h answers 0 on STDOUT; a usage error is rc 1 on STDERR
     echo "  -h, --help      this text (rc 0 on stdout)"
     echo ""
     echo "Success lines (STDOUT, exactly one line, nothing else):"
-    echo "  OPT-DEPLOYED sha=<64 hex> units=2      installed AND post-verified (or a clean no-op)"
+    echo "  OPT-DEPLOYED bin_sha=<64 hex> source_sha=<40 hex> units=2"
+    echo "      a REAL install: the binary was replaced, both units restarted, post-verified"
+    echo "  OPT-ALREADY  bin_sha=<64 hex> source_sha=<40 hex> units=2"
+    echo "      a CLEAN NO-OP: the binary and both units already carried the published sha;"
+    echo "      NOTHING was installed and NOTHING was restarted"
     echo "  OPT-BINARY-ONLY sha=<64 hex> units=0   --binary-only: installed + byte-verified"
     echo "  OPT-DRY-RUN sha=<64 hex> tarball=<64 hex> units=0   --dry-run: verified only"
-    echo "  sha= is the sha256 of the installed binary (the extracted opencrabs member)."
+    echo "  The FIRST TOKEN says which path ran: OPT-DEPLOYED and OPT-ALREADY are two"
+    echo "  DIFFERENT tokens on purpose, so a no-op can never be reported as a restart."
+    echo "  units= is the LAST field. bin_sha is the sha256 of the installed binary (64"
+    echo "  hex, the extracted opencrabs member); source_sha is the 40-hex GIT sha the"
+    echo "  release was built from (the release's SHA asset), or 'unknown' when the"
+    echo "  release carries no readable one. Widths cannot be swapped: 64 hex = a file"
+    echo "  digest, 40 hex = a git sha."
     echo "  Every diagnostic goes to STDERR."
     echo ""
     echo "Exit: 0 installed and post-verified / clean no-op / dry-run verified"
@@ -162,7 +219,7 @@ selftest() {
   export OC_TOOLS_NOLOG=1   # fixtures below never append a tools.log row
 
   local npass=0 nfail=0 d="" SLEEP="" fx="" ip="" log="" o="" e="" rc=0 \
-        want="" tarsha="" why="" ENV426=()
+        want="" tarsha="" why="" ENV426=() SRC40=""
   d="$(mktemp -d 2>/dev/null)" || { echo "$PROG: selftest: mktemp failed" >&2; return 1; }
   EXTRA_TMP="$d"
 
@@ -278,6 +335,12 @@ STUB426_SSH
     if [ "$mode" = bad-digest ]; then
       printf '%s  %s\n' "$(printf 'deadbeef%.0s' 1 2 3 4 5 6 7 8)" "$ASSET" > "$xdir/$SUMS" || return 1
     fi
+    # #438: the release's own SOURCE sha (`SHA` asset, 41 bytes incl. newline in
+    # the real release). `no-source-sha` omits it on purpose: that arm proves
+    # the field degrades to `unknown` without failing the install.
+    if [ "$mode" != no-source-sha ]; then
+      printf '%s\n' "$SRC40" > "$xdir/$SRC_ASSET" || return 1
+    fi
     return 0
   }
 
@@ -291,6 +354,7 @@ STUB426_SSH
   }
 
   want="$(sha256sum "$SLEEP" | awk '{print $1}')"
+  SRC40="0123456789abcdef0123456789abcdef01234567"   # 40 hex: a GIT sha
   FXGOOD="$d/fx-good"; mkfixture "$FXGOOD" good || { echo "selftest: fixture setup failed" >&2; rm -rf "$d"; EXTRA_TMP=""; return 1; }
   tarsha="$(sha256sum "$FXGOOD/$ASSET" | awk '{print $1}')"
 
@@ -298,7 +362,8 @@ STUB426_SSH
   # stubbed gh serves a tarball + matching SHA256SUMS; install lands, both fake
   # units restart, post-verify passes; rc 0 and stdout is EXACTLY the line.
   ip="$d/inst-happy/bin/opencrabs-opt"; mkdir -p "$d/inst-happy/bin"
-  printf 'OPT-DEPLOYED sha=%s units=2\n' "$want" > "$d/exp-happy"
+  printf 'OPT-DEPLOYED bin_sha=%s source_sha=%s units=2\n' "$want" "$SRC40" > "$d/exp-happy"
+  printf 'OPT-ALREADY bin_sha=%s source_sha=%s units=2\n' "$want" "$SRC40" > "$d/exp-noop"
   log="$d/log-happy.txt"; : > "$log"; o="$d/out-happy"; e="$d/err-happy"; ENV426=()
   run426 "$o" "$e" "$log" "$FXGOOD" "$ip"; rc=$?
   why=""
@@ -448,6 +513,9 @@ STUB426_SSH
   # ============================== 426-noop-already-deployed ==================
   # a SECOND run against an already-deployed identical sha is a clean no-op:
   # same success line, the install inode untouched, and zero restarts.
+  # second run is a CLEAN NO-OP: it must print the OTHER first token,
+  # `OPT-ALREADY`, and never the install token; the inode is untouched and
+  # zero restarts are logged.
   ip="$d/inst-noop/bin/opencrabs-opt"; mkdir -p "$d/inst-noop/bin"
   log="$d/log-noop.txt"; : > "$log"; o="$d/out-noop1"; e="$d/err-noop1"; ENV426=()
   run426 "$o" "$e" "$log" "$FXGOOD" "$ip"; rc=$?
@@ -458,7 +526,7 @@ STUB426_SSH
   : > "$log"; o="$d/out-noop2"; e="$d/err-noop2"
   run426 "$o" "$e" "$log" "$FXGOOD" "$ip"; rc=$?
   [ "$rc" = 0 ] || why="$why rc2=$rc"
-  cmp -s "$o" "$d/exp-happy" || why="$why stdout2=$(head -c 120 "$o" | tr '\n' '~')"
+  cmp -s "$o" "$d/exp-noop" || why="$why stdout2=$(head -c 120 "$o" | tr '\n' '~')"
   [ "$(stat -c %i "$ip" 2>/dev/null || true)" = "$_noop_ino" ] || why="$why reinstall-moved-the-inode"
   grep -q '^systemctl --user restart ' "$log" && why="$why restarted-on-noop"
   if [ -z "$why" ]; then ok 426-noop-already-deployed; else bad 426-noop-already-deployed "$why | stderr=$(head -c 200 "$e" | tr '\n' ' ')"; fi
@@ -498,6 +566,62 @@ STUB426_SSH
   grep -q '^gh ' "$log" && why="$why downloaded-before-bus-check"
   if [ -z "$why" ]; then ok 426-refused-rc2; else bad 426-refused-rc2 "$why | stderr=$(head -c 200 "$e" | tr '\n' ' ')"; fi
 
+  # ============================== 438-first-token-splits-the-paths ===========
+  # #438: a real install and a clean no-op must NOT share a first token, because
+  # the caller parses the token and nothing else (the discriminator used to be
+  # on stderr, which the cron prompt never reads). Both stdout lines produced
+  # above are read back and compared: the pair must be exactly
+  # {OPT-DEPLOYED, OPT-ALREADY}, one line each.
+  why=""
+  tok1="$(awk 'NR==1{print $1}' "$d/out-happy" 2>/dev/null)"
+  tok2="$(awk 'NR==1{print $1}' "$d/out-noop2" 2>/dev/null)"
+  [ "$tok1" = "OPT-DEPLOYED" ] || why="$why install-token='$tok1'(want OPT-DEPLOYED)"
+  [ "$tok2" = "OPT-ALREADY" ] || why="$why noop-token='$tok2'(want OPT-ALREADY)"
+  [ "$tok1" != "$tok2" ] || why="$why both-rc0-paths-share-the-first-token=$tok1"
+  [ "$(awk 'END{print NR}' "$d/out-noop2" 2>/dev/null)" = 1 ] || why="$why noop-stdout-lines=$(awk 'END{print NR}' "$d/out-noop2" 2>/dev/null)(want 1)"
+  if [ -z "$why" ]; then ok 438-first-token-splits-the-paths; else bad 438-first-token-splits-the-paths "$why"; fi
+
+  # ============================== 438-sha-fields-are-typed-and-wide ===========
+  # #438: `sha=` named a sha256 with a word that reads like a git sha. Both rc-0
+  # lines now carry bin_sha= (64 hex, the sha256 of the INSTALLED FILE) and
+  # source_sha= (40 hex, the GIT sha the release was built from). The widths are
+  # asserted on BOTH lines so the two can never be swapped back, and the bare
+  # `sha=` key is required to be GONE.
+  why=""
+  for _f in "$d/out-happy" "$d/out-noop2"; do
+    _l="$(head -1 "$_f" 2>/dev/null)"; _n="$(basename "$_f")"
+    _b="$(printf '%s\n' "$_l" | awk '{print $2}')"
+    _s="$(printf '%s\n' "$_l" | awk '{print $3}')"
+    _bs="${_b#bin_sha=}"; _ss="${_s#source_sha=}"
+    [ "$_b" = "bin_sha=$_bs" ] || why="$why $_n-field2='$_b'(want bin_sha=…)"
+    [ "$_s" = "source_sha=$_ss" ] || why="$why $_n-field3='$_s'(want source_sha=…)"
+    [ "${#_bs}" = 64 ] || why="$why $_n-bin_sha-width=${#_bs}(want 64)"
+    [ "${#_ss}" = 40 ] || why="$why $_n-source_sha-width=${#_ss}(want 40)"
+    case "$_bs" in *[!0-9a-f]*) why="$why $_n-bin_sha-not-lowercase-hex" ;; esac
+    case "$_ss" in *[!0-9a-f]*) why="$why $_n-source_sha-not-lowercase-hex" ;; esac
+    [ "$_bs" = "$want" ] || why="$why $_n-bin_sha-is-not-the-installed-file-digest"
+    [ "$_ss" = "$SRC40" ] || why="$why $_n-source_sha-is-not-the-release-SHA-asset"
+    [ "$(printf '%s\n' "$_l" | awk '{print $NF}')" = "units=2" ] || why="$why $_n-units-not-last(\$NF=$(printf '%s\n' "$_l" | awk '{print $NF}'))"
+    printf '%s\n' "$_l" | grep -qE '(^| )sha=' && why="$why $_n-bare-sha=-key-survived"
+  done
+  if [ -z "$why" ]; then ok 438-sha-fields-are-typed-and-wide; else bad 438-sha-fields-are-typed-and-wide "$why"; fi
+
+  # ============================== 438-source-sha-unknown-is-not-a-gate =======
+  # #438: source_sha is PROVENANCE, not a gate. A release that carries no `SHA`
+  # asset must still install (rc 0, OPT-DEPLOYED) and say source_sha=unknown —
+  # NOT the dispatcher's state file (stale exactly on the clean-no-op night) and
+  # NOT a failed install.
+  fx="$d/fx-nosha"; mkfixture "$fx" no-source-sha
+  ip="$d/inst-nosha/bin/opencrabs-opt"; mkdir -p "$d/inst-nosha/bin"
+  log="$d/log-nosha.txt"; : > "$log"; o="$d/out-nosha"; e="$d/err-nosha"; ENV426=()
+  run426 "$o" "$e" "$log" "$fx" "$ip"; rc=$?
+  why=""
+  [ "$rc" = 0 ] || why="$why rc=$rc(want 0: missing provenance must not fail an install)"
+  [ -f "$ip" ] || why="$why install-missing"
+  [ "$(head -1 "$o" 2>/dev/null)" = "OPT-DEPLOYED bin_sha=$want source_sha=unknown units=2" ] \
+    || why="$why stdout=$(head -c 200 "$o" | tr '\n' '~')"
+  if [ -z "$why" ]; then ok 438-source-sha-unknown-is-not-a-gate; else bad 438-source-sha-unknown-is-not-a-gate "$why | stderr=$(head -c 200 "$e" | tr '\n' ' ')"; fi
+
   # ---------------------------------------------------------------- verdict --
   # Teardown: kill EVERY decoy ELF this run spawned (the append-only list), and
   # then the per-unit pid files (which hold the last arm's pids). Reading only
@@ -511,7 +635,7 @@ STUB426_SSH
     [ -f "$_pf" ] && kill "$(cat "$_pf" 2>/dev/null)" 2>/dev/null
   done
   local tot=$((npass+nfail))
-  if [ "$nfail" = 0 ] && [ "$npass" = "$tot" ] && [ "$tot" -ge 12 ]; then
+  if [ "$nfail" = 0 ] && [ "$npass" = "$tot" ] && [ "$tot" -ge 15 ]; then
     echo "selftest OK: $npass/$tot arms (hermetic: stubbed gh/systemctl/ssh, no network)"
     rm -rf "$d"; EXTRA_TMP=""
     return 0
@@ -624,7 +748,7 @@ if [ -f "$INSTALL" ] && [ "$(sha256sum "$INSTALL" 2>/dev/null | awk '{print $1}'
   done
   if [ "$_noop" = 1 ]; then
     echo "$PROG: clean no-op: $INSTALL already carries sha $BINSHA and all $UNIT_N unit(s) already run it — nothing installed, nothing restarted" >&2
-    printf 'OPT-DEPLOYED sha=%s units=%s\n' "$BINSHA" "$UNIT_N"
+    printf 'OPT-ALREADY bin_sha=%s source_sha=%s units=%s\n' "$BINSHA" "$(resolve_source_sha)" "$UNIT_N"
     exit 0
   fi
 fi
@@ -679,5 +803,5 @@ if [ "$_nok" != "$UNIT_N" ]; then
   fail 5 "POST-VERIFY: only $_nok/$UNIT_N unit(s) post-verified against $SHA"
 fi
 echo "$PROG: installed $INSTALL (sha $SHA, tag $TAG); restarted and post-verified $_nok/$UNIT_N unit(s): $UNITS" >&2
-printf 'OPT-DEPLOYED sha=%s units=%s\n' "$SHA" "$_nok"
+printf 'OPT-DEPLOYED bin_sha=%s source_sha=%s units=%s\n' "$SHA" "$(resolve_source_sha)" "$_nok"
 exit 0
