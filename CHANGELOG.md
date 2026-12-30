@@ -6,7 +6,9 @@ Factory [#456](https://github.com/leshchenko1979/opencrabs-dev-factory/issues/45
 - Same block — `--exclude` is a **substring** test (`doc-lint:68`), so a `reviews/*` glob silently excludes nothing; measured with the oversize findings still reporting.
 - Filed [factory #459](https://github.com/leshchenko1979/opencrabs-dev-factory/issues/459) for the tool gap (a `literal` check, or a no-op guard on a glob-shaped exclude), rather than papering over it in law.
 
-This bump's own commits: `4c4e931e0` (the doc edit) and this bump.
+This bump's own commits: `4c4e931e0` (the doc edit) and `5742670c3` (the bump).
+
+Bundled, not this lane's: `a9a14e39f` — factory [#455](https://github.com/leshchenko1979/opencrabs-dev-factory/issues/455) (`oc-swap` detach gets its own process group, keeping the scope) — and `dcf6243b4`, its battery receipt (1242 passed, 0 failed).
 
 ## v0.4.446 — shipper.md stops teaching the retired `--scope` detach
 
