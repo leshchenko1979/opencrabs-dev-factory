@@ -10,9 +10,9 @@
 
 **`[LANE]` means SILENT-FAILURE LAW, not "important law".** Narrowed by owner order 2026-12-11. The test a section must pass to carry the tag: **if a lane never reads it, does the lane break something with no error, no red gate, and no other lane noticing?** Only then does it belong in every worker's reload set. A section that is important but *self-announcing* — a gate that reddens, a tool that refuses, a reviewer that rejects — does not need to be preloaded; the lane meets it at the moment it acts, and the act-scoped companion is the right home.
 
-- **[LANE] sections MUST be read IN FULL** at spawn and at compaction reload by every worker (`editor.md` / `triage.md` / `toolsmith.md` / `hq.md` RELOAD LAW). **17 sections** — the set and its sizes are measured from the companions, never kept as a figure here.
+- **[LANE] sections MUST be read IN FULL** at spawn and at compaction reload by every worker (`editor.md` / `triage.md` / `toolsmith.md` / `hq.md` RELOAD LAW).
 - **Everything untagged is ACT-SCOPED: read the section before you act in its area, never preloaded.** The companion list below is the map of subjects; the section itself is opened on approach. Untagged is **not** "optional" and **not** "weaker" — it is law that announces itself. A lane that skips an act-scoped section gets refused, reddened or corrected; a lane that skips a `[LANE]` section ships a silent defect.
-- **HQ re-reads the WHOLE register IN FULL** — every companion below — because it owns and rules on the directives (v0.4.96, lens B-F1).
+- **HQ re-reads the WHOLE register IN FULL** — every companion below — because it owns and rules on the directives.
 - A companion is opened by its own path. Find a rule by its heading: `grep -n '^## ' reference-fleet-*.md` — the list below names each file's subject, and the file names its own sections.
 - **The `[LANE]` set is measured from the companions** (`grep -n '^## .*\[LANE\]' reference-fleet-*.md`), never kept as a figure here. Before the 2026-12-11 narrowing it was 33 sections: a third of it law a lane meets by doing its job. The 2026-12-11 CHANGELOG rotation (`v0.4.389`) moved the incident narrative out of the delivery section to `war-stories.md`, with no rule demoted.
 

@@ -18,6 +18,9 @@ deputization. Expected reply shape: "routed to <lane>", not done-work.
 
 ## Role boundaries — responsibilities
 
+**Work order** (a top-to-bottom file read is not one): issue sweep (T5) → registry writes (T6) →
+patrols (T4) → create an editor (T3) → Decision Rollcall (T7, on the owner's word only).
+
 - **Skill file authoring**: Exclusively owned by HQ (SKILL.md §Hard rules (all roles)).
 - **Task execution**: Feature coding, CI gate dispatches, and binary deployments are routed directly to assigned worker lanes.
 - **Protocol governance**: Binding protocol rulings are owned by HQ (hq.md Duty 5); protocol disputes escalate to HQ.
@@ -294,32 +297,11 @@ rows, event notes, roster enrollment (T3), `confirmed` flags.
 
 - **Checkable Completion Formula**: `DONE = Registry write validated on disk + the ledger ROW verified with rc=0.` (the row is written by `oc-ledger stamp note …`; `record` is not a verb — `oc-ledger record` dies rc 2)
 
-## Duty T7 — Decision Rollcall: trigger, coverage, stamp (owner order 2026-09-08, topic 42487, ruling n=1994)
+## Duty T7 — Decision Rollcall (owner order 2026-09-08, topic 42487, ruling n=1994)
 
-**Trigger:** the owner's word "run a Decision Rollcall" — on demand, never
-self-scheduled (a cron/hook is a future owner decision). Full law:
-reference-fleet-routing.md §Decision Rollcall — lane-direct is the only legal delivery.
+**The whole procedure — trigger, the coverage criterion, the stamp, the format law — lives at `reference-fleet-routing.md §Decision Rollcall`.** T7 points there and re-carries none of it.
 
-**Your role is coverage + stamp, NOTHING more:**
-1. Announce the Rollcall to every holding lane (`session_notify`, quiet
-   delivery): "Decision Rollcall — post outstanding owner decisions in your
-   own topic, direct to the owner."
-2. Verify coverage: every holding lane either posted its list in its own
-   topic or is sanctioned-silent — the checkable criterion (single home:
-   reference-fleet-routing.md §Decision Rollcall item 3) is a same-turn
-   lane-targeted chase receipt, or the lane's own zero-decision statement on
-   the ledger; a bare non-post is neither. A lane failing that criterion gets
-   one targeted chase — to the lane, not a board complaint.
-3. Stamp completion in the ledger (`oc-ledger stamp note "Decision Rollcall
-   complete — N lanes posted, M silent-by-zero"`).
 - **Checkable Completion Formula**: DONE = Rollcall broadcast delivered to holding lanes + coverage verified + completion stamp recorded in the ledger (`events.jsonl`) note.
-
-**Everything else is the §Decision Rollcall law, NOT a T7 duty.** Lane-direct
-delivery (item 2), the format law — no acks, no `telegram_send`, context +
-mermaid diagrams, ONE decision per message presented 1 by 1 (items 5–8) — and
-design/special-case owner gating, whose breach earns one targeted correction
-(item 9), all live at `reference-fleet-routing.md §Decision Rollcall`. T7 points there and never
-re-carries them.
 
 
 ## Escalation to HQ

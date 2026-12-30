@@ -1,14 +1,12 @@
 # review-lenses.md — Duty-6 reviewer lens catalog
 
-Full briefs for the eleven Duty-6 review lenses (A–J + standing brain-scrub; regrouped v0.4.81 with C joining TOOLS and D sole in ARTIFACTS — H later joined D in ARTIFACTS, v0.4.113/115; the MECHANICAL family + Reviewer J added v0.4.161 on owner order). The Duty-6 method — read-only sub-agents, verbatim-quote verification, `oc-review-persist`
-persistence, poll triple-check, verdict table — is canonical at `docs/instruments/review-rotation.md`
-(meta-factory repo, not resolvable from this tree). This file owns the per-lens scope briefs
+Full briefs for the Duty-6 review lenses (A–J + standing brain-scrub; regrouped v0.4.81 with C joining TOOLS and D sole in ARTIFACTS — H later joined D in ARTIFACTS, v0.4.113/115; the MECHANICAL family + Reviewer J added v0.4.161 on owner order). The operative Duty-6 contract is `tools/state/oc-review-persist` (`check-cycle` derives the lens set from this catalog). `docs/instruments/review-rotation.md`, in `/root/agent-factories/`, is the meta-factory contract and is NOT OPERATIVE for this factory — see `hq.md §Duty 4` ⚠ banner. This file owns the per-lens scope briefs
 (brain-scrub brief lives at `review-lenses.md § STANDING LENS: brain-scrub`). Letters keep chronological
 birth order (stable report/persist keys, not an ordering). Reviewer-performance
-loop lessons fold INTO these briefs at ship time (ship-time fold, §FAMILY: META),
+loop lessons fold INTO these briefs at ship time (see FAMILY: META),
 attributed to the reviewer that produced the evidence. Family identity is the
 OBJECT under review, not the evidence flow between lenses. Membership and grouping
-change only on census evidence + owner word (ship-time fold, §FAMILY: META).
+change only on census evidence + owner word (see FAMILY: META).
 
 #### FAMILY: DOCS — role files (wording / reading load / organization)
 
@@ -21,10 +19,8 @@ change only on census evidence + owner word (ship-time fold, §FAMILY: META).
      path/verb against this tree and against its declared home before calling it
      consistent — for a meta-factory path (`docs/instruments/*`) the declared
      home is `/root/agent-factories/`, and where that home is UNREACHABLE from
-     this tree (the normal case) say so and route it, never call it consistent
-     (I-2 c28: the order named no home and `docs/instruments/` does not exist
-     here, making the instruction unsatisfiable as written);
-     (lens I-2.2 v0.4.116: A owns ref CONSISTENCY; B weighs refs only
+     this tree (the normal case) say so and route it, never call it consistent;
+     (A owns ref CONSISTENCY; B weighs refs only
      as load-weight — first finder gets attribution; and A owns WHETHER a ref RESOLVES,
      while G owns whether the ref's TARGET still sits in the right SECTION after a move —
      A files the dangling pointer, G files the correctly-pointing rule in the wrong place);
@@ -38,7 +34,7 @@ change only on census evidence + owner word (ship-time fold, §FAMILY: META).
      (c) POST-MIGRATION PATH SWEEP — after any artifact/path migration grep
      the ROOT literal of the OLD location (not the artifact name) across
      **every `*.md` in this skill root** (a count-free phrase — a hard count
-     goes stale; I-1 c28: it read "three skill files" against 15 on disk);
+     goes stale);
      (d) ENUMERATION CONSISTENCY — counts of lenses/tools/
      gates/phases/**skill files** in prose must match their defining sections; (e) RETIRED
      CONCEPTS MARKED — any mention of a retired role/tool carries
@@ -64,15 +60,14 @@ change only on census evidence + owner word (ship-time fold, §FAMILY: META).
      reference, external reference); and SPRAWL — a file too long even when
      every line is live and unique (cure: disclose reference, then split by
      branch — not word-trimming).
-     PLUS the CACHE test (vocabulary refresh 2026-09-10, upstream
-     writing-for-agents f054def): the environment is a source of truth too
+      PLUS the CACHE test: the environment is a source of truth too
      (config files, scripts, directory layout, --help) and a document that
      restates it is a cache — a copy of a lookup earning its load only when
      the lookup is expensive; cache what the agent cannot find by looking
      (the unwritten convention, the reason behind a choice, the gotcha no
      config confesses), leave one-file/one-command lookups to the
      environment where they cannot go stale.
-     BOUNDARY (I-2 v0.4.320): B weighs references as LOAD-WEIGHT only and never
+     BOUNDARY: B weighs references as LOAD-WEIGHT only and never
      concludes on reachability — a grep showing no dangling pointers answers
      "nothing points at the old line", NOT "the load path is intact". G owns
      every load-path verdict (see its LOAD-PATH MANDATE below); B reports what a
@@ -89,7 +84,7 @@ change only on census evidence + owner word (ship-time fold, §FAMILY: META).
      overrides when that reason is true. Naming a board on `--close-repo` is an
      override only when the line says why that board, not what the flag defaults
      to; a sentence that restates the default is still a finding.
-     PLUS the NEGATION test (vocabulary refresh 2026-09-10): steering by
+      PLUS the NEGATION test: steering by
      prohibition drags the forbidden behaviour into context and makes it
      more available (the ban half-reads as an instruction to do the thing);
      flag prohibitions that restate a positive target already present, and
@@ -108,8 +103,8 @@ change only on census evidence + owner word (ship-time fold, §FAMILY: META).
      recovery semantics, not internal plumbing procedures the tool handles.
    - **Reviewer G — ROLE-FILE STRUCTURE:** the ORGANIZATION of EACH role file
      — the role files plus every split-out reference page in the skill root, both
-     re-derived from `ls *.md` at spawn time (count not hardcoded — lens G-F8 v0.4.89;
-     objects rot, the dimension doesn't) — phase/duty ordering vs actual
+     re-derived from `ls *.md` at spawn time (count not hardcoded — objects rot,
+     the dimension doesn't) — phase/duty ordering vs actual
      work sequence, sections grown past cohesion (one section = one concern),
      rules living in the wrong section, cross-reference integrity after
      edits, whether a file should split (e.g. per-phase reference pages) or
@@ -142,12 +137,9 @@ change only on census evidence + owner word (ship-time fold, §FAMILY: META).
 #### FAMILY: MECHANICAL — the law corpus read against on-disk state (enforceability class)
 
    - **Reviewer J — MECHANICAL ENFORCEMENT (law that should be a tool):** the LAW
-     CORPUS itself — `SKILL.md`, the seven `reference-fleet-*.md` companions (the
-     cross-role directives; `fleet-directives.md` is their INDEX and holds no rule of
-     its own — read it as the map, never as the law), `editor.md`, `editor-smoke.md`,
-     `hq.md`, `triage.md`, `toolsmith.md`, `shipper.md`, and the law-classified
-     `tools/docs/*.md` (`RC-CONTRACT.md`, `HEALTH-CHECKS.md`, `HEALTH-CLASSES.md`,
-     `TRACKER-ROUTING.md`) — read as a specification of WHO DECIDES, and asked of
+     CORPUS itself (`fleet-directives.md` is the companions' INDEX and holds no rule
+     of its own — read it as the map, never as the law; derive the set with the
+     command below) — read as a specification of WHO DECIDES, and asked of
      every rule: **is this decision a pure function of state on disk?** If it is, the
      rule is a TOOL SPEC THAT HAS NOT BEEN WRITTEN YET and the finding names the tool
      half. Owner principle (2026-09-12, verbatim): *"that should be purely
@@ -197,7 +189,7 @@ change only on census evidence + owner word (ship-time fold, §FAMILY: META).
      state-derivable, including one-shot checks and any set or list a lane is told to
      hold in context. One site, one lens: object is law text → J; object is a
      procedure → C.
-     BOUNDARY vs D/H (v0.4.162, from I-7.1) — the ARTIFACTS family owns the
+     BOUNDARY vs D/H — the ARTIFACTS family owns the
      ARTIFACT and its verdict: D asks what still reads or writes a file, flag or
      marker, H asks whether the ledger's own record is coherent, and both end in an
      HQ poll triple-check + owner word. J owns the LAW SENTENCE that assigns the
@@ -250,7 +242,7 @@ change only on census evidence + owner word (ship-time fold, §FAMILY: META).
      preflight checkout check left both its rc and name legs green off LEG3's
      identical surviving sentence, and only an EMPTY-stub-log assertion
      reddened.
-     BOUNDARY vs J (v0.4.161): one site, one lens — object is law text whose single
+     BOUNDARY vs J: one site, one lens — object is law text whose single
      decision is state-derivable → J; object is a recurring multi-step procedure → C;
      the two never both claim the same finding (full statement: §Reviewer J, BOUNDARY vs C).
 
@@ -295,8 +287,7 @@ change only on census evidence + owner word (ship-time fold, §FAMILY: META).
      duplicate-looking artifacts in the skill scope (files, state files,
      ledgers, markers, tool flags) and for EACH list what reads or writes it
      (grep tools/, crons, skill files, journal vocabulary), then classify
-     DELETE-SAFE (evidence law, folded from D's own method note v0.4.116:
-     a zero-hit claim from a |-pattern grep in literal mode is UNVERIFIED —
+     DELETE-SAFE (evidence law: a zero-hit claim from a |-pattern grep in literal mode is UNVERIFIED —
      quote the query + scope for every negative-existence claim) / ARCHIVE / KEEP with that reference list as the evidence. **The reference enumeration is a TOOL-HALF wherever a tool already computes it** (J's T2 boundary — `oc-health --class git_vcs` (checks 6 and 18), `oc-claims-single-source`, `oc-watcher-audit`): NAME the tool and its command rather than hand-grepping, and where NO tool covers a class, say so and propose it. A hand grep held in a reviewer's head is agent memory as a gate input, which is the defect J exists to find.
      "Looks stale" is a hypothesis, never a verdict. Nothing deletes without
      HQ's poll triple-check + owner word.
@@ -326,16 +317,18 @@ change only on census evidence + owner word (ship-time fold, §FAMILY: META).
      the ledger row n + the verifiable artifact (git/gh/log) that confirms or
      breaks it — quote-or-no-finding. H reviews the JOURNAL, never edits it;
      corrections land as new rows or law edits via HQ. **Every H lens shell runs
-     with `OC_LEDGER_READONLY=1` exported.** `sweep-closed-claims` is a WRITE verb
+     with `OC_LEDGER_READONLY=1` exported, and the guard is ENFORCED BY THE TOOL:**
+     `oc-ledger` refuses every write verb in a read-only shell with rc 7
+     (`OC_LEDGER_READONLY=0` is the deliberate override, never a default).
+     `sweep-closed-claims` is a WRITE verb
      (it stamps an addressed `unclaim` per closed issue) and must be invoked with
      `--dry-run`, or not at all; the same holds for `stamp`, `ack` and `unclaim`.
      A reviewer that stamps a row has contaminated the object of review; the
-     correction is an HQ note row, never a second write by the reviewer (c32:
-     n=27642/n=27645 by lens H, corrected in n=27665). Until the tool honours the
-     guard, this is a rule the lens keeps by hand — the `_ro_guard` code half is
-     ROUTED to Toolsmith.
+     correction is an HQ note row, never a second write by the reviewer.
 
 #### FAMILY: META — review machinery and catalog (added v0.4.114)
+
+**Ship-time fold:** reviewer-performance loop lessons fold INTO these briefs at ship time, attributed to the reviewer that produced the evidence. Membership and grouping change only on census evidence + owner word.
 
    - **Reviewer I — META-REVIEW:**
      reviews the LENS CATALOG AND ITS OUTPUT — the only reviewer whose object
@@ -344,7 +337,7 @@ change only on census evidence + owner word (ship-time fold, §FAMILY: META).
      the latest persisted report (scope drift, stale check classes), (2)
      OVERLAP — findings double-covered by two lenses, or coverage GAPS where
      no lens owns an artifact class; **and any FIX that names a MEASURED NUMBER
-     must name the lens/report that verified it first-hand** (I-1 v0.4.320) — write it as a `verified-by:` field
+     must name the lens/report that verified it first-hand** — write it as a `verified-by:` field
      (`verified-by: I-4, reports/skill-review-I-<date>.md`, or `verified-by: self,
      <command> → <output>` for a lane's own measurement); a proposal with a figure and
      no `verified-by:` is refused by `oc-ledger stamp proposal` (TOOL HALF, owed to
@@ -357,19 +350,16 @@ change only on census evidence + owner word (ship-time fold, §FAMILY: META).
      `CORRECTION|RETRACT|WITHDRAWN|REVOKED|FALSIFIED` over the `what`/`by`/`kind`
      fields; re-derive the count at read time — the ledger grows every turn).
      **Write the vocabulary as explicit character classes** (`[Cc][Oo][Rr][Rr][Ee][Cc][Tt][Ii][Oo][Nn]|…`)
-     — do NOT rely on `case_insensitive`. Measured 2026-12-13 on `events.jsonl` (15,970 rows):
-     `withdrawn` returns 39 with the flag on and 23 with it off, the four-token set 106 vs 67,
-     i.e. the flag CHANGES the count and is therefore not a substitute for the classes; and the
-     ledger writes all three cases (`WITHDRAWN` 22 / `Withdrawn` 1 / `withdrawn` 24;
-     `CORRECTION` 287 / `Correction` 14 / `correction` 107), so a case-sensitive pattern cannot
-     be complete either. A pattern relying on the flag silently excludes the other case and
-     still returns a plausible integer. Alternatively run one single-token grep per token and sum.
+     — do NOT rely on `case_insensitive`: the flag CHANGES the count and is therefore not a
+     substitute for the classes, and the ledger writes all three cases, so a case-sensitive
+     pattern cannot be complete either. A pattern relying on the flag silently excludes the
+     other case and still returns a plausible integer. Alternatively run one single-token grep
+     per token and sum.
      **`CORRECTION` is the corpus's own primary token and must be in the set** —
      it is the word the rows themselves use (`n=1248` "CORRECTION to 1247: …",
      `n=1272`, `n=11339`, `n=11643`, `n=12758`), and a vocabulary missing it
      cannot match its own subject. **State the count as a FLOOR, never
-     a total:** `grep`'s counter saturates (the measurement returned
-     "200 matches shown, 201 total" for a pattern whose true count is higher), so
+     a total:** `grep`'s counter saturates, so
      report "≥N (grep saturated)" or count with `grep -c` on a fixed corpus, never
      a bare "N rows" read off a truncated display.
      **The old `grep -i 'retract\|reject'` query is RETIRED** — re-measured 2026-12-13 it
@@ -390,15 +380,15 @@ change only on census evidence + owner word (ship-time fold, §FAMILY: META).
      match the briefs; retired lenses marked RETIRED + date; (5)
      MECHANICAL-VS-MEMORY — J's T1–T3 applied REFLEXIVELY to the catalog's
      own assignments. EVIDENCE DISCIPLINE rides the same quote-or-no-finding
-     rule stated below (I-4.1 v0.4.116 evidence unit: locator + verbatim
-     snippet for HIGH/P-class; locator-only permitted for mechanical nits;
-     volatile files cited by section header + short quote, line numbers
-     secondary — I-4.2).
-     CORPUS (I-5.1 v0.4.116): durable reports live in
-     `reviews/<cycle>/reports/`; when two skill-review-index.log files
-     diverge, defer to `tools/state/oc-review-persist check-cycle` (contract: `docs/instruments/review-rotation.md` §step-0 recovery): the canonical root is the STATE repo
-     (`$OC_DEV_STATE/reviews/<cycle>/reports/`); the frozen skill-repo `reviews/` root is history and
-     MUST NOT be written. Severity scale:
+    rule stated below (evidence unit: locator + verbatim
+    snippet for HIGH/P-class; locator-only permitted for mechanical nits;
+    volatile files cited by section header + short quote, line numbers
+    secondary).
+    CORPUS: write the report with `oc-review-persist <lens> @file --dir
+    $OC_DEV_STATE/reviews/<cycle>/reports` — the verb does NOT append `/reports`,
+    and a cycle-root `--dir` is refused rc 2. On a diverging
+    skill-review-index.log, defer to `oc-review-persist check-cycle`. The frozen
+    skill-repo `reviews/` root is history and MUST NOT be written. Severity scale:
      HIGH (load-bearing lie / stall class) · MED (real gap, bounded blast
      radius) · LOW (nit). I reads
      persisted reports + this catalog + HQ's validation notes; it
@@ -410,7 +400,7 @@ change only on census evidence + owner word (ship-time fold, §FAMILY: META).
 
 #### STANDING LENS: `brain-scrub` — OUTSIDE the A–J families
 
-*(Heading shape, lens I F7 v0.4.206: this brief sits at `####` with no family claiming it, and belongs to none — the rotation is `A–J + standing brain-scrub`, the family map stays A–J, and this lens owns its own report. Registered in `oc-review-persist` LENSES as `brain-scrub`.)*
+*(Heading shape: this brief sits at `####` with no family claiming it, and belongs to none — the rotation is `A–J + standing brain-scrub`, the family map stays A–J, and this lens owns its own report. Registered in `oc-review-persist` LENSES as `brain-scrub`.)*
 
 Scrubs the ops profile's brain files for opencrabs-dev process content living outside the skill:
 

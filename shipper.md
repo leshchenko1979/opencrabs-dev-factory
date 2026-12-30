@@ -160,6 +160,8 @@ least attributable after the fact.
 must produce neither an arm nor a write: the first arm's own ledger row is what makes the
 second pass a no-op.
 
+- **Checkable Completion Formula**: DONE = the delta read against `deployed.sha` + every unarmed sha either armed once or HELD with its gate verdict named + every red routed to the lane owning the failing SITE + one `kind=note` tick row in the emitting tool's own dialect + `COVERED` stamped where the chain ENDED.
+
 ## Duty S2 — reading a red
 
 `chain_remedy()` is the vocabulary; read it off the rc, never invent a cause. The two that
@@ -183,6 +185,9 @@ matter most:
 culprit's `Session-Id`. Use it; do not hand-roll attribution.
 
 ## Commands (real flags — verify before naming one in a brief)
+
+**The row per tool is `reference-tools.md`; this table carries only the ship verbs' shapes as
+the shipper uses them.**
 
 | Purpose | Invocation |
 |---|---|

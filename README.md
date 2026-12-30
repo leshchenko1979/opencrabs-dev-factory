@@ -12,7 +12,7 @@ This README is the repo map; **SKILL.md is the law.** Where they disagree, SKILL
 | Path | What it is |
 |---|---|
 | `SKILL.md` | Main entry: roles, hard rules, tool register, ship path, glossary |
-| `editor.md` | EDITOR role procedure — Phases 0–6b (Phase 5 is four beats, in place; Phase 6 body in `editor-smoke.md`): claim → worktree → edit → gate → commit → push → watch → land → **stop** → smoke + a Phase-7 pointer; the obligation ends at a PASS demonstrated on the running binary |
+| `editor.md` | EDITOR role procedure — Phases 0–6 (Phase 6-Fix), Phase 5 is four beats, in place; Phase 6 body in `editor-smoke.md`: claim → worktree → edit → gate → commit → push → watch → land → **stop** → smoke; the obligation ends at a PASS demonstrated on the running binary |
 | `shipper.md` | SHIPPER role procedure — the trunk: tick the delta, arm `oc-ship --from-main <sha>`, read a red, return code-caused reds to the contributing editors, stamp `COVERED`. Never edits code |
 | `reference-ship-traps.md` | REFERENCE — the ship chain's rc/failure-mode trap stack, loaded on demand by the shipper or an editor reading a hand-back |
 | `hq.md` | HQ role — worker roster, duty cadence, review lenses, issue triage |
@@ -23,13 +23,13 @@ This README is the repo map; **SKILL.md is the law.** Where they disagree, SKILL
 | `reference-tools.md` | Tool inventory — one row per `oc-*` tool: invocation shape and the slot it fills (rc semantics live in `tools/docs/RC-CONTRACT.md`) |
 | `reference-glossary.md` | Official term definitions and locator definitions — load it when a term is unfamiliar, or before naming a new concept |
 | `fleet-directives.md` | Binding owner directives that apply to EVERY lane — an INDEX to the seven `reference-fleet-*.md` companions, where the `[LANE]` cross-role law now lives. Re-homed from ops AGENTS.md/MEMORY.md, 2026-09-02; split into the index + companions 2026-12-11 |
-| `reference-fleet-*.md` | The cross-role law, seven files by subject (attribution, build-ship, delivery, design-gate, ops, reload, routing). The 17 `[LANE]` silent-failure sections live here — measured with `grep -n '^## .*\[LANE\]' reference-fleet-*.md` |
+| `reference-fleet-*.md` | The cross-role law, seven files by subject (attribution, build-ship, delivery, design-gate, ops, reload, routing). The `[LANE]` silent-failure sections live here — measured with `grep -n '^## .*\[LANE\]' reference-fleet-*.md`, never kept as a figure here |
 | `reference-backstops.md` | Backstop rules the law leans on — the legs behind the creation-time parent gate and the mechanical backstops the role files cite |
 | `s2-swap-journal-spec.md` | Journal vocabulary spec for the `oc-swap` swap leg |
 | `session-notify.md` | `session_notify` TOOL mechanics — split from SKILL.md v0.4.262 (the delivery LAW stays in fleet-directives) |
 | `environment.md` | Shared environment facts for `~/opencrabs` — split from SKILL.md v0.4.262 |
 | `CHANGELOG.md` | Version history, **newest entry FIRST** |
-| `tools/` | The `oc-*` tool fleet, grouped one level per function — group list: `SKILL.md §Directory layout` |
+| `tools/` | The `oc-*` tool fleet, grouped one level per KIND — the group list is `ls tools/`; layout law: `SKILL.md §Directory layout` |
 | `tools/instruments/` | Corpus-agnostic analysis instruments — NOT fleet tools, so they carry no `oc-*` name |
 | `tools/lib/` | Shared shell libs: `oc-log.sh` (journal + rc register + flood guard), `oc-embed.sh` (job-embed decoder) |
 | `tools/docs/RC-CONTRACT.md` | SOLE per-tool rc register: fleet conventions + verdict codes (v0.4.78) |

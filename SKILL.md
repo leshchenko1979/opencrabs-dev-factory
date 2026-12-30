@@ -88,10 +88,10 @@ role loads — do not fuse the roles in one pass without Alexey saying so explic
 
 Mechanical rituals the roles once hand-ran are now single commands in `tools/` (CLI-tool creation/fix is
 the TOOLSMITH lane's scope, v0.4.87). Fleet-wide rc conventions and the FULL per-tool rc register live
-only in `tools/docs/RC-CONTRACT.md` (the SOLE register; lens A H1/B F1, v0.4.79). Archived compiler-step
+only in `tools/docs/RC-CONTRACT.md` (the SOLE register). Archived compiler-step
 anchors: `tools/archive/compiler.md`.
 
-**Directory layout — one level per KIND (v0.4.254):** `tools/` holds the `oc-*` fleet executables grouped ONE LEVEL PER FUNCTION — `audit/` `gate/` `git/` `issue/` `notify/` `ship/` `smoke/` `state/` — beside `tools/lib/` shared helpers, `tools/tests/` the battery, `tools/archive/` retired tools, `tools/docs/` the law documenting them, and **`tools/instruments/` corpus-agnostic analysis tools that are NOT fleet tools** — a corpus reviewer has no place in the `oc-*` namespace and lands there instead, exempt from the group rule by name in `test_tool_placement.py` even when it carries the prefix. `tools/reports/` is **NOT a function group**: patrol OUTPUT (`.md`), zero tools, so never a home for an `oc-*` file. **Enforced, not just stated**: `tools/tests/pytest/tools/test_tool_placement.py` asserts both directions (no `oc-*` outside a group, no undeclared directory) — a tool at `tools/` root reddens the battery (#283). **This sentence is the SOLE home of the group enumeration** — `editor.md` and `README.md` point here instead of restating it.
+**Directory layout — one level per KIND (v0.4.254):** `tools/` holds the `oc-*` fleet executables grouped ONE LEVEL PER KIND, beside `tools/lib/` shared helpers, `tools/tests/` the battery, `tools/archive/` retired tools, `tools/docs/` the law documenting them, and **`tools/instruments/` corpus-agnostic analysis tools that are NOT fleet tools** — a corpus reviewer has no place in the `oc-*` namespace and lands there instead, exempt from the group rule by name in `test_tool_placement.py` even when it carries the prefix. `tools/reports/` is **NOT a function group**: patrol OUTPUT (`.md`), zero tools, so never a home for an `oc-*` file. **Enforced, not just stated**: `tools/tests/pytest/tools/test_tool_placement.py` asserts both directions (no `oc-*` outside a group, no undeclared directory) — a tool at `tools/` root reddens the battery (#283). **The group list IS `ls tools/` — read it there, never from a copy here**; `README.md` points here instead of restating it.
 
 **Tool register: `reference-tools.md`** — one row per `oc-*` tool: invocation shape and the slot it
 fills. Load it when you need a tool's exact form, or when adding one. rc semantics are never here — the
@@ -125,7 +125,7 @@ Editors live in a Telegram forum group: one topic = one editor = one live sessio
   shipped range and notifies each contributing editor — an editor's job on
   notify is the smoke test (bullets below). GREEN/RED leg internals, range
   math, blame attribution, journal vocabulary: `s2-swap-journal-spec.md`
-  §Fan-out legs (re-homed v0.4.80, lens B F4).
+  §Fan-out legs.
 - Editors own testing THEIR features on notification: SMOKE TESTS against the
   swapped binary running on this box (the cargo ban itself = editor.md §Box law, one
   statement). Failures funnel back through blame attribution (`oc-fanout fanout`
@@ -166,7 +166,7 @@ to another session, another role's topic, the forum General area, an unrelated c
 **The smoke-verdict rules and their incident history are canonical at `editor-smoke.md`
 §Smoke-verdict rules — read them there before writing or judging a verdict.** The subject list
 lives in that heading and nowhere else: a pointer that re-enumerates it drifts the moment the
-section grows (this one did, twice — c29 lens G).
+section grows.
 
 ## Glossary — official terms (v0.4.62; one concept = one name)
 
@@ -220,12 +220,10 @@ HARVEST role is RETIRED. Fork branch lifecycle is still Triage's
   defines — test ontology (§Test ontology), infra terms (`reference-glossary.md`), roles
   (Editor/HQ/Triage/Toolsmith/Shipper/Reviewer lenses), gate colors (GREEN/RED with run
   receipt), phases, tool names. No ad-hoc synonyms; a NEW concept is proposed via the poll
-  format and named on owner word. Reviewer A (REDUNDANCY + ONTOLOGY) enforces this lens-side.
-- **Context Manifest Curation (`reference-fleet-reload.md`).** What survives compaction and what does not is stated there.
+  format and named on owner word. Reviewer A enforces this lens-side.
 - ONLY HQ edits skill files. **The set is DERIVED, never enumerated:** every `*.md` in the skill
-  directory, plus `war-stories.md` at the profile root. A hand-maintained list goes stale silently —
-  **the enumeration below is a convenience INDEX, never the authority**: a file on disk is HQ-only
-  whether or not it appears here.
+  directory, plus `war-stories.md` at the profile root. A hand-maintained list goes stale silently:
+  a file on disk is HQ-only whether or not it appears here.
 
 - **EVERY ABSENCE ASSERTION NAMES A POSITIVE CONTROL (c31, 2026-12-02).** A claim that something is
   NOT there — `grep` → 0 hits, a file missing, a marker absent from a binary, a flag not supported —
@@ -257,7 +255,7 @@ HARVEST role is RETIRED. Fork branch lifecycle is still Triage's
 - ONE formal SMOKE verdict per editor-feature lane: exactly one PASS/FAIL;
   duplicate confirmations are noise (#1227 lane double-report, 2026-08-26).
 - SMOKE-EVIDENCE PRECEDENCE (v0.4.18): prefer smoke tests verifiable from LOGS over those requiring human verification. A machine-checkable verdict — CI run conclusion via API, parsed build/test logs, captured runtime or endpoint output — outranks "a human said it passed"; request human confirmation ONLY where logs genuinely cannot cover the claim (visual rendering, interactive UX), and then name EXACTLY what to observe. Design smoke captures to be self-sufficient: every claim cites run id + sha + step evidence, so any verdict is re-derivable from logs alone. Source-precedence ranks EVIDENCE quality only — it never conflates kinds: a green CI/build log stays CODE-TEST/build evidence and substitutes nothing for a behavioral SMOKE pass.
-- **CI GATE (v0.4.22, re-scoped 2026-12-09): no commit leaves a lane for `main` until its worktree passed the CI gate** — and CI is the only executor, never local (Box law; local cargo in ANY form is a violation; Compiler role RETIRED 2026-08-28). The evidence is the GREEN `gate.yml` run on the head branch. One red = fix cycle, not a landing. Gate covers shipworthiness only; the SMOKE pass remains a required condition, and the editor closes the fork issue on it (§PR SHIPMENT LAW). **The triad's flags, the `lint` / `rust-tests` split and the DELETED `--all-features` test leg are `editor.md`'s** — one copy, there.
+- **CI GATE (v0.4.22, re-scoped 2026-12-09): no commit leaves a lane for `main` until its worktree passed the CI gate** — and CI is the only executor, never local (`editor.md §Box law — no local cargo, ever`). The evidence is the GREEN `gate.yml` run on the head branch. One red = fix cycle, not a landing. Gate covers shipworthiness only; the SMOKE pass remains a required condition, and the editor closes the fork issue on it (§PR SHIPMENT LAW). **The triad's flags, the `lint` / `rust-tests` split and the DELETED `--all-features` test leg are `editor.md`'s** — one copy, there.
 - Issue-first, no exceptions (2026-08-25; routing revised 2026-10-09): a DISCOVERED problem gets its issue FILED before any fix work starts — tracker per ISSUE ROUTING above (our own two trackers). Discoverer files it (symptom + evidence) after the duplicate sweep above; fixer claims per the ISSUE ROUTING claiming row above (assignment + `Issue-Ref` trailer + ledger `claim` row); sanctioned carve-outs are named there. Covers task starts (`editor.md` Phase 1) AND mid-loop finds: red-build bugs, failed smoke tests, defects in another editor's feature.
 - Continuous Issue Relationship Linking (owner 2026-09-16; creation gate 2026-09-25; `--root` 2026-09-26): whenever a parent subsystem relationship, blocker dependency, or child sub-issue is established or discovered at ANY point in the lifecycle, the lane identifying it MUST establish native links in the same turn via `gh issue edit <issue> --parent <parent-issue>` and/or `--add-blocked-by <blocker-issue>`.
   **CREATION-TIME PARENT GATE (three legs) — `triage.md` §Duty T5 owns the duty and its predicates; `reference-backstops.md` carries the legs. This is the LAW, the table is the sweep:** a `fix(`/`bug(`-titled issue MUST declare its origin, its assignee and (where one exists) its native parent ON or IMMEDIATELY AFTER the creating command. **A DECLARED root or orphan is legal; a SILENT one is the violation.** A `--root` object must RESOLVE, or the flag is `--no-parent` in better clothes; and a lane that delegates the ARGUMENT to the tool still owns the VERIFICATION — read the created issue back and confirm the assignee and the native parent actually landed (`gh issue view <N> --json assignees,parent`), because a no-op that returns rc 0 is exactly the failure the assignment leg exists to catch.

@@ -170,23 +170,15 @@ Bump propagation mechanics (B-F4 v0.4.96 — moved out of the table cell):
 
 ## Duty 4 — Poll workers for skill input (Direct Persistence & Ledger Intake)
 
-**MOVED 2026-09-27.** The intake contract — the channels a proposal arrives on, the closure
-determination, the validation triple-check, the per-lens census and the checkable completion
-formula — now lives at `docs/instruments/review-rotation.md` **in the meta-factory repo
-(`/root/agent-factories/`), NOT resolvable from this skill tree**. Authored by the Review
-Rotation instrument lane (owner order 2026-09-27). Do not restate the contract here — a second
-copy is the drift this carve removed.
+**Duty 4 intake = `tools/state/oc-review-persist check-cycle` + the in-corpus `review-lenses.md`.**
 
-> **⚠ NOT OPERATIVE FOR THIS FACTORY (Duty-6 I-1, measured 2026-10-01).** The carve above
-> names `tools/review.py` as THE executable. **That file does not exist in this skill tree**, and
-> the real engine (`/root/agent-factories/tools/review.py`) hardcodes its cycle root to its own
-> repo (`REPO_ROOT = Path(__file__).resolve().parent.parent`), so it answers *"Cycle … not
-> found"* about cycles sitting on disk here. Its adoption census reports this factory
-> `0/5 … ABSENT`, and its lens catalog (14 lenses / 6 families) is not ours (11). **The OPERATIVE
-> carriers are `tools/state/oc-review-persist` and `tools/state/oc-review-persist check-cycle`,
-> with the in-corpus catalog `review-lenses.md`** — the pointer above is kept because the
-> contract is real and lives elsewhere; its claim of a WIRED executable does not survive
-> measurement.
+> **⚠ NOT OPERATIVE FOR THIS FACTORY.** The meta-factory contract at
+> `docs/instruments/review-rotation.md` (`/root/agent-factories/`, NOT resolvable from this tree)
+> is that factory's, not ours: its engine (`/root/agent-factories/tools/review.py`) answers
+> *"Cycle … not found"* about cycles sitting on disk here, and its lens catalog is not ours.
+> **The OPERATIVE carriers are `tools/state/oc-review-persist` and
+> `tools/state/oc-review-persist check-cycle`, with the in-corpus catalog `review-lenses.md`.**
+> Do not restate that contract here — a second copy is the drift this carve removed.
 
 What STAYS at this factory, because it is process law about US and not about the instrument:
 
@@ -226,7 +218,7 @@ What STAYS at this factory, because it is process law about US and not about the
   reading nothing and reporting clean.
   **(Tool half, 2026-11-19.)** `oc-review-persist` carries NO channel/proposal concept —
   `grep -cniE 'proposal|channel|declared' tools/state/oc-review-persist` returns **0** over the
-  whole file (650 lines at v0.4.395), and `check-cycle` emits a lens census only. The "instrument
+  whole file, and `check-cycle` emits a lens census only. The "instrument
   REFUSES" wording describes `review.py`, which the ⚠ banner above already declares non-operative
   here. Until a carrier closes it, **the declared-channel refusal is a MANUAL duty of the HQ
   lane**, discharged by the cycle-manifest's hand-run intake read. Stated because a carve must not
