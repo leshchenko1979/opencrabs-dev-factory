@@ -269,6 +269,180 @@ SLOW = frozenset({
 TIMEOUTS = dict(TOOLS)
 
 # ---------------------------------------------------------------------------
+# factory #437: THE SLOW TIER IS PATH-SCOPED, NOT BLIND
+# ---------------------------------------------------------------------------
+# THE DEFECT THIS SECTION EXISTS FOR. `SLOW` below marks tools whose
+# `--selftest` takes minutes. `pytest.ini` carries `-m "not slow"`, so EVERY
+# SLOW leg is deselected on EVERY gate run, whatever the lane changed. A lane
+# that rewrote `oc-ship`'s chain-wake path got a green gate having executed
+# ZERO of oc-ship's 633 selftest legs (55 of them `wake-*`) -- the exact
+# "green battery over a tool nothing was driving" shape this module has been
+# fixing since #304, one layer up. The SLOW mark was doing the job of "do not
+# pay 25 minutes for an unrelated doc edit" and, as a side effect, of "never
+# test these tools here at all".
+#
+# THE FIX: the SLOW mark becomes CONDITIONAL on whether that tool's own
+# dependency closure was touched in the gate's range. A SLOW tool whose files
+# changed in the range ships its leg UNMARKED, so `-m "not slow"` no longer
+# deselects it and the gate runs it. Nothing else changes: a SLOW leg nobody
+# touched keeps its mark and stays deselected.
+#
+# WHAT THE RANGE IS
+#   base = $OC_GATE_BASE when set (a sha or ref -- the caller states its range)
+#          else `git merge-base origin/main HEAD`
+#          else the range is UNAVAILABLE.
+#   touched = `git diff --name-only <base>` (committed, staged AND worktree:
+#          the base-to-worktree diff, so an uncommitted edit wakes its tool
+#          too) plus untracked files under `tools/`
+#          (`git ls-files --others --exclude-standard`).
+#          `tools/tests/battery-last.json` is EXCLUDED: every battery run
+#          rewrites it, so including it would wake on every run for no reason.
+#   EMPTY OR UNAVAILABLE RANGE -> the behaviour before #437, exactly: every
+#          SLOW leg stays deselected. That is what makes the change cost-free
+#          on `main` and on a clean tree, and it is asserted below -- a
+#          worktree whose base cannot be resolved must not silently begin
+#          running a 25-minute tier.
+#
+# WHAT COUNTS AS "THAT TOOL'S FILES"
+#   the tool file itself, plus `lib.cache.sourced_libs()`'s TRANSITIVE closure
+#   of `tools/lib/*` and `tools/tests/*` -- the same closure the #197 selftest
+#   cache hashes, so "what this tool depends on" has ONE definition in this
+#   suite rather than two that can drift apart. That mapping is the honest one:
+#   a change to `tools/lib/oc-deploy-lib.sh` wakes oc-ship, oc-swap and
+#   oc-fanout because all three source it; a change to `tools/lib/oc-log.sh`
+#   wakes every SLOW leg, because every SLOW leg sources it -- which is exactly
+#   what a shared-library edit should do (widest blast radius of any edit, and
+#   before #437 it cost ZERO SLOW legs).
+#   Over-inclusion is the safe direction: a leg woken too often costs wall
+#   time, a leg NOT woken because a dep went unseen costs coverage. So the
+#   closure is lib.cache's (inclusive by its own docstring) and never a
+#   hand-maintained list that can go stale.
+#
+# THE ESCAPE HATCH: `OC_GATE_ALL_SLOW=1` wakes EVERY SLOW leg, range ignored.
+#   `python3 -m pytest -m slow` is the whole-suite request; this env var is for
+#   a gate-shaped run that wants the tier inside the gate's own `-n 4`.
+
+_GIT_TIMEOUT_S = 30
+_ENV_GATE_BASE = "OC_GATE_BASE"
+_ENV_ALL_SLOW = "OC_GATE_ALL_SLOW"
+
+
+def _git(root, *args):
+    """stdout of a git call in ``root``, or ``None`` when git cannot answer.
+
+    Every failure mode (git missing, not a repo, bad sha, timeout) returns
+    ``None`` rather than raising: this runs at COLLECTION time, and a
+    collection-time exception would turn a missing `origin/main` into an
+    import error that kills the whole battery. ``None`` reads as "range
+    unavailable", which the caller turns into "keep the current behaviour".
+    """
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(root), *args],
+            capture_output=True, text=True, timeout=_GIT_TIMEOUT_S)
+    except Exception:
+        return None
+    if proc.returncode != 0:
+        return None
+    return proc.stdout
+
+
+def _gate_base(root):
+    """``(base, source)`` for the gate's diff range; ``(None, why)`` when none.
+
+    ``$OC_GATE_BASE`` WINS over the merge-base, because a caller who sets it is
+    stating the range explicitly (an A/B harness, a PR against another base, a
+    lane whose origin/main has moved). It is taken verbatim and VERIFIED by the
+    diff call rather than validated here: a bogus sha makes `git diff` fail,
+    which yields ``None``, which is the safe direction.
+    """
+    env = os.environ.get(_ENV_GATE_BASE, "").strip()
+    if env:
+        return env, _ENV_GATE_BASE
+    out = _git(root, "merge-base", "origin/main", "HEAD")
+    if out and out.strip():
+        return out.strip().splitlines()[0], "merge-base origin/main HEAD"
+    return None, "no %s and no 'origin/main' merge-base" % _ENV_GATE_BASE
+
+
+def _touched_paths(root):
+    """Repo-relative paths touched in the gate range; ``None`` if unavailable.
+
+    ``None`` (unavailable) and ``frozenset()`` (an empty diff) mean the same
+    thing to the caller -- wake nothing -- but stay distinct so a test can tell
+    "the range could not be resolved" from "the range resolved to nothing":
+    the first is a fallback, the second is a clean tree.
+    """
+    base, _why = _gate_base(root)
+    if base is None:
+        return None
+    diff = _git(root, "diff", "--name-only", base)
+    if diff is None:
+        return None
+    touched = {ln.strip() for ln in diff.splitlines() if ln.strip()}
+    others = _git(root, "ls-files", "--others", "--exclude-standard", "--", "tools")
+    for ln in (others or "").splitlines():
+        if ln.strip():
+            touched.add(ln.strip())
+    # Rewritten by every battery run -- see the block comment above.
+    touched.discard("tools/tests/battery-last.json")
+    return frozenset(touched)
+
+
+def _slow_dependency_closure(tool):
+    """``{repo-relative paths}`` whose change must wake ``tool``'s SLOW leg.
+
+    The tool's own file plus the transitive `tools/lib` / `tools/tests`
+    closure from `lib.cache.sourced_libs`. `lib.cache` is imported LAZILY: it
+    is a pytest plugin registered by conftest, and importing it any earlier
+    than conftest has registered it re-creates the rewrite ordering defect
+    conftest.py:58 documents.
+    """
+    from lib import cache as _cache
+    path = cf.tool_path(tool)
+    closure = {path.resolve().relative_to(cf.REPO_ROOT).as_posix()}
+    closure.update(_cache.sourced_libs(path))
+    return frozenset(closure)
+
+
+def _woken_slow_tools(touched, closures, all_slow=False):
+    """The SLOW legs this gate must RUN, as a frozenset.
+
+    Pure on purpose, so every rule below is driven by a test with synthetic
+    inputs and none of it depends on the live checkout's git state:
+
+    * ``all_slow`` (``OC_GATE_ALL_SLOW=1``) -> every SLOW leg;
+    * ``touched`` is None or empty -> NOTHING wakes (the #437 fallback: a clean
+      tree and an unresolvable range both behave as they did before the fix);
+    * otherwise -> every SLOW leg whose closure intersects ``touched``.
+    """
+    if all_slow:
+        return frozenset(closures)
+    if not touched:
+        return frozenset()
+    return frozenset(tool for tool, closure in closures.items()
+                     if closure & touched)
+
+
+# Only SLOW members that are genuinely legs of this module can be woken: a name
+# in SLOW with no TOOLS row (`oc-questions`, deliberately absent -- see the
+# comment above SLOW) has no path to mark or unmark.
+_SLOW_LEGS = frozenset(t for t in SLOW if t in TIMEOUTS)
+_SLOW_CLOSURES = {t: _slow_dependency_closure(t) for t in sorted(_SLOW_LEGS)}
+_GATE_TOUCHED = _touched_paths(cf.REPO_ROOT)
+SLOW_AWOKEN = _woken_slow_tools(
+    _GATE_TOUCHED, _SLOW_CLOSURES,
+    all_slow=os.environ.get(_ENV_ALL_SLOW) == "1")
+
+if SLOW_AWOKEN:
+    # Never silent: a gate that has just decided to run ten-minute legs says so
+    # on the collection output, so the wall time has a visible cause.
+    print("[#437] slow tier woken for %d leg(s) touched in %s: %s"
+          % (len(SLOW_AWOKEN), _gate_base(cf.REPO_ROOT)[0] or "<unavailable>",
+             ", ".join(sorted(SLOW_AWOKEN))))
+
+
+# ---------------------------------------------------------------------------
 # THE DECLARED LOAD-SENSITIVE SET: the legs that get ONE bounded retry, and why
 # a retry is the honest reading rather than a mask over a wrapper defect
 # ---------------------------------------------------------------------------
@@ -499,11 +673,29 @@ WRAPPER_SLOTS = _wrapper_slots()
 # be a false claim about them, and a group marker would only bind under
 # `--dist loadgroup`, where a whole lane pinned to one worker is exactly the
 # scheduling this module stopped doing.
+def _leg_marks(tool, woken):
+    """The marks one ``tool`` leg carries: SLOW unless ``woken`` frees it (#437).
+
+    One function so the rule is testable with synthetic sets -- the real
+    decision depends on the live checkout's git range, and a leg that could
+    only be exercised on a tree with the right diff would be untested in CI.
+    """
+    return (pytest.mark.slow,) if tool in SLOW and tool not in woken else ()
+
+
 PARAMS = [
     pytest.param(
         tool,
         id=tool,
-        marks=((pytest.mark.slow,) if tool in SLOW else ()),
+        # #437: the SLOW mark is CONDITIONAL. A tool in SLOW stays deselected
+        # UNLESS its own dependency closure was touched in the gate range
+        # (SLOW_AWOKEN, computed above) -- then it ships UNMARKED so `-m "not
+        # slow"` no longer drops it. With an empty or unresolvable range
+        # SLOW_AWOKEN is empty and every SLOW leg is deselected exactly as
+        # before #437. The mark decision has to happen HERE, at parametrize
+        # time: a fixture cannot undo `-m "not slow"`, because addopts'
+        # selection has already run by the time a fixture is built.
+        marks=_leg_marks(tool, SLOW_AWOKEN),
     )
     for tool, _ in TOOLS
 ]
@@ -1175,34 +1367,234 @@ def test_every_table_row_is_parsed_so_no_row_escapes_the_sizing_guard():
             % (tool, parsed[tool][0], bound))
 
 
+def _loaded_headroom_failures(rows, slow_tools):
+    """The #381/#437 sizing failures for a ``{tool: (bound, comment)}`` table.
+
+    Split out of the test so a MUTATION CONTROL can drive the same rule with a
+    table whose SLOW row lost its token -- the property the guard exists for is
+    "a SLOW row without a measured loaded figure reddens", and a guard that
+    only ever sees the good table cannot show that it bites.
+
+    TWO rules, one pass:
+      * every SLOW row MUST declare a ``loaded=`` figure (#437 -- the hole: the
+        loop below used to ``continue`` on a row with no token, so the ten
+        SLOW rows, the ones the gate most needs to size honestly, were the
+        only ones the law could not see);
+      * any row that declares one must clear ``2x`` headroom on it (#381).
+    """
+    failures = []
+    for tool, (bound, comment) in sorted(rows.items()):
+        m = _LOADED_RE.search(comment)
+        if not m:
+            if tool in slow_tools:
+                failures.append(
+                    "%s is a SLOW-tier leg but its row declares NO `loaded=` "
+                    "figure, so the #381 sizing law cannot be checked against "
+                    "it (#437)" % tool)
+            continue
+        loaded = float(m.group("secs"))
+        if loaded <= 0:
+            failures.append(
+                "%s declares a non-positive loaded figure: %r" % (tool, comment))
+            continue
+        ratio = bound / loaded
+        if ratio < MIN_LOADED_HEADROOM:
+            failures.append(
+                "%s: bound %d s / loaded %.2f s = %.2fx, under the %.1fx the "
+                "module's own header requires (#381)"
+                % (tool, bound, loaded, ratio, MIN_LOADED_HEADROOM))
+    return failures
+
+
+def test_deleting_a_slow_rows_loaded_token_reddens_the_guard():
+    """MUTATION CONTROL for the #437 hole in the #381 guard.
+
+    Drive the SAME rule the live test applies with one synthetic table: a SLOW
+    row whose comment carries no ``loaded=`` token. Before this fix the guard
+    ``continue``d past it and reported zero failures -- the hole #437 names.
+    """
+    rows = {"oc-fake-slow": (600, " 123 s  no measured figure here")}
+    failures = _loaded_headroom_failures(rows, {"oc-fake-slow"})
+    assert failures, (
+        "a SLOW row with no loaded= token passed the headroom guard -- the "
+        "#437 hole is open again")
+    assert any("oc-fake-slow" in f for f in failures), (
+        "the guard reddened without naming the offending SLOW row: %r" % (failures,))
+    # Control in the other direction: the same comment with a token that clears
+    # 2x is clean, and one that does not is caught by #381's ratio rule.
+    assert _loaded_headroom_failures(
+        {"oc-fake-slow": (600, " loaded=120.0 s")}, {"oc-fake-slow"}) == []
+    assert _loaded_headroom_failures(
+        {"oc-fake-slow": (600, " loaded=500.0 s")}, {"oc-fake-slow"})
+
+
 def test_every_declared_loaded_figure_has_at_least_2x_headroom():
     """THE LAW: ``bound / loaded_comment >= 2.0``, checked per declaring row.
 
     This is the assertion #381 was filed for. A row that records a loaded figure
     and then bounds under 2x it is red on a loaded box by construction -- the
     failure mode that trained two lanes to hunt a bug that did not exist.
+
+    #437 CLOSED THE HOLE IN IT: the old loop did ``if not m: continue``, so a
+    row that declared NO figure was simply unchecked -- which meant the SLOW
+    tier, whose bounds are the largest and were justified by nothing measurable,
+    was exactly what the law could not see (``oc-ship``'s 900 s had no measured
+    wall behind it at all). Every SLOW row must now DECLARE a figure, and the
+    rule lives in ``_loaded_headroom_failures`` so the mutation control below
+    drives the same code rather than a copy of it.
     """
     parsed = _parsed_tool_rows()
-    checked, failures = [], []
-    for tool, (bound, comment) in sorted(parsed.items()):
-        m = _LOADED_RE.search(comment)
-        if not m:
-            continue
-        loaded = float(m.group("secs"))
-        assert loaded > 0, "%s declares a non-positive loaded figure: %r" % (tool, comment)
-        checked.append(tool)
-        ratio = bound / loaded
-        if ratio < MIN_LOADED_HEADROOM:
-            failures.append(
-                "%s: bound %d s / loaded %.2f s = %.2fx, under the %.1fx the "
-                "module's own header requires (#381)" % (tool, bound, loaded, ratio, MIN_LOADED_HEADROOM))
+    slow_legs = {t for t, _ in TOOLS if t in SLOW}
+    failures = _loaded_headroom_failures(parsed, slow_legs)
     assert not failures, (
-        "a bound is sized under the loaded figure it records:\n  "
-        + "\n  ".join(failures))
-    # Non-vacuity: the rows this issue resized must be among the checked set, so
+        "the #381/#437 sizing law is violated:\n  " + "\n  ".join(failures))
+
+    checked = [t for t, (_b, c) in sorted(parsed.items()) if _LOADED_RE.search(c)]
+    # Non-vacuity: the rows #381 resized must be among the checked set, so
     # deleting their `loaded=` token turns this into a red rather than a no-op.
     missing = [t for t in _REQUIRED_LOADED_DECLARATIONS if t not in checked]
     assert not missing, (
         "these rows no longer declare a machine-readable loaded figure, so the "
         "#381 law can no longer be checked against them: %s (checked: %s)"
         % (missing, checked))
+    missing_slow = sorted(slow_legs - set(checked))
+    assert not missing_slow, (
+        "these SLOW-tier rows declare no loaded= figure (#437): %s"
+        % (missing_slow,))
+
+
+# ---------------------------------------------------------------------------
+# #437: THE PATH-SCOPED SLOW TIER, DRIVEN WITH SYNTHETIC INPUTS
+# ---------------------------------------------------------------------------
+# Every rule of the wiring is driven here with SYNTHETIC inputs. A leg that
+# could only be exercised on a checkout
+# whose `git diff` happened to name the right tool would be untested on the
+# night it mattered. So `_woken_slow_tools`, `_gate_base` and `_leg_marks` are
+# pure (or take the repo root as a parameter) and are driven here directly.
+
+# A two-tool stand-in for SLOW_CLOSURES: oc-a owns its own file, oc-b sources
+# a shared lib that oc-a also sources, and oc-c shares nothing with either.
+_CLOSURES = {
+    "oc-a": frozenset({"tools/x/oc-a", "tools/lib/oc-shared.sh"}),
+    "oc-b": frozenset({"tools/x/oc-b", "tools/lib/oc-shared.sh"}),
+    "oc-c": frozenset({"tools/x/oc-c"}),
+}
+
+
+def test_a_touched_slow_tool_is_woken_and_its_untouched_neighbours_are_not():
+    woken = _woken_slow_tools(frozenset({"tools/x/oc-a"}), _CLOSURES)
+    assert woken == {"oc-a"}, (
+        "touching oc-a's own file woke %r -- it must wake oc-a and nothing "
+        "else (#437)" % (sorted(woken),))
+
+
+def test_a_shared_lib_change_wakes_every_tool_that_sources_it():
+    """The case #437 exists for: a shared lib has the widest blast radius."""
+    woken = _woken_slow_tools(frozenset({"tools/lib/oc-shared.sh"}), _CLOSURES)
+    assert woken == {"oc-a", "oc-b"}, (
+        "a shared-lib edit woke %r -- it must wake EVERY leg that sources it "
+        "and only those (#437)" % (sorted(woken),))
+
+
+def test_an_unrelated_change_wakes_nothing():
+    woken = _woken_slow_tools(frozenset({"docs/README.md"}), _CLOSURES)
+    assert woken == frozenset(), (
+        "an unrelated doc change woke %r slow legs -- the tier must stay "
+        "deselected (#437)" % (sorted(woken),))
+
+
+def test_an_empty_or_unavailable_range_wakes_nothing():
+    """THE FALLBACK: pre-#437 behaviour, exactly, on a clean tree."""
+    assert _woken_slow_tools(frozenset(), _CLOSURES) == frozenset(), (
+        "an EMPTY range woke slow legs -- a clean tree must behave exactly as "
+        "it did before #437 (#437)")
+    assert _woken_slow_tools(None, _CLOSURES) == frozenset(), (
+        "an UNAVAILABLE range (no OC_GATE_BASE, no origin/main merge-base) woke "
+        "slow legs -- it must fall back to deselecting the whole tier (#437)")
+
+
+def test_the_all_slow_hatch_wakes_the_whole_tier_regardless_of_the_range():
+    woken = _woken_slow_tools(frozenset(), _CLOSURES, all_slow=True)
+    assert woken == frozenset(_CLOSURES), (
+        "OC_GATE_ALL_SLOW=1 woke %r -- it must wake every SLOW leg (#437)"
+        % (sorted(woken),))
+
+
+def test_the_leg_mark_is_conditional_on_the_woken_set():
+    """``_leg_marks`` is the single place the SLOW mark is decided."""
+    assert _leg_marks("oc-ship", frozenset()) == (pytest.mark.slow,), (
+        "an untouched SLOW leg lost its mark -- it must stay deselected")
+    assert _leg_marks("oc-ship", frozenset({"oc-ship"})) == (), (
+        "a WOKEN SLOW leg kept its mark -- it would stay deselected")
+    assert _leg_marks("oc-seal", frozenset()) == (), (
+        "a fast leg was given the slow mark")
+
+
+def test_the_slow_closures_name_real_files_and_cover_every_slow_leg():
+    """The live closure table must be non-vacuous, and every entry a real path.
+
+    A closure that resolved to an empty set (a renamed tool, a broken
+    ``tool_path`` lookup) would mean "this leg never wakes" -- the original
+    #437 bug, restored silently. So: every SLOW leg has a closure, every path
+    in it exists, and each leg's own file is in its own closure.
+    """
+    assert _SLOW_CLOSURES, "no SLOW closures were built"
+    for tool, closure in _SLOW_CLOSURES.items():
+        assert closure, (
+            "%s has an EMPTY closure -- a change to its own file could never "
+            "wake it, i.e. #437 is unfixed for that leg" % tool)
+        own = cf.tool_path(tool).resolve().relative_to(cf.REPO_ROOT).as_posix()
+        assert own in closure, (
+            "%s's own file %s is not in its closure %r" % (tool, own, sorted(closure)))
+        missing = [rel for rel in closure
+                   if not (cf.REPO_ROOT / rel).exists()]
+        assert not missing, (
+            "%s's closure names paths that do not exist: %r" % (tool, missing))
+    # And the map covers every SLOW leg that has a TOOLS row.
+    legs = {t for t, _ in TOOLS if t in SLOW}
+    assert set(_SLOW_CLOSURES) == legs, (
+        "the closure table covers %r but the SLOW legs are %r"
+        % (sorted(_SLOW_CLOSURES), sorted(legs)))
+
+
+def test_a_shared_lib_really_wakes_the_ship_legs():
+    """The #437 case, on the LIVE closures: oc-deploy-lib.sh -> the ship trio."""
+    woken = _woken_slow_tools(
+        frozenset({"tools/lib/oc-deploy-lib.sh"}), _SLOW_CLOSURES)
+    assert {"oc-ship", "oc-swap", "oc-fanout"} <= set(woken), (
+        "editing tools/lib/oc-deploy-lib.sh woke only %r -- the three tools "
+        "that source it must all be woken (#437)" % (sorted(woken),))
+    only_ship = _woken_slow_tools(
+        frozenset({"tools/ship/oc-ship"}), _SLOW_CLOSURES)
+    assert "oc-ship" in only_ship, (
+        "editing tools/ship/oc-ship itself did NOT wake its own leg (#437)")
+
+
+def test_the_battery_receipt_path_never_wakes_a_slow_leg():
+    """``battery-last.json`` is rewritten by every run: it must not wake.
+
+    If it did, the first gate run would wake every tool that names it and the
+    tier would be re-admitted on every subsequent run -- the #437 defect with a
+    new cause.
+    """
+    assert "tools/tests/battery-last.json" not in (_GATE_TOUCHED or frozenset()), (
+        "the battery receipt is in the touched set -- every run would wake a "
+        "slow leg (#437)")
+
+
+def test_the_gate_base_prefers_the_env_and_falls_back_safely(tmp_path, monkeypatch):
+    """``OC_GATE_BASE`` wins; a bogus one yields NO range, not a crash."""
+    monkeypatch.setenv("OC_GATE_BASE", "origin/main")
+    base, why = _gate_base(tmp_path)
+    assert (base, why) == ("origin/main", "OC_GATE_BASE"), (
+        "OC_GATE_BASE was not honoured: %r" % ((base, why),))
+    # A directory that is not a git repo: no merge-base, and OC_GATE_BASE unset.
+    monkeypatch.delenv("OC_GATE_BASE", raising=False)
+    base, why = _gate_base(tmp_path)
+    assert base is None, (
+        "a non-repo tree resolved a gate base %r -- it cannot" % (base,))
+    # And a bogus OC_GATE_BASE makes the diff unresolvable, which the caller
+    # reads as "wake nothing" rather than as a crash.
+    monkeypatch.setenv("OC_GATE_BASE", "no-such-ref-xyz")
+    assert _touched_paths(tmp_path) is None, (
+        "an unresolvable OC_GATE_BASE produced a touched set instead of None")
