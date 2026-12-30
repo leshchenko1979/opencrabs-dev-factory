@@ -32,6 +32,6 @@
 
 ## Companion files — the cross-role law
 
-Seven companions, `reference-fleet-*.md`, one per subject: attribution, build-ship, delivery, design-gate, ops, reload, routing. **Each opens with its own `## ` heading list, so the map is a READ of the file, never a census kept here** — `grep -n '^## ' reference-fleet-*.md`. A hand-maintained index of headings is a copy of a lookup the environment already answers, and this one had drifted: five of its seven per-file counts were wrong.
+Seven companions, `reference-fleet-*.md`, one per subject: attribution, build-ship, delivery, design-gate, ops, reload, routing. `reference-fleet-design-gate.md` is a POINTER since v0.4.439 — the design gate moved whole into `editor.md` §Design gate. **Each opens with its own `## ` heading list, so the map is a READ of the file, never a census kept here** — `grep -n '^## ' reference-fleet-*.md`. A hand-maintained index of headings is a copy of a lookup the environment already answers, and this one had drifted: five of its seven per-file counts were wrong.
 
 Every heading is byte-identical to the one this register carried, so every inbound `§` citation resolves.
