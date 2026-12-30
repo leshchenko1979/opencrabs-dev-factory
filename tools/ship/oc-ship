@@ -34,6 +34,16 @@
 #                    ff-merge, no tip pin, no landing lock. It still refuses
 #                    rc 5 when the sha is NOT an ancestor — the flag asserts a
 #                    fact, it does not waive the check.
+#                    factory #457: this is THE SHIPPER's verb and only the
+#                    shipper's. A lane whose roster role is `editor` is
+#                    REFUSED rc 3 at arm, before anything is dispatched, with
+#                    the hand-back named: land with oc-land, then STOP and let
+#                    the SHIPPER ship the landed sha (editor.md §Phase 5). The
+#                    check reads the ARMING process's OPENCRABS_SESSION_ID, not
+#                    OC_ACTOR — the latter is defaulted from the shipped sha's
+#                    Session-Id trailer, i.e. the authoring editor. A lane the
+#                    roster cannot name is not refused; the skip is disclosed
+#                    on stderr as "unmeasurable, not clean".
 #
 #   --priority low|normal  Scheduling class for the chain and every child it
 #                    forks (default: low = nice 19 + I/O class idle). A chain is
@@ -2324,6 +2334,86 @@ CHAIN_INTENT=1
 FREEZE_FILE="${OC_SHIPCHAIN_FREEZE_FILE:-${OC_DEV_STATE:-$HOME/.opencrabs/profiles/ops/opencrabs-dev}/.fork-freeze}"
 if [ -f "$FREEZE_FILE" ] && [ "${OC_SHIPCHAIN_FREEZE_OVERRIDE:-0}" != "1" ]; then
   die "FREEZE — fork rebase window is open (plan step 3); new chains are blocked. Remove $FREEZE_FILE at unfreeze, or set OC_SHIPCHAIN_FREEZE_OVERRIDE=1 for an HQ-sanctioned exception." 3
+fi
+
+# ---- factory #457: AN EDITOR MUST NOT BE ABLE TO ARM A SHIP CHAIN ----------
+# Measured 2026-12-30 (lane cbdfde4a, finding D4-8, chain
+# CHAIN-c39e1223-20261230T145712Z): an EDITOR lane armed `oc-ship --from-main`
+# after an rc-3 wake. The chain ran to a clean swap, so its completion notify
+# was byte-identical to a legitimate shipper chain; the ONLY record of the
+# violation was the arming lane's own transcript, which no gate reads.
+# editor.md §Phase 5 is explicit — "Then stop. ... An editor that arms a chain,
+# runs oc-ship, or waits on a swap has taken work it does not own" — and the
+# verb table lists `oc-ship --from-main` as THE SHIPPER's verb, "listed so you
+# recognise it in a hand-back. You never invoke it". c34 landed only the TEXT
+# half (reference-ship-traps.md, v0.4.445); this is the half that observes.
+#
+# WHOSE IDENTITY IS CHECKED: `OPENCRABS_SESSION_ID`, NEVER `OC_ACTOR`.
+# `ship_chain_default_actor()` (:28xx) DEFAULTS OC_ACTOR from the `Session-Id`
+# trailer on the sha being shipped — i.e. from the EDITOR that AUTHORED the
+# commit. Measured over the live ledger: 393 chains carry `actor defaulted to
+# <an editor uuid>`, against 84 unrostered, 30 hq, 8 toolsmith, 7 shipper. A
+# role check on OC_ACTOR would refuse every LEGITIMATE shipper arm, which is
+# the one thing #457 says must never happen ("the SHIPPER must never see a
+# refusal for a legitimate arm"). The arming PROCESS is the only thing that
+# knows who armed it, and it says so in OPENCRABS_SESSION_ID.
+#
+# PLACEMENT IS LOAD-BEARING: this sits BEFORE `shipchain_ensure_detached`
+# (:25xx), because that call re-execs into a transient systemd service whose
+# `--setenv` carries exactly TWO variables (OC_SHIPCHAIN_DETACHED and
+# OC_SHIPCHAIN_LOG — #454, measured: a service starts with the caller's
+# exported env DROPPED). A guard placed after it would read
+# OPENCRABS_SESSION_ID as unset in exactly the production shape it exists to
+# police — an agent tool call inside the daemon's unit cgroup — and would
+# answer `unknown` forever.
+#
+# rc 3 = PRECONDITION, the same class and the same placement as the FREEZE
+# guard above: nothing was dispatched, nothing was gated, nothing was swapped,
+# and rc 3 is not re-armed, so a refused editor cannot loop. The message names
+# the HAND-BACK, which is the point: the remedy is an executable verb the lane
+# may call (`oc-land`, then stop), never "you are not allowed".
+#
+# UNMEASURABLE IS NOT CLEAN: an unset OPENCRABS_SESSION_ID, a ledger the roster
+# cannot read (rc 3), a uuid that is not on the roster (rc 1 NO-MATCH — which
+# is what every cron-armed chain on this box is), all answer `unknown`, and the
+# run DISCLOSES the skip rather than refusing (which would take out every
+# cron-armed chain) or passing silently (absence read as clean).
+shipchain_arming_lane_role() { # prints the ARMING process's roster role, or "unknown"
+  local u="${OPENCRABS_SESSION_ID:-}" led="" role=""
+  # Only a real uuid: everything downstream keys on it, and a label would be
+  # looked up as a session that cannot exist (the same test this file already
+  # applies to the wake uuid, :667).
+  case "$u" in ????????-????-????-????-????????????) : ;; *) echo unknown; return 0 ;; esac
+  led="${OC_SHIPCHAIN_ROSTER_TOOLS:-}"
+  if [ -z "$led" ]; then
+    # HERMETICITY, the same law as shipchain_in_bounce_cgroup / bus_manager:
+    # the default roster is the HOST's ledger, so under OC_SHIPCHAIN_SELFTEST
+    # the answer is unknown unless a leg hands a fixture in through the seam.
+    # The suite exports that flag globally (it re-execs itself with it), so
+    # without this every one of its ~139 `--from-main` fixture chains would
+    # consult the live roster and the arms would green on one box and redden
+    # on another.
+    [ "${OC_SHIPCHAIN_SELFTEST:-0}" = "1" ] && { echo unknown; return 0; }
+    led="$TOOLS_DIR/state/oc-ledger"
+  fi
+  [ -x "$led" ] || { echo unknown; return 0; }
+  # `roster` is READ-ONLY (it locks nothing and writes nothing) and its rc is
+  # LOAD-BEARING: 3 on an unreadable ledger, 1 on NO-MATCH (a verdict, not an
+  # empty roster). A bare assignment from that pipeline would die under `set -e`
+  # instead of answering "unknown", so the `|| role=""` is the guard.
+  role="$("$led" roster 2>/dev/null | awk -v u="$u" '$1==u {print $2; exit}')" || role=""
+  role="$(printf '%s' "$role" | tr 'A-Z' 'a-z')"
+  case "$role" in ""|-) echo unknown; return 0 ;; esac
+  echo "$role"
+}
+if [ "$FROM_MAIN" = "1" ]; then
+  _ARM_ROLE="$(shipchain_arming_lane_role)" || _ARM_ROLE=unknown
+  if [ "$_ARM_ROLE" = "editor" ]; then
+    die "ARM REFUSED (#457, editor.md §Phase 5 violation): this chain is being armed by session ${OPENCRABS_SESSION_ID}, which the roster names as an 'editor' lane. 'oc-ship --from-main' is THE SHIPPER's verb, not yours — editor.md §Phase 5: 'Then stop. A commit on trunk that is not yet deployed is the shipper's work ... An editor that arms a chain, runs oc-ship, or waits on a swap has taken work it does not own'. THE HAND-BACK: land the commit — tools/ship/oc-land --sha <full-sha> --run <gate-run> — and STOP there; the SHIPPER discovers the delta against deployed.sha and ships the landed sha. An rc-3 FIX: line names the DEFECT to clear, never the lane that may repair it (reference-ship-traps.md, c34 D4-6). Nothing was dispatched, nothing was gated, nothing was swapped; re-arming as an editor refuses again. If this lane genuinely holds the shipper role the roster row is stale: tools/state/oc-ledger promote ${OPENCRABS_SESSION_ID} shipper." 3
+  fi
+  if [ "$_ARM_ROLE" = "unknown" ]; then
+    printf 'oc-ship: note: arming-lane role check skipped — the roster could not name session %s, so who is arming this chain is unverified — unmeasurable, not clean (#457: an editor-armed chain is a Phase 5 violation nothing else observes).\n' "${OPENCRABS_SESSION_ID:-<unset>}" >&2
+  fi
 fi
 
 # ---- cgroup detach (LAW 17, defect #21, 2026-09-12) ------------------------

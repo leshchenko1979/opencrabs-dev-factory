@@ -2094,6 +2094,17 @@ EOF
   case "$HELPTXT" in *"--in-flight [--n <rows>] Report what is shipping RIGHT NOW"*)
                      ok "help-documents-in-flight-flag" ;;
                    *) bad "help-documents-in-flight-flag" ;; esac
+  # factory #457: the arm-time role refusal is a CONTRACT, not an incident
+  # note. A reader who is about to arm the chain must be able to find in --help
+  # that an editor lane is refused and what the hand-back is. Both halves are
+  # asserted: the refusal exists, and the hand-back names the verb the lane MAY
+  # call — a help that only says "refused" converts a violation into a stall.
+  case "$HELPTXT" in *"REFUSED rc 3 at arm"*) ok "help-457-documents-the-editor-refusal" ;;
+                   *) bad "help-457-documents-the-editor-refusal" ;; esac
+  case "$HELPTXT" in *"land with oc-land"*) ok "help-457-names-the-hand-back" ;;
+                   *) bad "help-457-names-the-hand-back" ;; esac
+  case "$HELPTXT" in *"OPENCRABS_SESSION_ID, not"*) ok "help-457-names-the-identity-source" ;;
+                   *) bad "help-457-names-the-identity-source" ;; esac
   # And the rc surface the help promises must match the implementation: the verb
   # is READ-ONLY, so it must never reach a chain leg. A fixture ledger that is
   # absent exercises the rc-2 arm -- which must NOT be dressed as "nothing is
@@ -5870,6 +5881,123 @@ D404PROBE
       && ok "404-a1-oc-status-json-carries-verified-false" \
       || bad "404-a1-oc-status-json-carries-verified-false: $_js"
   fi
+  # ---- factory #457: AN EDITOR MAY NOT ARM A SHIP CHAIN --------------------
+  # The guard sits BEFORE the cgroup detach (oc-ship :23xx) because that
+  # re-exec's systemd service drops the caller's exported env — a guard after
+  # it would read OPENCRABS_SESSION_ID as unset in the exact production shape
+  # it exists to police. It keys on OPENCRABS_SESSION_ID (the ARMING process),
+  # NEVER on OC_ACTOR, which ship_chain_default_actor derives from the shipped
+  # sha's Session-Id trailer — the AUTHORING EDITOR, on 393 measured chains.
+  #
+  # Every leg hands the role lookup its OWN fixture roster through the seam
+  # OC_SHIPCHAIN_ROSTER_TOOLS, so the verdict cannot depend on the host's live
+  # roster. The suite also exports OC_SHIPCHAIN_SELFTEST=1 globally, which is
+  # the second hermeticity seam: with no fixture the answer is `unknown`
+  # (disclosed, never refused), which is what keeps the other ~139
+  # `--from-main` fixture chains green.
+  _r457="$(mktemp -d)"
+  # a two-line TSV stub in the shape `oc-ledger roster` prints (uuid TAB role
+  # TAB topic TAB feature TAB ack). The seam takes an EXECUTABLE PATH, so the
+  # guard's real call is exercised verbatim — only the roster behind it is a
+  # fixture.
+  printf '%s\teditor\t-\t-\t-\n%s\tshipper\t-\t-\t-\n' "$FIXTURE_SESSION" "$LEG_UUID" > "$_r457/rows.tsv"
+  {
+    printf '#!/usr/bin/env bash\n'
+    printf '[ "${1:-}" = "roster" ] || exit 0\n'
+    printf 'cat %s\n' "$_r457/rows.tsv"
+  } > "$_r457/led-roster"
+  chmod +x "$_r457/led-roster"
+  _R457="$(fm_land)"
+  # (1) POSITIVE CONTROL: the SHIPPER arms and the chain RUNS. Without this a
+  #     guard that refused EVERY arm would pass the editor leg below.
+  RC=0; OUT="$(OPENCRABS_SESSION_ID="$LEG_UUID" OC_SHIPCHAIN_ROSTER_TOOLS="$_r457/led-roster" \
+    run_chain --from-main "$_R457" --dry-run 2>&1)" || RC=$?
+  check_rc "457-shipper-arm-is-allowed" "$RC" 0
+  case "$OUT" in *"role check skipped"*) bad "457-shipper-arm-does-not-disclose-a-skip: the fixture roster named this lane, so a skip is a broken lookup" ;; *) ok "457-shipper-arm-does-not-disclose-a-skip" ;; esac
+  # (2) THE DEFECT: the EDITOR arms and is refused rc 3 BEFORE any dispatch.
+  rm -f "$T/prchecks.log"
+  RC=0; OUT="$(OPENCRABS_SESSION_ID="$FIXTURE_SESSION" OC_SHIPCHAIN_ROSTER_TOOLS="$_r457/led-roster" \
+    run_chain --from-main "$_R457" --dry-run 2>&1)" || RC=$?
+  check_rc "457-editor-arm-is-refused" "$RC" 3
+  case "$OUT" in *"ARM REFUSED"*) ok "457-refusal-names-itself" ;; *) bad "457-refusal-names-itself: $OUT" ;; esac
+  # The refusal must name the HAND-BACK, not merely deny: the remedy is a verb
+  # the lane may call. Both halves asserted — the editor's own verb, and the
+  # fact that the ship belongs to someone else.
+  case "$OUT" in *"oc-land"*) ok "457-refusal-names-the-land-verb" ;; *) bad "457-refusal-names-the-land-verb: $OUT" ;; esac
+  case "$OUT" in *"SHIPPER"*) ok "457-refusal-names-the-shipper" ;; *) bad "457-refusal-names-the-shipper: $OUT" ;; esac
+  case "$OUT" in *"Phase 5"*) ok "457-refusal-cites-phase-5" ;; *) bad "457-refusal-cites-phase-5: $OUT" ;; esac
+  # DISCRIMINATION: this is a NEW cause inside the EXISTING rc-3 precondition
+  # class, not one of the two rc-3 guards already here wearing a different hat.
+  case "$OUT" in *"FREEZE"*) bad "457-refusal-is-not-the-freeze-guard" ;; *) ok "457-refusal-is-not-the-freeze-guard" ;; esac
+  case "$OUT" in *"systemd user bus"*) bad "457-refusal-is-not-the-bus-guard" ;; *) ok "457-refusal-is-not-the-bus-guard" ;; esac
+  # Nothing was dispatched: the refusal is an ARM-TIME precondition, so the
+  # gate must never have been asked (same shape as the freeze arms).
+  [ -s "$T/prchecks.log" ] && bad "457-refusal-dispatched-nothing" || ok "457-refusal-dispatched-nothing"
+  # (3) UNMEASURABLE IS NOT CLEAN: a roster that cannot name the lane — the
+  #     guard answers `unknown`, the arm PROCEEDS, and the skip is DISCLOSED.
+  #     A lane the roster cannot name must NOT be refused: every cron-armed
+  #     chain on this box is unrostered, and refusing them would take out the
+  #     whole ship cadence.
+  RC=0; OUT="$(OC_SHIPCHAIN_ROSTER_TOOLS="/nonexistent-ledger-for-457" \
+    OPENCRABS_SESSION_ID="$FIXTURE_SESSION" \
+    run_chain --from-main "$_R457" --dry-run 2>&1)" || RC=$?
+  check_rc "457-unrostered-lane-is-not-refused" "$RC" 0
+  case "$OUT" in *"unmeasurable, not clean"*) ok "457-unrostered-arm-discloses-the-skip" ;; *) bad "457-unrostered-arm-discloses-the-skip: $OUT" ;; esac
+  # (4) NO AMBIENT READ: with OPENCRABS_SESSION_ID unset the check cannot know
+  #     who armed it, so it discloses rather than guessing from OC_ACTOR (the
+  #     AUTHOR, not the armer) or from the sha's Session-Id trailer.
+  #     NOTE the unset happens INSIDE a subshell, never via `env -u`: env execs
+  #     a BINARY, so `env -u X run_chain` would be a no-op rather than a
+  #     function call (measured — the suite's own note at :1917).
+  RC=0; OUT="$( unset OPENCRABS_SESSION_ID; export OC_SHIPCHAIN_ROSTER_TOOLS="$_r457/led-roster"; \
+    run_chain --from-main "$_R457" --dry-run 2>&1 )" || RC=$?
+  check_rc "457-no-session-id-is-not-refused" "$RC" 0
+  case "$OUT" in *"<unset>"*) ok "457-no-session-id-names-it-unset" ;; *) bad "457-no-session-id-names-it-unset: $OUT" ;; esac
+  # (5) THE CASE-INSENSITIVE ROLE: the live roster carries a row whose role is
+  #     `EDITOR` in caps (measured: 47 editor + 1 EDITOR). A guard comparing the
+  #     raw string would let that lane arm a chain.
+  printf '%s\tEDITOR\t-\t-\t-\n' "$FIXTURE_SESSION" > "$_r457/rows.tsv"
+  RC=0; OUT="$(OPENCRABS_SESSION_ID="$FIXTURE_SESSION" OC_SHIPCHAIN_ROSTER_TOOLS="$_r457/led-roster" \
+    run_chain --from-main "$_R457" --dry-run 2>&1)" || RC=$?
+  check_rc "457-caps-EDITOR-is-refused-too" "$RC" 3
+  # (6) THE REAL PROVIDER, not only the stub. Legs (1)-(5) hand the guard a
+  #     two-line TSV, so they prove the SEAM wires up but say nothing about
+  #     whether the shipped `oc-ledger roster` is genuinely readable at the
+  #     moment the guard asks. This leg points the seam at the REAL
+  #     $TOOLS_DIR/state/oc-ledger over a FIXTURE ledger (a parseable
+  #     events.jsonl + a workers.json enrolling an editor) — hermetic, because
+  #     the ledger under the real tool is ours, and it still reads the host
+  #     only in the way production does.
+  #     A first draft pointed this at the LIVE roster and failed rc 0: the
+  #     chain's OC_DEPLOY_STATE_DIR is the fixture state, so the live uuid was
+  #     simply not on the ledger the real tool was handed — the guard answered
+  #     `unknown` and disclosed, exactly as designed. The leg was wrong, not
+  #     the guard, and the fix was to give the real tool a ledger that HAS
+  #     the row.
+  _r457_st="$_r457/state"
+  mkdir -p "$_r457_st"
+  printf '{"n":1,"t":"2026-12-30T00:00:00Z","by":"seed","kind":"note","what":"seed"}\n' > "$_r457_st/events.jsonl"
+  printf '{"workers":[{"uuid":"%s","role":"editor","state":"ACTIVE"}]}\n' "$FIXTURE_SESSION" > "$_r457_st/workers.json"
+  # the real tool answers directly, before the chain runs: if this is not rc 0
+  # with our row, the arm below cannot mean what it claims.
+  _r457_row="$(OC_NO_FLOODGUARD=1 OC_DEPLOY_STATE_DIR="$_r457_st" \
+    "$TOOLS_DIR/state/oc-ledger" roster 2>/dev/null | awk -v u="$FIXTURE_SESSION" '$1==u{print $2}')" || _r457_row=""
+  if [ "$_r457_row" = "editor" ]; then
+    ok "457-real-roster-fixture-enrolled"
+  else
+    bad "457-real-roster-fixture-enrolled (got '$_r457_row' — the arm below would prove nothing)"
+  fi
+  RC=0; OUT="$(OPENCRABS_SESSION_ID="$FIXTURE_SESSION" \
+    OC_SHIPCHAIN_ROSTER_TOOLS="$TOOLS_DIR/state/oc-ledger" \
+    OC_SHIPCHAIN_IMPL=0 OC_PRCHECKS_BIN="$T/fake-prchecks" OC_DEPLOY_BIN="$T/fake-deploy" \
+    OC_ISSUELOG_BIN="$T/fake-issuelog" OC_FORK_REPO="$T/clone" \
+    OC_TOOLS_NOLOG=1 OC_SHIPCHAIN_NO_ISSUE_PROBE=1 OC_SHIPCHAIN_LEDGER="$T/journal.log" \
+    OC_SHIPCHAIN_FREEZE_OVERRIDE=1 OC_DEPLOY_STATE_DIR="$_r457_st" \
+    OC_SHIPCHAIN_IN_UNIT_CGROUP=0 \
+      bash "$SELF" --from-main "$_R457" --dry-run 2>&1)" || RC=$?
+  check_rc "457-real-roster-editor-is-refused" "$RC" 3
+  case "$OUT" in *"ARM REFUSED"*) ok "457-real-roster-refusal-names-itself" ;; *) bad "457-real-roster-refusal-names-itself: $OUT" ;; esac
+  rm -rf "$_r457"
 
   # #196 Leg 1: SKIP is a THIRD verdict, never folded into PASS. A host-bound
   # truncation must be visible on the summary line so a reader cannot mistake a
