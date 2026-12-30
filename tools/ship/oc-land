@@ -522,7 +522,13 @@ p4_attribution() {
 # --- P5: the push (plain; the rejection IS the race detector) ------------------
 p5_push() {
   local prc perr="$TMPD/push.err"
-  git -C "$LAND_WT" push origin "HEAD:refs/heads/main" 2>"$perr" && prc=0 || prc=$?
+  # factory #453: the fork's pre-push hook refuses an UNGATED push to main.
+  # The marker names the sha THIS gated landing is pushing and is scoped to
+  # this ONE push (per-command assignment), so nothing after it inherits the
+  # env. The hook never reads the ledger — the marker is the whole check
+  # (p6_receipt stamps LANDED only AFTER this push).
+  OC_PREPUSH_ALLOW_SHA="$(git -C "$LAND_WT" rev-parse HEAD)" \
+    git -C "$LAND_WT" push origin "HEAD:refs/heads/main" 2>"$perr" && prc=0 || prc=$?
   if [ "$prc" -ne 0 ]; then
     if grep -qE 'non-fast-forward|rejected' "$perr" 2>/dev/null; then
       refuse 5 TRUNK-MOVED "main moved while the rebase ran and the plain push was rejected — re-run oc-land (seconds, no gate burned)"

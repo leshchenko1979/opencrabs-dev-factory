@@ -1,0 +1,118 @@
+#!/usr/bin/env bash
+# pre-push — REFUSE an UNGATED sha on fork main (factory #453); FREEZE guard first.
+#
+# WHY: nothing on fork main refused an ungated sha. Measured 2026-12-30:
+# 71181fb55824202771a5bb23c05709ffa0035337 reached origin/main with NO gate
+# verdict (0 `Gate (commit)` runs, 0 oc-land receipts), reddened the trunk and
+# held 6 commits. `tools/ship/oc-land`'s RUN-OTHER-SHA guard binds only the
+# caller who RUNS oc-land; a direct `git push origin <sha>:main` never enters
+# that process, and the Ship workflow's Order gates can only REDDEN the trunk
+# AFTER the push. This hook is the push-time refusal.
+#
+# INSTALLED at /root/opencrabs/.git/hooks/pre-push, which EVERY worktree of the
+# fork resolves to (git rev-parse --git-path hooks -> /root/opencrabs/.git/hooks),
+# so one file covers every lane. Source of record: hooks/pre-push in the
+# opencrabs-dev skill dir — box state is NOT the record. Restore / re-install
+# (an installed copy that drifts from this file IS the defect) with:
+#     install -m 0755 hooks/pre-push /root/opencrabs/.git/hooks/pre-push
+#
+# ARMS, IN THIS ORDER (the freeze arm is FIRST and wins over everything below):
+#   1. FREEZE — unchanged from the guard HQ installed 2026-09-11: while the
+#      freeze file exists NO fork main write is allowed, marker or not.
+#      OC_FREEZE_OVERRIDE=1 is the HQ escape; bypass entirely by removing the
+#      freeze file. OC_FREEZE_FILE overrides the path for hermetic TESTS ONLY
+#      (same seam as oc-ship's OC_SHIPCHAIN_FREEZE_FILE) — the default is the
+#      live switch and nothing in a real push sets OC_FREEZE_FILE.
+#   2. THE MARKER: allow when the pushed sha equals "$OC_PREPUSH_ALLOW_SHA".
+#      The three legitimate writers of refs/heads/main prefix that variable to
+#      their OWN push command and to nothing else: tools/ship/oc-land (p5_push),
+#      tools/ship/oc-build (the gate-checked landing), and
+#      tools/lib/oc-deploy-lib.sh (publish_fork_release's cycle bump).
+#   3. MARKER-INDEPENDENT allow for the fork-cycle BUMP commit, so
+#      publish_fork_release can never fail on this hook whatever the env (that
+#      leg runs under oc-swap as `|| PUB_RC=$?`, where a refusal would be a
+#      GREEN swap with a FROZEN counter — #434 re-entering through #453's
+#      guard): a SINGLE-parent commit whose parent IS the current
+#      remote-tracking tip of the pushed ref AND whose subject is
+#      `chore(fork-cycle): bump to <N> after publishing …` — exactly the shape
+#      `commit-tree "$TREE" -p "$TIP" -m "$BUMP_MSG"` mints. Subject alone is
+#      never enough: that subject on any other parent falls through to arm 4.
+#   4. REFUSE everything else on refs/heads/main|master: name the pushed sha,
+#      say where landings come from (`oc-land --sha … --run …` — a hand push
+#      carries NO gate verdict), and name the HQ escape OC_PUSH_OVERRIDE=1.
+#
+# THE MARKER IS THE WHOLE CHECK: this hook reads NO ledger, calls NO gh and
+# touches NO network. Arm 3 reads only the local git object store, and anything
+# it cannot read (no remote-tracking tip, no object) is a NON-MATCH, never an
+# error — a hook that dies on its own bookkeeping would refuse legitimate
+# landings.
+#
+# Non-main refs (feature branches, gate refs) are untouched.
+#
+# Override (HQ only, deliberate): OC_FREEZE_OVERRIDE=1 (freeze arm),
+# OC_PUSH_OVERRIDE=1 (gate arm — does NOT lift a freeze; arm 1 wins).
+#
+# Bypass entirely: git push --no-verify
+set -u
+
+FREEZE_FILE="${OC_FREEZE_FILE:-/root/.opencrabs/profiles/ops/opencrabs-dev/.fork-freeze}"
+
+# The freeze switch is read ONCE, before the loop: a freeze refuses a fork main
+# write regardless of any marker arm 2/3 would have allowed.
+freeze=0
+[ -f "$FREEZE_FILE" ] && [ "${OC_FREEZE_OVERRIDE:-0}" != "1" ] && freeze=1
+
+remote="${1:-}"
+fail=0
+while read -r local_ref local_sha remote_ref remote_sha; do
+  [ -n "${remote_ref:-}" ] || continue
+  case "$remote_ref" in
+    refs/heads/main|refs/heads/master) : ;;
+    *) continue ;;
+  esac
+
+  # --- arm 1: FREEZE (verbatim from the guard installed 2026-09-11) ----------
+  if [ "$freeze" = 1 ]; then
+    printf 'pre-push: FREEZE — refusing push of %s to %s:%s\n' "$local_sha" "$remote" "$remote_ref" >&2
+    printf '  fork-rebase window is open (plan step 3). No fork main writes.\n' >&2
+    printf '  if you are HQ doing the sanctioned cutover, re-run with OC_FREEZE_OVERRIDE=1\n' >&2
+    fail=1
+    continue
+  fi
+
+  # --- arm 2: the marker a landing tool exports around ITS OWN push ----------
+  if [ -n "${OC_PREPUSH_ALLOW_SHA:-}" ] && [ "$OC_PREPUSH_ALLOW_SHA" = "$local_sha" ]; then
+    continue
+  fi
+
+  # --- arm 3: the fork-cycle bump commit (single parent == tracking tip) -----
+  _br="${remote_ref#refs/heads/}"
+  _tip=""
+  if [ -n "$remote" ]; then
+    _tip="$(git rev-parse --verify -q "refs/remotes/${remote}/${_br}" 2>/dev/null || true)"
+  fi
+  [ -n "$_tip" ] || _tip="$(git rev-parse --verify -q "refs/remotes/origin/${_br}" 2>/dev/null || true)"
+  _parents="$(git rev-list --parents -n 1 "$local_sha" 2>/dev/null || true)"
+  _subj="$(git log -1 --format=%s "$local_sha" 2>/dev/null || true)"
+  _fields=($_parents)
+  if [ -n "$_tip" ] && [ "${#_fields[@]}" -eq 2 ] && [ "${_fields[1]}" = "$_tip" ] \
+     && printf '%s' "$_subj" | grep -Eq '^chore\(fork-cycle\): bump to [0-9]+ after publishing '; then
+    continue
+  fi
+
+  # --- arm 4: the HQ escape, then REFUSE -------------------------------------
+  if [ "${OC_PUSH_OVERRIDE:-0}" = "1" ]; then
+    printf 'pre-push: OC_PUSH_OVERRIDE=1 — ALLOWING ungated push of %s to %s:%s (#453 bypass, HQ)\n' \
+      "$local_sha" "$remote" "$remote_ref" >&2
+    continue
+  fi
+  printf 'pre-push: REFUSING — %s to %s:%s carries NO gate verdict (#453).\n' \
+    "$local_sha" "$remote" "$remote_ref" >&2
+  printf '  a hand push walks past oc-land and reddens the trunk; land on a verdict instead:\n' >&2
+  printf '    oc-land --sha <gated-sha> --run <gate-run>   (tools/ship/oc-land: branch gate -> rebase -> push)\n' >&2
+  printf '  if you are HQ with a deliberate exception: OC_PUSH_OVERRIDE=1 git push ...\n' >&2
+  fail=1
+done
+
+[ "$fail" = 1 ] && exit 1
+exit 0

@@ -919,7 +919,10 @@ Rewrite each citation to the qualified form \`Issue-Ref: <owner>/<repo>#<N>\` (e
       fi
       PUSH_LAST_ERR=""
       for PUSH_ATTEMPT in 1 2; do
-        if git push -q "$REMOTE" "$SHA:refs/heads/main" 2>"$PUSH_ERR_FILE"; then
+        # factory #453: the fork's pre-push hook refuses an UNGATED push to
+        # refs/heads/main. The marker names the sha THIS gate-checked landing
+        # is pushing, scoped to the push itself (already verified at :867).
+        if OC_PREPUSH_ALLOW_SHA="$SHA" git push -q "$REMOTE" "$SHA:refs/heads/main" 2>"$PUSH_ERR_FILE"; then
           PUSH_OK=1; break
         fi
         PUSH_LAST_ERR="$(push_refusal_line "$PUSH_ERR_FILE")"

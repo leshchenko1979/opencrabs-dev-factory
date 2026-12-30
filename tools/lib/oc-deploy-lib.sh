@@ -1077,7 +1077,15 @@ Session-Id: $BUMP_SID"
       continue
     fi
     PU_RC=0
-    git -C "$REPO" push origin "$NEW_SHA:refs/heads/main" >/dev/null 2>&1 || PU_RC=$?
+    # factory #453: the fork's pre-push hook refuses an UNGATED push to main.
+    # This leg is the fork-cycle COUNTER bump — not a code landing — and the
+    # marker is scoped to THIS push only. Belt and braces: the hook also
+    # allows this commit shape WITHOUT the marker (single parent == the
+    # origin/main tip + the bump subject), because oc-swap runs this leg
+    # non-fatally (`|| PUB_RC=$?`) and a refusal here would be a green swap
+    # with a frozen counter (#434 re-entering through #453's guard).
+    OC_PREPUSH_ALLOW_SHA="$NEW_SHA" \
+      git -C "$REPO" push origin "$NEW_SHA:refs/heads/main" >/dev/null 2>&1 || PU_RC=$?
     if [ "$PU_RC" = "0" ]; then PUSHED="$NEW_SHA"; break; fi
     echo "publish: WARNING -- fork-cycle bump push (attempt $ATTEMPT/3) rc=$PU_RC -- re-reading origin/main" >&2
   done
