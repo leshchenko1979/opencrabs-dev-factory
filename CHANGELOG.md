@@ -1,3 +1,22 @@
+## v0.4.439 — the design gate moves into editor.md
+
+Owner annotations on `editor.md` (2026-12-30): five notes, all applied. Law edit `19817e003`.
+
+1. The UNATTENDED-session "MUST NOT open a plan" bullet is deleted from `editor.md`.
+2. `reference-fleet-design-gate.md` moved WHOLE into `editor.md` §Design gate — Items 1-7, the
+   SCOPE split, the five EXCEPTIONS, stage-entry consent, the presentation rule. Every heading
+   kept byte-identical so existing `§` citations resolve at the new home; the companion is now a
+   three-line pointer.
+3. The top-down layout preference (`flowchart TD`, never wide `LR`) moves to `USER.md` — it is
+   the owner's reading preference, not agent law.
+4. The Mermaid label-character rule leaves the skill: the binary already states it in
+   `prompts/channel_capabilities.default.md` and `src/utils/mermaid.rs` `unified_mermaid_rules`.
+5. The "replies auto-route to YOUR topic" bullet leaves `editor.md` — that is the binary's
+   channel surface, not skill law.
+
+Inbound citations repointed at the new home: `toolsmith.md`, `hq.md`, `reference-fleet-reload.md`,
+`fleet-directives.md`, `README.md`.
+
 ## v0.4.438 — the Duty-4 intake read is a verb, not a hand-built join
 
 This bump's own three commits: `b43717008` (the `oc-poll intake` law edits + bump),
