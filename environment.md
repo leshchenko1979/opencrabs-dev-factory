@@ -84,6 +84,18 @@ build/carrier surface, and the daemon facts.
   a formality. A child's claim that an arm "becomes live when SHIPPER runs the chain" is
   therefore FALSE for anything under `tools/` — check which path the consuming cron
   actually executes before repeating it.
+- **`oc-land` IS BINARY-ONLY BY DESIGN — the factory owes no landing verb, and none is coming
+  (owner ruling 2026-12-30: "OC land is for binary only" · "should be for binary only" · "No, the
+  factory is in another repo — you can merge however you want there").** `oc-land` lands a tip on
+  a carried GitHub branch-gate verdict; the factory defines no workflows, so no such verdict can
+  exist there and its refusal is CORRECT SCOPE, not a gap to close. A factory landing is a plain
+  `git merge --ff-only origin/<branch>` in the shared checkout, then `git push origin main` — the
+  SANCTIONED path, never a workaround, and no lane waits on a landing tool for this repo. What
+  stands in the gate's place is unchanged and now sharper, because nothing else is expected to
+  arrive: a **tip-bound** battery receipt with `tree_dirty=false` at the landed sha is the only
+  landing evidence the factory has. A receipt taken at an ANCESTOR of the tip is not evidence —
+  that defect has cost the factory a battery on every one of #434, #436 and #439.
+
 ## gh — always pass -R
 
 - **`gh` — ALWAYS pass `-R <owner/repo>` (2026-09-22).** gh resolves the repo from the
