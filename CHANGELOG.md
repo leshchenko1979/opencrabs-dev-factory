@@ -1,3 +1,19 @@
+## v0.4.450 — the opt-in note is not silent, and not always printed
+
+v0.4.449 described `doc-lint`'s `literal` opt-in as making a default run *silent* on dead path literals. Measured at the bytes, that word was wrong in **both** directions, so the clause is now the measured shape:
+
+| Probe | Result |
+|---|---|
+| clean default run, one dead literal | `0 findings`, rc 0, **stderr note printed** |
+| default run already carrying a `pointers` finding | rc 1, **no note at all** |
+
+So the trap is real — a default rc 0 still says nothing about literals — but the tool discloses it on a clean verdict only, and never beside another check's finding. `review-lenses.md` item (c) now says exactly that (`3eda2c99d`).
+
+The failure this records is not a stale flag: it is that a one-word characterisation of tool behaviour went into law **without a probe of the edge case**. The clean-verdict probe passed and the both-checks probe was never run, so a claim that was 50% true shipped as if it were whole. Any statement about what a tool prints, returns or suppresses is a measurement, and its edges are the part worth measuring.
+
+Battery: 1266 passed, 0 failed at `565af1754`; every commit above that tree is `.md` or the receipt, so the §302 containment arm exempts them.
+
+
 ## v0.4.449 — item (c) stops naming half a sweep
 
 The churn-drift path sweep said *"TWO disjoint halves, and no single call covers both"* and then named only the `pointers` command. That was accurate when written: `doc-lint`'s `literal` check did not exist. It exists now ([factory #459](https://github.com/leshchenko1979/opencrabs-dev-factory/issues/459)), so a lane reading item (c) was told the sweep cannot be run as a call — the false-absence shape the item itself exists to catch.
