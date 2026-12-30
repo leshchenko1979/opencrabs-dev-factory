@@ -1,3 +1,13 @@
+## v0.4.449 — item (c) stops naming half a sweep
+
+The churn-drift path sweep said *"TWO disjoint halves, and no single call covers both"* and then named only the `pointers` command. That was accurate when written: `doc-lint`'s `literal` check did not exist. It exists now ([factory #459](https://github.com/leshchenko1979/opencrabs-dev-factory/issues/459)), so a lane reading item (c) was told the sweep cannot be run as a call — the false-absence shape the item itself exists to catch.
+
+- `review-lenses.md` item (c) now names **two** calls that both must run: `pointers` (dangling markdown links only, so its rc 0 says nothing about literals) and `literal --fail-on warn` (opt-in, and it warns — a default run is silent on it). A finding is either a dead reference (fix the doc) or a dated citation of a closed issue's surface (allowlist it — rewriting falsifies the record), never bulk-fixed. The copyable invocation and every WHY sit in `TOOLS.md` §The literal path sweep; the item points there rather than duplicating a command that would drift (`cd24c808b`).
+- Same edit set carries doc-lint's own `mask_code` fix: `check_pointers` scanned raw text, so the law text *describing* the check at `review-lenses.md:39` matched its own `](x.md)` regex and reddened a correct document. Fenced blocks and inline code spans are now masked (whole line blanked, line numbers stay true); control still reds a real dangling link alone.
+
+Battery: 1266 passed, 0 failed at `565af1754`; every commit above that tree is `.md` or the receipt, so the §302 containment arm exempts them.
+
+
 ## v0.4.448 — the gate that names an unpublishable tools landing catches one: its own
 
 Four tool fixes and one law line reached `main` with no bump, and [factory #452](https://github.com/leshchenko1979/opencrabs-dev-factory/issues/452) — the gate that landed inside the same batch — is what named them. The recursion is the finding: until this cycle `check-version` read `ok` while tool code shipped unpublished, because `LAW_FILES` digests law `.md` and never one tool script.
