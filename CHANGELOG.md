@@ -27,11 +27,24 @@ the factory has — an ancestor receipt is not evidence, and that defect has cos
 battery on #434, #436 and #439. No `Closes`/`Fixes` keyword: #447 is re-scoped on its own tracker to
 the remaining real defect (the refusal misdescribes its own scope), and stays TOOLSMITH's.
 
-Also bundled (committed before this bump):
+Everything in this range, named (C8):
 
-- `12e3024c5` / `a8aeb5073` — the `agents-md-renumber` citation repoint (5 files) and TOOLSMITH's
-  #437 landing (the gate now wakes the SLOW tier on 31 paths / 8 legs instead of returning `None`).
-- **This bump is a bump, not a new landing:** the law commit `a24d47a66` sits on that tree.
+- `a24d47a66` — law: `oc-land` is binary-only by design; the factory owes no landing verb.
+- `0806c2479` — law: the landing-path section scoped to the BINARY repo, factory path named inline.
+- `c4ccde0ba` — bump: SKILL.md 0.4.436 -> 0.4.437 plus this entry.
+- `b1631a20f` — receipt at the bump tip: 1223 passed / 0 failed, `tree_dirty false` (07:03:00Z).
+
+Bundled from other lanes, landed before this bump on the same trunk:
+
+- `e670e9555` — C8 close for the previous entry (the four v0.4.436 commits named).
+- `09b8cae3e`, `acedc0428`, `29b2b83f7` — factory **#437**, TOOLSMITH's: the gate's SLOW tier was a
+  silent no-op (`_touched_paths` returned `None` behind a `NameError` dressed as "range
+  unavailable"), so no leg ever woke. The tier is now path-scoped — a touched tool ships its leg
+  unmarked — with nine `loaded=` tokens measured and `oc-swap`'s bound resized 600 -> 900 on the
+  gate's own `-n 4` regime (409.15 s, 2.53x headroom).
+- `a8aeb5073` — the battery receipt for that landing (1223 passed, `head_sha == tip`).
+- `12e3024c5` — the `agents-md-renumber` citation repoint (5 skill files), landed by the
+  `agents-md-renumber` lane while this batch was in flight.
 ## v0.4.436 — c33 Duty-6 review batch: the LAW half lands (lenses A, B, G, I, J-3)
 
 Cycle `20261230-c33` (Duty 4 poll + Duty 6 review, 11 lenses, 67 findings). This bump publishes
