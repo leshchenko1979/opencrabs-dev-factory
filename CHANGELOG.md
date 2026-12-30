@@ -37,6 +37,11 @@ What the batch changed:
 Declined in triage: B-5 and B-7 (no concrete fix text), G-4 ("30220 is stale" — a false
 contradiction, the two lines have different referents).
 
+Bundled in this range as well: `9ab1cc1be` fix(ship) a diagnostic must not kill the tick before it
+stamps + `8c4ad4b48` its battery receipt (factory #439, 
+https://github.com/leshchenko1979/opencrabs-dev-factory/issues/439 — the TOOLSMITH lane landed it
+while this batch was in flight); `de9ea21ff` this bump and `22c7912a1` its battery receipt.
+
 ## v0.4.435 — two law inputs moved after the v0.4.434 stamp: a committed `reference-tools.md` row and the out-of-repo root `AGENTS.md`
 
 Found by the `oc-version-heartbeat` cron on 2026-12-30T02:14:19Z: `oc-ledger check-version` rc 1,
