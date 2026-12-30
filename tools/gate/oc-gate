@@ -1876,24 +1876,91 @@ NC274B
   if [ "$(id -u)" -ne 0 ] || ! command -v setpriv >/dev/null 2>&1; then
     echo "selftest: #274c SKIPPED (needs root+setpriv to build a write-only journal; uid=$(id -u))"
   else
-    CF2_UR="$D/cf2-unreadable.log"
+    # THE UNPRIVILEGED CHILD NEEDS A TRAVERSABLE PATH TO THE SCRIPT IT IS
+    # EXECUTING, and under the pytest battery it does not have one. Measured
+    # 2026-12-30 (factory #449, tree db24cdada + the feature branch):
+    #   selftest: #274c blind guard went silent (rc=126 out=/usr/bin/bash:
+    #     /tmp/pytest-of-root/pytest-1493/popen-gw0/oc-battery0/oc-snap/
+    #     oc-snap-oc-gate-1389833/gate/oc-gate: Permission denied) FAIL
+    #   selftest: #274c no cf2_unavailable row (...) FAIL
+    #   selftest: 145/147 passed   (rc 1; identical on unmodified origin/main)
+    # bash dies rc 126 BEFORE oc-gate's code runs, so this arm reads as a
+    # silent guard and the whole leg reds. Two independent 0700 walls sit in
+    # that path and neither is the tool's to chmod: pytest's basetemp
+    # (/tmp/pytest-of-root, 0700 root) and `$D` itself (mktemp -d under
+    # TMPDIR = the scratch root inside that same chain). The mirror is built
+    # by oc_snap_guard from the root it is handed (tools/lib/oc-snap.sh) and
+    # inherits the chain's modes; OC_SNAP_ROOT only moves the LEAF (conftest.py
+    # scratch fixture), never a parent — so a harness-side chmod cannot fix it
+    # either. Same reason the arm's own `$D/nc3` copy below was VACUOUS here:
+    # it sits under `$D`, so a neutered child ALSO died rc 126 and asserted
+    # "no warning" against a process that never started.
+    #
+    # So the arm builds a PRIVATE, UNPRIVILEGED-READABLE tree of its own:
+    # one mktemp -d at a fresh /tmp root (0755, root-owned — the rest of the box
+    # is root-owned too, and a nobody-owned sandbox would blur the privilege
+    # boundary the arm exists to cross), a FULL COPY of the tools tree (a link
+    # back into the mirror would re-open the very 0700 chain this leg is
+    # escaping), and a dispatch sandbox below it. The journal sits IN THAT
+    # SANDBOX (root-owned, mode 622 = write-only for nobody), so the ONLY
+    # barrier the reader meets is the file's own mode — not its parent chain,
+    # which is what the old placement tested by accident. The security
+    # property is untouched: root can read anything, the reader here IS
+    # unprivileged (setpriv), and the journal stays mode 622.
+    CF2_SB="$(mktemp -d /tmp/oc-gate-274c-XXXXXX)"
+    chmod 755 "$CF2_SB"
+    mkdir -p "$CF2_SB/tools" "$CF2_SB/run/state"
+    # FULL copy, not symlinks (a symlink resolves into the unreadable chain).
+    # Same excludes as oc_snap_guard: *.bak / *.pyc / __pycache__ are never
+    # executed and are ~11 of tools/'s 16 MB.
+    tar -C "$OC_TOOLS_DIR" --exclude='*.bak' --exclude='*.bak-*' \
+        --exclude='*.pre-*' --exclude='*.pyc' --exclude='*__pycache__*' \
+        -cf - . 2>/dev/null | tar -C "$CF2_SB/tools" -xpf - 2>/dev/null || \
+      t_bad "#274c cannot copy the tools tree into $CF2_SB — the unprivileged leg cannot run"
+    chmod -R a+rX "$CF2_SB/tools" 2>/dev/null || true
+    chmod 777 "$CF2_SB/run" "$CF2_SB/run/state"
+    # The copy is reached by an ABSOLUTE path, so OC_TOOLS_DIR inside it stays
+    # the copy (oc-root.sh walks up from the script and finds the copy's own
+    # lib/oc-root.sh — a real directory, never the original).
+    CF2_SB_GATE="$CF2_SB/tools/gate/oc-gate"
+    if [ ! -x "$CF2_SB_GATE" ] || ! env -i PATH="/usr/local/bin:/usr/bin:/bin" \
+        setpriv --reuid=65534 --regid=65534 --clear-groups \
+        test -r "$CF2_SB_GATE" 2>/dev/null; then
+      t_bad "#274c the unprivileged copy is still unreadable by nobody — every arm below would pass vacuously (sandbox $CF2_SB)"
+    fi
+    CF2_UR="$CF2_SB/run/cf2-unreadable.log"
     printf '{"ts":"%s","tool":"oc-gate","exit":0,"args":"x","extra":{}}\n' "$NOW_TS" > "$CF2_UR"
-    chown 0:0 "$CF2_UR"; chmod 622 "$CF2_UR"   # root writes, nobody cannot read
+    chown 0:0 "$CF2_UR"; chmod 622 "$CF2_UR"   # root-owned, WRITE-only for nobody: the row
+                                                # must land, the READ is what must fail.
+    # `$D` is under the harness TMPDIR chain (0700 root), i.e. the journal itself
+    # is unreachable by the unprivileged reader for the WRONG reason: the arm
+    # would prove nothing about readability if the child could not even reach
+    # the directory. Putting BOTH the script tree and the journal in the 0755
+    # sandbox leaves exactly ONE barrier in play — the file's own mode.
     # The unprivileged run must be able to CREATE its dispatch lock and state
-    # under $D; the root-owned mktemp dir is 700, so a `nobody` invocation would
-    # die at `flock` with EACCES before reaching the C-F2 guard at all — which
-    # would read as "the blind arm went silent" and pass for the wrong reason.
+    # under its sandbox; the root-owned mktemp dir is 700, so a `nobody`
+    # invocation would die at `flock` with EACCES before reaching the C-F2
+    # guard at all — which would read as "the blind arm went silent" and pass
+    # for the wrong reason.
     # ...and the lock FILE, if an earlier root-owned leg already created it,
     # keeps root's 644: chmod-ing the DIRECTORY cannot grant write to an
     # existing file inside it, so the stale lock is removed outright.
-    chmod 777 "$D"; mkdir -p "$D/state"; rm -f "$D/state/.oc-gate-dispatch.lock"; chmod 777 "$D/state"
-    mk_shim "$D/gh" inflight; chmod 755 "$D/gh"
-    T_OUT="$(env -i PATH="/usr/local/bin:/usr/bin:/bin" HOME="$D" TMPDIR="$D" \
-      OC_TOOLS_LOG="$CF2_UR" OC_GH="$D/gh" OC_DEPLOY_STATE_DIR="$D/state" \
+    rm -f "$CF2_SB/run/state/.oc-gate-dispatch.lock"
+    mk_shim "$CF2_SB/run/gh" inflight; chmod 755 "$CF2_SB/run/gh"
+    T_OUT="$(env -i PATH="/usr/local/bin:/usr/bin:/bin" HOME="$CF2_SB/run" TMPDIR="$CF2_SB/run" \
+      OC_TOOLS_LOG="$CF2_UR" OC_GH="$CF2_SB/run/gh" OC_DEPLOY_STATE_DIR="$CF2_SB/run/state" \
       OC_TOOLS_NOLOG=0 OC_ACTOR=cf2-blind OC_PRCHECKS_LOCK_WAIT=5 \
       OC_PRCHECKS_RESOLVE_WAIT=2 OC_PRCHECKS_RESOLVE_POLL=1 OC_PRCHECKS_POLL=1 \
       setpriv --reuid=65534 --regid=65534 --clear-groups \
-      "$BASH_BIN" "$SELF" "$SHA" --wait 1 2>&1)" && T_RC=0 || T_RC=$?
+      "$BASH_BIN" "$CF2_SB_GATE" "$SHA" --wait 1 2>&1)" && T_RC=0 || T_RC=$?
+    # ANTI-VACUITY: a dead or unexecutable child must NEVER reach the two
+    # assertions below — a blind arm that passes because nothing started is
+    # the defect this block exists to announce, one level down. rc 126 is
+    # bash's own "cannot execute"; 127 is "not found".
+    if [ "$T_RC" -eq 126 ] || [ "$T_RC" -eq 127 ] || \
+       case "$T_OUT" in *"Permission denied"*) true ;; *) false ;; esac; then
+      t_bad "#274c the unprivileged child never ran (rc=$T_RC out=$(printf '%s' "$T_OUT" | head -c 240)) — the arms below would pass vacuously"
+    fi
     if case "$T_OUT" in *"C-F2 same-ref dedup is BLIND"*) true ;; *) false ;; esac; then
       t_ok "#274c unreadable journal ANNOUNCED on stderr (no silent 'no duplicate')"
     else t_bad "#274c blind guard went silent (rc=$T_RC out=$(printf '%s' "$T_OUT" | head -c 240))"; fi
@@ -1901,11 +1968,15 @@ NC274B
       t_ok "#274c row carries extra.cf2_unavailable (blind dispatch is countable after the fact)"
     else t_bad "#274c no cf2_unavailable row (journal=$(tail -2 "$CF2_UR" 2>/dev/null | head -c 240))"; fi
     # NEUTER: remove the loud arm and the row; both halves must go quiet.
-    mkdir -p "$D/nc3/lib"
-    ln -sf "$OC_TOOLS_DIR/lib/oc-log.sh"   "$D/nc3/lib/oc-log.sh"
-    ln -sf "$OC_TOOLS_DIR/lib/oc-patch.sh" "$D/nc3/lib/oc-patch.sh" 2>/dev/null || true
-    cp "$SELF" "$D/nc3/oc-gate"
-    python3 - "$D/nc3/oc-gate" <<'NC274C'
+    # The neuter copy goes in a FRESH directory under the sandbox and KEEPS the
+    # basename `oc-gate` (that is what $PROG — and so the warning the assertions
+    # look for — is derived from). Its oc-root bootstrap resolves the copy's OWN
+    # lib/ (a real directory); the old `$D/nc3/lib/*.sh` SYMLINKS pointed back
+    # into the mirror, i.e. into the unreadable 0700 chain, so a fixed path
+    # alone would still have died on the libs.
+    mkdir -p "$CF2_SB/nc3"
+    cp "$CF2_SB_GATE" "$CF2_SB/nc3/oc-gate"
+    python3 - "$CF2_SB/nc3/oc-gate" <<'NC274C'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]); s = p.read_text()
 a = '    echo "$PROG: WARNING: C-F2 same-ref dedup is BLIND \u2014 journal'
@@ -1915,24 +1986,39 @@ b = '\n    oc_log_extra "cf2_unavailable" "$CF2_BLIND:${CF2_LOG:-unresolved}"'
 assert s.count(b) == 1, "neuter row anchor not unique"
 p.write_text(s.replace(b, '    : cf2-unavailable-suppressed'))
 NC274C
-    chmod +x "$D/nc3/oc-gate"
-    if ! "$BASH_BIN" -n "$D/nc3/oc-gate" 2>/dev/null; then
+    chmod 755 "$CF2_SB/nc3/oc-gate"
+    if ! "$BASH_BIN" -n "$CF2_SB/nc3/oc-gate" 2>/dev/null; then
       t_bad "#274c NEUTER CONTROL: neutered copy is a SYNTAX ERROR — the control would pass vacuously"
     else
-      mk_shim "$D/gh" inflight
-      T_OUT="$(env -i PATH="/usr/local/bin:/usr/bin:/bin" HOME="$D" TMPDIR="$D" \
-        OC_TOOLS_LOG="$CF2_UR" OC_GH="$D/gh" OC_DEPLOY_STATE_DIR="$D/state" \
+      mk_shim "$CF2_SB/run/gh" inflight
+      T_OUT="$(env -i PATH="/usr/local/bin:/usr/bin:/bin" HOME="$CF2_SB/run" TMPDIR="$CF2_SB/run" \
+        OC_TOOLS_LOG="$CF2_UR" OC_GH="$CF2_SB/run/gh" OC_DEPLOY_STATE_DIR="$CF2_SB/run/state" \
         OC_TOOLS_NOLOG=0 OC_ACTOR=cf2-blind OC_PRCHECKS_LOCK_WAIT=5 \
         OC_PRCHECKS_RESOLVE_WAIT=2 OC_PRCHECKS_RESOLVE_POLL=1 OC_PRCHECKS_POLL=1 \
         setpriv --reuid=65534 --regid=65534 --clear-groups \
-        "$BASH_BIN" "$D/nc3/oc-gate" "$SHA" --wait 1 2>&1)" && T_RC=0 || T_RC=$?
-      if case "$T_OUT" in *"dedup is BLIND"*) true ;; *) false ;; esac; then
+        "$BASH_BIN" "$CF2_SB/nc3/oc-gate" "$SHA" --wait 1 2>&1)" && T_RC=0 || T_RC=$?
+      # ANTI-VACUITY for the control itself: a dead copy emits no warning and
+      # would satisfy the else-branch below for the wrong reason. Two receipts,
+      # both measured in this sandbox 2026-12-30: the run reaches the tool's own
+      # watch/adopt stage (rc=5 with an adopted run, or rc=4 with
+      # "no run adopted within" — the gh shim answers either way, so accept
+      # both) and never dies with a bash exec error.
+      if [ "$T_RC" -eq 126 ] || [ "$T_RC" -eq 127 ] || \
+         case "$T_OUT" in *"Permission denied"*) true ;; *) false ;; esac; then
+        t_bad "#274c NEUTER CONTROL: the neutered child never ran (rc=$T_RC out=$(printf '%s' "$T_OUT" | head -c 240)) — 274c proves nothing"
+      elif ! case "$T_OUT" in *"adopted run="*|*"no run adopted within"*) true ;; *) false ;; esac; then
+        t_bad "#274c NEUTER CONTROL: neutered run never reached the watch stage (rc=$T_RC out=$(printf '%s' "$T_OUT" | head -c 240)) — silence here is a dead copy, not the #274 shape"
+      elif case "$T_OUT" in *"dedup is BLIND"*) true ;; *) false ;; esac; then
         t_bad "#274c NEUTER CONTROL: warning still emitted with the arm removed — 274c proves nothing"
       else
         t_ok "#274c NEUTER CONTROL: loud arm removed -> guard blind AND silent (the #274 shape reproduced)"
       fi
     fi
     chmod 600 "$CF2_UR" 2>/dev/null || true
+    # The sandbox is a full copy of tools/ (~5 MB) and it is the leg's own
+    # estate: reaped on every exit from this block. (bash's EXIT trap removes
+    # $D only, so this one has to be explicit.)
+    rm -rf "$CF2_SB" 2>/dev/null || true
   fi
 
   # (f) C-1 wait subcommand & --budget / --poll support
