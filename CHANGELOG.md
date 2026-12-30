@@ -1,5 +1,8 @@
 ## v0.4.438 — the Duty-4 intake read is a verb, not a hand-built join
 
+This bump's own three commits: `b43717008` (the `oc-poll intake` law edits + bump),
+`a692c5370` (skill-rename repoint), `15f0e4d6d` (the mermaid rendering move), receipt `c79b5301c`.
+
 The law was teaching a manual recipe that the tool stopped needing. `oc-poll intake <cycle>` now
 prints `targeted=N filed=M answered=K backed_up=B delta=N-M` and that single line IS the intake
 receipt, so `hq.md`'s four-part hand count (`targeted = |poll/targets.txt|`,
