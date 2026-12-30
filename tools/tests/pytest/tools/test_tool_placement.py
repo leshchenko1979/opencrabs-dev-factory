@@ -24,8 +24,9 @@ WHY THREE LEGS AND NOT ONE
       tools).
     * Leg 3 -- the CORPUS direction: ``.bak`` / ``.pyc`` / ``__pycache__`` are
       never counted as tools. This is not hygiene, it is the trap that made the
-      #284 measurement report 6 copies of ``oc-questions`` and 5 of
-      ``oc-ledger``: 27 gitignored ``.bak`` files sit inside group dirs, so
+      #284 measurement report 6 copies of ``oc-questions`` (since removed
+      2026-12-30) and 5 of ``oc-ledger``: 27 gitignored ``.bak`` files sit
+      inside group dirs, so
       ``ls tools/ship/oc-ship*`` returns the live tool AND a stale copy, and any
       glob over ``tools/*/oc-*`` picks both up.
 

@@ -17,8 +17,9 @@ WHY THE SCANNER IS TESTED AND NOT JUST RUN
 
 WHY ``.bak`` FILES ARE FILTERED
     The same trap #284's own measurement hit: 27 gitignored ``.bak`` copies sit
-    inside group dirs, so a naive walk reports 5 copies of ``oc-ledger`` and 6 of
-    ``oc-questions``. Grading a stale backup as a live definition would redden
+    inside group dirs, so a naive walk reports 5 copies of ``oc-ledger`` and 6
+    of ``oc-questions`` (since removed from this tree, 2026-12-30). Grading a
+    stale backup as a live definition would redden
     this guard permanently, and the tempting repair would be to delete the guard.
 """
 
