@@ -208,6 +208,8 @@ HARVEST role is RETIRED. Fork branch lifecycle is still Triage's
 
 **How to write one: `hq.md §Rule-text provenance`.** Only HQ authors rules, so the standard lives in HQ's card — unconditional, concrete, negative, verifier-backed — and this router points at it rather than carrying a second copy.
 
+- **Post-compaction, reload before any work:** after ANY compaction or spawn the first action is to re-read `SKILL.md` + your role file + the `[LANE]` sections of the six `reference-fleet-*` companions that carry any (delivery, attribution, routing, reload, build-ship, ops). `fleet-directives.md` alone is the MAP, not the territory. Procedure: `reference-fleet-reload.md §Post-compaction skill reload & context manifest curation`. **This bullet is the always-loaded anchor** — it sits here because every role loads this router, whereas the procedure file it names is only reached by a lane that already knew to look for it.
+
 - Reports to Alexey: every issue/PR reference
   carries the LINK behind the number (binary issues: `https://github.com/leshchenko1979/opencrabs/issues/N`;
   factory issues: `https://github.com/leshchenko1979/opencrabs-dev-factory/issues/N`;

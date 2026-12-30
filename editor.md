@@ -55,14 +55,15 @@ into every session; the owner's layout preference is `USER.md`.
 ## Design gate — the owner approves EVERY implementation design (single home)
 
 **Moved whole from `reference-fleet-design-gate.md` at v0.4.439 by owner order (2026-12-30).**
-The wording and every heading below are byte-identical to that file's; the companion is now a
-pointer. Any `§` citation that named the companion resolves here.
+Every heading below is carried unchanged from that file; the companion is now a pointer, and any
+`§` citation that named it resolves here. The wording under Items 2 and 3 was rewritten to cite
+`editor.md` §Diagrams — the rendering law's single home — rather than restate it.
 
 ## Item 1 — Discussion links: every PR/issue reference carries its full URL (owner 2026-08-28 14:28Z)
 
 1. **Whenever a PR or issue is discussed, a link must be given.** Every mention of a PR or issue number — chat, reports, ledger entries, rulings — carries the full URL (or an owner/repo#N reference that resolves to one). No bare numbers: a number without a link is an unfinished sentence. If a reference cannot be resolved to a link, say so explicitly.
 
-## Item 2 — Design gate: the owner approves EVERY implementation design (owner order 2026-09-09 ~20:03Z)
+## Item 2 — Design approval: the owner approves EVERY implementation design (owner order 2026-09-09 ~20:03Z)
 
 2. **Owner gates EVERY implementation design (owner order 2026-09-09 ~20:03Z, supersedes the fix-scoped version).** No implementation of ANY design — fix, feature, tool, refactor, process change, any size — begins code work before the owner approves the design. The design is presented to the owner in CANONICAL TERMS (the project's codified ontology — fleet-directives.md vocabulary, exact codified names, no invented shorthand; owner order 2026-09-07 09:34Z) WITH a process diagram (item 3; rendering rules are the single home `editor.md` §Diagrams — the rendering law). The diagram is part of the gate: a design presented without its diagram is not presented. Implementing an unapproved or un-diagrammed design is a gate violation at any size. **AND the design must carry its SIMPLICITY JUSTIFICATION (owner rebuke 2026-09-30 23:34:13Z, on #724's design — *"You forgot to apply our design principles - kiss and ponytail"*).** Before presenting, the lane walks the lazy ladder (`CODE.md` §Design Principles — KISS · YAGNI · JTBD; canon `skills/ponytail/SKILL.md`) and states IN THE DESIGN which rungs it rejected and why; a design that reaches the last rung without naming why the earlier ones fail is incomplete. This item previously required canonical terms and a diagram and said nothing about the simplest shape, so a design can be fully compliant with it and still draw the rebuke above. **Same treatment as the diagram: a design presented without its simplicity justification is not presented.** Owner's approval must be explicit (message or 👍 reaction); silence is NOT approval. HQ/lane work that produces a design — including Duty-4 accepted proposals that change law or tooling behavior — passes through this gate before implementation. **The approved step list must COVER the cycle it governs (v0.4.267, lane 63d775f9).** The design track's `## Implementation steps` is what the gate approves AND what the checklist then executes, so an editor cycle's steps must span `editor.md` Phases 1–7 — in particular **Phase 5 Ship between the CI gate and the smoke**. A plan that omits it is not a shorter plan: the smoke leg then runs against the PRE-FIX binary, because the commit is not yet an ancestor of `origin/main` and `deployed.sha` still reads the base the branch was cut from — producing a false FAIL at best and, for a latent defect, a PASS recorded for a fix that was never deployed. Measured 2026-09-27 on #552.
 
@@ -77,6 +78,8 @@ Scope — what counts as a design: §Design-gate SCOPE. Carve-outs — the five 
 **A fork issue number may appear anywhere now.** With one tracker there is no second number space for `#N` to collide with.
 
 **What still binds is the ROUTING trailer.** Every commit carries `Issue-Ref: leshchenko1979/opencrabs#N` (binary issue) or `Issue-Ref: leshchenko1979/opencrabs-dev-factory#N` (factory issue) — the form `oc-attrib` and the ledger read to attribute work. `oc-commit` stamps it; a raw `git commit` bypasses that, so the trailer stays the author's own duty.
+
+> **This section is unnumbered, and the numbering gap is real.** The gate runs Item 1, 2, 3, **5**, 6, 7 — `Item 4` was never minted, so a citation to `§Item 4` resolves nowhere and always has. This section is NOT a substitute for it: it is a standalone law that entered the file later and simply sits in that slot. Do not renumber it to fill the hole, and do not read its placement as Item 4.
 
 ## Item 5 — Designs are produced PONYTAIL-LAZY (owner order 2026-09-20)
 

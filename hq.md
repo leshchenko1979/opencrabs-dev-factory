@@ -216,14 +216,10 @@ What STAYS at this factory, because it is process law about US and not about the
 - **The channels are DECLARED, not inferred.** The cycle declares the proposal directory and the
   ledger kind it reads; the instrument REFUSES on an undeclared or absent channel rather than
   reading nothing and reporting clean.
-  **(Tool half, 2026-11-19.)** `oc-review-persist` carries NO channel/proposal concept —
-  `grep -cniE 'proposal|channel|declared' tools/state/oc-review-persist` returns **0** over the
-  whole file, and `check-cycle` emits a lens census only. The "instrument
-  REFUSES" wording describes `review.py`, which the ⚠ banner above already declares non-operative
-  here. Until a carrier closes it, **the declared-channel refusal is a MANUAL duty of the HQ
-  lane**, discharged by the cycle-manifest's hand-run intake read. Stated because a carve must not
-  delete a live rule that has no mechanical carrier — the same precedent as §Duty 5 KEY-SET
-  CLOSURE.
+  **(Carrier, 2026-12-30 — the 2026-11-19 "no carrier" note is RETIRED, its measurement was wrong.)**
+  The refusal IS mechanical: `oc-review-persist check-cycle … --channels` dies **rc 6** on an
+  unresolved or undeclared channel (`tools/state/oc-review-persist:274`, `:385`), with selftest arms
+  behind it (`:1157`, `:1164`, `:1169`). There is no manual duty to discharge.
 - **The authoritative intake read is armed with a RE-ARM, never a single fire** (2026-11-19). A
   cycle's close read is scheduled at or after the window close AND carries a backstop:
   either a recurring expression whose `trigger_cmd` tests for the AUTHORITATIVE read row
@@ -243,11 +239,11 @@ What STAYS at this factory, because it is process law about US and not about the
   — so `stamp proposal` returns **rc 4 (lock timeout)** and writes NOTHING, silently. A proposal
   that exists only as a `stamp` invocation does not exist. The poll text must say so, and a lane
   using the ledger channel MUST also write its file.
-- **The FILE channel's delivery receipt has no writer the law names.** `oc-poll status` reports
-  `delivered` by joining `wave-*.sent` files, and no verb in `oc-poll` writes them — so the law
-  declares a channel whose receipt it cannot produce. Until a carrier exists, an intake read MUST
-  state that its delivered count came from a manual join, and MUST NOT cite `oc-poll status` as
-  evidence that N lanes were woken.
+- **The FILE channel's delivery receipt HAS a named writer.** `oc-notify-fanout` law 8 appends one
+  uuid per successful send to `run/wave-<id>.sent` (`tools/notify/oc-notify-fanout:1272` writer,
+  `:1733` append, `:1624` dedupe read); `oc-poll status` READS those files by join. The receipt is
+  produced by the SENDER, not by the poller — so `oc-poll status`'s delivered count witnesses a
+  send that happened, and there is no manual-join disclaimer to write.
 - **The Duty-4 intake read is ONE CALL: `oc-poll intake <cycle>`** — it prints
   `targeted=N filed=M answered=K backed_up=B delta=N-M`, rc 0, and that line IS the intake
   receipt. There is no manual count to build. The legs, in the tool's own words: `targeted` is the
@@ -369,6 +365,7 @@ What STAYS at this factory, because it is process law about US and not about the
   cycle's proposals are untracked until the state sweep commits them, so the index under-reports the
   cycle being read. Measured c31, 2026-12-02T19:55:48Z: tracked 2, on-disk 12; `git grep` 6 headings
   vs 39 on disk.
+- **This lane's design-gate carve-out (EXCEPTION 3):** Duty 4 / Duty 6 finding remediation lands in ONE version batch with NO design gate, NO plan card and NO owner approval — scope and limits at `editor.md` §EXCEPTION 3.
 - **Landing discipline: see §Duty 6 — ONE version batch, no design gate, no plan card, no owner
   approval; a fix whose owner is elsewhere is ROUTED and recorded as routed.**
 - **Checkable Completion Formula**: `DONE = the poll was ISSUED and its row's instant recorded + the authoritative intake read POSTDATES that instant + every PROPOSAL in the census (counted as proposals, never as files) is read + each finding re-verified first-hand (an unreproduced finding is NOT a finding) + every accepted finding landed in a version batch SHIPPED AFTER the intake OR recorded as routed with its owner named + registry notes updated.`

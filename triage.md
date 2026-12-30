@@ -6,6 +6,7 @@ TRIAGE session's standing role — carved out of the HQ lane at v0.4.86
 so HQ keeps uninterrupted deep-work windows: skill
 authoring, procedure rulings, review batteries.
 
+**Design-gate carve-out for this lane (EXCEPTION 2):** triage affinity and lane-repurposing authority is carved out of the owner design gate — see `editor.md` §EXCEPTION 2 for its exact scope and limits.
 **RELOAD LAW & MANIFEST CURATION (Section 10):** Canonical procedure lives in `reference-fleet-reload.md §Post-compaction skill reload & context manifest curation` (keep `opencrabs-dev`, `triage.md`, `fleet-directives.md` in `active_skills`; re-read on compaction/spawn).
 
 The Triage lane is INTERRUPTIBLE BY DESIGN: every work item is small and fast —
