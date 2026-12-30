@@ -1425,6 +1425,57 @@ print(m.group(1) if m else "none")
     bad "CONTROL: could not neuter the --disposable age gate"
   fi
   rm -f "$MUT"
+
+  # 445-6 SUBDIRECTORY tracked-source pre-image (own bug, found in the landing
+  # review 2026-12-30). The #341 guard asks whether the .bak's SOURCE is in
+  # `git ls-files`, which is REPO-RELATIVE — but it was fed a BASENAME. Outside
+  # the repo top the lookup never matched, so every subdirectory pre-image was
+  # permanently BLOCKED as "may be the only copy": measured live on the skill
+  # checkout, 33 of 33 subdir .bak blocked with tracked sources, and ZERO
+  # tracked-blocks in a repo holding 269 files. EVERY fixture above is planted
+  # at the repo TOP, where basename == relpath, which is exactly why no arm
+  # caught it. Fail-safe direction, so nothing was destroyed — but the class was
+  # never reaped below the repo root, i.e. almost nowhere.
+  #
+  # This leg plants the case in a SUBDIRECTORY and asserts BOTH directions, so
+  # it pins the path space rather than merely that some file got counted.
+  mkdir -p "$DISP/skill/sub"
+  printf 'known\n'   > "$DISP/skill/sub/known.md"
+  printf 'unknown\n' > "$DISP/skill/sub/unknown.md"
+  # ONLY known.md is committed: `git add -A` would track BOTH and the
+  # "untracked source" half of this leg would be untestable (it goes green on
+  # the buggy tree — measured, right after this arm was first written).
+  git -C "$DISP/skill" add sub/known.md >/dev/null 2>&1
+  git -C "$DISP/skill" commit -qm sub >/dev/null 2>&1
+  printf 'k' > "$DISP/skill/sub/known.md.2026-01-01T000000.bak"
+  printf 'u' > "$DISP/skill/sub/unknown.md.2026-01-01T000000.bak"
+  touch -d '5 days ago' "$DISP/skill/sub/known.md.2026-01-01T000000.bak" \
+                        "$DISP/skill/sub/unknown.md.2026-01-01T000000.bak"
+  RC=0; OUT="$(DISP_ROOTS_OVERRIDE="$DISP/skill/sub" disp_run "$SELF" --disposable --json 2>&1)" || RC=$?
+  chk "445-6-subdir-tracked-source-is-a-candidate" 1 \
+      "$(printf '%s' "$OUT" | python3 -c 'import json,sys; print(json.load(sys.stdin)["candidates"])' 2>/dev/null || echo ERR)"
+  # The untracked-source guard must STILL fire one directory down. Without this
+  # half, "make everything a candidate" would pass the leg above.
+  chk "445-6-subdir-untracked-source-still-blocked" 1 \
+      "$(printf '%s' "$OUT" | python3 -c 'import json,sys; print(json.load(sys.stdin)["blocked"]["untracked_source"])' 2>/dev/null || echo ERR)"
+  chk "445-6-subdir-candidates-rc" 1 "$RC"
+
+  # CONTROL for 445-6: restore the BASENAME comparison and the tracked-source
+  # pre-image is blocked again. That is the discrimination proof — the leg is
+  # pinning the path space, not the mere existence of a count.
+  MUT="$TOOLS_DIR/state/.mutant-health-disp3-$$"
+  if sed 's/source_of(rel) not in tracked/source_of(name) not in tracked/' "$SELF" > "$MUT" 2>/dev/null \
+     && grep -qF 'source_of(name) not in tracked' "$MUT" \
+     && ! grep -qF 'source_of(rel) not in tracked' "$MUT"; then
+    chmod +x "$MUT"
+    RC=0; MOUT="$(DISP_ROOTS_OVERRIDE="$DISP/skill/sub" disp_run "$MUT" --disposable --json 2>&1)" || RC=$?
+    chk "CONTROL: BASENAME comparison blocks the subdir tracked-source pre-image (445-6 would catch it)" 0 \
+        "$(printf '%s' "$MOUT" | python3 -c 'import json,sys; print(json.load(sys.stdin)["candidates"])' 2>/dev/null || echo ERR)"
+  else
+    bad "CONTROL: could not neuter the --disposable path-space fix"
+  fi
+  rm -f "$MUT"
+  rm -rf "$DISP/skill/sub"
   rm -rf "$DISP"
 
   echo "oc-health selftest: PASS=$P FAIL=$F"
@@ -1577,12 +1628,27 @@ blocked = {"symlink": 0, "dir": 0, "tracked": 0, "live-lock": 0, "untracked-sour
 blocked_names = []
 for root in roots:
     tops = {}
+    # A walk ROOT may itself be a SUBDIRECTORY of a repo (a root pointed at
+    # `tools/lib` rather than the repo top). The per-directory `.git` test
+    # cannot fire for the first level, and `tops.get(dirname(root))` has no
+    # parent entry to inherit from — so `top` stayed None for the ENTIRE walk
+    # and every pre-image blocked as "untracked source", the same silent
+    # no-reap the basename bug produced. Seed the enclosing toplevel.
+    _encl = toplevel_of(root)
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        # A reaper never looks inside a git database: `tracked` comes from
+        # `git ls-files`, which reports WORKING-TREE paths only, so anything
+        # under .git (hook samples, merge residue, a stray pre-image) has no
+        # tracked entry and would read as disposable. Object files are
+        # immutable 444, so `rm -f` reports success while the byte is gone and
+        # the repo is corrupt. Pruned, not filtered after the fact.
+        if ".git" in dirnames:
+            dirnames.remove(".git")
         dirnames.sort(); filenames.sort()
         if os.path.exists(os.path.join(dirpath, ".git")):
             tops[dirpath] = toplevel_of(dirpath)
         else:
-            tops[dirpath] = tops.get(os.path.dirname(dirpath))
+            tops[dirpath] = tops.get(os.path.dirname(dirpath), _encl)
         top = tops[dirpath]
         tracked = tracked_set(top) if top else None
         for name in list(filenames) + [d for d in dirnames if classify(d)]:
@@ -1617,7 +1683,14 @@ for root in roots:
             # be the ONLY copy of that reading, so it is REPORTED and never
             # reaped — the same rule the sidecar arm applies. A directory under no
             # repo at all is the guarded case, not an invitation.
-            if cls == "bak" and (tracked is None or source_of(name) not in tracked):
+            # The membership test is on the REPO-RELATIVE path, not the
+            # basename: `tracked` holds `git ls-files` output. Keying it on the
+            # basename made every pre-image below the repo root look
+            # untracked (measured: 36 blocked on the live skill checkout, all
+            # in subdirectories, whose sources ARE tracked — and 0 tracked
+            # blocks in a repo holding 269 files). Fail-safe direction, but it
+            # meant the class was never reaped outside the repo top.
+            if cls == "bak" and (tracked is None or source_of(rel) not in tracked):
                 blocked["untracked-source"] += 1
                 blocked_names.append("untracked-source:" + rel)
                 continue
