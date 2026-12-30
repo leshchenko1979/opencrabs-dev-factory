@@ -74,6 +74,7 @@ import os
 import json
 import pathlib
 import re
+import subprocess
 import tempfile
 
 import pytest
@@ -335,12 +336,22 @@ def _git(root, *args):
     collection-time exception would turn a missing `origin/main` into an
     import error that kills the whole battery. ``None`` reads as "range
     unavailable", which the caller turns into "keep the current behaviour".
+
+    THE `except` IS NAMED, NOT BARE (#437). A bare ``except Exception`` turned a
+    programming error inside this helper into "range unavailable", which is a
+    LEGITIMATE, SILENT, COVERAGE-LOSING state -- so the whole tier could be
+    deselected for ever while every leg read green. It did exactly that: this
+    module used ``subprocess`` without importing it, so every call raised
+    ``NameError``, the bare clause swallowed it, ``_touched_paths`` returned
+    ``None`` and no SLOW leg ever woke. A ``NameError``/``AttributeError`` is a
+    bug in the helper and must PROPAGATE; only the three failures that MEAN
+    "git could not answer" are swallowed here.
     """
     try:
         proc = subprocess.run(
             ["git", "-C", str(root), *args],
             capture_output=True, text=True, timeout=_GIT_TIMEOUT_S)
-    except Exception:
+    except (OSError, subprocess.SubprocessError, ValueError):
         return None
     if proc.returncode != 0:
         return None
@@ -1598,3 +1609,61 @@ def test_the_gate_base_prefers_the_env_and_falls_back_safely(tmp_path, monkeypat
     monkeypatch.setenv("OC_GATE_BASE", "no-such-ref-xyz")
     assert _touched_paths(tmp_path) is None, (
         "an unresolvable OC_GATE_BASE produced a touched set instead of None")
+
+
+def test_touched_paths_drives_real_git_and_reports_an_actual_touch(
+        git_repo, monkeypatch):
+    """THE PLUMBING UNDER THE RULE, DRIVEN WITH REAL GIT (#437).
+
+    Every other #437 leg feeds ``_woken_slow_tools``/``_leg_marks`` a HAND-MADE
+    frozenset, so all of them stay green while the plumbing beneath them is
+    dead. That is not hypothetical: this change first shipped without
+    ``import subprocess``, so every ``_git`` call raised ``NameError``, the then
+    bare ``except Exception`` swallowed it, ``_touched_paths`` returned
+    ``None``, ``SLOW_AWOKEN`` came out empty and EVERY slow leg kept its mark --
+    the tier was a silent no-op with ten green tests sitting on top of it. A
+    guard is only worth what its plumbing is worth, so ONE leg goes through
+    ``_git``/``_touched_paths`` for real and asserts a real path comes back.
+
+    Two directions, because "unavailable" and "nothing touched" are both legal
+    and must stay distinguishable:
+      * a resolvable range yields a SET (possibly empty), never ``None``;
+      * a file actually touched in that range appears in it.
+    """
+    # `git_repo`'s `files=` writes at the repo root only, so the nested
+    # `tools/ship/` tree is created here and committed as the base.
+    repo = git_repo(name="437-touched", files={"base.txt": "base\n"})
+    (repo.path / "tools" / "ship").mkdir(parents=True, exist_ok=True)
+    (repo.path / "tools" / "ship" / "oc-ship").write_text("# the slow tool\n")
+    repo.git("add", "-A")
+    repo.git("commit", "-q", "-m", "base tools")
+    base = repo.git("rev-parse", "HEAD").stdout.strip()
+    monkeypatch.setenv("OC_GATE_BASE", base)
+
+    assert (_git(repo, "rev-parse", "--is-inside-work-tree") or "").strip() == "true", (
+        "_git did not actually run git -- a helper that returns None on a "
+        "programming error is exactly how the #437 tier went silent")
+
+    clean = _touched_paths(repo)
+    assert clean is not None, (
+        "_touched_paths returned None for a range it can resolve: a NameError "
+        "or AttributeError inside _git would read as 'range unavailable' and "
+        "silently deselect the whole tier")
+    assert clean == frozenset(), (
+        "a freshly-committed tree reported touched paths %r -- a clean range "
+        "must wake nothing (#437)" % (sorted(clean),))
+
+    # Now touch something FOR REAL: one untracked file and one edited file.
+    (repo.path / "tools" / "ship" / "oc-new").write_text("x\n")
+    (repo.path / "tools" / "ship" / "oc-ship").write_text("# edited\n")
+
+    touched = _touched_paths(repo)
+    assert "tools/ship/oc-ship" in touched, (
+        "a modified SLOW tool did not come back from _touched_paths: %r"
+        % (sorted(touched),))
+    assert "tools/ship/oc-new" in touched, (
+        "an UNTRACKED file under tools/ did not come back from "
+        "_touched_paths: %r" % (sorted(touched),))
+    # And the rule on top of it bites on that real set.
+    assert "oc-ship" in _woken_slow_tools(touched, _SLOW_CLOSURES), (
+        "the real touched set did not wake oc-ship through the LIVE closures")
