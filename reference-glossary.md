@@ -33,7 +33,10 @@
     `.gitignore` (the state repo's standing law — its own comment blocks are the
     #80 / #540-class / #149 remediation records; TRACKED and swept since #360).
   - **GENERATED-IGNORED** — the generated class: `.bak`/`.bak-*` sidecars ·
-    `.ledger.*` temps · `__pycache__/` · `*.pyc` · `*.lock`. Never committed,
+    `.ledger.*` temps · `__pycache__/` · `*.pyc` · `*.lock` ·
+    **CRASH-ARTIFACT** `core`, `core.<pid>`, `*.core`, `vgcore.*` (c34 D4-7: delete on sight,
+    never commit — a dirty-checkout rc 3 with no lane edit behind it means check for a core
+    FIRST). Never committed,
     reaped on the hygiene cadence WITH a keep-window (a sidecar taken while its
     source was still UNTRACKED is the only copy of that reading).
   A TRACKED class's additions and updates MUST be committed by the state-repo

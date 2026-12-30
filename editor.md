@@ -156,6 +156,14 @@ CODE TESTS = the CI gate (`gate.yml`, fired by the PUSH — Phase 5 is push → 
 
 **`#[cfg(test)]` boundary — both directions, and the cost asymmetry is the point.** A test-only fn must never be called from production code: it reads as the production API and, with no local cargo, fails only at CI as `error[E0599]` — one ~30 min gate cycle. Mirror: a fn used ONLY by `src/tests` needs a `#[cfg(test)]` gate, not deletion (clippy `dead_code` fires in the non-test lib target).
 
+**`opencrabs eval skills` is a SCORECARD, not a lister** (c34 D4-1, a worker lane's P1). It
+prints the `C1@k` / `C2` / `C3` / `C4` scores plus an index count and **names no skill in its
+output** — so grepping it for a skill name is a false absence, and three such absence
+assertions were filed at rc 0. To ask whether a skill is PRESENT, read the tier directories
+(`~/.opencrabs/profiles/<profile>/skills/`, `~/.agents/skills/`, `<repo>/.agents/skills/`) or the
+session's `session_seen_skills`. `oc-skill validate` is no better for this: it validates
+`SKILL.md` frontmatter and enumerates nothing.
+
 ## Telegram surface — editor duties (delta of SKILL.md §Telegram surface law)
 
 Full law + audit history: SKILL.md §Telegram surface law (canonical). Your
@@ -410,6 +418,20 @@ ONE location: red-run diagnosis reads these (`oc-build` RED reports + HQ triage)
   `.jobs[].id` returns `null` for every job and reads as "the API has no job ids". Select the run id
   from the runs endpoint and match jobs by `name`; never join on a field the payload does not have.
 
+- **`rustfmt` / `oc-fmt` exit 0 proves PARSE, never NAME RESOLUTION** (c34 D4-3, from a
+  worker lane that shipped a commit containing `E0428` while reading formatter success as a
+  build check). A formatter that succeeds has only parsed the file: a duplicate definition, a
+  dropped import or a renamed item fails later on the CI gate as `E0428` / `E0425`. Any diff
+  that ADDS or REMOVES an item is UNPROVEN until a gate run stays green on it.
+- **Key a watcher on the tracing SOURCE PREFIX, never message text** (c34 D4-5). The watched
+  log carries the lane's own command echoes alongside the daemon's events, so `grep -c
+  '<phrase>'` counts them — measured 9 "fires" where 4 happened. Match `<file>.rs:<line>:`,
+  or a string literal present in exactly one `warn!` call site. (`editor-smoke.md` L2 owns
+  WATCH-ARMED; that file sits at the 32 KiB cap, which is where this rule belongs.)
+- **`jobs[].started_at` is `null` on a job that HAS started** (c34 D4-4). QUEUED and
+  IN-PROGRESS jobs both report `null` there, so the null is not "never started"; liveness is
+  `status` together with `steps[]`. And a null `conclusion` is the ABSENCE of a value, never a
+  negative verdict — the same law as the EMPTY-read bullet below.
 - **An EMPTY read is not a NEGATIVE read** (c29 2026-11-19). A verdict is a *value*; `""`, `null` and a failed call are the *absence* of a value, and absence must fail toward RETRY or UNKNOWN — never toward RED, never toward GREEN. Any code or lane that compares a freshly-read conclusion against `success` and treats everything else as failure has converted a network blip into a verdict. The correct shape is the one `oc-ship`'s LEG5 read already uses — distinguish "read and it was not success" from "could not read", and say which. Neither marker present ⇒ UNKNOWN ⇒ stop, never health. Contrast: the pre-split monolith's LEG5 wait was UNGUARDED (empty conclusion ⇒ `ship-wait-red` + `die 6`); `oc-ship`'s LEG5 wait is guarded — a chain stopped `rc=4 CARRIER-RED` naming a run that had already concluded `success`.
 - **Daemon log timestamps are suffixed `+00:00`, never `Z`** (c29 2026-11-19). Any log sweep whose regex keys on a `Z` suffix silently returns ZERO rows and reads as a clean result. Every zero-count log sweep must be validated against a **known-positive control line from the same file** before its zero is believed.
 - Fix unresolved-name/import errors FIRST (E0425/E0433...) — later errors are

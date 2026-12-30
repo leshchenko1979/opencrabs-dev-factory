@@ -56,6 +56,10 @@ Failures and interruptions follow the mechanical automation vs. manual resolutio
   **And the fork's linear-history rule is NOT the order gate's merge-commit arms:** linear history is a
   property of what reaches `main`, the order gate inspects the branch. A rebase can satisfy the gate and
   still land non-fast-forward; a merge commit satisfies neither. Name the rule your receipt enforced.
+  **An rc-3 `FIX:` line names the DEFECT, not the lane that may repair it** (c34 D4-6, a lane's
+  self-reported violation). Read it as a condition to clear, not as a dispatch: an editor clears
+  what it can and hands the sha back — it never answers an rc-3 wake by running
+  `oc-ship --from-main`, which is the SHIPPER's verb (`editor.md` §Phase 5).
 - **Exit 4 — GATE-RED / CARRIER-RED:** The CI gate failed or the carrier build failed — **the editor's fix round** (Phase 6-Fix): keep the same branch, fix in a new worktree, commit, push, land. The SHIPPER hands it back; it never fixes it. **Also the `--gated-run` / `--gated-sha` pre-verify failure:** the supplied run was not `completed success` on a job pinned to the sha, or `--gated-sha` mismatched `--sha`. Do NOT re-dispatch — re-verify with `gh run view <id> --json status,conclusion,jobs` and re-supply the correct id.
   **And `--gated-run` is authorized by the RECEIPT, not the run.** Read
   `$STATE_DIR/oc-deploy/journal/gate-<run>.json` first: it must carry `"verdict": "GREEN"`. A receipt
