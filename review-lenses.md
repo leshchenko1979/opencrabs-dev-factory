@@ -34,7 +34,13 @@ change only on census evidence + owner word (see FAMILY: META).
      (c) POST-MIGRATION PATH SWEEP — after any artifact/path migration grep
      the ROOT literal of the OLD location (not the artifact name) across
      **every `*.md` in this skill root** (a count-free phrase — a hard count
-     goes stale);
+     goes stale). TWO disjoint halves, and no single call covers both:
+     `doc-lint --check pointers --cap 32768 --exclude reviews/,tools/reports/,archive`
+     catches dangling markdown `](x.md)` links ONLY — a BARE path literal in
+     prose is invisible to it (measured 2026-12-30: two stale literals beside
+     one dangling link returned the link alone), so its rc 0 asserts nothing
+     about literals and never counts as this sweep having run; `--exclude`
+     matches a SUBSTRING, so a `reviews/*` glob silently excludes nothing;
      (d) ENUMERATION CONSISTENCY — counts of lenses/tools/
      gates/phases/**skill files** in prose must match their defining sections; (e) RETIRED
      CONCEPTS MARKED — any mention of a retired role/tool carries
