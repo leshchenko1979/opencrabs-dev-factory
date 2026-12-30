@@ -1,3 +1,13 @@
+## v0.4.447 — the post-migration sweep names both halves, and the tool that cannot see one of them
+
+Factory [#456](https://github.com/leshchenko1979/opencrabs-dev-factory/issues/456) proposed replacing Reviewer A's hand-grepped churn-drift item (c) with a `doc-lint` call. The tool is real and the `--cap 32768` half is correct (its default is 40000, `doc-lint:391`). The substitution is not: item (c)'s target is a **bare path literal in prose**, and `check_pointers` regexes markdown link syntax only (`re.finditer(r"\]\(([^)#]+\.md)\)")`, `doc-lint:156`). Probe: one dangling link beside two stale literals returned **the link alone** — and on the live corpus the call returns 0 findings / rc 0, a clean verdict that asserts nothing about what the sweep exists to find.
+
+- `review-lenses.md` §A item (c) — splits into TWO disjoint halves and says no single call covers both: `doc-lint --check pointers --cap 32768 --exclude reviews/,tools/reports/,archive` for dangling links, the literal sweep for paths. Its rc 0 never counts as the sweep having run.
+- Same block — `--exclude` is a **substring** test (`doc-lint:68`), so a `reviews/*` glob silently excludes nothing; measured with the oversize findings still reporting.
+- Filed [factory #459](https://github.com/leshchenko1979/opencrabs-dev-factory/issues/459) for the tool gap (a `literal` check, or a no-op guard on a glob-shaped exclude), rather than papering over it in law.
+
+This bump's own commits: `4c4e931e0` (the doc edit) and this bump.
+
 ## v0.4.446 — shipper.md stops teaching the retired `--scope` detach
 
 Factory [#454](https://github.com/leshchenko1979/opencrabs-dev-factory/issues/454). `oc-ship`'s dedup default is no longer `systemd-run --user --scope --collect`; it is a transient systemd **service**. The law said otherwise, and the old text was the DANGEROUS reading: a `--scope` lives in the launcher's cgroup and is collected with it, so the chain is SIGKILLed at the launcher's own deadline (measured field case `CHAIN-c39e1223-20261230T145712Z`, SIGTERMed at 118 s with its marker absent).
