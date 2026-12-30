@@ -12,6 +12,8 @@ Receipt: `tools/tests/battery-last.json` at `3773dd3f2`, verdict PASS, **1223 pa
 
 Filed, not fixed: [#449](https://github.com/leshchenko1979/opencrabs-dev-factory/issues/449) — the SLOW tier (`OC_GATE_ALL_SLOW=1`) reds `test_tool_selftest[oc-gate]` because the #274c blind-guard's mirror sits in a root-only 0700 pytest basetemp, so the `setpriv`'d `nobody` child dies rc 126. Measured identically at `db24cdada`, so it is pre-existing and not this landing's.
 
+Bundled with this bump: `8d4639845` (docs) — the C8 naming fix for the v0.4.439 entry.
+
 ## v0.4.439 — the design gate moves into editor.md
 
 Owner annotations on `editor.md` (2026-12-30): five notes, all applied. Law edit `19817e003`.
