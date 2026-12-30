@@ -2358,7 +2358,7 @@ fi
 # OC_SHIPCHAIN_SELFTEST (1 = the selftest exports it, so `auto` resolves to 0 and
 # the selftest never depends on the host's cgroup; detach tests set =1 explicitly)
 # OC_SHIPCHAIN_DETACH_CMD (default: a transient systemd SERVICE — see
-# `shipchain_ensure_detached`, oc-ship:2467 — never a `--scope`; a scope is
+# `shipchain_ensure_detached`, oc-ship:2473 — never a `--scope`; a scope is
 # collected WITH the launcher and SIGKILLs the chain at the launcher's own
 # deadline). An override MUST BLOCK until the child exits, carry its rc back,
 # and keep the loop guard's two env vars in the child — a service starts with

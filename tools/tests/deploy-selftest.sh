@@ -49,7 +49,7 @@ fi
   # children below (`ship --sha <temp-repo HEAD> --execute`) inherit this and stay
   # out of the production tools.log even if the shared predicate regresses.
   export OC_TOOLS_NOLOG=1
-  local T pass=0 fail=0 rc out
+  local T pass=0 fail=0 skipn=0 rc out
   T="$(mktemp -d)" || return 1
   export OC_DEPLOY_NO_WATCH=1  # piggyback OFF in selftest (explicit watch tests below run it for real)
   export OC_SWAP_IN_UNIT_CGROUP=0 # selftest sandboxes everything — do not systemd-run re-exec
@@ -152,6 +152,11 @@ INSERT INTO sessions VALUES ('e2222222-2222-4222-8222-222222222222','subagent: f
   check_has() { case "$2" in *"$3"*) pass=$((pass+1)) ;; *) fail=$((fail+1)); echo "SELFTEST FAIL: $1 missing: $3" ;; esac; }
   check_not_has() { case "$2" in *"$3"*) fail=$((fail+1)); echo "SELFTEST FAIL: $1 must NOT contain: $3" ;; *) pass=$((pass+1)) ;; esac; }
   check_lacks() { case "$2" in *"$3"*) fail=$((fail+1)); echo "SELFTEST FAIL: $1 must NOT contain: $3" ;; *) pass=$((pass+1)) ;; esac; }
+  # factory #455: SKIP is a THIRD verdict, never folded into PASS (same shape as
+  # ship-selftest's skip). Used ONLY where the host genuinely cannot run an arm
+  # (no systemd user bus). A missing SEAM — an empty argv capture, an absent
+  # function — is a FAIL, never a skip: a mutant must not pass vacuously.
+  skip() { skipn=$((skipn+1)); echo "skip $1"; }
   # stubs
   printf '#!/usr/bin/env bash\nexit 0\n' > "$SD/tools/val-ok";       chmod +x "$SD/tools/val-ok"
   printf '#!/usr/bin/env bash\nexit 2\n' > "$SD/tools/val-fail";     chmod +x "$SD/tools/val-fail"
@@ -5327,6 +5332,288 @@ EOS
   COUT="$(OC_DEPLOY_STATE_DIR="$SD7" "$RR_BIN" recover-receipt --run 790 --dry-run 2>&1)"; CRC=$?
   check_rc "recover-selector-prefers-complete-rc" $CRC 0
   check_has "recover-selector-prefers-complete-msg" "$COUT" "already carries a receipt step"
+  # ---------------------------------------------------------------------
+  # 22h. factory #455 — THE SWAP DETACH MUST PUT THE SWAP IN ITS OWN PROCESS
+  #      GROUP, AND MUST KEEP `--scope`.
+  #
+  #      THE DEFECT: the shipped default was `systemd-run --user --scope
+  #      --collect`. A bare `--scope` runs the payload in the LAUNCHER'S own
+  #      process group (measured on this box: child pgid == launcher pgid), so
+  #      the step-8 bounce — which signals the launcher's group — reaches the
+  #      swap itself. THE FIX adds `setsid -w`: its own session/group for the
+  #      swap, and it still BLOCKS to return the child's rc.
+  #
+  #      WHY `--scope` IS KEPT HERE while factory#454 replaced the SHIP CHAIN's
+  #      scope with a transient SERVICE. The two sites have opposite
+  #      constraints; copying #454's shape into oc-swap is a regression.
+  #        (1) #454's defect is a scope being collected WITH its launcher. A
+  #            scope's GRANDCHILD survives that teardown (measured on this box:
+  #            a marker written at t+8 s after `systemctl --user stop` of the
+  #            launcher scope, while a positive control in a plain unit died),
+  #            so #454's deadline problem does not reach this site at all — and
+  #            oc-swap's caller is normally the ALREADY-detached chain.
+  #        (2) a transient SERVICE starts with the caller's exported env AND
+  #            cwd DROPPED (measured: CWD=/root, guard var unset), while oc-swap
+  #            honours SEVEN caller-exported OC_* vars (OC_SWAP_SIDECARS,
+  #            OC_SWAP_TRUNK_WORKFLOW, OC_SWAP_UNIT, OC_SWAP_IN_UNIT_CGROUP,
+  #            OC_DEPLOY_NOPUBLISH, OC_SWAP_DETACH_CMD, OC_SWAP_DETACHED) and
+  #            sets the loop guard as an ENV PREFIX on the exec line, i.e.
+  #            inherited-only by construction. Under a service `OC_SWAP_SIDECARS`
+  #            would vanish SILENTLY: the swap would still complete GREEN with
+  #            the sibling profiles quietly NOT restarted.
+  #
+  #      NO COPY OF THE DEFAULT STRING LIVES IN THIS FILE. `exec` is a bash
+  #      builtin a function may shadow, so $T/d455-argv.sh lifts the SHIPPED
+  #      swap_in_bounce_cgroup/swap_ensure_detached out of oc-swap, RUNS them,
+  #      and dumps the argv the shipped code actually builds; every arm below
+  #      asserts on THAT array. An arm that grepped the source for
+  #      `--expand-environment=no` could not catch the FLAG-ORDER bug: the exec
+  #      line is UNQUOTED, so the string word-splits and the order IS argv
+  #      order — put `--expand-environment=no` AFTER the command word `setsid`
+  #      and systemd-run executes `setsid --expand-environment=no …`, which
+  #      answers `setsid: unrecognized option` rc=1 and the payload NEVER RUNS
+  #      (measured). The index-order arm catches that; the end-to-end run proves
+  #      the payload really ran.
+  #
+  #      HERMETICITY: the argv-shape arms need no bus and ALWAYS run. The arms
+  #      that exec the default ask the user bus first and `skip` — loudly,
+  #      through this suite's SKIP counter, never a silent green. A missing
+  #      SEAM (an empty argv capture) is a FAIL, never a skip: a mutant must not
+  #      pass vacuously.
+  # ---------------------------------------------------------------------
+  _d455_has_bus() { [ -n "${XDG_RUNTIME_DIR:-}" ] || return 1; systemd-run --user --scope --collect /bin/true >/dev/null 2>&1; }
+  cat > "$T/d455-launch.sh" <<'D455L'
+#!/usr/bin/env bash
+# Records its OWN pgid — it IS the launcher the shipped detach runs under, and
+# execs (same pid, same pgid) so the recorded value is the launcher's.
+sed 's/.*) //' /proc/self/stat 2>/dev/null | awk '{print $3}' > "${LAUNCH_PGID_DUMP:?}"
+exec "$@"
+D455L
+  cat > "$T/d455-argv.sh" <<'D455A'
+#!/usr/bin/env bash
+# $1 = the shipped oc-swap under test ; $2 = SELF ; $3 = MODE ; rest = ORIG_ARGS
+# Lifts the two shipped functions VERBATIM (awk range on the file itself, the
+# same lift the #359 arms use) and runs the shipped swap_ensure_detached with
+# `exec` SHADOWED by a function, so the argv recorded in ARGV_DUMP is the argv
+# the SHIPPED code builds — never a copy a harness could drift from.
+set -u
+_UNDER="$1"; SELF="$2"; MODE="$3"; shift 3
+ORIG_ARGS=("$@")
+OC_DEPLOY_PROG=d455-probe
+eval "$(awk '/^swap_in_bounce_cgroup\(\)/,/^}/' "$_UNDER")"
+eval "$(awk '/^swap_ensure_detached\(\)/,/^}/' "$_UNDER")"
+exec() {
+  printf '%s\0' "$@" > "${ARGV_DUMP:?}"
+  printf '%s\n' "${OC_SWAP_DETACHED-<unset>}" > "${PREFIX_DUMP:?}"
+  [ "${OC455_REAL_EXEC:-0}" = "1" ] || return 0
+  command "$@"      # the real run: the real rc comes back, never a canned one
+}
+swap_ensure_detached; _rc=$?
+printf '%s\n' "$_rc" > "${RC_DUMP:?}"
+exit "$_rc"
+D455A
+  cat > "$T/d455-self.sh" <<'D455S'
+#!/usr/bin/env bash
+# $1 = MODE (swap-execute) ; $2 = submode ; $3 = marker/payload file ;
+# $4 = shipped oc-swap (for the verbatim guard lift). Later args are ORIG_ARGS
+# and are ignored here.
+set -u
+SUB="${2:-zero}"; M="${3:-/dev/null}"; SHIP="${4:-}"
+case "$SUB" in
+  rc7)  exit 7 ;;
+  zero) exit 0 ;;
+  term) sleep 1; kill -TERM $$ ;;
+  kill) sleep 1; kill -KILL $$ ;;
+esac
+{
+  printf 'PID=%s\n' "$$"
+  printf 'PGID=%s\n' "$(sed 's/.*) //' /proc/self/stat 2>/dev/null | awk '{print $3}')"
+  printf 'CWD=%s\n' "$(pwd)"
+  printf 'DET=%s\n' "${OC_SWAP_DETACHED-<unset>}"
+  printf 'SIDE=%s\n' "${OC_SWAP_SIDECARS-<unset>}"
+  printf 'TRUNK=%s\n' "${OC_SWAP_TRUNK_WORKFLOW-<unset>}"
+  printf 'CGROUP=%s\n' "$(tr '\n' ';' < /proc/self/cgroup 2>/dev/null)"
+} > "$M"
+[ -n "$SHIP" ] || exit 0
+# The `:88` guard, lifted VERBATIM from the shipped tool and run HERE, inside
+# the unit the real default just put us in. `swap_in_bounce_cgroup || return 0`
+# is the ONLY thing standing between a dropped caller env and a detach LOOP, so
+# it gets its own arm plus the negative control below.
+_self_unit="$(sed -n 's#.*/\([^/][^/]*\)$#\1#p' /proc/self/cgroup 2>/dev/null | head -1)"
+(
+  unset OC_SWAP_DETACHED OC_SWAP_IN_UNIT_CGROUP OC_SWAP_UNIT
+  OC_DEPLOY_PROG=d455-child; SELF=/bin/true; MODE=swap-execute; ORIG_ARGS=()
+  eval "$(awk '/^swap_in_bounce_cgroup\(\)/,/^}/' "$SHIP")"
+  eval "$(awk '/^swap_ensure_detached\(\)/,/^}/' "$SHIP")"
+  exec() { _e=1; return 0; }
+  _e=0; OC_SWAP_IN_UNIT_CGROUP=auto; swap_in_bounce_cgroup
+  printf 'PRED_DEFAULT_RC=%s\n' "$?"
+  _e=0; OC_SWAP_IN_UNIT_CGROUP=auto; swap_ensure_detached
+  printf 'ENSURE_DEFAULT_RC=%s\n' "$?"; printf 'ENSURE_DEFAULT_EXEC=%s\n' "$_e"
+  # NEGATIVE CONTROL: name THIS unit, so the simulated inside-bounce case fires.
+  # It must return non-zero from the predicate AND proceed to exec — a guard
+  # that returned 0 unconditionally would green the arm above while being
+  # exactly the infinite-detach-regression it exists to catch.
+  _e=0; OC_SWAP_UNIT="$_self_unit"; OC_SWAP_IN_UNIT_CGROUP=auto; swap_in_bounce_cgroup
+  printf 'PRED_SELFUNIT_RC=%s\n' "$?"
+  _e=0; OC_SWAP_UNIT="$_self_unit"; OC_SWAP_IN_UNIT_CGROUP=auto; swap_ensure_detached
+  printf 'ENSURE_SELFUNIT_RC=%s\n' "$?"; printf 'ENSURE_SELFUNIT_EXEC=%s\n' "$_e"
+  # and the loop guard's env half, forced inside: no exec at all.
+  _e=0; OC_SWAP_UNIT="$_self_unit"; OC_SWAP_IN_UNIT_CGROUP=1; OC_SWAP_DETACHED=1
+  swap_ensure_detached
+  printf 'ENSURE_LOOPGUARD_RC=%s\n' "$?"; printf 'ENSURE_LOOPGUARD_EXEC=%s\n' "$_e"
+) >> "$M" 2>/dev/null
+exit 0
+D455S
+  chmod +x "$T/d455-launch.sh" "$T/d455-argv.sh" "$T/d455-self.sh"
+  mkdir -p "$T/d455-cwd"
+  # ---- the argv the SHIPPED default builds — NO bus needed, never skipped ----
+  _d455_capture() { # $1 = OC_SWAP_DETACH_CMD override ("" = the shipped default)
+    local cmdo="$1"; local -a e
+    e=(env -u OC_SWAP_DETACHED -u OC_SWAP_UNIT OC_SWAP_IN_UNIT_CGROUP=1
+          ARGV_DUMP="$T/d455-cap.bin" PREFIX_DUMP="$T/d455-cap.env"
+          RC_DUMP="$T/d455-cap.rc")
+    [ -n "$cmdo" ] && e+=(OC_SWAP_DETACH_CMD="$cmdo")
+    rm -f "$T/d455-cap.bin" "$T/d455-cap.env" "$T/d455-cap.rc"
+    "${e[@]}" bash "$T/d455-argv.sh" "$SRC_SWAP" "$T/d455-self.sh" swap-execute \
+      witness "$T/d455-cap-marker" "$SRC_SWAP" >/dev/null 2>&1
+    printf '%s' "$?" > "$T/d455-cap.sh_rc"
+  }
+  local -a _D455A=()
+  _d455_capture ""
+  if [ -s "$T/d455-cap.bin" ]; then mapfile -d '' -t _D455A < "$T/d455-cap.bin"; fi
+  if [ "${#_D455A[@]}" -eq 0 ]; then
+    fail=$((fail+1))
+    echo "SELFTEST FAIL: 455-default-detach-argv-captured — the shipped swap_ensure_detached exec'd NOTHING (a missing seam is a FAIL, never a skip; the argv arms below cannot run)"
+  else
+    pass=$((pass+1))
+    _d455_idx() { # $1 = exact argv word -> 0-based index, or -1
+      local i
+      for i in "${!_D455A[@]}"; do [ "${_D455A[$i]}" = "$1" ] && { printf '%s\n' "$i"; return 0; }; done
+      printf '%s\n' -1
+    }
+    local _d455_i_setsid _d455_i_exp _d455_i_w _d455_i_scope
+    _d455_i_setsid="$(_d455_idx setsid)"
+    _d455_i_exp="$(_d455_idx --expand-environment=no)"
+    _d455_i_w="$(_d455_idx -w)"
+    _d455_i_scope="$(_d455_idx --scope)"
+    [ "${_D455A[0]}" = "systemd-run" ] && [ "${_D455A[1]}" = "--user" ] && pass=$((pass+1)) \
+      || { fail=$((fail+1)); echo "SELFTEST FAIL: 455-default-detach-runs-under-user-manager (argv[0..1] = '${_D455A[0]:-} ${_D455A[1]:-}', want systemd-run --user)"; }
+    # KEEPS the scope. This is the deliberate DIVERGENCE from #454 (whose fix
+    # was a transient service): a scope is what preserves the caller's env+cwd
+    # here, and a scope grandchild outlives its launcher's teardown.
+    [ "$_d455_i_scope" -ge 0 ] && pass=$((pass+1)) \
+      || { fail=$((fail+1)); echo "SELFTEST FAIL: 455-default-detach-keeps-scope (argv: ${_D455A[*]})"; }
+    [ "$(_d455_idx --collect)" -ge 0 ] && pass=$((pass+1)) \
+      || { fail=$((fail+1)); echo "SELFTEST FAIL: 455-default-detach-collect"; }
+    # `setsid -w`: its own session AND it blocks for the child's rc.
+    [ "$_d455_i_setsid" -ge 0 ] && pass=$((pass+1)) \
+      || { fail=$((fail+1)); echo "SELFTEST FAIL: 455-default-detach-moves-pgid (no setsid in argv: ${_D455A[*]} — bare --scope leaves the swap in the LAUNCHER's pgid)"; }
+    if [ "$_d455_i_setsid" -ge 0 ] && [ "$_d455_i_w" = "$((_d455_i_setsid+1))" ]; then pass=$((pass+1))
+    else fail=$((fail+1)); echo "SELFTEST FAIL: 455-default-detach-blocks (setsid at $_d455_i_setsid, -w at $_d455_i_w — bare setsid returns the moment it forks and the swap's rc is LOST)"; fi
+    # FLAG ORDER: `--expand-environment=no` MUST precede the command word.
+    # Measured: reversed, systemd-run hands `--expand-environment=no` to setsid,
+    # which answers `unrecognized option` rc=1 and the payload never runs.
+    if [ "$_d455_i_exp" -ge 0 ] && [ "$_d455_i_setsid" -ge 0 ] && [ "$_d455_i_exp" -lt "$_d455_i_setsid" ]; then pass=$((pass+1))
+    else fail=$((fail+1)); echo "SELFTEST FAIL: 455-default-detach-flag-before-command-word (--expand-environment=no at $_d455_i_exp, setsid at $_d455_i_setsid — after the command word setsid rejects it and the swap NEVER RUNS)"; fi
+    # the payload follows the flag block: <cmd words> SELF MODE ORIG_ARGS...
+    local _d455_i_self="$(_d455_idx "$T/d455-self.sh")"
+    [ "$_d455_i_self" -gt 0 ] && [ "${_D455A[$((_d455_i_self+1))]}" = "swap-execute" ] && pass=$((pass+1)) \
+      || { fail=$((fail+1)); echo "SELFTEST FAIL: 455-default-detach-reexecs-self-and-mode (SELF at $_d455_i_self in: ${_D455A[*]})"; }
+    # the loop-guard env PREFIX on the exec line (`OC_SWAP_DETACHED=1 exec …`).
+    [ "$(cat "$T/d455-cap.env" 2>/dev/null)" = "1" ] && pass=$((pass+1)) \
+      || { fail=$((fail+1)); echo "SELFTEST FAIL: 455-detach-sets-loop-guard-in-child (prefix env = '$(cat "$T/d455-cap.env" 2>/dev/null)', want 1)"; }
+  fi
+  # ---- the live arms: the REAL default end to end -------------------------
+  # $1 = OC_SWAP_DETACH_CMD override ("" = shipped default) ; $2 = submode ;
+  # $3 = marker. Reads the child's witness back out of the marker file.
+  _d455_live() {
+    local cmdo="$1" sub="$2" marker="$3" _rc=0; local -a e
+    e=(env -u OC_SWAP_DETACHED -u OC_SWAP_UNIT OC_SWAP_IN_UNIT_CGROUP=1
+          OC_SWAP_SIDECARS=1 OC_SWAP_TRUNK_WORKFLOW="$_d455_sent" OC455_REAL_EXEC=1
+          ARGV_DUMP="$T/d455-live.bin" PREFIX_DUMP="$T/d455-live.env"
+          RC_DUMP="$T/d455-live.rc" LAUNCH_PGID_DUMP="$T/d455-live.pgid")
+    [ -n "$cmdo" ] && e+=(OC_SWAP_DETACH_CMD="$cmdo")
+    rm -f "$T/d455-live.pgid" "$T/d455-live.rc" "$marker"
+    ( cd "$T/d455-cwd" && "${e[@]}" setsid -w bash "$T/d455-launch.sh" \
+        bash "$T/d455-argv.sh" "$SRC_SWAP" "$T/d455-self.sh" swap-execute \
+        "$sub" "$marker" "$SRC_SWAP" ) >/dev/null 2>"$T/d455-live.err" || _rc=$?
+    _D455RC=$_rc
+  }
+  _d455_f() { sed -n "s/^$2=//p" "$1" 2>/dev/null | head -1; }
+  local _d455_sent="d455-trunk-sentinel-$$"
+  if ! _d455_has_bus; then
+    skip "455-detach-live-default-e2e (no systemd user bus on this box)"
+    skip "455-detach-live-pgid-and-rc (no systemd user bus on this box)"
+    skip "455-detach-live-env-cwd (no systemd user bus on this box)"
+    skip "455-detach-live-guard-and-pgid-control (no systemd user bus on this box)"
+  else
+    # (a) THE DEFAULT, END TO END. This is the arm a flag-order mutant reds:
+    #     reversed, the payload never runs and there is no marker at all.
+    _d455_live "" witness "$T/d455-w.marker"
+    if [ -f "$T/d455-w.marker" ]; then pass=$((pass+1))
+    else fail=$((fail+1)); echo "SELFTEST FAIL: 455-detach-default-e2e-payload-ran (no marker; launcher rc=$_D455RC, stderr: $(tr '\n' '|' < "$T/d455-live.err" 2>/dev/null | head -c 300))"; fi
+    check_rc "455-detach-default-e2e-rc0" "$_D455RC" 0
+    local _d455_pid _d455_pgid _d455_lpg
+    _d455_pid="$(_d455_f "$T/d455-w.marker" PID)"
+    _d455_pgid="$(_d455_f "$T/d455-w.marker" PGID)"
+    _d455_lpg="$(cat "$T/d455-live.pgid" 2>/dev/null)"
+    # (b) ITS OWN PROCESS GROUP. Bare `--scope` (the defect) leaves the child in
+    #     the launcher's pgid — measured child pgid == launcher pgid — so the
+    #     step-8 group signal reaches the swap itself.
+    if [ -n "$_d455_pgid" ] && [ "$_d455_pgid" = "$_d455_pid" ]; then pass=$((pass+1))
+    else fail=$((fail+1)); echo "SELFTEST FAIL: 455-detach-child-leads-own-group (child pgid=$_d455_pgid pid=$_d455_pid — under bare --scope the child inherits the launcher's group)"; fi
+    if [ -n "$_d455_pgid" ] && [ -n "$_d455_lpg" ] && [ "$_d455_pgid" != "$_d455_lpg" ]; then pass=$((pass+1))
+    else fail=$((fail+1)); echo "SELFTEST FAIL: 455-detach-child-pgid-differs-from-launcher (child pgid=$_d455_pgid launcher pgid=$_d455_lpg)"; fi
+    check_has "455-detach-child-runs-in-a-systemd-scope" "$(_d455_f "$T/d455-w.marker" CGROUP)" "run-"
+    check_has "455-detach-child-scope-is-collectable" "$(_d455_f "$T/d455-w.marker" CGROUP)" ".scope"
+    # (c) ENV + CWD INHERITANCE — the arm that reds #454's SERVICE shape here.
+    #     Losing this is SILENT: OC_SWAP_SIDECARS vanishes and the swap still
+    #     completes GREEN with the siblings not restarted. The sentinel is
+    #     compared by VALUE (a wrong-but-non-empty value is the failure mode
+    #     that reads as success).
+    check_rc "455-detach-child-sees-guard-var" "$(_d455_f "$T/d455-w.marker" DET)" "1"
+    check_rc "455-detach-child-sees-sidecars-var" "$(_d455_f "$T/d455-w.marker" SIDE)" "1"
+    check_rc "455-detach-child-sees-env-sentinel" "$(_d455_f "$T/d455-w.marker" TRUNK)" "$_d455_sent"
+    check_rc "455-detach-child-sees-cwd" "$(_d455_f "$T/d455-w.marker" CWD)" "$T/d455-cwd"
+    # (d) RC FIDELITY through the detach. NOTE: bare `setsid` DOES propagate the
+    #     rc on util-linux 2.39.3 (measured 7/143/137 both ways), so these arms
+    #     do NOT discriminate bare from `-w` — the `-w` arm above does. They pin
+    #     the contract: the swap's exit code reaches its caller.
+    _d455_live "" term "$T/d455-w.term";  check_rc "455-detach-rc-sigterm-143" "$_D455RC" 143
+    _d455_live "" kill "$T/d455-w.kill";  check_rc "455-detach-rc-sigkill-137" "$_D455RC" 137
+    _d455_live "" rc7  "$T/d455-w.rc7";   check_rc "455-detach-rc-exit7-7"      "$_D455RC" 7
+    _d455_live "" zero "$T/d455-w.zero";  check_rc "455-detach-rc-zero-control"  "$_D455RC" 0
+    # (e) THE `:88` GUARD, RUN INSIDE THE UNIT THE REAL DEFAULT CREATED. Lifted
+    #     verbatim and evaluated in the child (see d455-self.sh): with the
+    #     DEFAULT OC_SWAP_UNIT the predicate must not match the run-*.scope, so
+    #     `swap_in_bounce_cgroup || return 0` returns 0 and NO re-exec happens —
+    #     that is the only thing between a dropped var and a detach loop.
+    _d455_live "" witness "$T/d455-guard.marker"
+    check_rc "455-guard-returns-0-inside-the-new-unit" "$(_d455_f "$T/d455-guard.marker" ENSURE_DEFAULT_RC)" "0"
+    check_rc "455-guard-does-not-reenter-on-its-own-scope" "$(_d455_f "$T/d455-guard.marker" ENSURE_DEFAULT_EXEC)" "0"
+    # NEGATIVE CONTROL 1: name that very scope as OC_SWAP_UNIT and the predicate
+    # fires (rc 0) and the guard proceeds to exec — so the arm above cannot be
+    # passing because the guard returns 0 unconditionally.
+    check_rc "455-guard-inside-bounce-predicate-fires" "$(_d455_f "$T/d455-guard.marker" PRED_SELFUNIT_RC)" "0"
+    check_rc "455-guard-inside-bounce-does-exec" "$(_d455_f "$T/d455-guard.marker" ENSURE_SELFUNIT_EXEC)" "1"
+    # NEGATIVE CONTROL 2: the loop guard's env half suppresses the re-exec even
+    # when forced inside — without it the first detach would detach forever.
+    check_rc "455-guard-loop-var-suppresses-reexec" "$(_d455_f "$T/d455-guard.marker" ENSURE_LOOPGUARD_EXEC)" "0"
+    # (f) MUTATION CONTROL for the pgid arms: the PRE-#455 default string,
+    #     supplied through the tool's own OC_SWAP_DETACH_CMD seam, must leave
+    #     the child in the LAUNCHER's group — proving the two pgid arms above
+    #     can actually SEE the defect. (The scope still inherits env, so the
+    #     env arms stay green: the two defects are independent.)
+    _d455_live "systemd-run --user --scope --collect" witness "$T/d455-w-old.marker"
+    local _d455_opid _d455_opgid _d455_olpg
+    _d455_opid="$(_d455_f "$T/d455-w-old.marker" PID)"
+    _d455_opgid="$(_d455_f "$T/d455-w-old.marker" PGID)"
+    _d455_olpg="$(cat "$T/d455-live.pgid" 2>/dev/null)"
+    if [ -n "$_d455_opgid" ] && [ -n "$_d455_olpg" ] && [ "$_d455_opgid" = "$_d455_olpg" ] && [ "$_d455_opgid" != "$_d455_opid" ]; then pass=$((pass+1))
+    else fail=$((fail+1)); echo "SELFTEST FAIL: 455-pgid-mutation-control (pre-#455 default: child pgid=$_d455_opgid pid=$_d455_opid launcher pgid=$_d455_olpg — the pgid arms are vacuous if this does not match the launcher)"; fi
+    check_rc "455-pgid-mutation-control-env-still-inherited" "$(_d455_f "$T/d455-w-old.marker" SIDE)" "1"
+  fi
   # 18. structural guard: the fanout lock NAME must be ignorable by the repo.
   #     Defect class (HQ dispatch 2026-09-13): `fanout.lock.<runid>` ENDS in the
   #     run id, so the state repo's only rule (`*.lock`) CANNOT match it and 12
@@ -6049,6 +6336,10 @@ D359PROBE
     check_lacks "359e-not-dispatched-is-not-DEPLOYED" "$(_d359mst e)" "DEPLOYED"
   fi
 
-  echo "deploy selftest: $pass pass, $fail fail"
+  if [ "$skipn" -gt 0 ]; then
+    echo "deploy selftest: $pass pass, $fail fail, $skipn skipped"
+  else
+    echo "deploy selftest: $pass pass, $fail fail"
+  fi
   rm -rf "$T"
   [ "$fail" = 0 ]

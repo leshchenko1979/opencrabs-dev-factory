@@ -66,10 +66,33 @@ if [ -f "$_OC_SNAP" ]; then . "$_OC_SNAP"; oc_snap_guard "$0" "$@"; fi
 # host-swap.lock flock) so a re-entry can never self-deadlock on a held lock.
 # Overrides: OC_SWAP_UNIT (default opencrabs-ops.service) · OC_SWAP_IN_UNIT_CGROUP
 # (auto|1|0 — test hook; auto inspects /proc/self/cgroup) · OC_SWAP_DETACH_CMD
-# (default `systemd-run --user --scope --collect`; MUST BLOCK and pass the child's
-# rc through — use `setsid -w`, never bare `setsid`, or the swap's exit code is
-# lost and a guard refusal reads as success) · OC_SWAP_DETACHED (loop guard, also
-# set by the poll handoff so the transient-unit path never re-detaches).
+# (default `systemd-run --user --scope --collect --expand-environment=no setsid -w`;
+# MUST BLOCK and pass the child's rc through — use `setsid -w`, never bare `setsid`,
+# or the swap's exit code is lost and a guard refusal reads as success) ·
+# OC_SWAP_DETACHED (loop guard, also set by the poll handoff so the transient-unit
+# path never re-detaches).
+# WHY A `--scope` IS KEPT HERE (factory#454's service shape is right for the
+# shipchain and deliberately WRONG here — #455): a `--scope` grandchild SURVIVES
+# its launcher unit's teardown — measured on this box (systemd 255, util-linux
+# 2.39.3): a marker written at t+8s after `systemctl --user stop` of the parent
+# scope, while a positive control in a plain unit died — so #454's deadline defect
+# does not apply at this site, and the swap's caller is normally the
+# already-detached chain. A transient SERVICE is refused here because it drops the
+# caller's exported env AND cwd, and oc-swap honours seven caller-exported OC_*
+# vars (OC_SWAP_SIDECARS, OC_SWAP_TRUNK_WORKFLOW, OC_SWAP_UNIT,
+# OC_SWAP_IN_UNIT_CGROUP, OC_DEPLOY_NOPUBLISH, OC_SWAP_DETACH_CMD, OC_SWAP_DETACHED)
+# plus the loop guard below, which is an ENV PREFIX (`OC_SWAP_DETACHED=1 exec …`)
+# i.e. inherited-only by construction. Under a service `OC_SWAP_SIDECARS=1` would
+# vanish SILENTLY: the swap would still complete GREEN with the sibling profiles
+# never restarted.
+# What #455 fixes is the bare `--scope`: it gives the swap NO new process group at
+# all (the child stays in the launcher's pgid, so a group signal aimed at the
+# launcher's group still kills the swap) — `setsid -w` is what puts it in its own
+# session/group AND still blocks for the child's rc. FLAG ORDER IS LOAD-BEARING:
+# `exec $cmd …` below is UNQUOTED and word-splits, so string order IS argv order,
+# and `--expand-environment=no` MUST come BEFORE the command word `setsid` — after
+# it, setsid answers `setsid: unrecognized option '--expand-environment=no'` rc=1
+# and the payload never runs at all.
 swap_in_bounce_cgroup() { # rc 0 = this process IS inside the unit's cgroup
   local unit="${OC_SWAP_UNIT:-opencrabs-ops.service}" cg
   case "${OC_SWAP_IN_UNIT_CGROUP:-auto}" in
@@ -86,7 +109,7 @@ swap_ensure_detached() { # re-exec outside the bounce cgroup (argv from ORIG_ARG
   [ "${OC_SWAP_DETACHED:-0}" = "1" ] && return 0   # already detached (loop guard)
   [ "${OC_SWAP_IN_UNIT_CGROUP:-auto}" = "0" ] && return 0  # test/selftest hook: disabled
   swap_in_bounce_cgroup || return 0
-  local cmd="${OC_SWAP_DETACH_CMD:-systemd-run --user --scope --collect}"
+  local cmd="${OC_SWAP_DETACH_CMD:-systemd-run --user --scope --collect --expand-environment=no setsid -w}"
   echo "$OC_DEPLOY_PROG: swap-execute is INSIDE ${OC_SWAP_UNIT:-opencrabs-ops.service}'s cgroup — the step-8 bounce would SIGKILL it before the receipt/fanout/ledger steps (v0.4.153 silent-ledger defect). Re-executing outside the unit via: $cmd" >&2
   OC_SWAP_DETACHED=1 exec $cmd "$SELF" "$MODE" "${ORIG_ARGS[@]}"
 }
