@@ -163,7 +163,7 @@ TOOLS = [
     ("oc-notify-fanout",        600),   # 103 cases; needs a real ledger file; loaded=81.63 s @load1 5.13 standalone
     ("oc-gate",                 600),   # loaded=169.46 s @load1 9.31 standalone
     ("oc-commit",               600),   # loaded=40.78 s @load1 10.80 standalone
-    ("oc-ledger",               600),   # loaded=299.55 s @load1 1.71 standalone (PASS=1068); @-n 4 the leg REDS on OC_DEV_STATE (562.58 s) -- see #437
+    ("oc-ledger",               600),   # loaded=299.55 s @load1 1.71 standalone (PASS=1068); the @-n 4 OC_DEV_STATE red (#448) is FIXED -- leg passes in 292-313 s
     ("oc-ship",                 900),   # orchestrator, execs ship-selftest.sh; loaded=355.51 s @load1 8.07 standalone
     ("oc-issue-dispatch",       900),   # 226+ legs; oc-roster classify 120 s budget; loaded=26.99 s @load1 4.77 standalone
     ("oc-land",                 300),   # real git fixtures (bare origin + lane tree); loaded=41.99 s @load1 4.82 standalone

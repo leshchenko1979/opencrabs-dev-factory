@@ -4225,7 +4225,19 @@ PAYLOAD
   # $T/state, the guard compared $T/state against the fake home, no match, rc 0.
   # So every child here DROPS the harness pin and is resolved from $HOME alone,
   # which is exactly the surface the guard protects.
-  env -u OC_LEDGER -u OC_DEPLOY_STATE_DIR HOME="$FXH" bash "$ME" fixture --n 2 \
+  #
+  # OC_DEV_STATE is the THIRD var that outranks $HOME (the resolution order is
+  # OC_LEDGER -> OC_DEPLOY_STATE_DIR -> OC_DEV_STATE -> $HOME, :239/:309-311),
+  # and dropping only the first two left the children resolved to whatever the
+  # caller pinned. Measured under the pytest harness (#437 note, 2026-12-30):
+  # conftest's live_state_redirects sets OC_DEV_STATE to a scratch dir holding a
+  # 0-byte events.jsonl, so the guard compared THAT path against the fake home,
+  # found no match, walked into `fixture` and died rc 3 ("ledger unparseable")
+  # instead of refusing rc 7 -- and the override leg (want 0) died the same way.
+  # The arms below in this file already blank it (the migrate/149 block runs
+  # `OC_DEV_STATE= OC_LEDGER=...` the same way), which is the same value: empty
+  # is falsy for the ${OC_DEV_STATE:-...} fallback.
+  env -u OC_LEDGER -u OC_DEPLOY_STATE_DIR OC_DEV_STATE= HOME="$FXH" bash "$ME" fixture --n 2 \
     --t 2026-12-01T00:00:00Z --kind note --by selftest \
     --what "planted" >/dev/null 2>"$T/livefix.err"; chk "fixture-live-state-refused" 7 $?
   grep -q 'LIVE ledger' "$T/livefix.err" && ok || bad "fixture-live-state-refused-names-the-reason"
@@ -4240,7 +4252,7 @@ PAYLOAD
   # ...AND THE OVERRIDE STILL WORKS, in the same style as the worktree guard.
   # Without this leg the guard is indistinguishable from one that simply broke
   # `fixture` for everyone.
-  env -u OC_LEDGER -u OC_DEPLOY_STATE_DIR HOME="$FXH" OC_LEDGER_ALLOW_LIVE_FIXTURE=1 \
+  env -u OC_LEDGER -u OC_DEPLOY_STATE_DIR OC_DEV_STATE= HOME="$FXH" OC_LEDGER_ALLOW_LIVE_FIXTURE=1 \
     bash "$ME" fixture --n 2 --t 2026-12-01T00:00:00Z \
     --kind note --by selftest --what "deliberate" >/dev/null 2>&1; chk "fixture-live-state-override" 0 $?
   grep -q 'deliberate' "$FXH/.opencrabs/profiles/ops/opencrabs-dev/events.jsonl" \
