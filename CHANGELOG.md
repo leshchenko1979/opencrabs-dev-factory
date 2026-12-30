@@ -1,3 +1,18 @@
+## v0.4.445 — c34 Duty-4 half: six worker findings c33 polled and never triaged
+
+Cycle `20261230-c34`. c33 polled three worker lanes, collected two proposal files, and its triage table covered **67 Duty-6 findings only** — the word `proposal` appears zero times in its close manifest (positive control armed). Eight evidenced P1 items came out of those files and ride here; two are routed, not written.
+
+1. **`opencrabs eval skills` is a SCORECARD, not a lister** (`editor.md` §Box law, `reference-tools.md` row). It prints `C1@k` / `C2` / `C3` / `C4` plus an index count and names **no skill**, so grepping it for a skill name is a false absence — three such assertions were filed at rc 0. Presence goes to the tier directories or `session_seen_skills`. `oc-skill validate` is no better: it validates frontmatter and enumerates nothing.
+2. **`rustfmt` / `oc-fmt` exit 0 proves PARSE, never name resolution** (`editor.md` §Red-run triage). A lane shipped a commit containing `E0428` reading formatter success as a build check. A diff that adds or removes an item is unproven until a gate run stays green on it.
+3. **`jobs[].started_at` is `null` on a job that HAS started.** QUEUED and IN-PROGRESS both report null; liveness is `status` with `steps[]`, and a null `conclusion` is absence, never a negative verdict.
+4. **A watcher keys on the tracing SOURCE PREFIX, never message text.** The watched log carries the lane's own command echoes — `grep -c '<phrase>'` counted 9 "fires" where 4 happened. **Placed in `editor.md` §Red-run triage, not `editor-smoke.md` §L2 where it belongs:** that file sat **3 bytes** under the 32 KiB cap (32765/32768) and adding the rule minted a fresh FILE-OVERSIZE finding. The first placement was reverted rather than left as a lint regression.
+5. **An rc-3 `FIX:` line names the DEFECT, not the lane that may repair it** (`reference-ship-traps.md`) — an editor clears what it can and hands the sha back; it never answers an rc-3 wake by running `oc-ship --from-main`.
+6. **CRASH-ARTIFACT class** in `reference-glossary.md` §GENERATED-IGNORED: `core`, `core.<pid>`, `*.core`, `vgcore.*` — delete on sight, never commit; a dirty-checkout rc 3 with no lane edit behind it means check for a core first.
+
+**Not landed, on purpose.** D4-2 needs `oc-skill list --tiers`, which does not exist. D4-8 is the significant one: an editor ran `oc-ship --from-main` after an rc-3 wake — the precise `§Phase 5` violation — and **nothing flagged it**; the chain succeeded, so its completion notify is indistinguishable from a legitimate shipper chain. That is a mechanisation hole, not a text defect: it needs `oc-ship` to check the actor's role against the verb. Routed to TOOLSMITH.
+
+Lint: 11 findings before and after — no new ones. The three `§L2`-style citation tokens this batch first introduced were caught and removed in the same pass.
+
 ## v0.4.444 — c34 Duty-4/6 batch: two false-absence claims in `hq.md`, my own move's byte-identity promise, and the reload anchor that pointed at itself
 
 Cycle `20261230-c34`, subject `f20d98f88`, delta `v0.4.435..f20d98f88`. Eleven lenses returned ~40 findings; twelve survived adjudication at the bytes and land here, five were refuted and dropped. EXCEPTION 3: one batch, no design gate, no owner approval.
