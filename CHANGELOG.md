@@ -1,3 +1,17 @@
+## v0.4.440 — `oc-ledger verify-schema`: every journal row judged, and the bump that was never published
+
+Factory [#446](https://github.com/leshchenko1979/opencrabs-dev-factory/issues/446) and [#448](https://github.com/leshchenko1979/opencrabs-dev-factory/issues/448). Four tool commits landed on `main` between the `v0.4.439` tag and `c3f132080` with **no version bump** — so the version register still named `0.4.439`, a tree that never saw them, and the next sync would have bundled them behind a C8 WARN. This entry publishes them.
+
+1. **`verify-schema` exists, and it judges every row.** `2db06c14b` adds the verb: per-row validation against the declared field set (`n t by kind what` required; `state issues tip law_digest law_files chains factory` optional), a legacy allowance for pre-schema rows, and bump monotonicity.
+2. **`kind` is judged, not assumed.** `c8b230cf6` compares each row's `kind` against the declared `KINDS` vocabulary PLUS the three extras the live record carries that the enum never admitted, and prints the declared extras rather than silently widening the set.
+3. **`WATCHDOG` is a chain terminal.** `f0e788402` — the validator reported five healthy chains as unpaired because the terminal state was not declared.
+4. **#448: the fixture arms must clear the variable that OUTRANKS `$HOME`.** `3773dd3f2` — `OC_DEV_STATE` beats `$HOME`, so the pytest harness's scratch value walked past the relocated-home guard and `oc-ledger --selftest` reddened under the harness while passing alone.
+5. **RC-CONTRACT carried the new verb's rc surface in the same landing** (`tools/docs/RC-CONTRACT.md`), per the tool-surface sync duty.
+
+Receipt: `tools/tests/battery-last.json` at `3773dd3f2`, verdict PASS, **1223 passed / 0 failed**, `tree_dirty: false`, standard tier. No code rides above the graded tree, so this bump re-uses that receipt.
+
+Filed, not fixed: [#449](https://github.com/leshchenko1979/opencrabs-dev-factory/issues/449) — the SLOW tier (`OC_GATE_ALL_SLOW=1`) reds `test_tool_selftest[oc-gate]` because the #274c blind-guard's mirror sits in a root-only 0700 pytest basetemp, so the `setpriv`'d `nobody` child dies rc 126. Measured identically at `db24cdada`, so it is pre-existing and not this landing's.
+
 ## v0.4.439 — the design gate moves into editor.md
 
 Owner annotations on `editor.md` (2026-12-30): five notes, all applied. Law edit `19817e003`.
