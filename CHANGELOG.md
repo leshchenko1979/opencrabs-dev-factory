@@ -1,3 +1,33 @@
+## v0.4.438 — the Duty-4 intake read is a verb, not a hand-built join
+
+The law was teaching a manual recipe that the tool stopped needing. `oc-poll intake <cycle>` now
+prints `targeted=N filed=M answered=K backed_up=B delta=N-M` and that single line IS the intake
+receipt, so `hq.md`'s four-part hand count (`targeted = |poll/targets.txt|`,
+`filed = |proposals/*.md \u2216 *.bak sidecars|`, the subtraction) is deleted, not amended — it was
+arithmetic over two directories and every cycle recomputed it differently.
+
+The legs are stated from the tool's own header, and the one that mattered was not the one the brief
+predicted: `answered=` counts **`index.log` receipts fenced on the frozen target list**, NOT answer
+files (selftest arm `2j-intake-counts-receipts-not-files`); a proposal file with no receipt row is
+not an answer. `filed` excludes `*.bak` sidecars; `delta` = targeted − filed.
+
+Both stale claims about the verb's own behaviour are corrected: `status <cycle>` is no longer a
+wrong-directory refusal — `_require_poll_dir` resolves `<cycle>` -> `<cycle>/poll`, announces
+`using <dir>/poll` on STDERR, and dies 2 only when NEITHER resolves. `reference-tools.md`'s
+`oc-poll` row gains `answer-all` and `intake` and drops the "No single invocation joins both halves
+of a cycle" paragraph, which the #444 verb falsified.
+
+Bundled from the trunk (TOOLSMITH's, all landed before this bump and none of them mine):
+`d866fdc1f` + `88fe49b3c` — `oc-land` refuses a zero-workflow repo as `rc 2 SCOPE-BINARY-ONLY` in a
+new P1, before P2, naming plain ff-merge + push as the factory's sanctioned path (#447); the same
+fix corrects a comment that said `rc 7` where the code refused `rc 2`.
+`56ad7f8f1` — `oc-poll`: same-inode `open`, rc 6 for an unreadable target list, one poll-dir
+predicate, one `poll_id` (#442, #443, #444).
+`26835b8d4` + `d806c896a` + `aafc48f89` + `b4e30593b` + `b728409e0` — `oc-health --disposable`
+owns the class: one age bound, dry-run default, tracked guard no longer compares a basename against
+`ls-files`, walk root resolved, and `--apply` no longer exits 1 after a sweep that succeeded (#445).
+`c7b350d9f`, `09a488a39`, `36223d02c`, `e6229402b`, `b60d69b60` — their battery receipts.
+
 ## v0.4.437 — oc-land is binary-only: a workaround reclassified as law
 
 Owner ruling 2026-12-30, verbatim across three messages: *"OC land is for binary only"* ·

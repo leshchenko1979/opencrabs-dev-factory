@@ -248,18 +248,16 @@ What STAYS at this factory, because it is process law about US and not about the
   declares a channel whose receipt it cannot produce. Until a carrier exists, an intake read MUST
   state that its delivered count came from a manual join, and MUST NOT cite `oc-poll status` as
   evidence that N lanes were woken.
-- **The Duty-4 intake read is a JOIN ACROSS `poll/` AND `proposals/`, and no single `oc-poll`
-  invocation performs it.** `targets.txt` and `census.json` live in `<cycle>/poll/` (written by
-  `open`); lane files live in `<cycle>/proposals/` (written by the lane, per the broadcast).
-  `oc-poll status <cycle>` exits **2** with `not a poll directory` on stderr and **nothing on
-  stdout** (measured 2026-12-13T10:32Z on c32: `rc=2 stdout_bytes=0`) — the wrong-directory form
-  is a refusal, not a zero, so never quote it as a count; `oc-poll status <cycle>/poll` prints the
-  fence counts (`targeted=36 delivered=33 answered=0` on c32 the same minute). The authoritative
-  intake read is therefore stated as an explicit join recording BOTH
-  figures: `targeted = |poll/targets.txt|`, `filed = |proposals/*.md ∖ *.bak sidecars|`,
-  `proposals = resolved heading census`, plus the delta. A `status` line is cited for its
-  `targeted=` leg only, never for `answered=`. The tool fix is **ROUTED to Toolsmith** and this
-  rule does not discharge it.
+- **The Duty-4 intake read is ONE CALL: `oc-poll intake <cycle>`** — it prints
+  `targeted=N filed=M answered=K backed_up=B delta=N-M`, rc 0, and that line IS the intake
+  receipt. There is no manual count to build. The legs, in the tool's own words: `targeted` is the
+  join's own denominator (so it can never disagree with `status`); `filed` is `<cycle>/proposals/*.md`
+  with `*.bak` sidecars EXCLUDED; `answered` is **`index.log` receipts fenced on that same target
+  list — the receipt count, never the file count** (a file with no receipt row is not an answer;
+  selftest arm `2j-intake-counts-receipts-not-files`); `backed_up` names the sidecars without
+  counting them filed; `delta` = targeted − filed. `intake` resolves the cycle dir the way every
+  verb now does, so `intake <cycle>` and `intake <cycle>/poll` are both legal. A `status` line is
+  still cited for its `targeted=` leg only, never for `answered=`.
 - **A mandated ack can fail rc 4, and that is a QUEUE condition, not a law violation.** An ack that
   never landed is not an ack that was never attempted: before judging compliance from an absent
   row, read `tools.log` for that actor's `"exit":4` row. Retry at the lane's next turn — never with
