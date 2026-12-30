@@ -101,7 +101,15 @@
 #                                          never read POSITION, so a newest-
 #                                          first reader's `head` saw the
 #                                          previous version while every field
-#                                          agreed
+#                                          agreed; and diffs the tree against
+#                                          the PUBLISHED tag `v$sv`, naming
+#                                          UNPUBLISHED-TOOLS (factory #452)
+#                                          with the offending paths when
+#                                          tool code has landed that no
+#                                          version names — tool paths are in
+#                                          no digested population, so an
+#                                          unbumped tools landing was
+#                                          invisible to every other gate
 #   law-digest                             current law-file digest vs the
 #                                          newest stamped one (RO); rc 0
 #                                          MATCH or NO-BASELINE, 1 DRIFT, 3
@@ -3243,15 +3251,81 @@ cmd_check_version() {
       chgfix="reorder CHANGELOG.md — MOVE the v$sv entry block to the TOP of the file, above every older '## v' heading. A re-sync CANNOT fix position (its gate is an existence grep, so it re-runs the same check and moves no line), so do not re-sync for this"
     fi
   fi
+  # factory #452: TOOL CODE is in NO digested population, so a `tools/**` landing
+  # that skips its version bump was invisible to EVERY gate here. Measured
+  # 2026-12-30: two landings in one day, both `tools/**`, both with
+  # `SKILL.md` still on the previous version, and this verb answered
+  # "ok: all fields agree" — because `LAW_FILES` holds law `.md` files and three
+  # `tools/docs/*.md`, and not one tool script or test. The nearby gates miss it
+  # for their own reasons: `sync`'s stray-guard runs only AT a bump (a bump
+  # that never happens is never guarded), `oc-drift-check` compares a version
+  # against itself, `oc-issue-close` grades the tree and never asks whether the
+  # tree was PUBLISHED, and the daily heartbeat wraps this verb and inherits its
+  # predicate exactly.
+  #
+  # THE PREDICATE IS "a tool changed since the last PUBLISHED version", and the
+  # tag is the one artifact that makes a version real (#221, already read
+  # above). So `git diff v$sv..HEAD -- tools/` is the whole measurement: it is
+  # EMPTY exactly when the bump rode the landing (control), and it NAMES the
+  # unpublishable paths when it did not. No digest is extended and no new
+  # population is declared, so no existing stamp has to be restamped — which is
+  # the cost that ruled out the digest shape.
+  #
+  # RUNTIME ARTIFACTS ARE EXCLUDED (`tools/lib/runtime-artifacts.txt`, one home,
+  # shared with oc-verify-tools-live). `tools/tests/battery-last.json` is
+  # REWRITTEN BY A GATE RUN, so it differs from the tag on a perfectly healthy
+  # tree for hours at a time and would make this leg a permanent alarm.
+  #
+  # UNMEASURABLE IS NOT CLEAN, and it is not a refusal either: no git repo, or a
+  # tag that already failed its own leg above (so there is no published artifact
+  # to diff against) is disclosed as a note, exactly like the changelog-position
+  # check.
+  local toolsbad=0 toolswhy="" toolsfix="" _tp _tdiff
+  if _is_git_repo "$SKILL_DIR"; then
+    if [ "$tagbad" -ne 0 ]; then
+      echo "note: tools-vs-published check skipped (no coherent v$sv tag to diff against) — unmeasurable, not clean"
+    else
+      if ! _tdiff="$(git -C "$SKILL_DIR" diff --name-only "v$sv" HEAD -- tools/ 2>/dev/null)"; then
+        echo "note: tools-vs-published check skipped (cannot read git diff v$sv..HEAD) — unmeasurable, not clean"
+      else
+        local _trt=""
+        if [ -f "$SKILL_DIR/tools/lib/runtime-artifacts.txt" ]; then
+          _trt="$(awk '{sub(/#.*/,""); gsub(/[[:space:]]/,""); if(length($0)) printf "%s ", $0}' "$SKILL_DIR/tools/lib/runtime-artifacts.txt" 2>/dev/null)"
+        fi
+        case "$_trt" in *tools/tests/battery-last.json*) ;; *) _trt="$_trt tools/tests/battery-last.json " ;; esac
+        local _tlist="" _tn=0
+        while IFS= read -r _tp; do
+          [ -n "$_tp" ] || continue
+          case " $_trt " in *" $_tp "*) continue ;; esac
+          _tlist="$_tlist$_tp "
+          _tn=$((_tn + 1))
+        done <<TAILTOOLS
+$_tdiff
+TAILTOOLS
+        if [ "$_tn" -gt 0 ]; then
+          toolsbad=1
+          toolswhy="UNPUBLISHED-TOOLS: $sv names the tree that shipped, but v$sv does not contain $_tn tool path(s) that are on HEAD — they are UNPUBLISHABLE while the version stands still: ${_tlist% }"
+          toolsfix="publish the NEXT version so the tools ride a bump: bump SKILL.md + CHANGELOG and commit that, then oc-ledger sync --version <next>"
+        fi
+      fi
+    fi
+  else
+    echo "note: tools-vs-published check skipped (skill dir is not a git repo) — unmeasurable, not clean"
+  fi
   [ -n "$tagwhy" ] && echo "$tagwhy"
   [ -n "$chgwhy" ] && echo "$chgwhy"
-  if [ "$bad" -eq 0 ] && [ "$lawbad" -eq 0 ] && [ "$tagbad" -eq 0 ] && [ "$orderbad" -eq 0 ]; then echo "ok: all fields agree at $sv"; return 0; fi
+  [ -n "$toolswhy" ] && echo "$toolswhy"
+  if [ "$bad" -eq 0 ] && [ "$lawbad" -eq 0 ] && [ "$tagbad" -eq 0 ] && [ "$orderbad" -eq 0 ] && [ "$toolsbad" -eq 0 ]; then echo "ok: all fields agree at $sv"; return 0; fi
   if [ "$bad" -eq 0 ] && [ "$lawbad" -eq 0 ] && [ "$tagbad" -ne 0 ]; then
     echo "CAUSE HALF-LANDED-BUMP: every ledger field agrees with SKILL.md at $sv, but the RELEASE does not — $tagwhy. Heal it: $tagfix."
     return 1
   fi
   if [ "$bad" -eq 0 ] && [ "$lawbad" -eq 0 ] && [ "$orderbad" -ne 0 ]; then
     echo "CAUSE CHANGELOG-ORDER: every ledger field agrees with SKILL.md at $sv and the RELEASE is tagged, but the RECORD is not newest-first — $chgwhy. Heal it: $chgfix."
+    return 1
+  fi
+  if [ "$bad" -eq 0 ] && [ "$lawbad" -eq 0 ] && [ "$orderbad" -eq 0 ] && [ "$toolsbad" -ne 0 ]; then
+    echo "CAUSE UNPUBLISHED-TOOLS: every ledger field agrees with SKILL.md at $sv and the RELEASE is tagged, but the tree since v$sv carries tool code no version names — $toolswhy. Heal it: $toolsfix."
     return 1
   fi
   if [ "$bad" -eq 0 ]; then
@@ -5148,6 +5222,60 @@ EOF
   # (e) RESTORED — the verdict must come back, or the leg is a false-alarm generator.
   cp "$T/chg.bak" "$T/skill/CHANGELOG.md"; rm -f "$T/chg.bak"
   bash "$ME" check-version >/dev/null 2>&1; chk "cvord-restored-rc" 0 $?
+  # ---- factory #452: TOOL CODE IS UNPUBLISHABLE WHILE THE VERSION STANDS STILL
+  # The gap: no digested population holds a tool script, so a `tools/**` landing
+  # that skips its bump was invisible to every gate here. Measured 2026-12-30:
+  # two such landings in one day and check-version answered "ok: all fields
+  # agree". The predicate is `git diff v$sv..HEAD -- tools/` — empty EXACTLY when
+  # the bump rode the landing, and it NAMES the unpublishable paths when it did
+  # not. Four arms: the refusal, its DISCRIMINATORS (three other rc-1 branches
+  # must not claim it), a RUNTIME-ARTIFACT control, and two unmeasurable/cure
+  # arms — so the leg is neither a false alarm nor a dead end.
+  # (a) the refusal. The bump is NOT made: 0.4.3 stays the version while a tool
+  # file commits on top of the v0.4.3 tag.
+  mkdir -p "$T/skill/tools/ship"
+  printf 'probe\n' > "$T/skill/tools/ship/oc-probe-452"
+  git -C "$T/skill" add -A >/dev/null 2>&1
+  git -C "$T/skill" commit -q -m "fix(tools): tool landing with no bump (#452 probe)" >/dev/null 2>&1
+  bash "$ME" check-version >"$T/cv452.out" 2>&1; chk "cv452-unbumped-tools-rc" 1 $?
+  grep -q "UNPUBLISHED-TOOLS" "$T/cv452.out" && ok || bad "cv452-names-the-cause"
+  # the AC is "NAMES the unpublishable paths" — a count alone leaves the operator
+  # to diff the tree themselves, which is the work the gate exists to do.
+  grep -q "tools/ship/oc-probe-452" "$T/cv452.out" && ok || bad "cv452-names-the-unpublishable-path"
+  grep -q "CAUSE UNPUBLISHED-TOOLS" "$T/cv452.out" && ok || bad "cv452-has-its-own-cause-branch"
+  if grep -q "ok: all fields agree" "$T/cv452.out"; then bad "cv452-is-not-a-clean-verdict"; else ok; fi
+  # DISCRIMINATORS: this state is NOT the tag's fault, NOT the record's order, and
+  # NOT unbumped law — the three other rc-1 branches already own those shapes and
+  # a shared sentence would send the operator to a remedy that cannot heal this.
+  if grep -q "HALF-LANDED-BUMP" "$T/cv452.out"; then bad "cv452-not-blamed-on-the-tag"; else ok; fi
+  if grep -q "UNBUMPED-LAW" "$T/cv452.out"; then bad "cv452-not-blamed-on-law"; else ok; fi
+  if grep -q "CHANGELOG-ORDER" "$T/cv452.out"; then bad "cv452-not-blamed-on-the-record-order"; else ok; fi
+  # the remedy must be a PUBLISH, which is the only thing that can heal it: a
+  # re-sync re-runs this same check and moves no version.
+  grep -q "publish the NEXT version" "$T/cv452.out" && ok || bad "cv452-remedy-is-publish-next"
+  # (b) RUNTIME-ARTIFACT CONTROL: battery-last.json is REWRITTEN BY A GATE RUN on a
+  # perfectly healthy tree, so it must never be an alarm by itself — a leg that
+  # reddened on it would be a permanent false alarm for every lane in the fleet.
+  git -C "$T/skill" rm -q --cached -f tools/ship/oc-probe-452 >/dev/null 2>&1
+  rm -f "$T/skill/tools/ship/oc-probe-452"
+  mkrcpt "$T/skill/tools/tests/battery-last.json" "$T/skill"
+  git -C "$T/skill" add -A >/dev/null 2>&1
+  git -C "$T/skill" commit -q -m "receipt only: a gate run rewrote battery-last.json" >/dev/null 2>&1
+  bash "$ME" check-version >"$T/cv452rt.out" 2>&1; chk "cv452-runtime-artifact-rc" 0 $?
+  grep -q "ok: all fields agree at 0.4.3" "$T/cv452rt.out" && ok || bad "cv452-runtime-artifact-is-clean"
+  # (c) UNMEASURABLE IS NOT CLEAN: with no git repo there is no v$sv artifact to
+  # diff against, so the leg is DISCLOSED and the run is not reddened — reddening
+  # it would be a claim the instrument cannot support (same discipline as the
+  # CHANGELOG-position check above).
+  mv "$T/skill/.git" "$T/skill/.git.off"
+  bash "$ME" check-version >"$T/cv452nogit.out" 2>&1; chk "cv452-non-git-rc" 0 $?
+  grep -q "tools-vs-published check skipped (skill dir is not a git repo)" "$T/cv452nogit.out" \
+    && ok || bad "cv452-non-git-discloses-the-skip"
+  grep -q "unmeasurable, not clean" "$T/cv452nogit.out" && ok || bad "cv452-non-git-says-unmeasurable"
+  mv "$T/skill/.git.off" "$T/skill/.git"
+  # (d) CURED: back in the repo, the tree that already carries the receipt control
+  # is clean again — so the leg is not stuck red after the state is repaired.
+  bash "$ME" check-version >/dev/null 2>&1; chk "cv452-restored-rc" 0 $?
   # Hand the field mismatch back to the legs below, which manufacture it by
   # setting meta.skill_version alone — this block raised it to 0.4.3 for its
   # clean control, so leaving it there would make the #359 legs pass by never
