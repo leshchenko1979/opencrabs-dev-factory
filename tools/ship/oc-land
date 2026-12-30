@@ -29,6 +29,25 @@
 #   P1 instrument   sha shape; --repo verified against the tree's origin URL
 #                   (the factory-vs-fork slip, measured 2026-12-03); gh, jq,
 #                   ledger and rebase-safety resolvable (rc 6 if not)
+#   P1 scope        (factory #447; owner ruling 2026-12-30 "oc-land is for
+#                   binary only") the target repo's workflow count is read
+#                   live — `gh api repos/<repo>/actions/workflows --jq
+#                   .total_count` — BEFORE P2 and before any content read. A
+#                   repo that defines ZERO workflows can never produce the
+#                   branch-gate verdict this verb carries, so it is refused
+#                   rc 2 SCOPE-BINARY-ONLY — the SAME rc 2 class the register
+#                   already assigns to "refused before any read" (the
+#                   factory-vs-fork slip): this repo is out of scope, not red,
+#                   and NOT a verdict (rc 4 means NOT-GREEN, rc 6 means
+#                   cannot-tell) — naming the factory's real landing path
+#                   (plain `git merge --ff-only` + `git push origin main` on a
+#                   tip-bound battery receipt, tools/tests/battery-last.json).
+#                   The read is STATIC, so it runs BEFORE P2's run read: the
+#                   whole point is that the lane stops hunting for a run that
+#                   cannot exist. An unreadable count is rc 6, NEVER a scope
+#                   refusal — an instrument fault read as a scope verdict is
+#                   the same defect in the other direction. A workflow-bearing
+#                   repo is unchanged in every respect.
 #   P2 verdict      gh run view, read LIVE: completed+success; >=1 job name
 #                   pins --sha (exact 40-hex via oc_job_sha) with THAT job's
 #                   own conclusion success; no job name pins a DIFFERENT
@@ -79,6 +98,8 @@
 #
 # Exit codes (oc-ship's vocabulary, RC-CONTRACT row):
 #   0 LANDED · 1 invocation context unusable · 2 usage/arg-shape/repo-mismatch
+#   — and SCOPE-BINARY-ONLY (#447): a repo defining zero workflows, refused by
+#   a STATIC read before P2's run read; out of scope, never a verdict
 #   · 3 UNSIGNED or roster miss · 4 verdict-or-content refusal · 5 TRUNK-MOVED
 #   · 6 instrument fault
 #
@@ -87,6 +108,9 @@
 #   OC_LAND_NEUTER_MERGES=1 skip the --merges check   (control for MERGES-IN-RANGE)
 #   OC_LAND_NEUTER_COUNT=1  skip the count check      (control for NOTHING-TO-LAND)
 #   OC_LAND_NEUTER_BARE=1   skip the Issue-Ref shape  (control for BARE-ISSUE-REF)
+#   OC_LAND_NEUTER_SCOPE=1   skip the zero-workflow scope refusal (control for
+#                            SCOPE-BINARY-ONLY — with it the fixture falls back
+#                            to the pre-#447 VERDICT-NOT-GREEN rc 4)
 # Env seams: OC_GH (gh shim), OC_LEDGER_BIN, OC_REBASE_SAFETY_BIN,
 #            OC_FORK_REPO (the lane's fork checkout), OC_TOOLS_NOLOG/OC_TOOLS_LOG.
 
@@ -179,7 +203,9 @@ refuse() { # $1=rc $2=token $3=remedy  $4..=extra lines
 }
 
 usage() {
-  awk 'NR>=2 && NR<=91 { sub(/^# ?/,""); print }' "$SELF"
+  # The header block ends at the first line that is neither a comment nor blank;
+  # a fixed `NR<=91` silently truncated --help the moment the header grew (#447).
+  awk 'NR<2 { next } /^#/ { sub(/^# ?/,""); print; next } /^[[:space:]]*$/ { print ""; next } { exit }' "$SELF"
   exit 0
 }
 
@@ -222,6 +248,46 @@ p1_instrument() {
     *) norm="$url" ;;
   esac
   [ "$norm" = "$LAND_REPO" ] || die 2 "repo mismatch: --repo $LAND_REPO but $FORK_TREE's origin is $url — a landing aimed at the wrong remote is refused before any read"
+
+  # --- P1 scope (factory #447; owner ruling 2026-12-30: "oc-land is for
+  # binary only", "and should be for binary only") --------------------------
+  # A STATIC scope probe, BEFORE P2 and before ANY content read: how many
+  # workflows does the target repo define? This verb lands a tip on a CARRIED
+  # branch-gate VERDICT, and a verdict only exists where a gate runs — so a
+  # repo with ZERO workflows (#the factory) is out of this tool's SCOPE.
+  #
+  # THE DEFECT THIS CLOSES. Measured on the factory: it defines 0 workflows, so
+  # no branch-gate run can ever exist there. oc-land used to answer the only way
+  # it knew — `VERDICT-NOT-GREEN rc 4` plus an UNEXECUTABLE remedy ("dispatch the
+  # gate with the branch as ref"), sending the lane hunting for a green run that
+  # cannot exist. Both halves were false: the repo is not RED, it is OUT OF
+  # SCOPE, and the remedy named an action the repo cannot perform. So the
+  # refusal is rc 7 SCOPE-BINARY-ONLY — neither 4 (NOT-GREEN, a verdict) nor 6
+  # (INFRA, cannot-tell) — and it names the factory's REAL landing path.
+  #
+  # This tool still does NOT learn to land a factory tip: the factory merges
+  # however it likes (`git merge --ff-only` + `git push origin main` on a
+  # tip-bound battery receipt); no landing verb is owed there and none is added.
+  #
+  # `gh api` failure is rc 6 — the same law as the rest of the tool: an API that
+  # did not answer is NEVER read as a verdict, and never as "out of scope"
+  # either. A workflow-bearing repo passes this gate and is unchanged below.
+  if [ "${OC_LAND_NEUTER_SCOPE:-0}" != 1 ]; then
+    local wf_out wfc wfn
+    wf_out="$("$GH_BIN" api "repos/$LAND_REPO/actions/workflows" --jq '.total_count' 2>"$TMPD/wf.err")" && wfc=0 || wfc=$?
+    if [ "$wfc" -ne 0 ]; then
+      die 6 "gh api repos/$LAND_REPO/actions/workflows did not answer (rc=$wfc: $(head -c 200 "$TMPD/wf.err" 2>/dev/null)) — the workflow count could not be read, and an unanswered read is never a verdict"
+    fi
+    wfn="$(printf '%s' "$wf_out" | tr -dc '0-9')"
+    [ -n "$wfn" ] || die 6 "gh api repos/$LAND_REPO/actions/workflows answered '$wf_out', which is not a count — the scope probe could not decide, and an undecided read is never a scope refusal"
+    if [ "$wfn" = "0" ]; then
+      refuse 2 SCOPE-BINARY-ONLY \
+        "land the factory tip by hand: plain \`git merge --ff-only\` + \`git push origin main\`, carrying a tip-bound battery receipt (tools/tests/battery-last.json) — oc-land is BINARY-only and consumes a GitHub branch-gate verdict, which a repo with no workflows cannot produce" \
+        "oc-land lands BINARY work only: $LAND_REPO defines NO workflows, so no branch-gate verdict can exist for it and this verb does not apply here" \
+        "this is a SCOPE refusal, not a verdict: the repo is out of scope, nothing is wrong with the tip — rc 4 would mean the gate went red, and no gate can run here at all" \
+        "a factory landing needs no landing verb: a fast-forward merge and push on its own tip-bound battery receipt is the sanctioned path"
+    fi
+  fi
 }
 
 # --- P2: the verdict, bound to the sha ----------------------------------------
@@ -566,13 +632,24 @@ Session-Id: 00000000-0000-4000-8000-000000000001"
     git -C "$1/tree" push -q origin main 2>/dev/null
     git -C "$1/tree" checkout -q "$2" 2>/dev/null
   }
-  mk_gh() { # $1=path $2=mode $3=sha — modes: green othersha red cancelled mixed allskip pinfail inflight notfound transport
+  mk_gh() { # $1=path $2=mode $3=sha — modes: green othersha red cancelled mixed allskip pinfail pinskip inflight notfound transport noworkflows wffault
     cat > "$1" <<GH
 #!/usr/bin/env bash
+[ -n "\${GH_CALL_LOG:-}" ] && printf '%s\n' "\$*" >> "\$GH_CALL_LOG"
 case "\$*" in
+  *"actions/workflows"*)
+    # #447: the scope probe. mode noworkflows = the factory's shape (a repo
+    # defining NO workflows); wffault = the API not answering (rc 6);
+    # every other mode is a WORKFLOW-BEARING repo, which is the default so
+    # every pre-existing leg keeps the contract it was written against.
+    case "$2" in
+      noworkflows) printf '%s\n' '0' ;;
+      wffault) echo "server error: 502" >&2; exit 1 ;;
+      *) printf '%s\n' '3' ;;
+    esac ;;
   *"run view"*)
     case "$2" in
-      notfound) echo "run $3 not found in $2" >&2; exit 1 ;;
+      notfound|noworkflows) echo "run $3 not found in $2" >&2; exit 1 ;;
       transport) echo "server error: 502" >&2; exit 1 ;;
       inflight) printf '%s\n' '{"status":"in_progress","conclusion":null,"event":"push","headBranch":"b","headSha":"$3","jobs":[]}' ;;
       green) printf '%s\n' '{"status":"completed","conclusion":"success","event":"push","headBranch":"b","headSha":"$3","jobs":[{"name":"gate / PR-lane gates ($3)","conclusion":"success","status":"completed"},{"name":"gate / PR-lane nextest (blocking verdict)","conclusion":"success","status":"completed"}]}' ;;
@@ -1003,6 +1080,106 @@ Issue-Ref: #428"
   run_land OC_TOOLS_NOLOG=1 "$SELF" --help
   chk "help rc" "$T_RC" "0"
   has "help names the tool" "$T_OUT" "oc-land"
+  has "help documents the scope refusal" "$T_OUT" "SCOPE-BINARY-ONLY"
+
+  # --- 18. #447 SCOPE GATE: a repo defining ZERO workflows is OUT OF SCOPE.
+  # The factory defines 0 workflows, so no branch-gate run can ever exist there.
+  # oc-land used to answer `VERDICT-NOT-GREEN rc 4` plus an UNEXECUTABLE remedy
+  # ("dispatch the gate with the branch as ref"), sending the lane hunting for a
+  # green run that cannot exist. Both halves were false: the repo is not RED, it
+  # is OUT OF SCOPE.
+  #
+  # rc 2, NOT a new code: the register already assigns rc 2 to a refusal made
+  # "before any read" (the factory-vs-fork slip — a factory tree whose origin IS
+  # the factory never mismatched anything, which is the specificity gap this
+  # closes). The refusal is rc 2 SCOPE-BINARY-ONLY — never rc 4 (a verdict) and
+  # never rc 6 (cannot-tell) — and it names the factory's REAL landing path.
+  #
+  # THE LOAD-BEARING ASSERTION is `zero-workflow-repo-refused P2 never ran`: the
+  # gh shim logs every call, so this proves the lane never reached P2's run read
+  # — the hunt for a run that cannot exist was PREVENTED, not merely relabelled.
+  D="$T/l18"; mkdir -p "$D"; ORIG="$(mk_repo "$D")"
+  mk_branch "$D" b; SHA="$(git -C "$D/tree" rev-parse HEAD)"
+  mk_trunk_move "$D" b
+  mk_gh "$D/gh" noworkflows "$SHA"; mk_ledger "$D/led" ok "$D/tree"
+  T_SHA="$SHA"
+  : > "$D/calls.log"
+  run_land OC_GH="$D/gh" GH_CALL_LOG="$D/calls.log" OC_LEDGER_BIN="$D/led" \
+    OC_REBASE_SAFETY_BIN="$TOOLS_DIR/git/oc-rebase-safety" \
+    OC_FORK_REPO="$D/tree" OC_TOOLS_NOLOG=1 "$SELF" --sha "$SHA" --run 555 --repo "$ORIG"
+  chk "zero-workflow-repo-refused rc" "$T_RC" "2"
+  has "zero-workflow-repo-refused token" "$T_OUT" "REFUSED SCOPE-BINARY-ONLY"
+  has "zero-workflow-repo-refused says binary only" "$T_OUT" "BINARY work only"
+  has "zero-workflow-repo-refused says no verdict can exist" "$T_OUT" "no branch-gate verdict can exist"
+  has "zero-workflow-repo-refused names the plain merge" "$T_OUT" "git merge --ff-only"
+  has "zero-workflow-repo-refused names the plain push" "$T_OUT" "git push origin main"
+  has "zero-workflow-repo-refused names the receipt" "$T_OUT" "tools/tests/battery-last.json"
+  has "zero-workflow-repo-refused is a scope refusal, not a verdict" "$T_OUT" "SCOPE refusal, not a verdict"
+  # THE DEFECT ASSERTED WHERE IT LIVED: neither the old token nor its remedy.
+  nhas "zero-workflow-repo-refused is NOT VERDICT-NOT-GREEN" "$T_OUT" "VERDICT-NOT-GREEN"
+  nhas "zero-workflow-repo-refused does NOT prescribe dispatching a gate" "$T_OUT" "dispatch the gate"
+  nhas "zero-workflow-repo-refused does not claim the repo is red" "$T_OUT" "NOT-GREEN"
+  # P2 never ran: the gh shim logged the workflow-count read and NOTHING else.
+  has "zero-workflow-repo-refused probed the workflow count" "$(cat "$D/calls.log" 2>/dev/null)" "actions/workflows"
+  nhas "zero-workflow-repo-refused P2 never ran" "$(cat "$D/calls.log" 2>/dev/null)" "run view"
+  chk "zero-workflow-repo-refused pushed nothing" \
+    "$(git -C "$D/tree" fetch -q origin 2>/dev/null; git -C "$D/tree" rev-parse origin/main)" \
+    "$(git -C "$D/tree" rev-parse main)"
+
+  # --- 18b. THE MUTATION CONTROL: OC_LAND_NEUTER_SCOPE=1 removes ONLY the scope
+  # gate, and the SAME zero-workflow fixture falls back to exactly the pre-#447
+  # answer — VERDICT-NOT-GREEN rc 4 with the unexecutable dispatch remedy — AND
+  # P2 runs (the call log now carries `run view`). This proves leg 18 is guarded
+  # by the scope gate and not by luck of the fixture, that the two outcomes are
+  # distinguishable on rc alone (2 vs 4), and that the ordering claim is real.
+  D="$T/l18b"; mkdir -p "$D"; ORIG="$(mk_repo "$D")"
+  mk_branch "$D" b; SHA="$(git -C "$D/tree" rev-parse HEAD)"
+  mk_trunk_move "$D" b
+  mk_gh "$D/gh" noworkflows "$SHA"; mk_ledger "$D/led" ok "$D/tree"
+  T_SHA="$SHA"
+  : > "$D/calls.log"
+  run_land OC_LAND_NEUTER_SCOPE=1 OC_GH="$D/gh" GH_CALL_LOG="$D/calls.log" \
+    OC_LEDGER_BIN="$D/led" OC_REBASE_SAFETY_BIN="$TOOLS_DIR/git/oc-rebase-safety" \
+    OC_FORK_REPO="$D/tree" OC_TOOLS_NOLOG=1 "$SELF" --sha "$SHA" --run 555 --repo "$ORIG"
+  chk "control-neutered-scope falls back to pre-447 rc" "$T_RC" "4"
+  has "control-neutered-scope falls back to VERDICT-NOT-GREEN" "$T_OUT" "REFUSED VERDICT-NOT-GREEN"
+  nhas "control-neutered-scope no longer refuses on scope" "$T_OUT" "SCOPE-BINARY-ONLY"
+  has "control-neutered-scope reaches P2 (the pre-fix hunt)" "$(cat "$D/calls.log" 2>/dev/null)" "run view"
+
+  # --- 18c. THE OTHER DIRECTION, asserted by name: a WORKFLOW-BEARING repo is
+  # unchanged in every respect — the scope gate passes, P2 runs, and an
+  # unresolvable run id still answers the pre-existing VERDICT-NOT-GREEN rc 4
+  # (the shim's default workflows count is 3, so every other leg in this file
+  # exercises this arm).
+  D="$T/l18c"; mkdir -p "$D"; ORIG="$(mk_repo "$D")"
+  mk_branch "$D" b; SHA="$(git -C "$D/tree" rev-parse HEAD)"
+  mk_trunk_move "$D" b
+  mk_gh "$D/gh" notfound "$SHA"; mk_ledger "$D/led" ok "$D/tree"
+  T_SHA="$SHA"
+  run_land OC_GH="$D/gh" OC_LEDGER_BIN="$D/led" OC_REBASE_SAFETY_BIN="$TOOLS_DIR/git/oc-rebase-safety" \
+    OC_FORK_REPO="$D/tree" OC_TOOLS_NOLOG=1 "$SELF" --sha "$SHA" --run 555 --repo "$ORIG"
+  chk "workflow-bearing-repo-unchanged rc" "$T_RC" "4"
+  has "workflow-bearing-repo-unchanged token" "$T_OUT" "REFUSED VERDICT-NOT-GREEN"
+  nhas "workflow-bearing-repo-unchanged is not a scope refusal" "$T_OUT" "SCOPE-BINARY-ONLY"
+
+  # --- 18d. an UNREADABLE workflow count is rc 6 (instrument fault), never a
+  # scope refusal and never a verdict: an API that did not answer cannot decide
+  # that a repo has no workflows, and "could not check" must not read as
+  # "out of scope" — the same law the rest of this tool follows.
+  D="$T/l18d"; mkdir -p "$D"; ORIG="$(mk_repo "$D")"
+  mk_branch "$D" b; SHA="$(git -C "$D/tree" rev-parse HEAD)"
+  mk_trunk_move "$D" b
+  mk_gh "$D/gh" wffault "$SHA"; mk_ledger "$D/led" ok "$D/tree"
+  T_SHA="$SHA"
+  : > "$D/calls.log"
+  run_land OC_GH="$D/gh" GH_CALL_LOG="$D/calls.log" OC_LEDGER_BIN="$D/led" \
+    OC_REBASE_SAFETY_BIN="$TOOLS_DIR/git/oc-rebase-safety" \
+    OC_FORK_REPO="$D/tree" OC_TOOLS_NOLOG=1 "$SELF" --sha "$SHA" --run 555 --repo "$ORIG"
+  chk "workflow-count-unreadable-is-rc6 rc" "$T_RC" "6"
+  has "workflow-count-unreadable-is-rc6 names the read" "$T_OUT" "workflow count could not be read"
+  nhas "workflow-count-unreadable-is-rc6 not a verdict" "$T_OUT" "REFUSED"
+  nhas "workflow-count-unreadable-is-rc6 not a scope refusal" "$T_OUT" "SCOPE-BINARY-ONLY"
+  nhas "workflow-count-unreadable-is-rc6 does not guess a count" "$T_OUT" "defines NO workflows"
 
   # --- 15/16/17. NEUTER CONTROLS — each must REDDEN exactly its own leg.
   # control-neutered-audit-changes-verdict: with OC_LAND_NEUTER_AUDIT=1 the
