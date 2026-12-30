@@ -1,4 +1,37 @@
+## v0.4.437 — oc-land is binary-only: a workaround reclassified as law
 
+Owner ruling 2026-12-30, verbatim across three messages: *"OC land is for binary only"* ·
+*"And should be for binary only"* · *"No, the factory is in another repo - you can merge
+however you want there"*.
+
+The skill taught the factory landing path — a plain `git merge --ff-only` then
+`git push origin main` — as a **workaround forced by a tool gap**, in `environment.md` and in
+`MEMORY.md §2026-12-13` (*"`oc-land` cannot land it either … no gate run can exist"*). That framing
+now teaches a future lane to wait for a verb that is never coming. Reclassified to SANCTIONED LAW
+in three homes, one copy each:
+
+- **`environment.md` §Environment facts (all roles)** — new bullet, the fleet-wide home every role
+  reads: `oc-land` lands a tip on a carried GitHub branch-gate verdict; the factory defines no
+  workflows, so no such verdict can exist and its refusal is CORRECT SCOPE, not a gap to close.
+  The plain ff-merge + push IS the factory path, no lane waits on a landing tool, and no factory
+  landing verb is owed by anyone.
+- **`reference-fleet-build-ship.md`** — its opening "ONE landing path. `oc-ship`'s ff-push is the
+  only way a gated commit reaches `main`" read as fleet-wide and contradicted the ruling; scoped to
+  the BINARY repo with the factory path named inline.
+- **ops brain `MEMORY.md §2026-12-13`** — the "cannot land it either / no gate run can exist" bullet
+  rewritten as binary-only-by-design, so the brain copy stops describing a permanent gap.
+
+Folded in TOOLSMITH's sharpening of the same ruling: when nothing else is expected to arrive, a
+**tip-bound** battery receipt with `tree_dirty=false` at the landed sha is the only landing evidence
+the factory has — an ancestor receipt is not evidence, and that defect has cost the factory a
+battery on #434, #436 and #439. No `Closes`/`Fixes` keyword: #447 is re-scoped on its own tracker to
+the remaining real defect (the refusal misdescribes its own scope), and stays TOOLSMITH's.
+
+Also bundled (committed before this bump):
+
+- `12e3024c5` / `a8aeb5073` — the `agents-md-renumber` citation repoint (5 files) and TOOLSMITH's
+  #437 landing (the gate now wakes the SLOW tier on 31 paths / 8 legs instead of returning `None`).
+- **This bump is a bump, not a new landing:** the law commit `a24d47a66` sits on that tree.
 ## v0.4.436 — c33 Duty-6 review batch: the LAW half lands (lenses A, B, G, I, J-3)
 
 Cycle `20261230-c33` (Duty 4 poll + Duty 6 review, 11 lenses, 67 findings). This bump publishes
