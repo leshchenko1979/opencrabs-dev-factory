@@ -1,3 +1,17 @@
+## v0.4.441 — `oc-gate`'s blind-guard sandbox, a dispatch race, and the backstop nobody wrote
+
+Factory [#449](https://github.com/leshchenko1979/opencrabs-dev-factory/issues/449) and [#451](https://github.com/leshchenko1979/opencrabs-dev-factory/issues/451), both landed by editor lane `2fae1230` between the `v0.4.440` tag and `09cf86fc8` — and again with **no version bump**, one landing after the bump that existed to publish exactly this. Third occurrence in the record, second today, so the count is now evidence rather than an anecdote.
+
+1. **#449: the `#274c` blind-guard leg builds its own sandbox.** `ade47e195` — the mirror sat in a root-only `0700` pytest basetemp, so the `setpriv`'d `nobody` child died `rc 126` and the leg reddened under the harness while passing alone. The selftest now `mktemp -d`s a `0755` copy of the tree **and** moves the mode-`622` journal into it: the journal was still under the `0700` chain, so the child died `rc 1` with no `cf2_unavailable` row, a second wall behind the first. Non-vacuity added in both directions — a pre-flight `setpriv … test -r`, plus a blind arm that reds on `rc 126/127` before the "guard went silent" assertion, so a child that never ran can no longer read as a guard that said nothing. Measured: `1 failed in 374.85 s` before, `1 passed in 192-218 s` after.
+2. **#451: a test raced its own detached child.** `67890738b` — `test_ship_watch_dead_stderr`'s tick arm read `arm.log` on the next instruction while the dispatcher writes it from a `setsid` child behind a 2 s `OC_WATCH_ARM_VERIFY_SECS` budget. Reproduced deterministically with a 3 s stub child (`rc=0 dispatch_now=0 dispatch_after_wait=1`); fixed with a poll to a 30 s deadline plus a settle window, non-vacuous both ways — a dispatcher that never writes still fails.
+3. **The gap this entry cannot close by bumping.** `check-version` reads `rc 0` on this landing, because it compares version fields and digests the declared `LAW_FILES` — and `tools/**` is not among them. So a tool change that skips its bump is invisible to the one instrument built to catch an unpublishable tree. Filed as factory [#452](https://github.com/leshchenko1979/opencrabs-dev-factory/issues/452); the disposition (`oc-ledger check-version` reads a tools-vs-bump delta vs an `oc-issue-close` landing guard) is the Toolsmith's call, not pre-empted here.
+
+Receipt: `tools/tests/battery-last.json` at `67890738b`, verdict PASS, **1232 passed / 0 failed / 6 skipped**, `tree_dirty: false`, 1651.54 s, standard tier. No code rides above the graded tree — the only commit above it is that receipt — so this bump re-uses it.
+
+This entry adds no law text of its own; it publishes two landings that shipped without one.
+
+Bundled with this bump: `ecbeeacd7` (docs) — the C8 naming fix for the v0.4.440 entry.
+
 ## v0.4.440 — `oc-ledger verify-schema`: every journal row judged, and the bump that was never published
 
 Factory [#446](https://github.com/leshchenko1979/opencrabs-dev-factory/issues/446) and [#448](https://github.com/leshchenko1979/opencrabs-dev-factory/issues/448). Four tool commits landed on `main` between the `v0.4.439` tag and `c3f132080` with **no version bump** — so the version register still named `0.4.439`, a tree that never saw them, and the next sync would have bundled them behind a C8 WARN. This entry publishes them.
