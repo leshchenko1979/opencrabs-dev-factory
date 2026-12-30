@@ -17,6 +17,9 @@ Owner annotations on `editor.md` (2026-12-30): five notes, all applied. Law edit
 Inbound citations repointed at the new home: `toolsmith.md`, `hq.md`, `reference-fleet-reload.md`,
 `fleet-directives.md`, `README.md`.
 
+This bump's own commits: `19817e003` (the law move + five owner edits), `d1d94c2c9` (bump),
+receipt `7c1c4beef`; `db24cdada` is the prior entry's C8 naming fix, bundled by the range.
+
 ## v0.4.438 — the Duty-4 intake read is a verb, not a hand-built join
 
 This bump's own three commits: `b43717008` (the `oc-poll intake` law edits + bump),
