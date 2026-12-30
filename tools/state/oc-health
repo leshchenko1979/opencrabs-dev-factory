@@ -1331,6 +1331,11 @@ print(m.group(1) if m else "none")
   # (see 445-4), so "survived" cannot mean "the class predicate missed it".
   RC=0; OUT="$(disp_run "$SELF" --disposable --apply --json 2>&1)" || RC=$?
   chk "445-apply-removed-count" 5 "$(printf '%s' "$OUT" | python3 -c 'import json,sys; print(json.load(sys.stdin)["removed"])' 2>/dev/null || echo ERR)"
+  # A sweep that DId its job is rc 0, not rc 1. Without this arm the cron form
+  # (`--disposable --apply` in a prompt that reports on rc != 0) pages the
+  # process owner on every tick where it removed anything — measured before the
+  # fix: 1 of 1 removed, rc 1.
+  chk "445-apply-rc-zero-after-a-successful-sweep" 0 "$RC"
   [ -e "$DISP/skill/tracked.md.2026-01-01T000000.bak" ] && bad "445-apply-bak-removed" || ok
   [ -e "$DISP/skill/loose-state.md" ]                  && bad "445-apply-scratch-removed" || ok
   [ -e "$DISP/skill/thing.json.tmp.998877" ]           && bad "445-apply-tmp-removed" || ok
@@ -1785,7 +1790,18 @@ PYD
   # tracked *-state.md in the live state repo can never be removed by this verb,
   # so an rc pinned on them would make the cron non-zero on EVERY run for
   # something no operator action clears.
-  [ "$_disp_cands" -gt 0 ] && exit 1
+  #
+  # APPLY mode reports what is STILL actionable, not what WAS: a sweep that did
+  # its job has cleaned the tree, so exiting 1 there would page the process
+  # owner on every tick that removed something — the same false-alarm class the
+  # blocked counters are exempt from. rc 1 survives only for a candidate that
+  # did NOT get removed (the rm failed). Measured before this: --apply removed 1
+  # of 1 and still exited 1.
+  if [ "$APPLY" = "1" ]; then
+    [ "$_disp_cands" -gt "$_disp_removed" ] && exit 1
+  else
+    [ "$_disp_cands" -gt 0 ] && exit 1
+  fi
   [ "$_disp_unmeasured" -gt 0 ] && exit 3
   exit 0
 fi
