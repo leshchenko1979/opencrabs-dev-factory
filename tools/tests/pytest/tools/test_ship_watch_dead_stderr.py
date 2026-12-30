@@ -313,8 +313,18 @@ def test_tick_on_a_dead_stderr_stamps_the_ration(rig):
     assert rig["stamp"].is_file() and rig["stamp"].read_text().strip(), (
         "the unarmed-delta stamp did NOT land: the tick died of SIGPIPE on its "
         "own diagnostic before the write (factory #439)")
-    assert rig["stamp"].read_text().strip().isdigit(), (
-        "the stamp must carry a unix epoch, got %r" % rig["stamp"].read_text())
+    # THE STAMP IS `<epoch> <tip>` SINCE FACTORY #450. The epoch is still the
+    # ration's clock (asserted here) and the tip is the key it is rationed FOR
+    # (asserted in test_ship_watch_unarmed_ration.py). A bare epoch alone is the
+    # pre-#450 shape: it rationed the HOST, not the delta.
+    fields = rig["stamp"].read_text().split()
+    assert len(fields) == 2, (
+        "the stamp must carry `<epoch> <tip>`, got %r" % rig["stamp"].read_text())
+    assert fields[0].isdigit(), (
+        "the stamp's first field must be a unix epoch, got %r" % fields[0])
+    assert fields[1] == rig["shas"][-1], (
+        "the stamp's second field must be the tip it rationed, got %r want %r"
+        % (fields[1], rig["shas"][-1]))
 
 
 def test_second_tick_with_the_same_delta_mints_no_chain(rig):

@@ -145,6 +145,20 @@
 # it could not measure: an unreadable marker or checkout keeps this arm silent,
 # and `delta=0` is never printed.
 #
+# THE STAMP IS KEYED TO THE DELTA IT RATIONED (factory #450). `unarmed-delta.stamp`
+# carries `<epoch> <tip>`: the unix epoch the window is measured from AND the
+# 40-hex trunk tip it was written for. The window suppresses a tick only when the
+# stored tip EQUALS the tip that is due now — a stamp for an unrelated earlier
+# delta is not evidence about this one, so a new landing speaks immediately
+# instead of inheriting somebody else's six hours. A stamp that cannot name a
+# delta (absent, garbage, or the pre-#450 epoch-only shape that shipped) rations
+# NOTHING and the tick is DUE (fail open), and `oc-swap` CLEARS the file on its
+# verified-GREEN path because a shipped swap makes the whole record history
+# (measured defect, 2026-12-30: `grep -c 'rm -f "$stamp_file"'` was 0 against
+# one `rm -f "$fail_stamp"`). This is a DIFFERENT mechanism from #439, which was
+# the stamp never LANDING at all (a SIGPIPE on a diagnostic killed the tick one
+# instruction before its write).
+#
 # --probe ALSO SPEAKS FOR A RED TRUNK (factory #322), because the sessions that
 # AUTHORED the unshipped delta are otherwise never told: `oc-swap`'s red path is
 # `die 4` plus a FAILED_TRUNK_RED ledger stamp and NO notify at all, and the
@@ -1062,21 +1076,40 @@ ship_watch_unarmed_line() { # $1=n_stale $2=n_running
   stamp_file="${OC_WATCH_UNARMED_STAMP:-$(ship_watch_state_dir)/unarmed-delta.stamp}"
   fail_stamp="${OC_WATCH_FAIL_STAMP:-$(ship_watch_state_dir)/unarmed-fail.stamp}"
   now="$(date -u +%s)"
-  stamp_s=""
+  # THE TIP IS RESOLVED BEFORE THE RATION IS JUDGED (factory #450). The stamp
+  # records WHICH delta it rationed, so the window is asked about THIS tip
+  # rather than about "some delta, once".
+  local repo tip stamp_tip stamp_val
+  repo="${OC_WATCH_FORK_REPO:-${OC_FORK_REPO:-$HOME/opencrabs}}"
+  tip="$(git -C "$repo" rev-parse "${ref}" 2>/dev/null)" || tip=""
+  stamp_s=""; stamp_tip=""
   if [ -r "$stamp_file" ]; then
-    stamp_s="$(tr -d ' \n\r\t' < "$stamp_file" 2>/dev/null)" || stamp_s=""
+    stamp_s="$(awk 'NR==1{print $1}' "$stamp_file" 2>/dev/null)" || stamp_s=""
+    stamp_tip="$(awk 'NR==1{print $2}' "$stamp_file" 2>/dev/null)" || stamp_tip=""
   fi
   case "${stamp_s:-}" in
     ''|*[!0-9]*) : ;;                       # missing/garbage => DUE (fail open)
-    *) if [ $((now - stamp_s)) -lt $((WAKE_HOURS * 3600)) ]; then return 1; fi ;;
+    *)
+      # TIP-KEYED (factory #450). The window rations ONE delta, not the alarm.
+      # A fresh stamp written for a DIFFERENT tip is no reason to be silent
+      # about this one: an unrelated earlier arm must not swallow a landing it
+      # never saw. Only the SAME tip inside WAKE_HOURS is suppressed, and an
+      # unresolvable tip suppresses nothing (fail open).
+      if [ -n "${tip:-}" ] && [ "${stamp_tip:-}" = "$tip" ] \
+         && [ $((now - stamp_s)) -lt $((WAKE_HOURS * 3600)) ]; then return 1; fi
+      ;;
   esac
+  # WHAT IS WRITTEN IS WHAT WAS JUDGED: the stamp carries the epoch AND the tip
+  # it rationed, so the next tick asks the same question about the same tip.
+  # `-` is the unresolvable-tip field, and no tip can equal it (a resolved tip
+  # is 40 hex), so a failed resolution rations NOTHING and the next tick is DUE
+  # again -- the same fail-open direction as a missing stamp.
+  stamp_val="$now ${tip:--}"
   # THE LINE IS COMPUTED BEFORE ANY WRITE. The stamp is the rationing record,
   # and a record written before the act is a dispatch that never happened
   # (factory #319: the probe spoke, the stamp landed, and the cron session's
   # prompt says the trigger already notified — so nobody was told).
-  local repo tip short _line
-  repo="${OC_WATCH_FORK_REPO:-${OC_FORK_REPO:-$HOME/opencrabs}}"
-  tip="$(git -C "$repo" rev-parse "${ref}" 2>/dev/null)" || tip=""
+  local short _line
   short="$(git -C "$repo" rev-parse --short=12 "${ref}" 2>/dev/null)" || short="?"
 
   # ---- THE PUBLISH LEG'S COUNTER COMMIT IS NOT SHIPPABLE WORK (c32 E3) ----
@@ -1145,7 +1178,7 @@ ship_watch_unarmed_line() { # $1=n_stale $2=n_running
       # became "never stamp", and the `*/15` cron re-armed the same tip twice in
       # half an hour (two chains, two swap units, two PENDING manifest rows, one
       # sha). So the window is consumed HERE, on the dispatch.
-      if ! printf '%s\n' "$now" > "$stamp_file" 2>/dev/null; then
+      if ! printf '%s\n' "$stamp_val" > "$stamp_file" 2>/dev/null; then
         ship_watch_diag 'oc-ship-watch: auto-arm=%s but cannot write %s — re-arming on the next tick\n' \
           "${SW_ARM_VERDICT:-dispatched}" "$stamp_file"
       fi
@@ -1228,14 +1261,14 @@ ${_afail}"
         if ! printf '%s\n' "$now" > "$fail_stamp" 2>/dev/null; then
           ship_watch_diag 'oc-ship-watch: cannot write %s — the unverified-arm message is UNRATIONED (repeats every tick)\n' "$fail_stamp"
         fi
-      elif ! printf '%s\n' "$now" > "$stamp_file" 2>/dev/null; then
+      elif ! printf '%s\n' "$stamp_val" > "$stamp_file" 2>/dev/null; then
         ship_watch_diag 'oc-ship-watch: notify sent but cannot write %s — reporting unarmed delta UNRATIONED (repeats every tick)\n' "$stamp_file"
       fi
     else
       ship_watch_diag 'oc-ship-watch: notify FAILED for the unarmed delta — nothing stamped, delta stays DUE\n'
     fi
   elif [ "$APPLY" = "1" ]; then
-    if ! printf '%s\n' "$now" > "$stamp_file" 2>/dev/null; then
+    if ! printf '%s\n' "$stamp_val" > "$stamp_file" 2>/dev/null; then
       ship_watch_diag 'oc-ship-watch: cannot write %s — reporting unarmed delta UNRATIONED (repeats every tick)\n' "$stamp_file"
     fi
   fi
@@ -2894,6 +2927,50 @@ GHSTUB
     *"unarmed-delta=3"*) ok "watch-probe-unarmed-garbage-stamp-is-due" ;;
     *) bad "watch-probe-unarmed-garbage-stamp-is-due: $out" ;;
   esac
+
+  # ---- 3f-ter. THE RATION IS KEYED TO THE TIP IT RATIONED (factory #450) -----
+  # THE DEFECT THIS LEG EXISTS FOR. The stamp was 11 bytes: one epoch, no delta
+  # identity. So "one wake per chain per WAKE_HOURS" (the header's own contract)
+  # was implemented as "one wake per HOST per WAKE_HOURS" — an arm dispatched for
+  # tip A silenced the alarm for tip B landing an hour later, and a deployed
+  # swap cleared nothing, so the ration outlived the delta it described.
+  #
+  # THREE LEGS, and each one reds against the pre-fix code:
+  #   (1) the SAME tip inside the window is still SILENT (the ration survives);
+  #   (2) a DIFFERENT tip inside the window is DUE (the defect, exactly);
+  #   (3) what the stamp WRITES is `<epoch> <tip>` (so the next tick can ask the
+  #       same question about the same tip at all).
+  local _now_s; _now_s="$(date -u +%s)"
+  printf '%s %s\n' "$_now_s" "$D_TRUNK" > "$T/unarmed.stamp"
+  rc=0; out="$(run_unarmed_keep "$T/d-deployed.sha")" || rc=$?
+  chk "watch-probe-unarmed-same-tip-rationed-rc" "$rc" 0
+  chk "watch-probe-unarmed-same-tip-rationed-bytes" "${#out}" "0"
+  # (2) THE SAME FRESH EPOCH, AN UNRELATED TIP. The stamp is seconds old and the
+  # window is WAKE_HOURS wide; pre-fix the epoch alone silenced this tick.
+  printf '%s %s\n' "$_now_s" "0123456789abcdef0123456789abcdef01234567" > "$T/unarmed.stamp"
+  rc=0; out="$(run_unarmed_keep "$T/d-deployed.sha")" || rc=$?
+  case "$out" in
+    *"unarmed-delta=3"*) ok "watch-probe-unarmed-diff-tip-is-due" ;;
+    *) bad "watch-probe-unarmed-diff-tip-is-due (a fresh stamp for an UNRELATED tip silenced a newer delta — the ration is keyed to the host, not to the delta): $out" ;;
+  esac
+  # ...and a stamp carrying an epoch but NO tip (the pre-#450 11-byte shape that
+  # is on the live host right now) rations nothing either: it cannot name a
+  # delta, so treating it as "this tip, recently" would silence a delta it never
+  # saw. Fail open, then the next --apply writes the keyed shape.
+  printf '%s\n' "$_now_s" > "$T/unarmed.stamp"
+  rc=0; out="$(run_unarmed_keep "$T/d-deployed.sha")" || rc=$?
+  case "$out" in
+    *"unarmed-delta=3"*) ok "watch-probe-unarmed-legacy-epoch-only-stamp-is-due" ;;
+    *) bad "watch-probe-unarmed-legacy-epoch-only-stamp-is-due: $out" ;;
+  esac
+  # (3) WHAT IS WRITTEN IS WHAT WAS JUDGED. The stamp must carry the tip, or none
+  # of the above can ever hold on the next tick.
+  rm -f "$T/unarmed.stamp"
+  run_unarmed "$T/d-deployed.sha" --apply >/dev/null 2>&1 || true
+  chk "watch-probe-unarmed-stamp-carries-the-tip" \
+    "$(awk 'NR==1{print $2}' "$T/unarmed.stamp" 2>/dev/null)" "$D_TRUNK"
+  chk "watch-probe-unarmed-stamp-carries-an-epoch" \
+    "$(awk 'NR==1{print $1}' "$T/unarmed.stamp" 2>/dev/null | grep -c '^[0-9][0-9]*$' || true)" "1"
 
   # 3g. NEGATIVE CONTROL: delta == 0 prints ZERO BYTES. Without this leg the
   # two above could pass on an arm that prints unconditionally -- the count

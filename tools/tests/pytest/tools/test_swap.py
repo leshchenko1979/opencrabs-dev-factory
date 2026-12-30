@@ -83,6 +83,7 @@ from __future__ import annotations
 import hashlib
 import itertools
 import json
+import time
 
 import pytest
 
@@ -868,3 +869,68 @@ def test_the_live_swap_target_is_never_named_in_the_sandbox(swap_box, run_tool):
     assert str(box.target).startswith(str(box.root))
     assert str(box.state).startswith(str(box.root))
     assert str(box.backups).startswith(str(box.root))
+
+
+# =============================================================================
+# factory #450 — the unarmed-delta ration is CLEARED by a verified swap
+# =============================================================================
+def _plant_unarmed_stamp(box, stamp_epoch):
+    """A fresh, tip-keyed ration in the box's own state dir.
+
+    ``oc-ship-watch`` writes ``<epoch> <tip>`` in this exact shape since #450;
+    the fixture writes the same two fields so the leg asserts the CLEAR against
+    the file the watchdog actually produces, not a placeholder.
+    """
+    p = box.state / "unarmed-delta.stamp"
+    p.write_text("%d %s\n" % (stamp_epoch, box.new))
+    return p
+
+
+def test_a_verified_green_swap_clears_the_unarmed_delta_stamp(swap_box, run_tool):
+    """PRE-FIX RED: `rm -f "$stamp_file"` appeared nowhere in the tool.
+
+    The watchdog rations the unarmed-delta alarm on this file, keyed to the tip
+    it rationed. A verified deploy makes that record HISTORY — deployed.sha has
+    just moved past the delta the stamp describes — so leaving it on disk would
+    let a stale ration suppress the alarm for a delta nobody ever reported.
+    `swap-pending.json` is cleared on this same path for the same reason; the
+    ration belongs beside it.
+    """
+    box = swap_box()
+    stamp = _plant_unarmed_stamp(box, int(time.time()))
+    assert stamp.is_file(), "fixture: the ration stamp was not planted"
+
+    res = box.run(run_tool, *_swap_args(box))
+    assert res.rc == 0, "green: rc=%s want 0\n%s" % (res.rc, res.combined[-1200:])
+    assert (box.state / "deployed.sha").read_text().strip() == box.new, (
+        "fixture wrong: the swap did not land, so the clear proves nothing")
+    assert not stamp.exists(), (
+        "a verified-GREEN swap left the watchdog's unarmed-delta ration in "
+        "place: the record describes a delta this swap already shipped "
+        "(factory #450)")
+
+
+def test_a_rolled_back_swap_leaves_the_unarmed_delta_stamp_alone(swap_box, run_tool):
+    """THE CONTROL — the clear must be on the GREEN path ONLY.
+
+    A swap that post-verifies FALSE shipped nothing: the delta is still owed and
+    its ration must survive, so the watchdog can go on reporting it (and
+    re-arm) instead of being handed a cleared record for a delta that is still
+    there. Driven by making every unit read back inactive, which is the same
+    condition post_verify refuses on.
+    """
+    box = swap_box()
+    stamp = _plant_unarmed_stamp(box, int(time.time()))
+    body = stamp.read_text()
+
+    res = box.run(run_tool, *_swap_args(box), env={
+        "OC_SWAP_ACTIVE_CMD": str(box.shims / "inactive")})
+    assert res.rc != 0, (
+        "a swap whose unit reads inactive must not exit 0\n%s"
+        % res.combined[-1200:])
+    assert stamp.is_file(), (
+        "a FAILED swap (the rollback path) deleted the unarmed-delta ration — "
+        "the clear belongs on the verified-GREEN path only (factory #450)")
+    assert stamp.read_text() == body, (
+        "the rollback path rewrote the ration: %r -> %r"
+        % (body, stamp.read_text()))

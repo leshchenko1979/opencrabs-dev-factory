@@ -1305,6 +1305,17 @@ swap_execute() {
     # rollback arm below deliberately leaves it in place, because a failed swap
     # must stay on the record for the next ship to report.
     rm -f "$STATE_DIR/swap-pending.json" 2>/dev/null || true
+    # #450: THE RATION IS ONE DELTA'S, AND THIS DELTA IS NOW SHIPPED. The
+    # watchdog's unarmed-delta stamp records `<epoch> <tip>`, so it is already
+    # keyed to the tip it rationed — but a stamp for THIS tip would still
+    # suppress the alarm for WAKE_HOURS if the swap landed and a NEW delta
+    # arrived inside the window under the same tip... it cannot, and that is
+    # exactly why the file is CLEARED here instead of being left to expire:
+    # `deployed.sha` has just moved, so every fact the stamp described is
+    # history. Clearing on the verified-GREEN path only — the rollback arm
+    # below deliberately leaves it (a failed swap shipped nothing, so the
+    # delta is still owed and must still speak).
+    rm -f "$STATE_DIR/unarmed-delta.stamp" 2>/dev/null || true
     echo "SWAP COMPLETE: sha=$SHA run=$RUN_ID verified disk==proc, markers written, fanout=$FO_NOTE, ledger stamped"
     exit 0
   fi
