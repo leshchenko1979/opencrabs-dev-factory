@@ -8734,6 +8734,158 @@ M149EOF
   chk "plain-row-has-no-tip" "" "$(tail -1 "$MAN/events.jsonl" | jq -r '.tip // ""')"
   chk "plain-row-has-no-chains" "null" "$(tail -1 "$MAN/events.jsonl" | jq -c '.chains // null')"
 
+  # ---- #446 verify-schema: per-row validation, legacy allowance, bump monotonicity
+  # Every arm asserts the FIELD NAME and the ROW NUMBER in the OUTPUT, not only
+  # the rc: a validator that answers "invalid" without saying where sends the
+  # reader back to a 20k-line grep, which is the defect this verb exists to end.
+  local VS="$T/vs"; mkdir -p "$VS"
+  _vs() { # $1 = fixture file, rest = extra args; echoes output, sets VS_RC
+    VS_RC=0
+    VS_OUT="$(OC_LEDGER="$1" OC_SKILL_DIR="$VS" bash "$ME" verify-schema "${@:2}" 2>&1)" || VS_RC=$?
+  }
+  # ARM 1 — clean journal: rc 0, and the output NAMES the field set and the row count
+  cat > "$VS/clean.jsonl" <<'JSONL'
+{"n":1,"t":"2026-01-01T00:00:00Z","by":"hq","kind":"note","what":"one"}
+{"n":2,"t":"2026-01-01T00:01:00Z","by":"hq","kind":"note","what":"two"}
+{"n":3,"t":"2026-01-01T00:02:00Z","by":"hq","kind":"note","what":"three"}
+JSONL
+  _vs "$VS/clean.jsonl" --legacy-lines 0
+  chk "vs-clean-rc0" 0 "$VS_RC"
+  case "$VS_OUT" in *"required=[n t by kind what]"*) ok ;; *) bad "vs-clean-names-field-set: $VS_OUT" ;; esac
+  case "$VS_OUT" in *"rows=3"*) ok ;; *) bad "vs-clean-names-row-count: $VS_OUT" ;; esac
+  case "$VS_OUT" in *CLEAN*) ok ;; *) bad "vs-clean-says-clean: $VS_OUT" ;; esac
+
+  # ARM 2 — ONE drifted field in an otherwise well-formed TAIL row.
+  # This is the H-1 defect exactly: the append gate would have ADMITTED this
+  # record because `tail -n 1 | jq -e` parses it; only a per-row check sees it.
+  cat > "$VS/drift.jsonl" <<'JSONL'
+{"n":1,"t":"2026-01-01T00:00:00Z","by":"hq","kind":"note","what":"one"}
+{"n":2,"t":"2026-01-01T00:01:00Z","by":"hq","kind":"note","what":"two"}
+{"n":3,"t":"2026-01-01T00:02:00Z","kind":"note","what":"three"}
+JSONL
+  # the pre-state is genuinely admitted by the OLD tail-only gate — pinning that
+  # is what makes the arm a control rather than an assertion about a fixture
+  chk "vs-drift-fixture-is-tail-clean" 0 \
+    "$(tail -n 1 "$VS/drift.jsonl" | jq -e -c . >/dev/null 2>&1; echo $?)"
+  _vs "$VS/drift.jsonl" --legacy-lines 0
+  chk "vs-drift-nonzero" 1 "$VS_RC"
+  case "$VS_OUT" in *"line=3"*) ok ;; *) bad "vs-drift-names-row: $VS_OUT" ;; esac
+  case "$VS_OUT" in *"MISSING-FIELD"*) ok ;; *) bad "vs-drift-names-class: $VS_OUT" ;; esac
+  case "$VS_OUT" in *"field=by"*) ok ;; *) bad "vs-drift-names-field: $VS_OUT" ;; esac
+  # a bad TYPE is the other drift shape, and it must name the field too
+  cat > "$VS/badtype.jsonl" <<'JSONL'
+{"n":1,"t":"2026-01-01T00:00:00Z","by":"hq","kind":"note","what":"one"}
+{"n":"2","t":"2026-01-01T00:01:00Z","by":"hq","kind":"note","what":"two"}
+JSONL
+  _vs "$VS/badtype.jsonl" --legacy-lines 0
+  chk "vs-badtype-nonzero" 1 "$VS_RC"
+  case "$VS_OUT" in *"BAD-TYPE"*"n (want number"*) ok ;; *) bad "vs-badtype-names-field: $VS_OUT" ;; esac
+  # an UNKNOWN field is drift in the other direction (a row that grew a key the
+  # schema does not declare), and must be named too
+  cat > "$VS/unknown.jsonl" <<'JSONL'
+{"n":1,"t":"2026-01-01T00:00:00Z","by":"hq","kind":"note","what":"one","sneaky":true}
+JSONL
+  _vs "$VS/unknown.jsonl" --legacy-lines 0
+  chk "vs-unknown-field-nonzero" 1 "$VS_RC"
+  case "$VS_OUT" in *"UNKNOWN-FIELD"*"field=sneaky"*) ok ;; *) bad "vs-unknown-field-named: $VS_OUT" ;; esac
+
+  # ARM 3 — an unpaired START (a write that began and never finished)
+  cat > "$VS/unpaired.jsonl" <<'JSONL'
+{"n":1,"t":"2026-01-01T00:00:00Z","by":"hq","kind":"shipchain","what":"[CHAIN-aaa-20260101T000000Z] START sha=abc1234 branch=x"}
+{"n":2,"t":"2026-01-01T00:01:00Z","by":"hq","kind":"shipchain","what":"[CHAIN-aaa-20260101T000000Z] LEG1 ok"}
+JSONL
+  _vs "$VS/unpaired.jsonl" --legacy-lines 0
+  chk "vs-unpaired-nonzero" 1 "$VS_RC"
+  case "$VS_OUT" in *"UNPAIRED-START line=1"*) ok ;; *) bad "vs-unpaired-names-row: $VS_OUT" ;; esac
+  case "$VS_OUT" in *"CHAIN-aaa-20260101T000000Z"*) ok ;; *) bad "vs-unpaired-names-chain: $VS_OUT" ;; esac
+  # the CONTROL: the same chain with its terminal row is clean, so the arm above
+  # is not passing merely because every chain looks unpaired
+  cat > "$VS/paired.jsonl" <<'JSONL'
+{"n":1,"t":"2026-01-01T00:00:00Z","by":"hq","kind":"shipchain","what":"[CHAIN-aaa-20260101T000000Z] START sha=abc1234 branch=x"}
+{"n":2,"t":"2026-01-01T00:01:00Z","by":"hq","kind":"shipchain","what":"[CHAIN-aaa-20260101T000000Z] DONE rc=0"}
+JSONL
+  _vs "$VS/paired.jsonl" --legacy-lines 0
+  chk "vs-paired-rc0" 0 "$VS_RC"
+  # a progress LEG is NOT a terminal: a chain that reached LEG3 and died is still
+  # unpaired, which is the whole point of naming the declared terminal set
+  cat > "$VS/legonly.jsonl" <<'JSONL'
+{"n":1,"t":"2026-01-01T00:00:00Z","by":"hq","kind":"shipchain","what":"[CHAIN-bbb-20260101T000000Z] START sha=abc1234"}
+{"n":2,"t":"2026-01-01T00:01:00Z","by":"hq","kind":"shipchain","what":"[CHAIN-bbb-20260101T000000Z] LEG3 ok"}
+JSONL
+  _vs "$VS/legonly.jsonl" --legacy-lines 0
+  chk "vs-progress-leg-is-not-a-terminal" 1 "$VS_RC"
+  # an ORPHAN TERMINAL — an end whose start is absent from the record — is
+  # reported too, and named as that class rather than as an unpaired start
+  cat > "$VS/orphan.jsonl" <<'JSONL'
+{"n":9,"t":"2026-01-01T00:01:00Z","by":"hq","kind":"shipchain","what":"[CHAIN-ccc-20260101T000000Z] DONE rc=0"}
+JSONL
+  _vs "$VS/orphan.jsonl" --legacy-lines 0
+  chk "vs-orphan-terminal-nonzero" 1 "$VS_RC"
+  case "$VS_OUT" in *"ORPHAN-TERMINAL line=1"*) ok ;; *) bad "vs-orphan-names-row: $VS_OUT" ;; esac
+
+  # ARM 4 — the LEGACY ALLOWANCE: rows without `n` are NOT a drift report.
+  # This is the control that keeps the verb usable: a validator that reddened on
+  # pre-`n` rows would report the healthy live record as 431 rows of drift.
+  cat > "$VS/legacy.jsonl" <<'JSONL'
+{"ts":"2026-08-26T22:36:00Z","type":"governance-incident","summary":"pre-n prose row"}
+{"at":"2026-08-26T22:45:00Z","id":"X#1","type":"ruling","detail":"another pre-n row"}
+{"n":3,"t":"2026-01-01T00:00:00Z","by":"hq","kind":"note","what":"first current-schema row"}
+JSONL
+  _vs "$VS/legacy.jsonl" --legacy-lines 2
+  chk "vs-legacy-rc0" 0 "$VS_RC"
+  case "$VS_OUT" in *MISSING-FIELD*|*VIOLATION*) bad "vs-legacy-is-not-a-drift-report: $VS_OUT" ;; *) ok ;; esac
+  case "$VS_OUT" in *"legacy allowance = journal lines 1..2"*) ok ;; *) bad "vs-legacy-names-allowance: $VS_OUT" ;; esac
+  case "$VS_OUT" in *"of them 2 carry NO \`n\`"*) ok ;; *) bad "vs-legacy-counts-pre-n: $VS_OUT" ;; esac
+  # the allowance is a LINE PREFIX, not a shape: the same pre-`n` rows AFTER the
+  # declared boundary DO report, which is what makes the control two-sided
+  _vs "$VS/legacy.jsonl" --legacy-lines 0
+  chk "vs-legacy-boundary-is-enforced" 1 "$VS_RC"
+  case "$VS_OUT" in *"line=1"*) ok ;; *) bad "vs-legacy-boundary-names-row: $VS_OUT" ;; esac
+
+  # ARM 5 — H-4: the bump/CHANGELOG monotonicity is a MECHANICAL verdict.
+  # A fixture with two bump rows and a matching newest-first CHANGELOG verifies;
+  # an inverted bump order fails and says so.
+  cat > "$VS/mono.log" <<'TXT'
+## v0.4.2 — newer
+## v0.4.1 — older
+TXT
+  cat > "$VS/bumps_ok.jsonl" <<'JSONL'
+{"n":1,"t":"2026-01-01T00:00:00Z","by":"oc-ledger sync","kind":"skill-bump","what":"v0.4.1 — first"}
+{"n":2,"t":"2026-01-01T00:01:00Z","by":"oc-ledger sync","kind":"skill-bump","what":"v0.4.2 — second"}
+JSONL
+  _vs "$VS/bumps_ok.jsonl" --legacy-lines 0 --no-chains --changelog "$VS/mono.log"
+  chk "vs-bump-monotonic-rc0" 0 "$VS_RC"
+  case "$VS_OUT" in *"VERIFIED"*"bump rows=2"*) ok ;; *) bad "vs-bump-monotonic-says-verified: $VS_OUT" ;; esac
+  cat > "$VS/bumps_bad.jsonl" <<'JSONL'
+{"n":1,"t":"2026-01-01T00:00:00Z","by":"oc-ledger sync","kind":"skill-bump","what":"v0.4.2 — first"}
+{"n":2,"t":"2026-01-01T00:01:00Z","by":"oc-ledger sync","kind":"skill-bump","what":"v0.4.1 — second"}
+JSONL
+  _vs "$VS/bumps_bad.jsonl" --legacy-lines 0 --no-chains --changelog "$VS/mono.log"
+  chk "vs-bump-unnonotonic-rc1" 1 "$VS_RC"
+  case "$VS_OUT" in *"BUMPS-NOT-MONOTONIC"*"0.4.2 then 0.4.1"*) ok ;; *) bad "vs-bump-unnonotonic-names-pair: $VS_OUT" ;; esac
+  # UNMEASURABLE (no CHANGELOG) is neither clean nor a verdict: it must not red
+  _vs "$VS/bumps_ok.jsonl" --legacy-lines 0 --no-chains --changelog "$VS/nope.md"
+  chk "vs-bump-no-changelog-not-a-verdict" 0 "$VS_RC"
+  case "$VS_OUT" in *UNMEASURABLE*) ok ;; *) bad "vs-bump-no-changelog-says-unmeasurable: $VS_OUT" ;; esac
+
+  # a TORN row is a READ fault (rc 3), never a one-field verdict
+  printf '{"n":1,"torn\n' > "$VS/torn.jsonl"
+  _vs "$VS/torn.jsonl" --legacy-lines 0
+  chk "vs-torn-row-is-rc3" 3 "$VS_RC"
+  # usage: a non-numeric --legacy-lines is rc 2, and --json emits a parseable dict
+  _vs "$VS/clean.jsonl" --legacy-lines x
+  chk "vs-bad-legacy-arg-rc2" 2 "$VS_RC"
+  VS_RC=0; VS_OUT="$(OC_LEDGER="$VS/clean.jsonl" bash "$ME" verify-schema --legacy-lines 0 --json 2>&1)" || VS_RC=$?
+  chk "vs-json-rc0" 0 "$VS_RC"
+  chk "vs-json-rows" 3 "$(printf '%s' "$VS_OUT" | jq -r '.rows')"
+  # the declared ORDER is the output order (n t by kind what) — the same order
+  # the schema is declared in, so a reader comparing the two is not re-sorting
+  chk "vs-json-field-set" "n t by kind what" \
+    "$(printf '%s' "$VS_OUT" | jq -r '.schema.required | join(" ")')"
+  chk "vs-json-violations" 0 "$(printf '%s' "$VS_OUT" | jq -r '.violations')"
+  # discovery: a verb a caller cannot find is a phantom — listed AND dispatching
+  case "$(bash "$ME" --verbs 2>/dev/null)" in *verify-schema*) ok ;; *) bad "vs-in-verbs-list" ;; esac
+
   echo "oc-ledger selftest: PASS=$P FAIL=$F"
   [ "$F" -eq 0 ]
 }
@@ -10511,9 +10663,315 @@ cmd_worker() { # oc-ledger worker --uuid U [--json]
   exit 0
 }
 
+# ============================================================================
+# verify-schema — the DECLARED row schema + the verdict on every row (#446)
+# ============================================================================
+# H-1: the ONLY validation a row got on the way in was `ledger_ok`'s TAIL check
+# (`tail -n 1 | jq -e -c .`), so a row that drifts in ONE field but leaves a
+# well-formed tail is invisible: the record is the factory's evidence of record
+# and nothing validated a row against a declared shape.
+#
+# THE CURRENT FIELD SET — declared here, named in every run's output:
+#   required  n t by kind what
+#   optional  state issues tip law_digest law_files chains factory
+# MEASURED on the live record 2026-12-30 (20028 rows): from journal line 431
+# (n=2522) to the tail there are 19598 CONSECUTIVE rows with ZERO violations of
+# that set — no missing field, no bad type, no unknown key.
+#
+# THE LEGACY ALLOWANCE — stated as a LINE PREFIX, never discovered at run time
+# (a discovered boundary would move the schema whenever the record grew). It is
+# the control that keeps this verb usable: a validator that demanded the current
+# set at line 1 would red on 431 healthy rows and name nothing a reader could act
+# on. Measured 2026-12-30:
+#   lines 1..30   carry NO `n` AT ALL — the pre-ledger prose rows
+#                 ({at,detail,id,type} x22, {ts,summary,type} x7, …)
+#   lines 31..430 are a MIXED zone, NOT contiguous by shape: 329 rows already
+#                 carry the current set and 71 do not (37 have no `kind`, 20
+#                 spell the actor/content as actor/role/who + text/note, 5 use
+#                 `ts` for `t`, …) — so "legacy" is a POSITION here, not a
+#                 shape, and the region is recorded as non-contiguous IN SHAPE.
+#   line 431      the first row of the contiguous current-schema run.
+# Legacy-region rows are validated for OBJECT-HOOD only; the allowance is named
+# in the output with its measured pre-`n` count, so a green run says what it
+# excused rather than silently skipping rows.
+SCHEMA_REQUIRED_FIELDS="n t by kind what"
+SCHEMA_OPTIONAL_FIELDS="state issues tip law_digest law_files chains factory"
+SCHEMA_LEGACY_LINE_MAX="${OC_LEDGER_LEGACY_LINE_MAX:-430}"
+SCHEMA_CHAIN_TERMINALS="DONE FAIL CANCELLED"
+
+# _vs_jq_struct — streaming, one finding per TSV line:
+#   line  n  CLASS  field-or-detail
+# Legacy-region rows produce lines ONLY when they are not JSON objects, so the
+# allowance is a real exemption, not a shorter list of checks.
+_VS_JQ_STRUCT='
+  def REQ: ["n","t","by","kind","what"];
+  def ALLOWED: ["n","t","by","kind","what","state","issues","tip","law_digest","law_files","chains","factory"];
+  if (type != "object") then
+    "\(input_line_number)\t-\tROW-NOT-AN-OBJECT\t(\(type))"
+  elif (input_line_number <= $lmax) then
+    empty
+  else
+    . as $r | ($r|keys) as $ks
+    | ( [ $ks[] as $k | select((ALLOWED|index($k)) == null)
+          | "\(input_line_number)\t\(($r.n // "-")|tostring)\tUNKNOWN-FIELD\t\($k)" ] )
+    + ( [ REQ[] as $k | select(($ks|index($k)) == null)
+          | "\(input_line_number)\t\(($r.n // "-")|tostring)\tMISSING-FIELD\t\($k)" ] )
+    + ( [ REQ[] as $k | select(($ks|index($k)) != null) | $r[$k] as $v
+          | if ($k == "n") then
+              (if ($v|type) != "number" then
+                 "\(input_line_number)\t-\tBAD-TYPE\tn (want number, got \($v|type))"
+               else empty end)
+            else
+              (if ($v|type) != "string" then
+                 "\(input_line_number)\t\(($r.n // "-")|tostring)\tBAD-TYPE\t\($k) (want non-empty string, got \($v|type))"
+               elif ($v|length) == 0 then
+                 "\(input_line_number)\t\(($r.n // "-")|tostring)\tEMPTY-FIELD\t\($k) (empty string — the field is present but carries nothing)"
+               else empty end)
+            end ] )
+    | .[]
+  end'
+
+# _VS_JQ_CHAINS — one TSV line per CHAIN-prefixed row: line, n, chain-id, verb.
+# Pairing is done by awk below; jq streams so the 20k-row record is never slurped.
+_VS_JQ_CHAINS='
+  select(type == "object")
+  | select((.what // "") | tostring | test("^\\[CHAIN-[^]]+\\][ ]+[A-Za-z0-9_-]+"))
+  | [ (input_line_number|tostring), ((.n // 0)|tostring),
+      ((.what|capture("^\\[(?<id>CHAIN-[^]]+)\\]")|.id)),
+      ((.what|capture("^\\[[^]]+\\][ ]+(?<v>[A-Za-z0-9_-]+)")|.v)) ] | @tsv'
+
+cmd_verify_schema() {
+  local json=0 maxrows=0 legacy="$SCHEMA_LEGACY_LINE_MAX" chains=1 chgf=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --json) json=1; shift ;;
+      --max-rows) [ -n "${2:-}" ] || die 2 "verify-schema: --max-rows needs a value"; maxrows="$2"; shift 2 ;;
+      --legacy-lines) [ -n "${2:-}" ] || die 2 "verify-schema: --legacy-lines needs a value"; legacy="$2"; shift 2 ;;
+      --no-chains) chains=0; shift ;;
+      --changelog) [ -n "${2:-}" ] || die 2 "verify-schema: --changelog needs a path"; chgf="$2"; shift 2 ;;
+      -h|--help)
+        echo "usage: oc-ledger verify-schema [--json] [--legacy-lines N] [--max-rows N] [--no-chains] [--changelog <path>]"
+        echo "  validates EVERY row against the declared field set: required n t by kind what;"
+        echo "  optional state issues tip law_digest law_files chains factory."
+        echo "  legacy allowance: journal lines 1..${SCHEMA_LEGACY_LINE_MAX} (they predate the field set; object-hood only)."
+        echo "Exit: 0 clean / 1 verdict (drift, unpaired chain row, bump/CHANGELOG non-monotonic) / 2 usage / 3 ledger unreadable"
+        exit 0 ;;
+      *) die 2 "verify-schema: unknown arg '$1' (usage: oc-ledger verify-schema [--json] [--legacy-lines N] [--max-rows N] [--no-chains] [--changelog <path>])" ;;
+    esac
+  done
+  case "$legacy" in ''|*[!0-9]*) die 2 "verify-schema: --legacy-lines must be a non-negative integer (got '$legacy')" ;; esac
+  case "$maxrows" in ''|*[!0-9]*) die 2 "verify-schema: --max-rows must be a non-negative integer (got '$maxrows')" ;; esac
+
+  local f="$LEDGER" note="" tmp="" t2=""
+  [ -f "$f" ] || die 3 "verify-schema: ledger missing: $f"
+  # STREAM vs COMPACT. A JSONL record is one object per line and is validated in
+  # place (line numbers ARE line numbers). The pre-#149 compact record keeps its
+  # rows in `.events[]`; those are extracted so the validator can stream, and the
+  # output says the line numbers are then ROW INDICES — a number whose meaning
+  # has changed is a number that misleads.
+  local _stream=0
+  if _jsonl_mode; then _stream=1; f="$(_JSONL_EVENTS)"; else
+    case "$f" in *.jsonl) _stream=1 ;; esac
+  fi
+  if [ "$_stream" -eq 0 ]; then
+    tmp="$(mktemp)"; note="source=compact(.events[] of $f) — line numbers are row indices"
+    jq -c '.events[]?' "$f" > "$tmp" 2>/dev/null || { rm -f "$tmp"; die 3 "verify-schema: ledger unreadable: $f"; }
+    f="$tmp"
+  fi
+  # A torn line is a READ fault, not a schema finding: say so at rc 3, the same
+  # code `ledger_load` uses, so no caller mistakes it for a one-field verdict.
+  local perr=""
+  if ! perr="$(jq -e -c . "$f" 2>&1 >/dev/null)"; then
+    rm -f "${tmp:-}"; die 3 "verify-schema: ledger does not parse — $perr (a torn row is a read fault, not a field verdict)"
+  fi
+  local src="$f"
+  if [ "$maxrows" -gt 0 ]; then
+    t2="$(mktemp)"; head -n "$maxrows" "$src" > "$t2"; src="$t2"
+    note="${note:+$note; }bounded window: first $maxrows row(s) only"
+  fi
+
+  local nrows nlegacy ncurrent pren
+  nrows="$(wc -l < "$src" | tr -d ' ')"
+  nlegacy="$legacy"; [ "$nlegacy" -le "$nrows" ] || nlegacy="$nrows"
+  ncurrent=$(( nrows - nlegacy ))
+  # the pre-`n` count is MEASURED (a declared number in the output that no row
+  # was checked against would be a claim, not a reading)
+  pren="$( [ "$nlegacy" -gt 0 ] && head -n "$nlegacy" "$src" | jq -c 'select((type=="object") and (has("n")|not)) | 1' 2>/dev/null | wc -l | tr -d ' ' || echo 0 )"
+
+  local struct="" sf=0
+  struct="$(jq -r -c --argjson lmax "$legacy" "$_VS_JQ_STRUCT" "$src" 2>/dev/null | grep -c '' || true)"
+  sf="${struct:-0}"
+  local findings=""
+  [ "$sf" -gt 0 ] && findings="$(jq -r -c --argjson lmax "$legacy" "$_VS_JQ_STRUCT" "$src" 2>/dev/null)"
+
+  # ---- H-5: unpaired chain START / end rows ---------------------------------
+  # A write that BEGAN and never finished leaves a START with no terminal, and a
+  # crashed write / stale lock can leave no row at all — the store that records
+  # what happened cannot then say a writer died. The verdict below is the row-
+  # level half of that: a START whose chain has no terminal anywhere in the
+  # record, and a terminal whose chain has no START (an end whose beginning is
+  # absent). TERMINAL is the DECLARED set, not "any non-START row": most
+  # shipchain rows are progress LEGs and treating those as ends would report a
+  # healthy in-flight chain as unpaired.
+  local unp=0 orph=0 pairlist="" misc=""
+  if [ "$chains" -eq 1 ]; then
+    misc="$(jq -r "$_VS_JQ_CHAINS" "$src" 2>/dev/null | awk -F'\t' -v terms="$SCHEMA_CHAIN_TERMINALS" '
+      BEGIN { n = split(terms, T, " "); for (i = 1; i <= n; i++) TERM[T[i]] = 1 }
+      $4 == "START" {
+        if (!($3 in SLINE)) { SLINE[$3] = $1; SN[$3] = $2; SORD[++ns] = $3 }
+        next
+      }
+      ($4 in TERM) {
+        HASEND[$3] = 1
+        if (!($3 in TS)) { TS[$3] = $1; TN[$3] = $2; TV[$3] = $4; TORD[++nt] = $3 }
+        next
+      }
+      { next }
+      END {
+        for (i = 1; i <= ns; i++) {
+          c = SORD[i]
+          if (!(c in HASEND)) { UNP++; UL[UNP] = "UNPAIRED-START\t" SLINE[c] "\t" SN[c] "\t" c }
+        }
+        for (i = 1; i <= nt; i++) {
+          c = TORD[i]
+          if (!(c in SLINE)) { ORPH++; OL[ORPH] = "ORPHAN-TERMINAL\t" TS[c] "\t" TN[c] "\t" c "\t" TV[c] }
+        }
+        print "COUNTS\t" (UNP+0) "\t" (ORPH+0)
+        for (i = 1; i <= UNP; i++) print UL[i]
+        for (i = 1; i <= ORPH; i++) print OL[i]
+      }')"
+    unp="$(printf '%s\n' "$misc" | awk -F'\t' '$1=="COUNTS"{print $2; exit}')"
+    orph="$(printf '%s\n' "$misc" | awk -F'\t' '$1=="COUNTS"{print $3; exit}')"
+    unp="${unp:-0}"; orph="${orph:-0}"
+    pairlist="$(printf '%s\n' "$misc" | awk -F'\t' '$1!="COUNTS"' | sort -t'	' -k2,2n | head -n 12)"
+  fi
+
+  # ---- H-4: skill-bump monotonicity against CHANGELOG headings --------------
+  # The 140 skill-bump rows left the CHANGELOG's version sequence UNVERIFIED —
+  # unverifiability IS the defect, so the assertion is mechanical and named.
+  # THREE assertions, all stated in the output:
+  #   (i)   bump-row versions are non-decreasing in journal order
+  #   (ii)  CHANGELOG `^## v` headings are non-increasing (newest first)
+  #   (iii) the overlapping sequence agrees in BOTH orders and the CHANGELOG
+  #         head is the NEWEST bump row — the two records name one version.
+  # A version in the bump rows that is ABSENT from the CHANGELOG is reported as
+  # a COUNT, not a verdict: the changelog names only recent releases.
+  local bumps="" chg="$chgf" mono="" monoout="" bcount=0 nhead=0 nover=0 nmiss=0
+  bumps="$(jq -r 'select((.kind // "") == "skill-bump") | ((.what // "") | tostring)
+          | capture("v?(?<v>[0-9]+\\.[0-9]+\\.[0-9]+)") | .v' "$src" 2>/dev/null)"
+  bcount="$(printf '%s' "$bumps" | grep -c . || true)"
+  [ -n "$chg" ] || chg="$SKILL_DIR/CHANGELOG.md"
+  if [ "$bcount" -eq 0 ]; then
+    mono="NO-BUMP-ROWS — 0 skill-bump rows in this record, so there is no version sequence to assert"
+  elif [ ! -f "$chg" ]; then
+    mono="UNMEASURABLE — no CHANGELOG.md at $chg (not clean, not red)"
+  else
+    local hd bd
+    hd="$(mktemp)"; bd="$(mktemp)"
+    grep '^## v' "$chg" 2>/dev/null | awk '{print $2}' | sed 's/^v//' > "$hd"
+    printf '%s\n' "$bumps" > "$bd"
+    nhead="$(grep -c . "$hd" || true)"
+    if [ "$nhead" -eq 0 ]; then
+      mono="UNMEASURABLE — no '^## v' heading in $chg (not clean, not red)"
+    else
+      monoout="$(awk '
+        function cmpv(a, b,   x, y, n, i) {
+          n = split(a, x, "."); split(b, y, ".")
+          for (i = 1; i <= n; i++) { if (x[i]+0 < y[i]+0) return -1; if (x[i]+0 > y[i]+0) return 1 }
+          return 0
+        }
+        FNR == NR { hc++; HV[hc] = $1; inH[$1] = 1; next }
+        { bc++; BV[bc] = $1; inB[$1] = 1 }
+        END {
+          for (i = 2; i <= bc; i++)
+            if (cmpv(BV[i-1], BV[i]) > 0) { nb++; if (nb <= 3) print "BUMPS-NOT-MONOTONIC\tbump " BV[i-1] " then " BV[i] " at bump row " i }
+          for (i = 2; i <= hc; i++)
+            if (cmpv(HV[i-1], HV[i]) < 0) { nh++; if (nh <= 3) print "CHANGELOG-NOT-NEWEST-FIRST\theading " HV[i-1] " then " HV[i] " at heading row " i }
+          k = 0; for (i = bc; i >= 1; i--) if (BV[i] in inH) A[++k] = BV[i]
+          m = 0; for (i = 1; i <= hc; i++) if (HV[i] in inB) BC[++m] = HV[i]
+          for (i = 1; i <= k || i <= m; i++)
+            if (A[i] != BC[i]) { nd++; print "BUMP-VS-CHANGELOG-ORDER-DISAGREES\tledger=" A[i] " changelog=" BC[i]; break }
+          if (bc > 0 && hc > 0 && BV[bc] != HV[1]) {
+            nhb++;
+            print "CHANGELOG-HEAD-IS-NOT-THE-NEWEST-BUMP\tnewest-bump=" BV[bc] " changelog-head=" HV[1]
+          }
+          for (i = 1; i <= bc; i++) if (!(BV[i] in inH)) { nm++; if (nm <= 5) print "BUMP-VERSION-ABSENT-FROM-CHANGELOG\t" BV[i] }
+          print "TALLY\t" (nb+0) "\t" (nh+0) "\t" (nd+0) "\t" (nhb+0) "\t" bc "\t" hc "\t" k "\t" (nm+0)
+        }' "$hd" "$bd" 2>/dev/null)"
+      local tally
+      tally="$(printf '%s\n' "$monoout" | awk -F'\t' '$1=="TALLY"{print $0; exit}')"
+      if [ -z "$tally" ]; then
+        mono="UNMEASURABLE — the bump/CHANGELOG comparison produced no tally (not clean, not red)"
+        monoout=""
+      else
+        local nb nh nd nhb ntot nheadc
+        nb="$(printf '%s' "$tally" | cut -f2)"
+        nh="$(printf '%s' "$tally" | cut -f3)"
+        nd="$(printf '%s' "$tally" | cut -f4)"
+        nhb="$(printf '%s' "$tally" | cut -f5)"
+        ntot="$(printf '%s' "$tally" | cut -f6)"
+        nheadc="$(printf '%s' "$tally" | cut -f7)"
+        nover="$(printf '%s' "$tally" | cut -f8)"
+        nmiss="$(printf '%s' "$tally" | cut -f9)"
+        # rc turns on the MONOTONICITY assertions only (nb/nh/nd). The head and
+        # absent-from-changelog counts are REPORTED, not verdicts: the bump
+        # writes the CHANGELOG first and the row second, so the two records
+        # legitimately sit either side of a bump-in-flight, and the CHANGELOG
+        # keeps only recent releases while the journal keeps every bump.
+        if [ "$nb" -eq 0 ] && [ "$nh" -eq 0 ] && [ "$nd" -eq 0 ]; then
+          mono="VERIFIED — bump rows=$ntot CHANGELOG headings=$nheadc overlapping=$nover absent-from-changelog=$nmiss; bumps-non-decreasing=yes headings-newest-first=yes overlap-order=agrees (informational: head-mismatch=$nhb)"
+        else
+          mono="VERDICT-FAIL — bump rows=$ntot CHANGELOG headings=$nheadc overlapping=$nover; bumps-unordered=$nb headings-unordered=$nh order-disagreements=$nd (informational: head-mismatch=$nhb absent-from-changelog=$nmiss)"
+        fi
+        monoout="$(printf '%s\n' "$monoout" | awk -F'\t' '$1!="TALLY"')"
+      fi
+    fi
+    rm -f "$hd" "$bd"
+  fi
+
+  local rc=0
+  [ "$sf" -gt 0 ] && rc=1
+  [ "$unp" -gt 0 ] && rc=1
+  [ "$orph" -gt 0 ] && rc=1
+  [ -n "$(printf '%s\n' "$monoout" | grep -E '^(BUMPS-NOT-MONOTONIC|CHANGELOG-NOT-NEWEST-FIRST|BUMP-VS-CHANGELOG-ORDER-DISAGREES)' || true)" ] && rc=1
+
+  if [ "$json" -eq 1 ]; then
+    jq -n -c \
+      --arg record "$src" --argjson rows "$nrows" --argjson leglines "$legacy" \
+      --argjson legrows "$nlegacy" --argjson currows "$ncurrent" --argjson pren "$pren" \
+      --argjson violations "$sf" --argjson unpaired "$unp" --argjson orphan "$orph" \
+      --arg mono "$mono" --argjson rc "$rc" \
+      --arg req "$SCHEMA_REQUIRED_FIELDS" --arg opt "$SCHEMA_OPTIONAL_FIELDS" '
+      {record:$record, rows:$rows,
+       schema:{required:($req|split(" ")), optional:($opt|split(" "))},
+       legacy_allowance:{lines:("1.."+($leglines|tostring)), rows:$legrows, pre_n_rows:$pren},
+       current_rows:$currows, violations:$violations,
+       unpaired_start:$unpaired, orphan_terminal:$orphan,
+       bump_monotonicity:$mono, rc:$rc}'
+  else
+    echo "verify-schema: record=$src rows=$nrows${note:+ ($note)}"
+    echo "verify-schema: field set (current) required=[$SCHEMA_REQUIRED_FIELDS] optional=[$SCHEMA_OPTIONAL_FIELDS]"
+    echo "verify-schema: legacy allowance = journal lines 1..$legacy ($nlegacy row(s), of them $pren carry NO \`n\`); those rows are validated as JSON OBJECTS ONLY, not against the current field set"
+    echo "verify-schema: current-schema rows validated=$ncurrent violations=$sf"
+    if [ "$sf" -gt 0 ]; then
+      echo "verify-schema: VIOLATIONS (line<TAB>n<TAB>class<TAB>field) — first 20 of $sf:"
+      printf '%s\n' "$findings" | head -n 20 | awk -F'\t' '{printf "  line=%s n=%s %s field=%s\n", $1, $2, $3, $4}'
+    fi
+    if [ "$chains" -eq 1 ]; then
+      echo "verify-schema: chain pairing — unpaired_start=$unp orphan_terminal=$orph (a START with no DONE/FAIL/CANCELLED is a write that began and never finished; an orphan terminal is an end whose start is absent from the record)"
+      [ -n "$pairlist" ] && printf '%s\n' "$pairlist" | awk -F'\t' '{ if ($1=="ORPHAN-TERMINAL") printf "  %s line=%s n=%s chain=%s verb=%s\n", $1,$2,$3,$4,$5; else printf "  %s line=%s n=%s chain=%s\n", $1,$2,$3,$4 }'
+    fi
+    echo "verify-schema: bump/CHANGELOG monotonicity: $mono"
+    [ -n "$monoout" ] && printf '%s\n' "$monoout" | awk -F'\t' '{printf "  %s %s\n", $1, $2}'
+    if [ "$rc" -eq 0 ]; then echo "verify-schema: CLEAN — $nrows row(s): $nlegacy legacy + $ncurrent current, 0 violations, 0 unpaired chain rows"; else echo "verify-schema: VERDICT — violations=$sf unpaired_start=$unp orphan_terminal=$orph (rc 1)"; fi
+  fi
+  rm -f "${tmp:-}" "${t2:-}"; [ -n "${tmp:-}" ] && rm -f "$tmp"
+  return "$rc"
+}
+
 # ---- dispatch -----------------------------------------------------------------
 parse_global "$@"
-case "${1:-}" in -h|--help) echo "usage: oc-ledger <stamp|fixture|sync|check-version|law-digest|cadence|ack|enroll|promote|retire|commit-pending|confirm|migrate|claim|claim-ref|claims|lessons|roster|events|tail|show|duplicates|workers|worker|ok> | [selftest|--selftest]"; exit 0 ;; esac
+case "${1:-}" in -h|--help) echo "usage: oc-ledger <stamp|fixture|sync|check-version|law-digest|cadence|ack|enroll|promote|retire|commit-pending|confirm|migrate|claim|claim-ref|claims|lessons|roster|events|tail|show|duplicates|workers|worker|ok|verify-schema> | [selftest|--selftest]"; exit 0 ;; esac
 if [ "$SELFTEST" -eq 1 ]; then
   # (#722) `selftest --help` must be a READ. parse_global consumes the bare
   # `selftest` token as a GLOBAL flag, so the dispatcher's own `selftest)` arm is
@@ -10600,6 +11058,7 @@ case "$sub" in
   show) cmd_show "${rest[@]+"${rest[@]}"}" ;;
   workers) cmd_workers "${rest[@]+"${rest[@]}"}" ;;
   worker) cmd_worker "${rest[@]+"${rest[@]}"}" ;;
+  verify-schema) cmd_verify_schema "${rest[@]+"${rest[@]}"}" ;;
   ok) cmd_ok "${rest[@]+"${rest[@]}"}" ;;
   duplicates) cmd_duplicates "${rest[@]+"${rest[@]}"}" ;;
   selftest) cmd_selftest; exit $? ;;   # unreachable: parse_global sets SELFTEST=1 above
@@ -10610,7 +11069,7 @@ case "$sub" in
     # refuses is the same defect as a register row that omits one: the caller
     # follows the list and hits a refusal. `roster` is the registered name; the
     # subcommand is documented in `roster --help` and in the RC-CONTRACT row.
-    echo "stamp fixture sync check-version law-digest cadence ack enroll promote retire commit-pending confirm migrate claim claim-ref claims sweep-closed-claims lessons roster events tail show workers worker ok duplicates"
+    echo "stamp fixture sync check-version law-digest cadence ack enroll promote retire commit-pending confirm migrate claim claim-ref claims sweep-closed-claims lessons roster events tail show workers worker ok duplicates verify-schema"
     exit 0
     ;;
   *)
@@ -10623,7 +11082,7 @@ case "$sub" in
       kinds) die 2 "unknown verb '$sub' — kinds are listed in --help" ;;
       push-mirror) die 2 "unknown verb '$sub' — did you mean 'sync' or 'commit-pending'?" ;;
       version-publish) die 2 "unknown verb '$sub' — did you mean 'sync --version <v>'?" ;;
-      *) die 2 "unknown verb '$sub' — usage: oc-ledger <stamp|fixture|sync|check-version|law-digest|cadence|ack|enroll|promote|retire|commit-pending|confirm|migrate|claim|claim-ref|claims|lessons|roster|events|tail|show|duplicates|workers|worker|ok> | --verbs | --selftest" ;;
+      *) die 2 "unknown verb '$sub' — usage: oc-ledger <stamp|fixture|sync|check-version|law-digest|cadence|ack|enroll|promote|retire|commit-pending|confirm|migrate|claim|claim-ref|claims|lessons|roster|events|tail|show|duplicates|workers|worker|ok|verify-schema> | --verbs | --selftest" ;;
     esac
     ;;
 esac

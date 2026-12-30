@@ -388,6 +388,7 @@ selftest_impl() {
     "$gc_fresh_ts" > "$T/state-gc.log"
 
   run() {
+    OC_HEALTH_REAP_ROW="${OC_HEALTH_REAP_ROW:-0}" \
     OC_HEALTH_STATE="$T/state" OC_HEALTH_TMP_GLOB="$T/tmp/oc-*" OC_HEALTH_TMP2_GLOB="$T/tmp2/tmp.*" OC_HEALTH_TMP3_GLOB="$T/tmp3/tmp.*" OC_HEALTH_DB="$T/db.sqlite" \
     OC_HEALTH_SKILL_DIR="${SKILL_OVERRIDE:-$T/skill}" OC_HEALTH_FORK="${FORK_OVERRIDE:-$T/fork}" OC_HEALTH_WT_PATTERNS="$T/wt/*" \
     OC_HEALTH_LOG="$T/tools.log" OC_HEALTH_DAEMON_LOG_DIR="$T/logs" OC_HEALTH_DETACHED_DIR="$T/detached" \
@@ -499,6 +500,43 @@ selftest_impl() {
   case "$OUT" in *"stale-locks"*) ok ;; *) bad "fs-stale-lock: $OUT" ;; esac
   run --class filesystem --reap >/dev/null 2>&1
   [ -e "$T/state/fanout.1.lock" ] && bad "fs-stale-lock-reaped" || ok
+
+  # 5b. H-5 (factory #446): A REAPED LOCK PRODUCES A ROW.
+  #     A stale lock is the only trace a crashed writer leaves; reaping it
+  #     without a word deletes the evidence. So the reap stamps an `incident`
+  #     row through oc-ledger, and the row must NAME the reaped lock — an rc
+  #     assertion alone would pass on an empty string, so `what` is matched.
+  #     run() defaults OC_HEALTH_REAP_ROW=0 to keep every other fixture
+  #     hermetic; this arm OPTS IN, which is the only way the row is proven
+  #     to come from THIS code path and not from a neighbouring stamp.
+  cp "$T/state/workers-ledger.json" "$T/state/workers-ledger.json.pre-reaprow"
+  printf 'pid=999998 ts=2020-01-01T00:00:00Z run=3\n' > "$T/state/fanout.3.lock"
+  touch -d '3 days ago' "$T/state/fanout.3.lock"
+  OC_HEALTH_REAP_ROW=1 run --class filesystem --reap >/dev/null 2>&1 || true
+  [ -e "$T/state/fanout.3.lock" ] && bad "fs-reaprow-lock-still-there" || ok
+  _reap_what="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); e=(d.get("events") or []); print(e[-1].get("what","") if e else "")' "$T/state/workers-ledger.json" 2>/dev/null)"
+  case "$_reap_what" in
+    *"fanout.3.lock"*) ok ;;
+    *) bad "fs-reaprow-names-reaped-lock: got '$_reap_what'" ;;
+  esac
+  case "$_reap_what" in
+    *"reaped"*) ok ;;
+    *) bad "fs-reaprow-says-reaped: got '$_reap_what'" ;;
+  esac
+  # The row must be a real schema row, not prose parked in the ledger: the
+  # verifier the same issue added must accept it.
+  _reap_ok=0
+  "$TOOLS_DIR/state/oc-ledger" --ledger "$T/state/workers-ledger.json" verify-schema >/dev/null 2>&1 \
+    && _reap_ok=1
+  chk "fs-reaprow-verify-schema-accepts" 1 "$_reap_ok"
+  # OPT-OUT is real: with the row disabled the ledger is untouched.
+  cp "$T/state/workers-ledger.json.pre-reaprow" "$T/state/workers-ledger.json"
+  printf 'pid=999997 ts=2020-01-01T00:00:00Z run=4\n' > "$T/state/fanout.4.lock"
+  touch -d '3 days ago' "$T/state/fanout.4.lock"
+  OC_HEALTH_REAP_ROW=0 run --class filesystem --reap >/dev/null 2>&1 || true
+  _n_after="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(len(d.get("events") or []))' "$T/state/workers-ledger.json" 2>/dev/null)"
+  chk "fs-reaprow-optout-writes-nothing" 0 "$_n_after"
+  rm -f "$T/state/workers-ledger.json.pre-reaprow" "$T/state/fanout.4.lock"
 
   # 6. Class: filesystem — live pid lock not reaped
   printf 'pid=%s ts=2020-01-01T00:00:00Z run=2\n' "$$" > "$T/state/fanout.2.lock"
@@ -1450,7 +1488,7 @@ fi
 # =============================================================================
 if is_class_active "filesystem"; then
   # 1. Stale fanout & wave locks
-  n_locks=0; n_stale=0; reaped_locks=0
+  n_locks=0; n_stale=0; reaped_locks=0; reaped_names=""
   if [ -d "$STATE" ]; then
     # BOTH names: legacy `fanout.lock.<run>` (pre-rename) and the current
     # `fanout.<run>.lock`. Triage owns untracking the legacy ones; until then
@@ -1481,8 +1519,43 @@ if is_class_active "filesystem"; then
           add_finding 1 QUIRK stale-lock-tracked "reaped $lock_rel but it is TRACKED - the reap leaves a deletion for the next sweep"
         fi
         rm -f "$f"; reaped_locks=$((reaped_locks + 1))
+        reaped_names="${reaped_names}${reaped_names:+, }$(basename "$f")(pid=${pid:-none},${age_h}h)"
       fi
     done
+  fi
+  # H-5 (factory #446): A REAPED LOCK MUST PRODUCE A ROW.
+  # A stale lock is the ONLY trace a crashed writer leaves: its append never
+  # happened, so the record that says what happened is silent about the death,
+  # and a reap that just unlinks the lock makes that silence permanent and
+  # un-reconstructable. So the reap writes the death through the ONE sanctioned
+  # write path (oc-ledger stamp) before the evidence is gone.
+  #
+  # BEST EFFORT AND DEFAULT-OFF for fixtures: the row is written only when a
+  # ledger already exists (a state dir with no ledger has nothing to record
+  # into, and creating one as a side effect of a health sweep would be a write
+  # nobody asked for). Hermetic selftest fixtures opt out with
+  # OC_HEALTH_REAP_ROW=0; the live sweep leaves it at the default (1).
+  if [ "$REAP" = "1" ] && [ "$reaped_locks" -gt 0 ] \
+     && [ "${OC_HEALTH_REAP_ROW:-1}" = "1" ]; then
+    _reap_ledger=""
+    if [ -f "$STATE/events.jsonl" ]; then _reap_ledger="$STATE/events.jsonl"
+    elif [ -f "$STATE/workers-ledger.json" ]; then _reap_ledger="$STATE/workers-ledger.json"
+    fi
+    if [ -n "$_reap_ledger" ]; then
+      _reap_what="reaped $reaped_locks stale lock(s) — writer died with no row: $reaped_names"
+      if OC_TOOLS_NOLOG=1 "$TOOLS_DIR/state/oc-ledger" --ledger "$_reap_ledger" \
+           stamp incident "$_reap_what" --by "oc-health reap" \
+           --allow-unattributed --allow-no-ref >/dev/null 2>&1; then
+        _reap_row="written"
+      else
+        _reap_row="NOT written (oc-ledger rc=$?)"
+      fi
+      # A failed write must be SAYABLE — an instrument that silently drops its
+      # own record is the defect this arm exists to fix (the class is retired
+      # by making the silence audible, not by pretending it cannot happen).
+      [ "$_reap_row" = "written" ] \
+        || add_note reap-row-lost "reaped $reaped_locks stale lock(s) but the ledger row was $_reap_row"
+    fi
   fi
   if [ "$n_stale" -gt 0 ]; then
     if [ "$REAP" = "1" ]; then
