@@ -28,6 +28,11 @@ owns the class: one age bound, dry-run default, tracked guard no longer compares
 `ls-files`, walk root resolved, and `--apply` no longer exits 1 after a sweep that succeeded (#445).
 `c7b350d9f`, `09a488a39`, `36223d02c`, `e6229402b`, `b60d69b60` — their battery receipts.
 
+Also in this bump (owner-ordered skill rename, 2026-12-30): `review-lenses.md` cited the shared-tier
+skill by its pre-rename path on four lines (30, 54, 175, 258). `writing-for-agents` is now
+**`agent-doc-authoring`**; the two sections those lines point at (`§When the rule should be a tool`,
+`§One right way`) both still exist in the renamed skill, so the fix is the path alone.
+
 ## v0.4.437 — oc-land is binary-only: a workaround reclassified as law
 
 Owner ruling 2026-12-30, verbatim across three messages: *"OC land is for binary only"* ·

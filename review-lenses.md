@@ -27,7 +27,7 @@ change only on census evidence + owner word (see FAMILY: META).
      SEDIMENT — stale layers
      that survive because adding feels safe and removing feels risky
      (docs-lens vocabulary reference:
-     `skills/writing-for-agents/SKILL.md`). PLUS the churn-drift checklist, EVERY
+     `skills/agent-doc-authoring/SKILL.md`). PLUS the churn-drift checklist, EVERY
      lens-A pass: (a) ONE CONCEPT = ONE NAME — sweep for synonyms of the same
      gate/tool/artifact; (b) GLOSSARY CONFORMANCE — every load-bearing term
      in a rule must resolve in SKILL.md §Glossary or §Test ontology;
@@ -51,7 +51,7 @@ change only on census evidence + owner word (see FAMILY: META).
      procedures), prose that should be tables, dead references, duties
      migrating across HQ/Editor scope lines (Compiler archived).
      PLUS the NO-OP TEST sentence by sentence (docs-lens vocabulary
-     reference: `skills/writing-for-agents/SKILL.md`) — a line the model
+     reference: `skills/agent-doc-authoring/SKILL.md`) — a line the model
      already obeys by default is load paid for nothing (does it change
      behavior vs the default? the fix is a stronger term, not a longer
      sentence); reference that belongs behind a context pointer to a linked
@@ -172,7 +172,7 @@ change only on census evidence + owner word (see FAMILY: META).
      rule restated in other words, and HQ REJECTS it.
      VOCABULARY HOME: the writing-side statement of this test — including when a
      rule is legitimately a GATE and must stay prose — lives at
-     `skills/writing-for-agents/SKILL.md` §When the rule should be a tool. J applies
+     `skills/agent-doc-authoring/SKILL.md` §When the rule should be a tool. J applies
      it to the law corpus; a writer applies it before publishing, which is the
      cheaper place to catch it.
      THE STANDING EXEMPLAR (the finding that created this lens): the docs-only LEG1
@@ -255,7 +255,7 @@ change only on census evidence + owner word (see FAMILY: META).
      THIRD CASE, NOT E'S: two live PROCEDURES reaching one outcome (a retired
      route still fully documented beside its survivor, so a lane takes the dead
      one and reports green from it) is neither a duplicate rule nor a chainable
-     pair. Definition and retirement procedure: `skills/writing-for-agents/SKILL.md`
+     pair. Definition and retirement procedure: `skills/agent-doc-authoring/SKILL.md`
      §One right way — this lens reports the tool-side pair it can see; the
      doc-side divergence is a finding for whoever reads the doc, not a J/E verdict.
      EXCLUDES: one-off chains, anything with an approval gate between the
