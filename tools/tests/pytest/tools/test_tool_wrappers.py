@@ -518,7 +518,15 @@ if SLOW_AWOKEN:
 #
 # NOT a blanket retry, still: every other leg runs ONCE. Retrying a leg that
 # fails for a real reason would cost a second attempt to learn the same thing.
-LOAD_SENSITIVE = frozenset({"oc-ledger", "oc-attrib", "oc-features", "oc-poll"})
+# `oc-swap` JOINED THIS SET 2026-12-30 (#458), and the evidence is a measured
+# spread on ONE tree, not a stale figure: 409.15 s at -n 4 on a quiet box (the
+# figure the 900 s bound was sized from, taken at 09b8cae3e with deploy-selftest.sh
+# already 6053 lines) against 902.6 s killed AT that bound in a full single-flight
+# battery while the box carried load1 7.84 and PSI io avg300 20.74. The suite's own
+# growth story (`3059 -> 6053`) is what motivated those bounds, not what invalidates
+# them; the invalidation here is CONTENTION, which is exactly what this set exists
+# for. Its costliest leg had no retry, so one loaded window red the whole battery.
+LOAD_SENSITIVE = frozenset({"oc-ledger", "oc-attrib", "oc-features", "oc-poll", "oc-swap"})
 
 # The measured roster, as a PIN rather than prose. `test_the_load_sensitive_set_
 # names_legs_the_battery_actually_runs` requires this whole set to be declared,
@@ -528,7 +536,7 @@ LOAD_SENSITIVE = frozenset({"oc-ledger", "oc-attrib", "oc-features", "oc-poll"})
 # control, `test_deleting_a_pinned_member_reddens_the_roster_guard`, proves the
 # pin bites rather than asserting it in a comment.
 MEASURED_LOAD_SENSITIVE = frozenset(
-    {"oc-ledger", "oc-attrib", "oc-features", "oc-poll"})
+    {"oc-ledger", "oc-attrib", "oc-features", "oc-poll", "oc-swap"})
 
 # ---------------------------------------------------------------------------
 # THE ONE SAFETY BOUND: a counting semaphore over the live pids cap
