@@ -129,11 +129,14 @@ oc_log_init() {
 
 # OC_LOG_JQ_TS — unified-log timestamp -> epoch seconds, as a jq FUNCTION
 # DEFINITION to prepend to any reader program. Producers write the ts in TWO
-# forms: this lib emits `…Z` (date -u +%Y-%m-%dT%H:%M:%SZ) and the vendored
-# Python register (tools/state/oc-questions) emits `…+00:00` (datetime.isoformat).
+# forms: this lib emits `…Z` (date -u +%Y-%m-%dT%H:%M:%SZ) and the questions
+# register emits `…+00:00` (datetime.isoformat). That tool used to be vendored
+# here at tools/state/oc-questions and LEFT THIS TREE 2026-12-30 (owner ruling:
+# it belongs only in the meta-factory), but its rows are in the log to stay —
+# the log is append-only.
 # jq's fromdateiso8601 accepts ONLY the Z form and yields null for an offset, so
 # the naive read `(.ts // "" | fromdateiso8601? // 0)` silently DROPS every
-# +00:00 row — #738: oc_log_flood_guard below was blind to oc-questions, the one
+# +00:00 row — #738: oc_log_flood_guard below was blind to the register, the one
 # tool it exists to stop, and the failure mode was silent. ONE home for the
 # reader: splice it as ADJACENT quoted strings so a consumer keeps its own
 # single-quoted program —

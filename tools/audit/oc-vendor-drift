@@ -2,12 +2,19 @@
 # =============================================================================
 # oc-vendor-drift — detect drift in files vendored from another repository
 # =============================================================================
-# Issue #700. The `oc-questions` register is developed upstream (the meta
-# factory's TEMPLATE) and vendored here, because the live instrument must be
-# findable at `tools/*/oc-questions` while its source of truth lives elsewhere.
-# Three ports have been executed by 3-way merge and the live page reverted twice
-# in one day, because NOTHING enforced even the weak contract the upstream law
+# Issue #700. A file developed upstream (the meta factory's TEMPLATE) and
+# vendored into this tree is guarded here, because the live instrument must be
+# findable at `tools/*/oc-*` while its source of truth lives elsewhere. Three
+# ports have been executed by 3-way merge and the live page reverted twice in
+# one day, because NOTHING enforced even the weak contract the upstream law
 # states -- "the union of FUNCTIONS and BEHAVIOUR, never a byte-identical copy".
+#
+# The `oc-questions` register was the one such file. It was REMOVED from this
+# tree on 2026-12-30 (owner ruling: the register belongs only in the
+# meta-factory), so `tools/docs/vendor-manifest.json` now declares an EMPTY
+# `vendor` list. That is a DECLARATION — nothing is vendored, so nothing can
+# drift — and it is rc 0, not a bad manifest. A MISSING or non-list `vendor`
+# key is still rc 2. This guard stays: it is the mechanism, not the entry.
 #
 # This guard makes that contract mechanical: a vendored file is compared against
 # its recorded upstream revision, with a DECLARED delta allowed (the deployment
@@ -240,7 +247,8 @@ ck("UPSTREAM_MOVED" in out,
    "upstream advanced -> UPSTREAM_MOVED advisory present (control)")
 
 # LEG 7 -- a BLOCK delta (#44): a contiguous patch whose lines are NOT unique.
-# The real case (measured 2026-10-17 on the vendored oc-questions) carried a bare
+# The real case (measured 2026-10-17 on the vendored oc-questions, since removed)
+# carried a bare
 # '#', a blank line and a duplicated assertion, so NO per-line pattern can name
 # it: a broad one strips unrelated lines and the guard stops discriminating (the
 # #41 trap). A block is stripped as an EXACT contiguous run, own side only.

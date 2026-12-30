@@ -16,6 +16,8 @@ of this parity, and the copies had already DRIFTED apart:
 
     tool               _is_selftest                        flood rc  signals
     oc-questions       --selftest + bare selftest          none      none
+                       (removed from this tree 2026-12-30; the row is kept as
+                       the historical comparison the table was built from)
     oc-census          --selftest ONLY                     none      yes
     oc-issue-dispatch  --selftest + bare selftest          7         yes
     oc-log.sh (canon)  --selftest + tool-scoped bare       8         yes

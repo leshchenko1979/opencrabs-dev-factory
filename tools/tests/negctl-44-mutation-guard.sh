@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Mutation guard for #44 — prove the BLOCK-DELTA legs of oc-vendor-drift are LIVE.
 #
-# #44: the vendored `oc-questions` carries a legitimate local patch (#497, the
+# #44: the vendored `oc-questions` (REMOVED from this tree 2026-12-30; the BLOCK
+# delta legs below are the guard's own, exercised against its selftest fixtures)
+# carried a legitimate local patch (#497, the
 # closed-vocabulary widening) whose lines are NOT UNIQUE — a bare '#', blank
 # lines and a duplicated assertion all recur in that file. The guard's only
 # delta shape was a per-line REGEX, so there were two ways to make it green and

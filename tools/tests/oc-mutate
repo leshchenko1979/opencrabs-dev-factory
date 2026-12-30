@@ -26,7 +26,7 @@
 #   oc-mutate <tool> <sed-expr> --leg <selftest-leg-name> [options]
 #   oc-mutate --selftest
 #
-#   <tool>      path RELATIVE to the tools tree, e.g. state/oc-questions
+#   <tool>      path RELATIVE to the tools tree, e.g. state/oc-ledger
 #   <sed-expr>  GNU sed program applied with `sed -i -e`, e.g.
 #               's/if max_age_d > 0:/if False:/'
 #   --leg NAME  the selftest leg that MUST be among the reddened ones. Without
@@ -121,7 +121,7 @@ case "$TMO" in ''|*[!0-9]*) printf '%s: --timeout must be a positive integer, go
 #
 #   selftest: <leg> FAIL              (oc-smoke, oc-gate)
 #   selftest: <leg> FAILED — <why>    (oc-commit, stderr)
-#   (  FAIL - <msg>)                  (oc-questions)
+#   (  FAIL - <msg>)                  (the vendored oc-questions, gone 2026-12-30)
 #     FAIL selftest - <msg>           (oc-ledger)
 #
 # So the matcher is deliberately shape-agnostic: any line carrying the token
@@ -155,7 +155,8 @@ _u="$(ulimit -u 2>/dev/null || echo unlimited)"
 [ "$_u" = "unlimited" ] && ulimit -u 4000 2>/dev/null || true
 
 # Every state seam is redirected into the fixture dir. This is the fix for the
-# `oc-questions-mut627` incident: a child suite that writes its ledger, its
+# `oc-questions-mut627` incident (the tool has since left this tree): a child
+# suite that writes its ledger, its
 # deploy state or its tools log must land here, never in the production tree.
 # The exports are subshell-scoped, so the parent's env — and the ledger receipt
 # written at the end — still address the REAL ledger.

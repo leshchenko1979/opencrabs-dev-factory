@@ -66,7 +66,7 @@
 #     `src/brain/tools/registry.rs` yields `src/brain/tools/registry.rs` and never
 #     a bare `tools/` inside it.
 # (d) TOOL NAME (#616). A body naming a live `oc-*` tool is a surface claim too --
-#     `oc-questions` IS tools/state/oc-questions -- and it is consulted ONLY when
+#     `oc-issue-scope` IS tools/issue/oc-issue-scope -- and it is consulted ONLY when
 #     the body carries no path claim, because a name is much weaker evidence: read
 #     unconditionally it wired 11 src/** fixes to the tools lane (#299 quotes a
 #     session's next-step text, #440 cites a "related defect", #531 calls one "the
@@ -404,11 +404,11 @@ import re
 # The lookbehind is the PATH BOUNDARY (rule c): it is why
 # src/brain/tools/registry.rs yields the whole path and never a bare tools/.
 TOK = re.compile(r'(?<![\w/.-])([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.*-]*)+/?)')
-# A live TOOL NAME is a surface claim too (#616). `oc-questions` IS
-# tools/state/oc-questions, so a body naming it lands on the factory surface --
+# A live TOOL NAME is a surface claim too (#616). `oc-issue-scope` IS
+# tools/issue/oc-issue-scope, so a body naming it lands on the factory surface --
 # but TOK requires a '/', so a name-only body yielded NO claim and read
 # UNPINNED, which tiers a factory fix as P2. The lookbehind is the same path
-# boundary: it is why `tools/state/oc-questions` is matched by TOK (preceded by
+# boundary: it is why `tools/issue/oc-issue-scope` is matched by TOK (preceded by
 # '/') and never re-matched here as a bare name.
 # Resolution is MECHANICAL -- the tools tree is enumerable -- so this is not a
 # title-prefix test, which the scope law forbids (fix(tools): spans both repos:
