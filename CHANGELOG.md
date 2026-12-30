@@ -1,4 +1,42 @@
 
+## v0.4.436 — c33 Duty-6 review batch: the LAW half lands (lenses A, B, G, I, J-3)
+
+Cycle `20261230-c33` (Duty 4 poll + Duty 6 review, 11 lenses, 67 findings). This bump publishes
+the closed-out LAW half — markdown only, 9 files, no tool code. The tools-surface half (C, D, E,
+F, H, J-1/J-2/J-4) is TOOLSMITH's and was routed there; #441 (no cadence carrier), #442 (`oc-poll
+open` in-dir collision) and #447 (`oc-land` P2 on a workflow-less repo) stand on the factory
+tracker.
+
+What the batch changed:
+
+- **Redundancy + ontology (lens A).** Provenance sediment stripped from live rule text — reviewer /
+  cycle / lane attributions and measurement narrations move to this file, not the bullet:
+  "lens A H1/B F1, v0.4.79" (SKILL.md), "re-homed v0.4.80, lens B F4" (SKILL.md), "c29 lens G"
+  (SKILL.md), "Duty-4 aff7ff41 P1 / 4b4463d5 P3" (editor.md), "v0.4.267, lane 42a44908"
+  (editor.md). `fleet-directives.md` no longer states a `[LANE]` section count while telling the
+  reader never to keep one. `triage.md`'s Decision Rollcall body is now a pointer at
+  `reference-fleet-routing.md §Decision Rollcall` (it was a duplicate and carried no `[LANE]` tag).
+  The dangling "the enumeration below" clause left by the v0.4.433 SKILL.md trim is gone.
+- **LLM efficiency (lens B).** Duplicated tables and restated law cut — the `reference-tools.md`
+  rows that `shipper.md` re-typed now point at it; the `[LANE]` reload-set members are named once;
+  `reference-fleet-reload.md`'s manifest anchor points at its own section rather than the
+  `SKILL.md` heading the v0.4.433 trim removed.
+- **Review catalog (lens I + J-3).** `review-lenses.md` rewritten to match the contract that
+  actually exists: the reviewer brief carries `--dir <cycle>/reports` (the omission that minted
+  18 receipts for 11 reports in c32), the `§FAMILY: META` ship-time fold points at a section
+  that has the text, and the read-only guard is described as **live** — `oc-ledger` refuses
+  writes rc 7 under `OC_LEDGER_READONLY=1` (override `=0`) instead of the hand-kept rule it
+  used to prescribe.
+- **Structure labels.** `README.md`: `editor.md` is Phases 0–6 (Phase 6 body in
+  `editor-smoke.md`), not "0–6b / a Phase-7 pointer"; the `tools/` group list reads `ls tools/`
+  rather than a copied enumeration (the real groups had already drifted from the copy).
+- **Missing formula.** `shipper.md` gains the `Checkable Completion Formula` every other role
+  file carries (delta ticked → `oc-ship --from-main <sha>` armed → reds routed → `COVERED`
+  stamped).
+
+Declined in triage: B-5 and B-7 (no concrete fix text), G-4 ("30220 is stale" — a false
+contradiction, the two lines have different referents).
+
 ## v0.4.435 — two law inputs moved after the v0.4.434 stamp: a committed `reference-tools.md` row and the out-of-repo root `AGENTS.md`
 
 Found by the `oc-version-heartbeat` cron on 2026-12-30T02:14:19Z: `oc-ledger check-version` rc 1,
