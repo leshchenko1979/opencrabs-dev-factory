@@ -1,6 +1,6 @@
 ## Landing & the trunk verdict — how a gated commit becomes a deploy (owner rulings 2026-11-30)
 
-**ONE landing path.** `oc-ship`'s **ff-push** is the only way a gated commit reaches `main`. It is a
+**ONE landing path — the BINARY repo's.** `oc-ship`'s **ff-push** is the only way a gated commit reaches `main`. (The FACTORY has no landing verb and none is coming: `oc-land` is binary-only by design, owner ruling 2026-12-30, so a factory commit lands with a plain `git merge --ff-only` + `git push origin main` — see `environment.md` §Environment facts, all roles.) It is a
 plain push of new commits: it passes the `Ff only` ruleset (`deletion` + `non_fast_forward` +
 `required_linear_history`, zero bypass actors) and needs no bypass. GitHub refuses a repo with all
 three merge methods disabled (`422 no_merge_method`), so the platform end-state is **"one button
