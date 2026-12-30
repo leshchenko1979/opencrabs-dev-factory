@@ -262,7 +262,7 @@ p1_instrument() {
   # gate with the branch as ref"), sending the lane hunting for a green run that
   # cannot exist. Both halves were false: the repo is not RED, it is OUT OF
   # SCOPE, and the remedy named an action the repo cannot perform. So the
-  # refusal is rc 7 SCOPE-BINARY-ONLY — neither 4 (NOT-GREEN, a verdict) nor 6
+  # refusal is rc 2 SCOPE-BINARY-ONLY — neither 4 (NOT-GREEN, a verdict) nor 6
   # (INFRA, cannot-tell) — and it names the factory's REAL landing path.
   #
   # This tool still does NOT learn to land a factory tip: the factory merges
