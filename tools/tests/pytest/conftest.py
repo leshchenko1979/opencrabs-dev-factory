@@ -876,6 +876,12 @@ def health_redirects(root, name="default", dirty=False, materialise=False):
         # the selftest still exercises the 85 and 89 thresholds in both
         # directions, so pinning the hook here removes no coverage.
         "OC_HEALTH_DISK_PCT": "10",
+        # #445: the disposable sweep's walk roots. The tool DEFAULTS them to
+        # ``$STATE:$SKILL_CHECK`` — and SKILL_CHECK is this repo, so an
+        # unredirected --disposable leg would walk the whole worktree. Pinned to
+        # the corpus here (both dirs exist in the skeleton). The tool's own
+        # selftest sets it per-arm too, so nothing is collided with.
+        "OC_HEALTH_DISPOSABLE_ROOTS": str(base / "state") + ":" + str(base / "skill"),
     }
 
 

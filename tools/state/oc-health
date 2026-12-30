@@ -7,6 +7,7 @@
 # and (with --reap) performs only the provably-dead class. It never touches evidence.
 #
 # Usage: oc-health [--class <name>|--all] [--rotate] [--status] [--json] [--reap] [--census] [--quiet] [--selftest]
+#        oc-health --disposable [--apply] [--json]
 #   --class <name>  audit specific class: filesystem, runtime_procs, persistence,
 #                   git_vcs, schedulers, fleet_lanes, logs, issue_portfolio,
 #                   probe_homes, or all
@@ -17,6 +18,14 @@
 #   --reap          apply the SAFE remediations (stale locks, old backups, old tmp,
 #                   generated *.bak sidecars beyond the keep-window).
 #                   Without it the tool is a pure read — safe to run any time.
+#   --disposable    sweep the WHOLE disposable file class behind ONE age bound
+#                   (DISPOSABLE_MAX_AGE_H, shared with --reap's LOCK_MAX_AGE_H):
+#                   *.bak pre-images, fanout.*.lock, 0-byte locks, pinned lane
+#                   scratch *-state.md, crashed-write *.tmp.<pid>. DRY RUN BY
+#                   DEFAULT: it lists candidates and removes NOTHING. A file
+#                   tracked in its enclosing repo is REPORTED, never removed.
+#   --apply         with --disposable only: actually remove the candidates.
+#                   The ONLY path in this tool that can delete without --reap.
 #   --census        with --class git_vcs: print the residue census as TSV
 #                   (empty-dirs / ignored / sidecars) and exit — the classes
 #                   `git status --porcelain` structurally cannot see.
@@ -24,6 +33,8 @@
 #   --selftest      run the hermetic offline fixture suite, exit 0/1
 #
 # Exit: 0 clean · 1 findings (warn) · 2 usage · 3 measurement failure
+#        (--disposable: 0 nothing disposable · 1 candidates or blocked-tracked
+#         present · 2 refused/usage · 3 could not measure a root)
 # =============================================================================
 set -u
 set -o pipefail
@@ -49,7 +60,27 @@ WT_PATTERNS="${OC_HEALTH_WT_PATTERNS:-${HOME:-/root}/oc-work/* ${HOME:-/root}/oc
 # profile the state dir lives in. Every candidate still passes the per-directory
 # tracked-source guard; a directory outside any repo is guarded, never reaped.
 SIDE_WIDE="${OC_HEALTH_SIDE_WIDE:-$(dirname "$STATE")}"
-LOCK_MAX_AGE_H="${OC_HEALTH_LOCK_MAX_AGE_H:-24}"
+# ONE age bound for the whole DISPOSABLE class (factory #445). The class was
+# measured on 2026-12-30 with NO owner: 79 *.bak pre-images in the skill tree
+# that no code path can read, 144 fanout.*.lock in the state dir up to 6 days
+# old, ~120 pinned lane scratch *-state.md, crashed-write *.tmp.<pid> residue
+# and 0-byte locks. The one reaper that DID handle part of it (--reap, stale
+# locks) used its OWN bound, so "how old is disposable" had as many answers as
+# there were checks. A second constant would have made that permanent, so the
+# bound is declared ONCE here and LOCK_MAX_AGE_H is DERIVED from it: the
+# --disposable verb and --reap's stale-lock arm move together under a single
+# knob (OC_HEALTH_DISPOSABLE_MAX_AGE_H), and the #445 selftest arm asserts
+# exactly that by moving the knob and watching BOTH follow.
+# OC_HEALTH_LOCK_MAX_AGE_H still wins for the lock arm alone so a caller that
+# pinned the old knob keeps its old behaviour.
+DISPOSABLE_MAX_AGE_H="${OC_HEALTH_DISPOSABLE_MAX_AGE_H:-24}"
+LOCK_MAX_AGE_H="${OC_HEALTH_LOCK_MAX_AGE_H:-$DISPOSABLE_MAX_AGE_H}"
+# The roots the --disposable sweep walks. Default is the SAME two places the
+# class was MEASURED in (the state dir and the skill tree), and it is a SEPARATE
+# seam so every selftest arm points at a fixture and never at the live tree —
+# the selftest asserts that: OC_HEALTH_DISPOSABLE_ROOTS is always overridden
+# there, and the verb additionally REFUSES any root that contains $HOME.
+DISPOSABLE_ROOTS="${OC_HEALTH_DISPOSABLE_ROOTS:-$STATE:$SKILL_CHECK}"
 BAK_KEEP="${OC_HEALTH_BAK_KEEP:-3}"
 TMP_MAX_AGE_H="${OC_HEALTH_TMP_MAX_AGE_H:-48}"
 # D3 (#509): the GENERATED-IGNORED sidecar class (*.bak / *.bak-*). Keep the
@@ -106,11 +137,13 @@ ROTATION_FILE="${OC_HEALTH_ROTATION_FILE:-$STATE/health-rotation.json}"
 
 ALL_CLASSES=("filesystem" "runtime_procs" "persistence" "git_vcs" "schedulers" "fleet_lanes" "logs" "issue_portfolio" "probe_homes")
 
-JSON=0; REAP=0; QUIET=0; SHOW_STATUS=0; TARGET_CLASS=""; DO_ALL=0; DO_ROTATE=0; CENSUS=0; CENSUS=0
+JSON=0; REAP=0; QUIET=0; SHOW_STATUS=0; TARGET_CLASS=""; DO_ALL=0; DO_ROTATE=0; CENSUS=0; DISPOSABLE=0; APPLY=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --json) JSON=1; shift ;;
     --reap) REAP=1; shift ;;
+    --disposable) DISPOSABLE=1; shift ;;
+    --apply) APPLY=1; shift ;;
     --quiet) QUIET=1; shift ;;
     --status) SHOW_STATUS=1; shift ;;
     --rotate) DO_ROTATE=1; shift ;;
@@ -121,12 +154,23 @@ while [ $# -gt 0 ]; do
     --class=*)
       TARGET_CLASS="${1#*=}"; shift ;;
     --census) CENSUS=1; shift ;;
-    --census) CENSUS=1; shift ;;
     --selftest) SELFTEST=1; shift ;;
-    -h|--help) sed -n '2,24p' "$SELF" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) awk 'BEGIN{ sep=0 } /^# =====/{ sep++; if (sep==2) exit; next } sep==1 { sub(/^# ?/, ""); print }' "$SELF"; exit 0 ;;
     *) echo "oc-health: unknown arg '$1' (see --help)" >&2; exit 2 ;;
   esac
 done
+
+# #445: the dry-run default IS the safety story, so the opt-in flag may not be
+# spelled on its own and `--reap` (a DIFFERENT verb's consent) never implies
+# consent here. Both are usage errors, not silent no-ops.
+if [ "$APPLY" = "1" ] && [ "$DISPOSABLE" = "0" ]; then
+  echo "oc-health: --apply requires --disposable (the disposable sweep is a DRY RUN by default)" >&2
+  exit 2
+fi
+if [ "$DISPOSABLE" = "1" ] && [ "$REAP" = "1" ]; then
+  echo "oc-health: --disposable is its own verb; --reap consents to the rotating sweep only — use --disposable --apply to remove disposable files" >&2
+  exit 2
+fi
 
 # ---- Status display --------------------------------------------------------
 if [ "$SHOW_STATUS" = "1" ]; then
@@ -1192,11 +1236,480 @@ print(m.group(1) if m else "none")
   printf '%s state-gc ok (12s, reclaimed 71 MiB, loose 74000 -> 0 KiB / 210 -> 0 objs; trigger: x)\n' \
     "$(date -u -d '-1 hour' +%Y-%m-%dT%H:%M:%SZ)" > "$T/state-gc.log"
 
+  # ==========================================================================
+  # #445 — the DISPOSABLE class: one verb, one age bound, DRY RUN by default.
+  # Fixture is BUILT INSIDE $T/disp and the verb is always pointed at it by
+  # OC_HEALTH_DISPOSABLE_ROOTS: no leg here may walk the real skill tree or the
+  # real state dir. The verb refuses a root that contains $HOME, and leg 445-5
+  # asserts exactly that, so a default that fell through to $HOME would turn
+  # this suite red instead of quietly measuring the box.
+  # ==========================================================================
+  DISP="$T/disp"
+  mkdir -p "$DISP/state" "$DISP/skill"
+  git -C "$DISP/skill" init -q 2>/dev/null
+  git -C "$DISP/skill" config user.email t@t
+  git -C "$DISP/skill" config user.name t
+  printf 'base\n' > "$DISP/skill/tracked.md"
+  printf 'scratch\n' > "$DISP/skill/tracked-state.md"
+  git -C "$DISP/skill" add -A >/dev/null 2>&1
+  git -C "$DISP/skill" commit -qm init >/dev/null 2>&1
+  touch -d '90 days ago' "$DISP/skill/tracked-state.md"
+  disp_build() {  # (re)materialise every class the verb claims to own
+    rm -rf "$DISP/state" "$DISP/skill".new
+    mkdir -p "$DISP/state"
+    # bak: one old with a TRACKED source (candidate), one FRESH (must survive),
+    # one old whose source is NOT tracked (blocked - may be the only copy)
+    printf 'x' > "$DISP/skill/tracked.md.2026-01-01T000000.bak"
+    touch -d '5 days ago' "$DISP/skill/tracked.md.2026-01-01T000000.bak"
+    printf 'z' > "$DISP/skill/tracked.md.2026-12-30T000000.bak"   # fresh (age 0)
+    printf 'y' > "$DISP/skill/unk.md.2026-01-01T000000.bak"
+    touch -d '5 days ago' "$DISP/skill/unk.md.2026-01-01T000000.bak"
+    # shape gates: a symlink and a DIRECTORY named like the class
+    ln -sfn tracked.md "$DISP/skill/link.bak"
+    touch -h -d '5 days ago' "$DISP/skill/link.bak"
+    mkdir -p "$DISP/skill/dir.bak"
+    touch -d '5 days ago' "$DISP/skill/dir.bak"
+    # scratch + crashed-write residue
+    printf 's2' > "$DISP/skill/loose-state.md"
+    touch -d '90 days ago' "$DISP/skill/loose-state.md"
+    printf 't' > "$DISP/skill/thing.json.tmp.998877"
+    touch -d '5 days ago' "$DISP/skill/thing.json.tmp.998877"
+    # locks: dead-pid, zero-byte, LIVE-pid, and a FRESH one
+    printf 'pid=999999 ts=2020-01-01T00:00:00Z run=1\n' > "$DISP/state/fanout.1.lock"
+    touch -d '5 days ago' "$DISP/state/fanout.1.lock"
+    : > "$DISP/state/fanout.zero.lock"
+    touch -d '5 days ago' "$DISP/state/fanout.zero.lock"
+    printf 'pid=%s ts=2020-01-01T00:00:00Z run=2\n' "$$" > "$DISP/state/fanout.live.lock"
+    touch -d '5 days ago' "$DISP/state/fanout.live.lock"
+    printf 'pid=999998 ts=2020-01-01T00:00:00Z run=3\n' > "$DISP/state/fanout.fresh.lock"
+  }
+  disp_build
+  disp_run() {  # every OC_HEALTH_* pin of run() plus the fixture ROOT, never $HOME
+    OC_HEALTH_DISPOSABLE_ROOTS="${DISP_ROOTS_OVERRIDE:-$DISP/state:$DISP/skill}" \
+    OC_HEALTH_STATE="$T/state" OC_HEALTH_DB="$T/db.sqlite" OC_HEALTH_LOG="$T/tools.log" \
+    OC_HEALTH_SKILL_DIR="$T/skill" OC_HEALTH_FORK="$T/fork" OC_HEALTH_WT_PATTERNS="$T/wt/*" \
+    OC_HEALTH_DAEMON_LOG_DIR="$T/logs" OC_HEALTH_DETACHED_DIR="$T/detached" \
+    OC_HEALTH_DISK_PCT=10 OC_HEALTH_ROTATION_FILE="$T/state/health-rotation.json" \
+    OC_HEALTH_SKIP_VERSION=1 OC_HEALTH_PROFILES_TOML="$T/profiles.toml" OC_HEALTH_HOMES_DIR="$T/homes" \
+    OC_HEALTH_STATE_GC_LOG="$T/state-gc.log" OC_HEALTH_GC_STATE="$T/gcrepo" \
+    OC_HEALTH_GC_LOOSE_MIB=64 OC_HEALTH_DISPOSABLE_MAX_AGE_H="${DISP_AGE_H:-24}" \
+      bash "$1" "${@:2}"
+  }
+  disp_files() {  # every fixture path the class could ever match, symlink+dir included
+    ( cd "$DISP" && ls -1 skill/tracked.md.2026-01-01T000000.bak skill/tracked.md.2026-12-30T000000.bak \
+        skill/unk.md.2026-01-01T000000.bak skill/link.bak skill/dir.bak \
+        skill/loose-state.md skill/thing.json.tmp.998877 \
+        state/fanout.1.lock state/fanout.zero.lock state/fanout.live.lock state/fanout.fresh.lock 2>/dev/null | wc -l )
+  }
+
+  # 445-1 DRY RUN LISTS AND REMOVES ZERO. The assertion is the FILE COUNT before
+  # == after, not "it printed N lines": a tool that printed a plan AND deleted
+  # would pass the print check and fail this one.
+  before_n="$(disp_files)"
+  RC=0; OUT="$(disp_run "$SELF" --disposable --json 2>&1)" || RC=$?
+  after_n="$(disp_files)"
+  chk "445-dry-run-rc1-findings" 1 "$RC"
+  chk "445-dry-run-removes-zero-files" "$before_n" "$after_n"
+  case "$OUT" in *'"mode":"dry-run"'*) ok ;; *) bad "445-dry-run-mode: $OUT" ;; esac
+  case "$OUT" in *'"removed":0'*) ok ;; *) bad "445-dry-run-zero-removed: $OUT" ;; esac
+  chk "445-dry-run-candidate-count" 5 "$(printf '%s' "$OUT" | python3 -c 'import json,sys; print(json.load(sys.stdin)["candidates"])' 2>/dev/null || echo ERR)"
+  # per-class split, so a single class silently dropping out cannot be masked by
+  # the total staying at 5
+  chk "445-dry-run-bak-candidates" 1 "$(printf '%s' "$OUT" | python3 -c 'import json,sys; print(json.load(sys.stdin)["classes"]["bak"]["candidates"])' 2>/dev/null || echo ERR)"
+  chk "445-dry-run-lock-candidates" 2 "$(printf '%s' "$OUT" | python3 -c 'import json,sys; print(json.load(sys.stdin)["classes"]["lock"]["candidates"])' 2>/dev/null || echo ERR)"
+  chk "445-dry-run-zero-byte-lock" 1 "$(printf '%s' "$OUT" | python3 -c 'import json,sys; print(json.load(sys.stdin)["classes"]["lock"]["zero_byte_candidates"])' 2>/dev/null || echo ERR)"
+  chk "445-dry-run-scratch-candidates" 1 "$(printf '%s' "$OUT" | python3 -c 'import json,sys; print(json.load(sys.stdin)["classes"]["scratch"]["candidates"])' 2>/dev/null || echo ERR)"
+  chk "445-dry-run-tmp-candidates" 1 "$(printf '%s' "$OUT" | python3 -c 'import json,sys; print(json.load(sys.stdin)["classes"]["tmp"]["candidates"])' 2>/dev/null || echo ERR)"
+
+  # 445-2 APPLY REMOVES EXACTLY THE CANDIDATES — and the file YOUNGER than the
+  # bound survives. The freshness leg is the one that proves the bound
+  # DISCRIMINATES rather than merely existing, so both directions are asserted:
+  # tracked.md.2026-12-30T000000.bak (age 0) must still be there, and the very
+  # same file must become a candidate once the bound is moved below its age
+  # (see 445-4), so "survived" cannot mean "the class predicate missed it".
+  RC=0; OUT="$(disp_run "$SELF" --disposable --apply --json 2>&1)" || RC=$?
+  chk "445-apply-removed-count" 5 "$(printf '%s' "$OUT" | python3 -c 'import json,sys; print(json.load(sys.stdin)["removed"])' 2>/dev/null || echo ERR)"
+  [ -e "$DISP/skill/tracked.md.2026-01-01T000000.bak" ] && bad "445-apply-bak-removed" || ok
+  [ -e "$DISP/skill/loose-state.md" ]                  && bad "445-apply-scratch-removed" || ok
+  [ -e "$DISP/skill/thing.json.tmp.998877" ]           && bad "445-apply-tmp-removed" || ok
+  [ -e "$DISP/state/fanout.zero.lock" ]                && bad "445-apply-zero-lock-removed" || ok
+  [ -e "$DISP/skill/tracked.md.2026-12-30T000000.bak" ] && ok || bad "445-apply-fresh-bak-kept"
+  [ -e "$DISP/state/fanout.fresh.lock" ]               && ok || bad "445-apply-fresh-lock-kept"
+
+  # 445-3 SHAPE GATE. A symlink and a DIRECTORY named *.bak are reported and not
+  # removed; the LIVE-pid lock and the tracked / untracked-source files likewise.
+  # Asserted AFTER the apply leg, so "still present" means the reaper declined
+  # rather than never having seen it — the JSON blocked counts prove it SAW them.
+  [ -e "$DISP/skill/link.bak" ] || [ -L "$DISP/skill/link.bak" ] && ok || bad "445-symlink-kept"
+  [ -d "$DISP/skill/dir.bak" ]                                  && ok || bad "445-dir-kept"
+  [ -e "$DISP/skill/unk.md.2026-01-01T000000.bak" ]              && ok || bad "445-untracked-source-kept"
+  [ -e "$DISP/skill/tracked-state.md" ]                          && ok || bad "445-tracked-kept"
+  [ -e "$DISP/state/fanout.live.lock" ]                          && ok || bad "445-live-pid-lock-kept"
+  chk "445-blocked-symlink-seen" 1 "$(printf '%s' "$OUT" | python3 -c 'import json,sys; print(json.load(sys.stdin)["blocked"]["symlink"])' 2>/dev/null || echo ERR)"
+  chk "445-blocked-dir-seen" 1 "$(printf '%s' "$OUT" | python3 -c 'import json,sys; print(json.load(sys.stdin)["blocked"]["dir"])' 2>/dev/null || echo ERR)"
+  chk "445-blocked-tracked-seen" 1 "$(printf '%s' "$OUT" | python3 -c 'import json,sys; print(json.load(sys.stdin)["blocked"]["tracked"])' 2>/dev/null || echo ERR)"
+  chk "445-blocked-untracked-source-seen" 1 "$(printf '%s' "$OUT" | python3 -c 'import json,sys; print(json.load(sys.stdin)["blocked"]["untracked_source"])' 2>/dev/null || echo ERR)"
+  chk "445-blocked-live-lock-seen" 1 "$(printf '%s' "$OUT" | python3 -c 'import json,sys; print(json.load(sys.stdin)["blocked"]["live_lock"])' 2>/dev/null || echo ERR)"
+
+  # 445-4 ONE AGE BOUND FOR BOTH CLASSES. Move the ONE knob and BOTH classes
+  # follow: at 3000h — above EVERY fixture age, including the 90-day scratch —
+  # the plan is empty and rc 0; at 0h the FRESH .bak and the FRESH lock both
+  # become candidates. Two classes, one knob, both directions. Then the same knob is shown to drive --reap's stale-lock
+  # arm, which is the "do not create a second age bound" requirement: a second
+  # constant would leave one of these two legs unmoved.
+  disp_build
+  DISP_AGE_H=3000 RC=0; OUT3000="$(disp_run "$SELF" --disposable --json 2>&1)" || RC=$?
+  chk "445-bound-3000h-nothing-past-bound-rc0" 0 "$RC"
+  chk "445-bound-3000h-bak-follows" 0 "$(printf '%s' "$OUT3000" | python3 -c 'import json,sys; print(json.load(sys.stdin)["classes"]["bak"]["candidates"])' 2>/dev/null || echo ERR)"
+  chk "445-bound-3000h-lock-follows" 0 "$(printf '%s' "$OUT3000" | python3 -c 'import json,sys; print(json.load(sys.stdin)["classes"]["lock"]["candidates"])' 2>/dev/null || echo ERR)"
+  DISP_AGE_H=0 RC=0; OUT1="$(disp_run "$SELF" --disposable --json 2>&1)" || RC=$?
+  chk "445-bound-0h-fresh-bak-becomes-candidate" 2 "$(printf '%s' "$OUT1" | python3 -c 'import json,sys; print(json.load(sys.stdin)["classes"]["bak"]["candidates"])' 2>/dev/null || echo ERR)"
+  chk "445-bound-0h-fresh-lock-becomes-candidate" 3 "$(printf '%s' "$OUT1" | python3 -c 'import json,sys; print(json.load(sys.stdin)["classes"]["lock"]["candidates"])' 2>/dev/null || echo ERR)"
+  # (b) the SAME knob bounds --reap's stale-lock arm (LOCK_MAX_AGE_H is derived
+  #     from DISPOSABLE_MAX_AGE_H, oc-health:77). A 120h lock is NOT stale at
+  #     bound 200h and IS stale at bound 24h — one fixture, one constant.
+  printf 'pid=999999 ts=2020-01-01T00:00:00Z run=9\n' > "$T/state/fanout.bound.lock"
+  touch -d '5 days ago' "$T/state/fanout.bound.lock"
+  RC=0; OUTR="$(OC_HEALTH_DISPOSABLE_MAX_AGE_H=3000 DISK_PCT_OVERRIDE=10 run --class filesystem --json 2>&1)" || RC=$?
+  case "$OUTR" in *'"slug":"stale-locks"'*) bad "445-reap-lock-arm-follows-bound-3000h: still stale at 3000h" ;; *) ok ;; esac
+  RC=0; OUTR2="$(OC_HEALTH_DISPOSABLE_MAX_AGE_H=24 DISK_PCT_OVERRIDE=10 run --class filesystem --json 2>&1)" || RC=$?
+  case "$OUTR2" in *'"slug":"stale-locks"'*) ok ;; *) bad "445-reap-lock-arm-follows-bound-24h: not stale at 24h" ;; esac
+  rm -f "$T/state/fanout.bound.lock"
+
+  # 445-5 HERMETICITY + THE DRY-RUN GATE ITSELF.
+  #  (a) the verb REFUSES a root that contains $HOME: a default falling through to
+  #      the home tree is refused, not measured.
+  RC=0; OUT="$(DISP_ROOTS_OVERRIDE="$HOME" disp_run "$SELF" --disposable 2>&1)" || RC=$?
+  chk "445-refuses-home-root-rc2" 2 "$RC"
+  case "$OUT" in *"refusing root(s) that contain \$HOME"*) ok ;; *) bad "445-refuses-home-root-msg: $OUT" ;; esac
+  #  (b) --apply WITHOUT --disposable is a usage error, never a silent no-op:
+  #      the opt-in flag may not be spelled on its own.
+  RC=0; OUT="$(disp_run "$SELF" --apply 2>&1)" || RC=$?
+  chk "445-apply-without-disposable-rc2" 2 "$RC"
+  #  (c) and --reap (another verb's consent) is refused alongside --disposable.
+  RC=0; OUT="$(disp_run "$SELF" --disposable --reap 2>&1)" || RC=$?
+  chk "445-disposable-with-reap-rc2" 2 "$RC"
+
+  # CONTROL for 445-1: with the APPLY gate removed the DRY RUN deletes, which is
+  # exactly what the before/after count above is there to catch. If this control
+  # cannot make the mutant delete, the leg above is not pinning anything.
+  MUT="$TOOLS_DIR/state/.mutant-health-disp1-$$"
+  if sed 's/if \[ "\$APPLY" = "1" \] && rm -f "\$_b" 2>\/dev\/null; then/if rm -f "$_b" 2>\/dev\/null; then/' "$SELF" > "$MUT" 2>/dev/null \
+     && grep -qF 'if rm -f "$_b" 2>/dev/null; then' "$MUT" \
+     && ! grep -qxF '        if [ "$APPLY" = "1" ] && rm -f "$_b" 2>/dev/null; then' "$MUT"; then
+    chmod +x "$MUT"
+    disp_build
+    mc_before="$(disp_files)"
+    disp_run "$MUT" --disposable >/dev/null 2>&1 || true
+    mc_after="$(disp_files)"
+    chk "CONTROL: apply-gate-neutered mutant DELETES on a dry run (445-1 would catch it)" 1 "$([ "$mc_after" -lt "$mc_before" ] && echo 1 || echo 0)"
+  else
+    bad "CONTROL: could not neuter the --disposable apply gate"
+  fi
+  rm -f "$MUT"
+
+  # CONTROL for 445-2: with the AGE gate neutered the FRESH file becomes a
+  # candidate, so the "survived" assertion above is pinning the bound and not
+  # just the file's survival.
+  MUT="$TOOLS_DIR/state/.mutant-health-disp2-$$"
+  if sed 's/^            if age_h < max_age_h:$/            if False:/' "$SELF" > "$MUT" 2>/dev/null \
+     && grep -qF '            if False:' "$MUT" \
+     && ! grep -qxF '            if age_h < max_age_h:' "$MUT"; then
+    chmod +x "$MUT"
+    disp_build
+    RC=0; MOUT="$(disp_run "$MUT" --disposable --json 2>&1)" || RC=$?
+    chk "CONTROL: age-gate-neutered mutant counts BOTH fresh files (445-2 would catch it)" 7 "$(printf '%s' "$MOUT" | python3 -c 'import json,sys; print(json.load(sys.stdin)["candidates"])' 2>/dev/null || echo ERR)"
+  else
+    bad "CONTROL: could not neuter the --disposable age gate"
+  fi
+  rm -f "$MUT"
+  rm -rf "$DISP"
+
   echo "oc-health selftest: PASS=$P FAIL=$F"
   [ "$F" -eq 0 ]
 }
 
 if [ "${SELFTEST:-0}" = "1" ]; then selftest_impl; exit $?; fi
+
+# ---- #445 the DISPOSABLE class: one verb, one age bound, DRY RUN by default ---
+# Owner order (factory #445): a whole class of disposable files accumulates in
+# the skill tree and the state dir and NO tool owns the class. The one reaper
+# that handled part of it (--reap, stale locks) was a side effect of another
+# verb, so the class had no owner and its bound was one of five.
+#
+# This verb is the owner. It answers ONE question — "what in these roots is past
+# the disposable age bound and removable?" — and it answers it in the only order
+# that is safe: MEASURE, list, and remove NOTHING unless the caller says --apply.
+#
+# Classes (from the issue's own measurement table):
+#   bak      *.bak / *.bak-*       pre-images no code path can read
+#   lock     fanout.*.lock         run locks, owner pid dead
+#   zero     fanout.*.lock of size 0   the crashed-write lock (a SUBSET of lock,
+#                                  counted separately because a 0-byte lock is a
+#                                  different failure: the writer died mid-open)
+#   scratch  *-state.md            pinned lane scratch (Sept-Oct 2026)
+#   tmp      *.tmp.<pid>           crashed-write residue
+#
+# Three gates, EACH of which is why a simpler rule was rejected:
+#  1. AGE. A candidate must be >= DISPOSABLE_MAX_AGE_H — the SAME constant that
+#     bounds --reap's stale locks (LOCK_MAX_AGE_H is derived from it at :74).
+#     A second bound was the defect this fixes, not a convenience.
+#  2. SHAPE. Only a REGULAR FILE is ever removed. A symlink named *.bak and a
+#     DIRECTORY named *.bak are REPORTED and skipped: `rm -f` on a symlink is
+#     harmless, but a directory in the class means the glob matched something
+#     the writer never made, and a reaper that resolves a link is one that
+#     deletes the target. The report names which, so the choice is visible.
+#  3. TRACKED. A candidate that is TRACKED in its enclosing repo is never
+#     removed — removing it leaves a deletion the next sweep would commit as
+#     garbage. Measured live: 62 *-state.md in the state repo ARE tracked. They
+#     are reported as blocked-tracked, which is the whole point of measuring
+#     rather than deleting.
+#
+# Exit: 0 nothing disposable · 1 candidates (or blocked-tracked) present ·
+#       2 refused (a root under $HOME, i.e. the whole home tree) · 3 a root
+#       could not be measured.
+if [ "$DISPOSABLE" = "1" ]; then
+  # A root that CONTAINS $HOME (i.e. $HOME itself or an ancestor) is REFUSED: the
+  # sweep would walk the whole home tree, and a class bounded only by age would
+  # then be pointed at every file the owner owns. A fixture root is below $HOME,
+  # which is fine — only a root that swallows $HOME is refused.
+  _disp_roots=""
+  _disp_refused=""
+  _disp_unmeasured=0
+  _old_ifs="$IFS"
+  IFS=':'
+  for _r in $DISPOSABLE_ROOTS; do
+    IFS="$_old_ifs"
+    [ -n "$_r" ] || { IFS=':'; continue; }
+    _abs="$(cd "$_r" 2>/dev/null && pwd)" || { _disp_unmeasured=$((_disp_unmeasured + 1)); IFS=':'; continue; }
+    case "$HOME" in
+      "$_abs"|"$_abs"/*) _disp_refused="$_disp_refused $_abs" ;;
+      *) _disp_roots="${_disp_roots:+$_disp_roots:}$_abs" ;;
+    esac
+    IFS=':'
+  done
+  IFS="$_old_ifs"
+  if [ -n "$_disp_refused" ]; then
+    echo "oc-health: --disposable refusing root(s) that contain \$HOME:$_disp_refused — point OC_HEALTH_DISPOSABLE_ROOTS at a fixture root" >&2
+    exit 2
+  fi
+  if [ -z "$_disp_roots" ]; then
+    echo "oc-health: --disposable has no measurable root (roots: $DISPOSABLE_ROOTS)" >&2
+    exit 3
+  fi
+
+  # The scan is python3 because the shape/tracked gates need os.path, os.stat
+  # and a per-directory `git ls-files` — the same helpers the sidecar retention
+  # check already uses. It PRINTS a plan and REMOVES NOTHING; the shell removes,
+  # and only when APPLY=1. Splitting it that way is deliberate: the only `rm` in
+  # this verb is on ONE line, behind the APPLY gate, so no plan-computation path
+  # can delete.
+  _disp_plan="$(OC_DISP_ROOTS="$_disp_roots" python3 - "$DISPOSABLE_MAX_AGE_H" <<'PYD'
+import os, re, subprocess, sys, time
+max_age_h = float(sys.argv[1])
+roots = [r for r in os.environ.get("OC_DISP_ROOTS", "").split(":") if r]
+now = time.time()
+
+def lock_pid(path):
+    try:
+        with open(path, "r", errors="replace") as fh:
+            m = re.search(r"pid=(\d+)", fh.read(4096))
+            return int(m.group(1)) if m else None
+    except Exception:
+        return None
+
+def pid_alive(pid):
+    if not pid:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+_repos = {}
+def tracked_set(top):
+    if top not in _repos:
+        try:
+            _repos[top] = set(subprocess.check_output(
+                ["git", "-C", top, "ls-files"], text=True,
+                stderr=subprocess.DEVNULL).split("\n"))
+        except Exception:
+            _repos[top] = set()
+    return _repos[top]
+
+def toplevel_of(d):
+    try:
+        r = subprocess.run(["git", "-C", d, "rev-parse", "--show-toplevel"],
+                           capture_output=True, text=True)
+        t = r.stdout.strip()
+        return t if (t and os.path.isdir(t)) else None
+    except Exception:
+        return None
+
+def source_of(name):
+    """The file a *.bak pre-image was taken FROM (same rule the sidecar arm uses)."""
+    if ".bak-" in name:
+        return name.split(".bak-")[0]
+    return re.sub(r"\.(?:19|20)\d{2}-\d{2}-\d{2}T\d{6}Z?$", "", name[:-4])
+
+# The shape predicates — ONE place, so the count and the removal judge the same.
+def classify(name):
+    if name.endswith(".bak") or ".bak-" in name:
+        return "bak"
+    if re.match(r"^fanout\..*\.lock$", name) or re.match(r"^fanout\.lock\.", name):
+        return "lock"
+    if name.endswith("-state.md"):
+        return "scratch"
+    if re.search(r"\.tmp\.\d+$", name):
+        return "tmp"
+    return None
+
+counts = {"bak": 0, "lock": 0, "zero": 0, "scratch": 0, "tmp": 0}
+cand = {"bak": 0, "lock": 0, "zero": 0, "scratch": 0, "tmp": 0}
+blocked = {"symlink": 0, "dir": 0, "tracked": 0, "live-lock": 0, "untracked-source": 0}
+blocked_names = []
+for root in roots:
+    tops = {}
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        dirnames.sort(); filenames.sort()
+        if os.path.exists(os.path.join(dirpath, ".git")):
+            tops[dirpath] = toplevel_of(dirpath)
+        else:
+            tops[dirpath] = tops.get(os.path.dirname(dirpath))
+        top = tops[dirpath]
+        tracked = tracked_set(top) if top else None
+        for name in list(filenames) + [d for d in dirnames if classify(d)]:
+            cls = classify(name)
+            if cls is None:
+                continue
+            p = os.path.join(dirpath, name)
+            rel = os.path.relpath(p, top) if top else os.path.relpath(p, root)
+            if os.path.islink(p):
+                blocked["symlink"] += 1; counts[cls] += 1
+                blocked_names.append("symlink:" + rel); continue
+            if os.path.isdir(p):
+                blocked["dir"] += 1; counts[cls] += 1
+                blocked_names.append("dir:" + rel); continue
+            if not os.path.isfile(p):
+                continue
+            counts[cls] += 1
+            age_h = (now - os.path.getmtime(p)) / 3600.0
+            if age_h < max_age_h:
+                continue
+            if cls == "lock":
+                pid = lock_pid(p)
+                if pid and pid_alive(pid):
+                    blocked["live-lock"] += 1
+                    blocked_names.append("live-lock:" + rel)
+                    continue
+            if tracked is not None and rel in tracked:
+                blocked["tracked"] += 1
+                blocked_names.append("tracked:" + rel)
+                continue
+            # #341: a *.bak whose SOURCE is not tracked in its enclosing repo may
+            # be the ONLY copy of that reading, so it is REPORTED and never
+            # reaped — the same rule the sidecar arm applies. A directory under no
+            # repo at all is the guarded case, not an invitation.
+            if cls == "bak" and (tracked is None or source_of(name) not in tracked):
+                blocked["untracked-source"] += 1
+                blocked_names.append("untracked-source:" + rel)
+                continue
+            cand[cls] += 1
+            if cls == "lock" and os.path.getsize(p) == 0:
+                cand["zero"] += 1
+            print("CAND\t%s\t%s\t%d" % (cls, p, int(age_h)))
+for k in ("bak", "lock", "zero", "scratch", "tmp"):
+    print("COUNT\t%s\t%d\t%d" % (k, counts[k], cand[k]))
+for k in ("symlink", "dir", "tracked", "live-lock", "untracked-source"):
+    print("BLOCK\t%s\t%d" % (k, blocked[k]))
+for b in blocked_names[:50]:
+    print("BLOCKNAME\t%s\t0" % b)
+print("TOTAL\t%d\t%d" % (sum(counts.values()), sum(cand.values())))
+PYD
+)" || { echo "oc-health: --disposable scan failed (root(s): $_disp_roots)" >&2; exit 3; }
+
+  _disp_total=0; _disp_cands=0
+  _disp_bak=0; _disp_lock=0; _disp_zero=0; _disp_scratch=0; _disp_tmp=0
+  _disp_bak_c=0; _disp_lock_c=0; _disp_zero_c=0; _disp_scratch_c=0; _disp_tmp_c=0
+  _disp_blk_symlink=0; _disp_blk_dir=0; _disp_blk_tracked=0
+  _disp_blk_live=0; _disp_blk_untracked=0
+  _disp_blk_names=""
+  _disp_removed=0
+  _disp_lines=""
+  while IFS=$'\t' read -r _tag _a _b _c; do
+    case "$_tag" in
+      CAND)
+        _disp_cands=$((_disp_cands + 1))
+        _disp_lines="${_disp_lines}  cand ${_a} ${_b} (${_c}h)"$'\n'
+        # THE ONLY DELETE IN THIS VERB. It is behind BOTH gates: APPLY must be 1
+        # AND the caller must have passed --disposable (checked at the top).
+        if [ "$APPLY" = "1" ] && rm -f "$_b" 2>/dev/null; then
+          _disp_removed=$((_disp_removed + 1))
+        fi ;;
+      COUNT)
+        case "$_a" in
+          bak) _disp_bak="$_b"; _disp_bak_c="$_c" ;;
+          lock) _disp_lock="$_b"; _disp_lock_c="$_c" ;;
+          zero) _disp_zero="$_c"; _disp_zero_c="$_c" ;;
+          scratch) _disp_scratch="$_b"; _disp_scratch_c="$_c" ;;
+          tmp) _disp_tmp="$_b"; _disp_tmp_c="$_c" ;;
+        esac ;;
+      BLOCK)
+        case "$_a" in
+          symlink) _disp_blk_symlink="$_b" ;;
+          dir) _disp_blk_dir="$_b" ;;
+          tracked) _disp_blk_tracked="$_b" ;;
+          live-lock) _disp_blk_live="$_b" ;;
+          untracked-source) _disp_blk_untracked="$_b" ;;
+        esac ;;
+      BLOCKNAME) _disp_blk_names="${_disp_blk_names} $_a" ;;   # field 1, not 2
+      TOTAL) _disp_total="$_a" ;;
+    esac
+  done <<< "$_disp_plan"
+
+  _disp_mode="dry-run"
+  [ "$APPLY" = "1" ] && _disp_mode="apply"
+  _disp_roots_json="$(printf '%s' "$_disp_roots" | sed 's/:/","/g')"
+  _disp_blk_json="$(printf '%s' "$_disp_blk_names" | sed 's/"/\\"/g' | cut -c1-2000)"
+  if [ "$JSON" = "1" ]; then
+    printf '{"mode":"%s","age_bound_h":%s,"roots":["%s"],"total":%d,"candidates":%d,"removed":%d,"classes":{"bak":{"total":%d,"candidates":%d},"lock":{"total":%d,"candidates":%d,"zero_byte_candidates":%d},"scratch":{"total":%d,"candidates":%d},"tmp":{"total":%d,"candidates":%d}},"blocked":{"symlink":%d,"dir":%d,"tracked":%d,"live_lock":%d,"untracked_source":%d},"blocked_sample":"%s"}\n' \
+      "$_disp_mode" "$DISPOSABLE_MAX_AGE_H" "$_disp_roots_json" "$_disp_total" "$_disp_cands" "$_disp_removed" \
+      "$_disp_bak" "$_disp_bak_c" "$_disp_lock" "$_disp_lock_c" "$_disp_zero_c" \
+      "$_disp_scratch" "$_disp_scratch_c" "$_disp_tmp" "$_disp_tmp_c" \
+      "$_disp_blk_symlink" "$_disp_blk_dir" "$_disp_blk_tracked" "$_disp_blk_live" "$_disp_blk_untracked" \
+      "$_disp_blk_json"
+  else
+    printf 'oc-health --disposable (%s, age bound %sh, roots: %s)\n' \
+      "$_disp_mode" "$DISPOSABLE_MAX_AGE_H" "$_disp_roots"
+    printf '  in class (all ages): bak=%d lock=%d scratch=%d tmp=%d  ->  %d disposable file(s)\n' \
+      "$_disp_bak" "$_disp_lock" "$_disp_scratch" "$_disp_tmp" "$_disp_total"
+    printf '  past the %sh bound:  %d candidate(s) — bak=%d lock=%d (zero-byte=%d) scratch=%d tmp=%d\n' \
+      "$DISPOSABLE_MAX_AGE_H" "$_disp_cands" "$_disp_bak_c" "$_disp_lock_c" "$_disp_zero_c" "$_disp_scratch_c" "$_disp_tmp_c"
+    [ -n "$_disp_lines" ] && printf '%s' "$_disp_lines"
+    if [ "$_disp_removed" -gt 0 ]; then
+      printf '  removed %d file(s)\n' "$_disp_removed"
+    elif [ "$APPLY" = "1" ]; then
+      printf '  removed 0 file(s) — the --apply plan was empty\n'
+    else
+      printf '  DRY RUN: removed 0. Re-run with --disposable --apply to remove the candidates listed above.\n'
+    fi
+    [ "$_disp_blk_symlink" -gt 0 ] && printf '  blocked: %d symlink(s) matching the class — reported, never removed\n' "$_disp_blk_symlink"
+    [ "$_disp_blk_dir" -gt 0 ] && printf '  blocked: %d directory(ies) matching the class — reported, never removed\n' "$_disp_blk_dir"
+    [ "$_disp_blk_tracked" -gt 0 ] && printf '  blocked: %d tracked file(s) matching the class — reported, never removed (a removal would be committed as a deletion):%s\n' "$_disp_blk_tracked" "$(printf '%s' "$_disp_blk_names" | cut -c1-600)"
+    [ "$_disp_blk_live" -gt 0 ] && printf '  blocked: %d lock(s) with a LIVE pid — not reaped\n' "$_disp_blk_live"
+    [ "$_disp_blk_untracked" -gt 0 ] && printf '  blocked: %d *.bak whose SOURCE is not tracked in its enclosing repo — reported, never reaped\n' "$_disp_blk_untracked"
+  fi
+  # rc 1 means "there is something an operator can remove", which is the only
+  # thing --apply can act on. A BLOCKED item (tracked, symlink, directory, live
+  # pid, untracked source) is reported in both channels and drives no rc: the 62
+  # tracked *-state.md in the live state repo can never be removed by this verb,
+  # so an rc pinned on them would make the cron non-zero on EVERY run for
+  # something no operator action clears.
+  [ "$_disp_cands" -gt 0 ] && exit 1
+  [ "$_disp_unmeasured" -gt 0 ] && exit 3
+  exit 0
+fi
 
 # ---- #226 residue census: the measurement porcelain cannot make ---------------
 # `--class git_vcs --census` answers "what residue does this checkout carry that
