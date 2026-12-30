@@ -1,3 +1,14 @@
+## v0.4.443 — `shipper.md` cited a line number into `tools/`, and the code it described was still the OLD one
+
+Toolsmith lane 2fae1230 sent a hunk for `shipper.md:117` after a child lane wrote skill text it does not own (single-writer law) and the hunk was stripped from `f5d73df97` — branch `fix/454-chain-detach-pgid`, never pushed.
+
+1. **Half of the hunk was true, half was not, and the difference matters.** The cited line number had drifted: the doc read `oc-ship:2273`, the live default sits at `oc-ship:2470` inside `shipchain_ensure_detached` (one site, `grep -n 'OC_SHIPCHAIN_DETACH_CMD:-'` → `2470:` only). Fixed. The hunk ALSO carried a replacement default — a transient systemd **service** instead of `--scope --collect` — and that is **not** on `main`: #454 is OPEN, its branch was never pushed, and `43e23cfb6` still reads `local cmd="${OC_SHIPCHAIN_DETACH_CMD:-systemd-run --user --scope --collect}"`. Writing it now would have introduced the exact drift the hunk came to repair, one direction reversed: a doc describing code the tree does not have. It lands when #454 does.
+2. **The rule added, because the same defect will recur.** A bare `oc-ship:<line>` into `tools/` drifts silently and nothing reddens: this citation read `:2273` for a year and pointed at a comment block about the retired landing verb. The doc now cites the FUNCTION (`shipchain_ensure_detached`) beside the line, so a reader who finds the number stale can still locate the site — and so a future editor has something stable to re-anchor on.
+
+No code changed. No battery was re-run: the receipt at `0c2f779b6` (PASS, 1248 passed / 0 failed, `tree_dirty: false`, 66 min old in the same 6 h window) is the graded tree, and every commit above it — the #453 code fix's receipt plus this bump — is docs-only under `_sync_docs_or_receipt_only` (§302 exemption), so re-use is legitimate rather than assumed.
+
+This entry publishes no prior landing: the only commits above the graded tree are #453's own receipt and this bump, both publishable at `v0.4.442`.
+
 ## v0.4.442 — fork `main` gains a pre-push gate, and a brain scrub moves the digest from outside the repo
 
 Factory [#453](https://github.com/leshchenko1979/opencrabs-dev-factory/issues/453) landed by an editor lane between the `v0.4.441` tag and `0c2f779b6`, with no bump of its own — fourth occurrence in the record. This entry publishes it, and names the second thing the same hour proved.

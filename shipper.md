@@ -114,8 +114,9 @@ least attributable after the fact.
 3. `oc-ship-reconcile --json` for gaps — **read-only**, reconciled against the above.
 4. Per unarmed delta sha: arm **once** — `oc-ship --from-main <sha>`. **The launch surface is
    load-bearing and it is not a flag.** `oc-ship` has no `--unit`/`--collect`; it detaches itself
-   via `OC_SHIPCHAIN_DETACH_CMD` (default `systemd-run --user --scope --collect`, `oc-ship:2273`)
-   and re-execs out of any cgroup its launcher owns. ⚠️ A chain armed via the harness's
+   via `OC_SHIPCHAIN_DETACH_CMD` (default `systemd-run --user --scope --collect`; built in
+   `shipchain_ensure_detached`, `oc-ship:2470` — cite the FUNCTION beside the line, because a bare
+   line number into `tools/` drifts silently; this one read `:2273` for a year). ⚠️ A chain armed via the harness's
    `background:true` mode dies `rc=143` (SIGTERM) ~75 s after the wrapper exits, even inside its
    own user scope; the fix is to let `oc-ship` do its own re-exec (do not wrap it in a cgroup you
    then tear down). The cost is not just a lost chain: the killed run leaves its gate/build
