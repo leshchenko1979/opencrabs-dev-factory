@@ -33,8 +33,10 @@
 #   --selftest      run the hermetic offline fixture suite, exit 0/1
 #
 # Exit: 0 clean · 1 findings (warn) · 2 usage · 3 measurement failure
-#        (--disposable: 0 nothing disposable · 1 candidates or blocked-tracked
-#         present · 2 refused/usage · 3 could not measure a root)
+#        (--disposable: 0 nothing disposable · 1 candidates present · 2 refused/
+#         usage · 3 could not measure a root. A BLOCKED file — tracked, symlink,
+#         directory, live-pid lock, untracked source — is reported and drives NO
+#         rc, so an unreachable candidate can never wake the cron every run)
 # =============================================================================
 set -u
 set -o pipefail
@@ -1465,9 +1467,13 @@ if [ "${SELFTEST:-0}" = "1" ]; then selftest_impl; exit $?; fi
 #     are reported as blocked-tracked, which is the whole point of measuring
 #     rather than deleting.
 #
-# Exit: 0 nothing disposable · 1 candidates (or blocked-tracked) present ·
-#       2 refused (a root under $HOME, i.e. the whole home tree) · 3 a root
-#       could not be measured.
+# Exit: 0 nothing disposable · 1 candidates present (the only thing --apply can
+#       act on) · 2 refused (a root under $HOME, i.e. the whole home tree) · 3 a
+#       root could not be measured. A BLOCKED file (tracked, symlink, directory,
+#       live-pid lock, `*.bak` whose source is untracked) is REPORTED in both
+#       channels and drives NO rc: the 62 tracked `*-state.md` in the live state
+#       repo can never be removed by this verb, so an rc pinned on them would
+#       make the cron non-zero every run for something no operator action clears.
 if [ "$DISPOSABLE" = "1" ]; then
   # A root that CONTAINS $HOME (i.e. $HOME itself or an ancestor) is REFUSED: the
   # sweep would walk the whole home tree, and a class bounded only by age would
