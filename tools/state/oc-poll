@@ -225,8 +225,10 @@ usage() {
 usage: oc-poll open <dir> --targets <file> [--since <ts>] [--force]
        oc-poll open <dir> --targets <file> --until <dur> --notify <session-uuid> [--drain <dur>]
        oc-poll answer <dir> <uuid> <body-file> [--replace]
+       oc-poll answer-all <cycle> <proposals-dir> [--replace]
        oc-poll status <dir> [--json]
        oc-poll summary <dir> [--json] [--write] [--partial]
+       oc-poll intake <cycle>
        oc-poll brief <dir>
        oc-poll watch <dir>            (internal — spawned by `open --notify`)
        oc-poll --selftest
@@ -235,12 +237,19 @@ usage: oc-poll open <dir> --targets <file> [--since <ts>] [--force]
            DETACHED watcher, so the poller's turn ends after one call
   answer   write <dir>/<uuid>.md atomically, receipt it in <dir>/index.log
            (accepted at ANY time — nothing here consults a clock)
+  answer-all  sweep a cycle's <proposals-dir> into the SAME join `open` wrote
+           expectations into: every <uuid>.md goes through the `answer` write
+           path (same sha verify, same index row, same receipt rule)
   status   join targets/delivered/answered from disk; never re-runs a predicate
   summary  re-derive the summary from the same join, at any time
+  intake   the Duty-4 intake join in ONE line:
+           targeted=N filed=M answered=K backed_up=B delta=N-M
   brief    print the receipt-gated lane brief (carries no deadline)
+  every verb accepts -h|--help (usage, rc 0). A <dir> whose poll lives in
+  <dir>/poll is resolved to <dir>/poll and the resolution is named on stderr.
 Exit: 0 ok · 2 usage/argument error · 3 answer exists without --replace · 4 write/IO failure
       5 answer recorded for a uuid ABSENT from the target list (no receipt line)
-      6 target list UNREADABLE — could not tell; nothing written (#383)
+      6 target list UNREADABLE (open/answer) — could not tell; nothing written (#383)
 USAGE
 }
 
@@ -324,6 +333,77 @@ wj_set() {
   mv -f "$tmp" "$f" || { rm -f "$tmp"; return 1; }
 }
 
+# ---- THE poll-dir predicate (ONE copy, #443 E-3) ----------------------------
+# WHY ONE. This predicate existed three times and the three DISAGREED:
+#   answer  (via _oc_target_set) tested targets.txt only,
+#   status  (via _poll_join)     tested targets.txt only — refusing the CYCLE dir
+#                                the law actually hands it (rc 2, c32 measured),
+#   brief                        tested census.json only — so a dir with a census
+#                                and no target list was a poll to `brief` and not
+#                                to `status`.
+# One directory could be a poll to one verb and not to its neighbour, and the
+# refusal named a file that WAS there. Every verb that reads a poll calls THIS.
+#
+# WHAT IT ASSERTS: BOTH frozen files — targets.txt (the denominator) and
+# census.json (the record of what the denominator was frozen from).
+#
+# AND IT RESOLVES THE CHAINABLE PAIR (#443 E-2): the Duty-4 recipe reaches for
+# `oc-poll status <cycle>` while the poll lives in `<cycle>/poll`. When <dir>
+# carries no targets.txt but <dir>/poll does, the resolved dir is <dir>/poll —
+# the global POLL_DIR, which every caller reads — and the resolution is
+# ANNOUNCED (`using <dir>/poll`) on STDERR, because STDOUT's first line is a
+# machine contract (`targeted=…`) that a prose line would corrupt. rc 2 is kept
+# for the case where NEITHER candidate resolves.
+POLL_DIR=""
+_POLL_RESOLVED_ANNOUNCED=0
+_require_poll_dir() { # $1=dir-as-given [$2=verb] -> sets POLL_DIR; rc 2 if neither resolves
+  local d="$1" verb="${2:-$PROG}" cand=""
+  [ -n "$d" ] || die 2 "$verb: missing <dir>"
+  [ -d "$d" ] || die 2 "$verb: poll dir not found: $d (run 'oc-poll open' first)"
+  if [ -f "$d/targets.txt" ] && [ -f "$d/census.json" ]; then
+    cand="$d"
+  elif [ -f "$d/poll/targets.txt" ] && [ -f "$d/poll/census.json" ]; then
+    cand="$d/poll"
+    if [ "$_POLL_RESOLVED_ANNOUNCED" = 0 ]; then
+      echo "$verb: using $cand" >&2
+      _POLL_RESOLVED_ANNOUNCED=1
+    fi
+  else
+    die 2 "$verb: $d is not a poll directory (no targets.txt + census.json there, and none in $d/poll) — pass the poll/ subdirectory written by \`oc-poll open\`"
+  fi
+  POLL_DIR="$cand"
+  return 0
+}
+
+# ---- THE poll id (ONE derivation, #443 F-3) ---------------------------------
+# ONE poll, ONE id. `open` derived it from `<dir>|<opened_at>|<targets_sha256>`
+# and wrote it into watch.json; `brief` hashed the directory path ALONE — so the
+# poller's watcher and the lane's own brief named the same poll by two different
+# ids and no log line could be matched to a brief. This is that derivation, in
+# one place, and BOTH verbs call it.
+#
+# watch.json is AUTHORITATIVE when present — it is the record `open` wrote in
+# the same breath as it minted the id. When it is absent (the legacy path, and
+# every poll opened without --until/--notify) the id is derived the way `open`
+# derives it: from census.json's `opened_at` + `targets_sha256` + the resolved
+# directory. `--fresh` is for `open` itself, whose census was just written and
+# whose watch.json may be a stale one left by a --force re-open.
+poll_id_for() { # $1=poll dir [$2=--fresh] -> echoes a 12-hex id
+  local dir="$1" fresh="${2:-}" abs="" pid="" opened="" tsha=""
+  # ABSOLUTE, always: two invocations naming one poll dir differently (a relative
+  # path and an absolute one) must still get ONE id.
+  abs="$(cd "$dir" 2>/dev/null && pwd)" || abs="$dir"
+  if [ "$fresh" != "--fresh" ] && [ -f "$abs/watch.json" ]; then
+    pid="$(wfield "$abs/watch.json" poll_id)"
+    if [ -n "$pid" ]; then printf '%s' "$pid"; return 0; fi
+  fi
+  if [ -f "$abs/census.json" ]; then
+    opened="$(sed -n 's/^[[:space:]]*"opened_at":[[:space:]]*"\([^"]*\)".*$/\1/p' "$abs/census.json" | head -n 1)"
+    tsha="$(sed -n 's/^[[:space:]]*"targets_sha256":[[:space:]]*"\([^"]*\)".*$/\1/p' "$abs/census.json" | head -n 1)"
+  fi
+  printf '%s|%s|%s' "$abs" "$opened" "$tsha" | sha256sum | cut -c1-12
+}
+
 # ---- open ---------------------------------------------------------------------
 cmd_open() {
   local dir="" targets="" since="" force=0 until="" notify="" drain=""
@@ -340,6 +420,7 @@ cmd_open() {
       --drain)     [ $# -ge 2 ] || die 2 "open: --drain needs a value (90s / 15m / 2h / 1d)"; drain="$2"; shift 2 ;;
       --drain=*)   drain="${1#*=}"; shift ;;
       --force)     force=1; shift ;;
+      -h|--help)   usage; exit 0 ;;
       -*) die 2 "open: unknown flag '$1' (usage: oc-poll open <dir> --targets <file> [--since <ts>] [--force])" ;;
       *)  [ -z "$dir" ] || die 2 "open: exactly one <dir> expected, got extra argument '$1'"; dir="$1"; shift ;;
     esac
@@ -347,6 +428,21 @@ cmd_open() {
   [ -n "$dir" ] || die 2 "open: missing <dir> (usage: oc-poll open <dir> --targets <file> [--since <ts>] [--force])"
   [ -n "$targets" ] || die 2 "open: --targets <file> is required — a poll with no frozen target list has no denominator"
   [ -f "$targets" ] || die 2 "open: --targets file not found: $targets"
+  # #443 F-1 (the #383 class, on the OPEN side): a target list that EXISTS but
+  # cannot be READ is a box/IO fault — rc 6 — and NEVER the headerless-list
+  # verdict (rc 2) the read below used to fall through to. Both faults were rc 2
+  # before, so a lane whose list was unreadable was told to go re-derive a
+  # predicate that was fine, while the rediagnosis it was pointed at could not
+  # fix a permissions wall. Absence (rc 2, the line above) and unreadability
+  # (rc 6, here) are DIFFERENT answers — the same line `answer` already draws
+  # (#383; oc-verify-job draws it too).
+  # OC_POLL_FAULT=unreadable makes the branch reachable from the selftest on a
+  # box that runs as root, where DAC override reads a chmod-000 file — the SAME
+  # fault-injection precedent `_oc_target_set` and truncate/rename already use.
+  [ "${OC_POLL_FAULT:-}" = "unreadable" ] \
+    && die 6 "open: target list $targets exists but is UNREADABLE — box/IO fault, not a headerless list (#383)"
+  [ -r "$targets" ] \
+    || die 6 "open: target list $targets exists but is UNREADABLE — box/IO fault, not a headerless list (#383)"
   # The timer and the watcher are ONE feature: `--until` alone would be a
   # deadline nothing enforces (the exact flag-with-no-predicate this tool
   # refuses), and `--notify` alone would wake the poller at no defined instant.
@@ -383,8 +479,15 @@ cmd_open() {
   # one somebody typed from memory, which is exactly how c31 woke 40 lanes,
   # most of them silent for days. An explicit --since is not a substitute --
   # it records the cutoff a HUMAN claims, not the one the predicate ran on.
-  local _first=""
-  IFS= read -r _first < "$targets" || _first=""
+  local _first="" _readrc=0
+  IFS= read -r _first < "$targets" || _readrc=$?
+  # `read` returns 1 at EOF on a file with no trailing newline, and that is NOT
+  # blindness: `_first` carries the line. A NON-EMPTY file whose read returned
+  # nothing at all is a fault of the same class as the -r wall above, so it is
+  # rc 6 too — never the headerless-list verdict.
+  if [ "$_readrc" -ne 0 ] && [ -z "$_first" ] && [ -s "$targets" ]; then
+    die 6 "open: target list $targets exists and is non-empty but could not be READ (read rc=$_readrc) — UNREADABLE, box/IO fault, not a headerless list (#383)"
+  fi
   case "$_first" in
     "# since="*) : ;;
     *) die 2 "open: $targets has no provenance header (line 1 must be '# since=<cutoff> wave_open=<build instant> tool=oc-roster-poll-targets') — build the list with 'oc-roster poll-targets --since <prev close> --wave-open <build instant> --out <file>'; a hand-written target list is the defect this refusal exists to remove" ;;
@@ -414,7 +517,19 @@ cmd_open() {
   [ -n "$_cutoff" ] || _cutoff="$since"
   [ -n "$_clamped" ] || _clamped=0
   mkdir -p "$dir" || die 4 "open: cannot create poll dir: $dir"
-  cp "$targets" "$dir/targets.txt" || die 4 "open: cannot copy $targets -> $dir/targets.txt"
+  # #442: SOURCE AND DESTINATION CAN BE THE SAME FILE, and a bare `cp` refuses
+  # that (“are the same file”) so this verb died rc 4. That is the DOCUMENTED
+  # invocation — hq.md §Duty 4 puts the target list at <cycle>/poll/targets.txt
+  # and hands the same <cycle>/poll to `open`, and `oc-roster poll-targets --out
+  # <cycle>/poll/targets.txt` writes it there — so the guard refused the one
+  # spelling the law carries. When they are one inode the list is ALREADY IN
+  # PLACE: skip the copy, and let the provenance + count checks below run on it
+  # exactly as they do for a staged file (the checks read $dir/targets.txt).
+  if [ "$targets" -ef "$dir/targets.txt" ]; then
+    :   # already in place — same inode, nothing to copy
+  else
+    cp "$targets" "$dir/targets.txt" || die 4 "open: cannot copy $targets -> $dir/targets.txt"
+  fi
   local n tsha ts since_json cutoff_json clamped_json waveopen_json
   # Count TARGETS, not lines: the provenance header is a comment, and a
   # denominator that includes it is off by one on every poll.
@@ -457,7 +572,16 @@ cmd_open() {
   drain_until=$(( until_epoch + drain_s ))
   # poll_id is derived from THIS poll's own frozen bytes + its open instant, so
   # two polls are never confusable in a log and nothing global is consulted.
-  poll_id="$(printf '%s|%s|%s' "$dir" "$ts" "$tsha" | sha256sum | cut -c1-12)"
+  # ONE derivation (#443 F-3): `brief` used to hash the directory path alone, so
+  # the poll the watcher logged and the poll the lane was briefed on carried two
+  # different ids and no log line could be matched to a brief. `--fresh` because
+  # the census was just written and a watch.json beside it (a --force re-open)
+  # may still hold the PREVIOUS poll's id.
+  # The ONE poll id for this poll (#443 F-3) — `poll_id_for`, the same helper
+  # `brief` calls, so watch.json and the lane brief cannot name one poll by two
+  # ids. `--fresh` because the census was just written and a watch.json beside it
+  # (a --force re-open) may still carry the PREVIOUS poll's id.
+  poll_id="$(poll_id_for "$dir" --fresh)"
   wwrite "$dir" "$until_epoch" "$notify" "$poll_id" "$drain_until" 0 "" -1 \
     || die 4 "open: cannot write $dir/watch.json"
   # DETACHED, and deliberately not a child of this process: `setsid` puts the
@@ -538,41 +662,54 @@ _oc_target_set() {
 }
 
 # ---- answer -------------------------------------------------------------------
-cmd_answer() {
-  local dir="" uuid="" body="" replace=0 npos=0
-  while [ $# -gt 0 ]; do
-    case "$1" in
-      --replace) replace=1; shift ;;
-      -*) die 2 "answer: unknown flag '$1' (usage: oc-poll answer <dir> <uuid> <body-file> [--replace])" ;;
-      *) npos=$((npos+1))
-         case "$npos" in
-           1) dir="$1" ;; 2) uuid="$1" ;; 3) body="$1" ;;
-           *) die 2 "answer: unexpected extra argument '$1'" ;;
-         esac
-         shift ;;
-    esac
-  done
-  [ -n "$dir" ]  || die 2 "answer: missing <dir> (usage: oc-poll answer <dir> <uuid> <body-file> [--replace])"
-  [ -n "$uuid" ] || die 2 "answer: missing <uuid>"
-  [ -n "$body" ] || die 2 "answer: missing <body-file>"
-  [ -d "$dir" ]  || die 2 "answer: poll dir not found: $dir (run 'oc-poll open' first)"
-  case "$uuid" in */*|.|..) die 2 "answer: invalid uuid '$uuid' — a uuid names exactly one file, no path separators" ;; esac
-  [ -f "$body" ] || die 2 "answer: body file not found: $body"
-  [ -s "$body" ] || die 2 "answer: body file is empty: $body"
+# THE one write path for an answer. `answer` (one uuid, by hand) and `answer-all`
+# (a cycle's proposals/*.md, swept — #444 C-2) both call _answer_do, so the
+# atomic write, the sha256 round-trip, the index.log row, the provenance verdict
+# and the receipt rule exist in ONE place: a second copy of a write path is a
+# second contract.
+#
+# It RETURNS instead of dying, so a sweep can carry on past one file:
+#   0  receipted (a `receipt:` line was printed)
+#   2  usage/argument fault
+#   3  refused: $dest already exists and --replace was not given
+#   4  write/IO failure — nothing partial left behind
+#   5  recorded but NOT a target: NO receipt line (#391), warning on stderr
+#   6  the target list could not be READ — blindness, not a verdict (#383)
+_answer_do() { # $1=poll dir $2=uuid $3=body-file $4=replace(0|1)
+  local dir="$1" uuid="$2" body="$3" replace="${4:-0}"
+  [ -n "$dir" ]  || { echo "$PROG: answer: missing <dir> (usage: oc-poll answer <dir> <uuid> <body-file> [--replace])" >&2; return 2; }
+  [ -n "$uuid" ] || { echo "$PROG: answer: missing <uuid>" >&2; return 2; }
+  [ -n "$body" ] || { echo "$PROG: answer: missing <body-file>" >&2; return 2; }
+  [ -d "$dir" ]  || { echo "$PROG: answer: poll dir not found: $dir (run 'oc-poll open' first)" >&2; return 2; }
+  case "$uuid" in */*|.|..) echo "$PROG: answer: invalid uuid '$uuid' — a uuid names exactly one file, no path separators" >&2; return 2 ;; esac
+  [ -f "$body" ] || { echo "$PROG: answer: body file not found: $body" >&2; return 2; }
+  [ -s "$body" ] || { echo "$PROG: answer: body file is empty: $body" >&2; return 2; }
+
+  # THE poll-dir predicate (#443 E-3) — the same one status/brief/summary use, so
+  # one directory cannot be a poll to `answer` and not to its neighbour. It also
+  # resolves `<cycle>` -> `<cycle>/poll` (E-2), which is the spelling the Duty-4
+  # recipe uses.
+  _require_poll_dir "$dir" answer
+  dir="$POLL_DIR"
 
   # ---- PROVENANCE: judge this uuid against the frozen target set (#391) -----
   # The set is built by the SAME helper the join's definition matches, from the
-  # poll dir's own targets.txt + wave-*.targets. FOUR outcomes, and the second is
+  # poll dir's own targets.txt + wave-*.targets. THREE outcomes, and the second is
   # the whole point: the answer is written EITHER WAY, because a state that
   # cannot be created cannot be reported (see the block above the helper).
   local tset prov=0 _tsrc
-  tset="$(mktemp "${TMPDIR:-/tmp}/.oc-poll-targets.XXXXXX")" || die 4 "answer: cannot create a temp file for the target set"
+  tset="$(mktemp "${TMPDIR:-/tmp}/.oc-poll-targets.XXXXXX")" || { echo "$PROG: answer: cannot create a temp file for the target set" >&2; return 4; }
   _oc_target_set "$dir" "$tset"; _tsrc=$?
   case "$_tsrc" in
     3) rm -f "$tset"
-       die 2 "answer: no targets.txt in $dir — not a poll directory (a poll is created by 'oc-poll open'; with no frozen target list there is no denominator to answer into)" ;;
+       # _require_poll_dir already asserted targets.txt above, so this is only
+       # reachable if the file vanished mid-flight, and the message deliberately
+       # does NOT restate the predicate — there is exactly one copy of it (#443).
+       echo "$PROG: answer: targets.txt disappeared from $dir after the poll-dir check — nothing to answer into" >&2
+       return 2 ;;
     1) rm -f "$tset"
-       die 6 "answer: UNREADABLE target list in $dir — could not READ targets.txt/wave-*.targets, so this verb cannot tell whether '$uuid' was ever minted. NOTHING was written. This is a box/instrument fault (permissions, IO), NOT a verdict on the uuid: retry the answer, and do NOT re-open the poll on the strength of this read (#383: absence and unreadability are different answers, and a blind read must never be turned into an absence verdict)." ;;
+       echo "$PROG: answer: UNREADABLE target list in $dir — could not READ targets.txt/wave-*.targets, so this verb cannot tell whether '$uuid' was ever minted. NOTHING was written. This is a box/instrument fault (permissions, IO), NOT a verdict on the uuid: retry the answer, and do NOT re-open the poll on the strength of this read (#383: absence and unreadability are different answers, and a blind read must never be turned into an absence verdict)." >&2
+       return 6 ;;
   esac
   # `--`: a uuid is never an option, and grep's usage on STDOUT would corrupt a
   # caller's parse of this verb's output. The rc is READ, not discarded: grep 1
@@ -583,40 +720,43 @@ cmd_answer() {
     0) prov=0 ;;   # IN the target set, delivered or not -> accepted and receipted
     1) prov=1 ;;   # ABSENT from a list that WAS READ -> accepted and ANNOUNCED
     *) rm -f "$tset"
-       die 6 "answer: UNREADABLE target list in $dir — the target set was built but could not be searched for '$uuid'. NOTHING was written. This is a box/instrument fault, NOT a verdict on the uuid: retry (#383)." ;;
+       echo "$PROG: answer: UNREADABLE target list in $dir — the target set was built but could not be searched for '$uuid'. NOTHING was written. This is a box/instrument fault, NOT a verdict on the uuid: retry (#383)." >&2
+       return 6 ;;
   esac
   rm -f "$tset"
 
   local dest="$dir/$uuid.md" src_sha src_bytes tmp rsum ts note=""
   if [ -e "$dest" ] && [ "$replace" = 0 ]; then
-    die 3 "answer: $dest already exists — refusing to overwrite; pass --replace (it APPENDS a new index.log row instead of erasing the old one)"
+    echo "$PROG: answer: $dest already exists — refusing to overwrite; pass --replace (it APPENDS a new index.log row instead of erasing the old one)" >&2
+    return 3
   fi
-  src_sha="$(sha "$body")"; [ -n "$src_sha" ] || die 4 "answer: cannot hash body file: $body"
+  src_sha="$(sha "$body")"; [ -n "$src_sha" ] || { echo "$PROG: answer: cannot hash body file: $body" >&2; return 4; }
   src_bytes="$(wc -c < "$body" | tr -d ' ')"
 
   # temp file in the SAME directory: rename is atomic only within one filesystem
-  tmp="$(mktemp "$dir/.oc-poll-tmp.XXXXXX")" || die 4 "answer: cannot create temp file in $dir"
+  tmp="$(mktemp "$dir/.oc-poll-tmp.XXXXXX")" || { echo "$PROG: answer: cannot create temp file in $dir" >&2; return 4; }
   case "${OC_POLL_FAULT:-}" in
-    truncate) head -c "$(( src_bytes / 2 ))" "$body" > "$tmp" || { rm -f "$tmp"; die 4 "answer: temp write failed (truncated write)"; } ;;
-    *)        cat "$body" > "$tmp" || { rm -f "$tmp"; die 4 "answer: temp write failed: $tmp"; } ;;
+    truncate) head -c "$(( src_bytes / 2 ))" "$body" > "$tmp" || { rm -f "$tmp"; echo "$PROG: answer: temp write failed (truncated write)" >&2; return 4; } ;;
+    *)        cat "$body" > "$tmp" || { rm -f "$tmp"; echo "$PROG: answer: temp write failed: $tmp" >&2; return 4; } ;;
   esac
   # verification BEFORE the rename — a short write must never reach the answer name
   rsum="$(sha "$tmp")"
   if [ "$rsum" != "$src_sha" ]; then
     rm -f "$tmp"
-    die 4 "answer: write verification failed ($src_sha vs ${rsum:-unreadable}) — $dest untouched, no partial file left"
+    echo "$PROG: answer: write verification failed ($src_sha vs ${rsum:-unreadable}) — $dest untouched, no partial file left" >&2
+    return 4
   fi
   if [ "${OC_POLL_FAULT:-}" = "rename" ]; then
-    rm -f "$tmp"; die 4 "answer: rename stage failed (injected fault) — $dest untouched, no temp file left"
+    rm -f "$tmp"; echo "$PROG: answer: rename stage failed (injected fault) — $dest untouched, no temp file left" >&2; return 4
   fi
-  mv -f "$tmp" "$dest" || { rm -f "$tmp"; die 4 "answer: rename failed: $tmp -> $dest"; }
+  mv -f "$tmp" "$dest" || { rm -f "$tmp"; echo "$PROG: answer: rename failed: $tmp -> $dest" >&2; return 4; }
   # re-read AFTER the rename: storage is not trusted until the bytes round-trip
   rsum="$(sha "$dest")"
-  [ "$rsum" = "$src_sha" ] || die 4 "answer: re-read sha256 mismatch ($src_sha vs ${rsum:-unreadable}) — storage NOT trusted, treat the answer as unwritten"
+  [ "$rsum" = "$src_sha" ] || { echo "$PROG: answer: re-read sha256 mismatch ($src_sha vs ${rsum:-unreadable}) — storage NOT trusted, treat the answer as unwritten" >&2; return 4; }
   ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   [ "$replace" = 1 ] && note=" (replace)"
   printf '%s|%s|%s|%s\n' "$ts" "$uuid" "$src_sha" "$src_bytes" >> "$dir/index.log" \
-    || die 4 "answer: index append failed: $dir/index.log"
+    || { echo "$PROG: answer: index append failed: $dir/index.log" >&2; return 4; }
   echo "answered: uuid=$uuid path=$dest bytes=$src_bytes sha256=$src_sha$note"
   # THE RECEIPT LINE IS THE LANE'S SELF-CHECK (#382). `oc-poll brief` prescribes
   # exactly this shape (`receipt: <uuid> sha256=<hex> bytes=<n>`), so a lane
@@ -638,7 +778,150 @@ cmd_answer() {
   fi
   echo "receipt-raw: $ts|$uuid|$src_sha|$src_bytes"
   echo "$PROG: answer: PROVENANCE '$uuid' is NOT in this poll's frozen target list (targets.txt / wave-*.targets) — the answer and its index.log row WERE written, so the join reports it under answered-but-not-targeted, but NO receipt line is minted: this uuid was never a target of this poll, so a receipt for it would be the #391 defect (an answer entering the census for a lane the fence never delivered). rc 5." >&2
-  exit 5
+  return 5
+}
+
+cmd_answer() {
+  local dir="" uuid="" body="" replace=0 npos=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -h|--help) usage; exit 0 ;;
+      --replace) replace=1; shift ;;
+      -*) die 2 "answer: unknown flag '$1' (usage: oc-poll answer <dir> <uuid> <body-file> [--replace])" ;;
+      *) npos=$((npos+1))
+         case "$npos" in
+           1) dir="$1" ;; 2) uuid="$1" ;; 3) body="$1" ;;
+           *) die 2 "answer: unexpected extra argument '$1'" ;;
+         esac
+         shift ;;
+    esac
+  done
+  _answer_do "$dir" "$uuid" "$body" "$replace"
+  exit $?
+}
+
+# ---- answer-all (#444 C-2) -----------------------------------------------------
+# THE ANSWER HALF WAS DEAD. Of 13 logged oc-poll rows, `answer` never appeared
+# once: lanes hand-wrote proposals/*.md — the file the old brief told them to
+# write — and no receipt was ever minted, so a cycle could read `answered=0` with
+# two lane files sitting in proposals/. A verb nobody can remember from a brief
+# is not a protocol; a sweep of a directory is.
+#
+# It resolves the poll dir exactly as every verb does (#443 E-2) and runs each
+# `<uuid>.md` in <proposals-dir> through _answer_do: the SAME write path, the
+# SAME provenance fence, the SAME rc meanings, one copy. A proposal that is
+# already answered is left alone (rc 3) unless --replace is given — re-writing an
+# answer is an explicit act, never a side effect of re-running a sweep.
+#
+# rc: 0 every proposal is receipted (already-answered counts as answered)
+#     2 usage / proposals dir missing   4 a write failed
+#     5 a proposal was recorded but is NOT a target (no receipt line, #391)
+#     6 the target list is unreadable — nothing was written
+cmd_answer_all() {
+  local dir="" propdir="" replace=0 npos=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -h|--help) usage; exit 0 ;;
+      --replace) replace=1; shift ;;
+      -*) die 2 "answer-all: unknown flag '$1' (usage: oc-poll answer-all <cycle> <proposals-dir> [--replace])" ;;
+      *) npos=$((npos+1))
+         case "$npos" in
+           1) dir="$1" ;; 2) propdir="$1" ;;
+           *) die 2 "answer-all: unexpected extra argument '$1'" ;;
+         esac
+         shift ;;
+    esac
+  done
+  [ -n "$dir" ]     || die 2 "answer-all: missing <cycle> (usage: oc-poll answer-all <cycle> <proposals-dir> [--replace])"
+  [ -n "$propdir" ] || die 2 "answer-all: missing <proposals-dir> (usage: oc-poll answer-all <cycle> <proposals-dir> [--replace])"
+  _require_poll_dir "$dir" answer-all
+  local pdir="$POLL_DIR"
+  [ -d "$propdir" ] || die 2 "answer-all: proposals dir not found: $propdir"
+  local f b rc=0 done_n=0 already_n=0 unt_n=0 fail_n=0
+  for f in "$propdir"/*.md; do
+    [ -f "$f" ] || continue
+    b="$(basename "$f" .md)"
+    # A proposal is uuid-KEYED. Anything else in the directory (a summary, an
+    # index, a README a lane dropped) is not an answer, and is NAMED as skipped
+    # rather than written under a name no lane could ever be keyed by.
+    case "$b" in
+      ????????-????-????-????-????????????) : ;;
+      *) echo "$PROG: answer-all: $f is not a uuid-keyed proposal — skipped" >&2; continue ;;
+    esac
+    case "$b" in
+      *[!0-9a-f-]*) echo "$PROG: answer-all: $f is not uuid-shaped — skipped" >&2; continue ;;
+    esac
+    if [ ! -s "$f" ]; then
+      echo "$PROG: answer-all: $f is empty — skipped" >&2
+      fail_n=$((fail_n+1)); continue
+    fi
+    _answer_do "$pdir" "$b" "$f" "$replace"; rc=$?
+    case "$rc" in
+      0) done_n=$((done_n+1)) ;;
+      3) already_n=$((already_n+1)) ;;
+      5) unt_n=$((unt_n+1)) ;;
+      6) echo "$PROG: answer-all: target list UNREADABLE — nothing more written" >&2; exit 6 ;;
+      *) fail_n=$((fail_n+1)) ;;
+    esac
+  done
+  echo "answer-all: dir=$pdir proposals=$propdir answered=$done_n already=$already_n untargeted=$unt_n failed=$fail_n"
+  [ "$fail_n" -gt 0 ] && exit 4
+  [ "$unt_n" -gt 0 ] && exit 5
+  return 0
+}
+
+# ---- intake (#444 C-1) ---------------------------------------------------------
+# THE DUTY-4 INTAKE READ, AS A VERB. hq.md:251-262 says in as many words that the
+# intake read is a JOIN ACROSS poll/ AND proposals/ that no single oc-poll
+# invocation performs, and then prescribes it as four manual counts plus a delta.
+# That is deterministic arithmetic over two directories: "no verb does it" meant
+# every cycle recomputed it by hand, differently, with `|proposals/*.md ∖ *.bak
+# sidecars|` as prose for a subtraction nobody could see.
+#
+# `intake <cycle>` resolves the poll dir the way every verb now does (#443 E-2)
+# and prints ONE line:
+#   targeted=N filed=M answered=K backed_up=B delta=N-M
+# where
+#   targeted  the poll's frozen denominator — the join's own count, so this
+#             number can never disagree with `status`
+#   filed     `<proposals-dir>/*.md` with `*.bak` sidecars EXCLUDED (a pre-image
+#             sitting beside its file is the same proposal counted twice)
+#   answered  index.log receipts, FENCED on that same target list: the join's
+#             count, never the file count — a file with no receipt row is NOT an
+#             answer, which is #382/#391 read as arithmetic
+#   backed_up `*.bak` sidecars present beside them (named, never counted filed)
+#   delta     targeted − filed: the lanes that were never even sent a file
+# rc 0 with the line; rc 2 when the poll dir does not resolve.
+cmd_intake() {
+  local dir="" npos=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -h|--help) usage; exit 0 ;;
+      -*) die 2 "intake: unknown flag '$1' (usage: oc-poll intake <cycle>)" ;;
+      *) npos=$((npos+1)); [ "$npos" -le 1 ] || die 2 "intake: exactly one <cycle> expected, got extra argument '$1'"; dir="$1"; shift ;;
+    esac
+  done
+  [ -n "$dir" ] || die 2 "intake: missing <cycle> (usage: oc-poll intake <cycle>)"
+  _require_poll_dir "$dir" intake
+  local pdir="$POLL_DIR" propdir="" f filed=0 backed=0
+  # The proposals dir belongs to the CYCLE, not to poll/: <cycle>/proposals when
+  # <cycle> was named, and ../proposals when the poll/ subdirectory was.
+  if [ -d "$dir/proposals" ]; then propdir="$dir/proposals"
+  elif [ -d "$pdir/../proposals" ]; then propdir="$pdir/../proposals"; fi
+  if [ -n "$propdir" ]; then
+    for f in "$propdir"/*.md; do
+      [ -f "$f" ] || continue
+      case "$f" in *.bak.md) continue ;; esac
+      filed=$((filed+1))
+    done
+    for f in "$propdir"/*.bak; do
+      [ -f "$f" ] || continue
+      backed=$((backed+1))
+    done
+  fi
+  _poll_join "$pdir" intake
+  echo "targeted=$NT filed=$filed answered=$NA backed_up=$backed delta=$(( NT - filed ))"
+  _poll_release
 }
 
 # ---- the join ------------------------------------------------------------------
@@ -652,14 +935,16 @@ cmd_answer() {
 # GLOBAL (W plus the NT/ND/NA… counts) because the EXIT trap fires after the
 # function returns and `set -u` would abort the cleanup on an unbound local.
 _poll_join() {
-  local dir="$1"
+  # A directory with no targets.txt is not a poll directory, and printing
+  # targeted=0 for it is a clean, confident, FALSE zero at rc 0 (#74). The
+  # caller almost always passed the CYCLE dir where the POLL dir was meant — so
+  # this is the ONE predicate (#443 E-3) and it resolves <cycle> -> <cycle>/poll
+  # (E-2) instead of refusing the spelling the law hands us.
+  _require_poll_dir "$1" "${2:-status}"
+  local dir="$POLL_DIR"
   # A previous pass may have left its scratch dir (the watcher calls this in a
   # loop, and an EXIT trap only fires when the PROCESS ends).
   _poll_release
-  # A directory with no targets.txt is not a poll directory, and printing
-  # targeted=0 for it is a clean, confident, FALSE zero at rc 0 (#74). The
-  # caller almost always passed the CYCLE dir where the POLL dir was meant.
-  [ -f "$dir/targets.txt" ] || die 2 "status: no targets.txt in $dir — not a poll directory (pass the poll/ subdirectory written by \`oc-poll open\`)"
 
   local f fanout_run own_sent=0 _propdir=""
   # oc-notify-fanout's default wave store is $SKILL_DIR/run, NOT the poll dir —
@@ -886,12 +1171,16 @@ cmd_status() {
   while [ $# -gt 0 ]; do
     case "$1" in
       --json) json=1; shift ;;
+      -h|--help) usage; exit 0 ;;
       -*) die 2 "status: unknown flag '$1' (usage: oc-poll status <dir> [--json])" ;;
       *) npos=$((npos+1)); [ "$npos" -le 1 ] || die 2 "status: exactly one <dir> expected, got extra argument '$1'"; dir="$1"; shift ;;
     esac
   done
   [ -n "$dir" ] || die 2 "status: missing <dir> (usage: oc-poll status <dir> [--json])"
   [ -d "$dir" ] || die 2 "status: poll dir not found: $dir"
+  # Resolve FIRST: `<cycle>` and `<cycle>/poll` are one poll (#443 E-2), and the
+  # resolved dir is what the json printer below reads.
+  _require_poll_dir "$dir" status; dir="$POLL_DIR"
   _poll_join "$dir"
   if [ "$json" = 1 ]; then
     _poll_json "$dir"
@@ -939,12 +1228,14 @@ cmd_summary() {
       --json)    json=1; shift ;;
       --write)   write=1; shift ;;
       --partial) partial=1; shift ;;
+      -h|--help) usage; exit 0 ;;
       -*) die 2 "summary: unknown flag '$1' (usage: oc-poll summary <dir> [--json] [--write] [--partial])" ;;
       *) npos=$((npos+1)); [ "$npos" -le 1 ] || die 2 "summary: exactly one <dir> expected, got extra argument '$1'"; dir="$1"; shift ;;
     esac
   done
   [ -n "$dir" ] || die 2 "summary: missing <dir> (usage: oc-poll summary <dir> [--json] [--write] [--partial])"
   [ -d "$dir" ] || die 2 "summary: poll dir not found: $dir"
+  _require_poll_dir "$dir" summary; dir="$POLL_DIR"
   _poll_join "$dir"
   local pj="false"; [ "$partial" = 1 ] && pj="true"
   if [ "$write" = 1 ]; then
@@ -1013,17 +1304,20 @@ cmd_summary() {
 # open. The selftest asserts the absence, because a brief is text nobody
 # re-reads before sending.
 cmd_brief() {
+  if [ $# -eq 1 ] && { [ "$1" = "-h" ] || [ "$1" = "--help" ]; }; then usage; exit 0; fi
   [ $# -eq 1 ] || die 2 "brief: exactly one <dir> expected (usage: oc-poll brief <dir>)"
   local dir="$1"
   [ -n "$dir" ] || die 2 "brief: missing <dir> (usage: oc-poll brief <dir>)"
   [ -d "$dir" ] || die 2 "brief: poll dir not found: $dir"
-  [ -f "$dir/census.json" ] || die 2 "brief: no census.json in $dir — not a poll directory (run 'oc-poll open' first)"
+  # ONE predicate (#443 E-3): `brief` used to test census.json alone, so a dir
+  # with a census and no target list was a poll to this verb and not to `status`.
+  _require_poll_dir "$dir" brief; dir="$POLL_DIR"
   local abs pid
   abs="$(cd "$dir" && pwd)" || die 2 "brief: cannot resolve $dir"
-  # The poll id is derived from the poll's OWN frozen bytes — never from a clock
-  # and never from watch.json, so two polls are distinguishable without either
-  # of them knowing when the other ends.
-  pid="$(printf '%s' "$abs" | sha256sum | cut -c1-12)"
+  # ONE poll id (#443 F-3): `poll_id_for`, the same helper `open` writes into
+  # watch.json — the path-only hash here meant the poller's watcher and the
+  # lane's brief named one poll by two ids.
+  pid="$(poll_id_for "$abs")"
   cat <<BRIEF
 POLL ${pid} — answer required
 
@@ -1097,10 +1391,12 @@ _poll_wake() { # $1=dir $2=session $3=reason
 # gap between wakes (OC_POLL_WAKE_FLOOR, default 60s; 0 disables it) — the floor
 # delays a wake, it never drops one.
 cmd_watch() {
+  if [ $# -eq 1 ] && { [ "$1" = "-h" ] || [ "$1" = "--help" ]; }; then usage; exit 0; fi
   [ $# -eq 1 ] || die 2 "watch: exactly one <dir> expected (internal verb; spawned by 'oc-poll open --notify')"
   local dir="$1"
   [ -n "$dir" ] || die 2 "watch: missing <dir>"
   [ -d "$dir" ] || die 2 "watch: poll dir not found: $dir"
+  _require_poll_dir "$dir" watch; dir="$POLL_DIR"
   local wj="$dir/watch.json"
   [ -f "$wj" ] || die 2 "watch: no watch.json in $dir — this verb is spawned by 'oc-poll open --until <dur> --notify <uuid>', never called by hand on a legacy poll"
   local until_epoch notify_session drain_until notified interval floor
@@ -1922,6 +2218,144 @@ STUBEOF
   o="$(bash "$ME" brief "$D29" 2>&1)"; chk "29h-brief-rc" 0 $?
   has "$o" "exits 5" "29h-brief-explains-the-provenance-exit"
 
+  # --- arm 2b (#442): the target list IS the destination ----------------------
+  # Duty 4 hands `open` the very file the roster builder just wrote into place
+  # (`<cycle>/poll/targets.txt`), so SOURCE and DESTINATION are one inode. A bare
+  # `cp` refuses that with rc 4 ("are the same file") — the poll could not be
+  # opened at all in the one spelling the law carries. With the pair in place the
+  # copy is SKIPPED (not silently re-derived) and every check below still runs on
+  # the same bytes: the sha is unchanged and `status` reports the same target
+  # count as the staged-file path.
+  D2b="$T/p2b"; mkdir -p "$D2b"; tlist "$D2b/targets.txt" "$A" "$B"
+  s2b="$(sha1 "$D2b/targets.txt")"
+  o="$(bash "$ME" open "$D2b" --targets "$D2b/targets.txt" --force 2>&1)"; chk "2b-same-inode-open-rc" 0 $?
+  has "$o" "targets=2" "2b-same-inode-counts-the-targets"
+  eqv "2b-same-inode-bytes-unchanged" "$s2b" "$(sha1 "$D2b/targets.txt")"
+  has "$(cat "$D2b/census.json")" "\"targets_sha256\": \"$s2b\"" "2b-census-records-the-same-sha"
+  has "$(bash "$ME" status "$D2b" 2>&1)" "targeted=2 delivered=0 answered=0" "2b-same-inode-status-sees-the-same-targeted"
+
+  # --- arm 2c (#443 F-1): an UNREADABLE target list is rc 6, not rc 2 --------
+  # #383's line, on the OPEN side. A list that EXISTS and cannot be READ is a
+  # box/IO fault; before this it fell through the header read to the headerless
+  # verdict, so a lane was told to re-derive a predicate that was fine while the
+  # rediagnosis it was pointed at could not fix a permissions wall. rc 6 AND the
+  # word UNREADABLE, because an rc alone cannot say which of the two it was.
+  tlist "$T/t2c.txt" "$A"
+  o="$(OC_POLL_FAULT=unreadable bash "$ME" open "$T/p2c" --targets "$T/t2c.txt" 2>&1)"; chk "2c-unreadable-open-rc" 6 $?
+  has "$o" "UNREADABLE" "2c-unreadable-open-says-unreadable"
+  hasnt "$o" "provenance header" "2c-unreadable-is-not-the-headerless-verdict"
+  [ -e "$T/p2c/census.json" ] && { F=$((F+1)); echo "  FAIL oc-poll - 2c-unreadable-writes-no-census" >&2; } || P=$((P+1))
+  # POSITIVE CONTROL: with the fault off the SAME list opens rc 0, so 2c is not
+  # passing on a tool that refuses every list.
+  o="$(bash "$ME" open "$T/p2c" --targets "$T/t2c.txt" 2>&1)"; chk "2c-control-readable-rc" 0 $?
+
+  # --- arm 2d (#443 F-2): EVERY verb answers -h|--help with rc 0 --------------
+  # A verb whose only help is the top-level usage is a verb a lane guesses at.
+  # rc 0 (not 2) is the contract: asking for help is not an argument error.
+  for v in open answer answer-all status summary intake brief watch; do
+    o="$(bash "$ME" "$v" --help 2>&1)"; chk "2d-$v-help-rc" 0 $?
+    has "$o" "oc-poll $v " "2d-$v-help-names-the-verb"
+  done
+
+  # --- arm 2e (#443 E-2): <cycle> and <cycle>/poll are ONE poll --------------
+  # hq.md §Duty 4 reaches for `oc-poll status <cycle>` while the poll lives in
+  # <cycle>/poll, and the old predicate refused exactly that spelling (rc 2,
+  # c32 measured) naming a file that WAS there — in the subdirectory. The
+  # resolution is printed, because a verb that quietly reads a different
+  # directory than the one it was handed must say so.
+  D2e="$T/p2e"; mkdir -p "$D2e/poll"; tlist "$T/t2e.txt" "$A" "$B"
+  bash "$ME" open "$D2e/poll" --targets "$T/t2e.txt" >/dev/null 2>&1; chk "2e-open-in-poll-subdir" 0 $?
+  o="$(bash "$ME" status "$D2e" 2>&1)"; chk "2e-status-cycle-rc" 0 $?
+  has "$o" "using $D2e/poll" "2e-status-names-the-resolved-dir"
+  has "$o" "targeted=2" "2e-status-reads-the-resolved-poll"
+  o="$(bash "$ME" brief "$D2e" 2>&1)"; chk "2e-brief-cycle-rc" 0 $?
+  has "$o" "POLL " "2e-brief-resolves-the-cycle-too"
+  # and the resolved path is the SAME poll the explicit path names
+  eqv "2e-status-identical-via-both-spellings" "$(bash "$ME" status "$D2e" 2>/dev/null)" "$(bash "$ME" status "$D2e/poll" 2>/dev/null)"
+
+  # --- arm 2f (#443 E-3): ONE predicate — BOTH frozen files -------------------
+  # A census with no target list is not a poll: `brief` used to accept it while
+  # `status` refused it, so one directory was a poll to one verb and not to its
+  # neighbour. Both must refuse, rc 2, and the refusal may not name a file that
+  # is actually present.
+  D2f="$T/p2f"; mkdir -p "$D2f"; cp "$D2b/census.json" "$D2f/census.json"
+  o="$(bash "$ME" status "$D2f" 2>&1)"; chk "2f-status-census-only-rc" 2 $?
+  has "$o" "not a poll directory" "2f-status-census-only-says-why"
+  o="$(bash "$ME" brief "$D2f" 2>&1)"; chk "2f-brief-census-only-rc" 2 $?
+  has "$o" "not a poll directory" "2f-brief-census-only-says-why"
+  # the mirror image: targets.txt with no census is refused by BOTH too, so the
+  # predicate is "targets AND census" and not "census only" in disguise
+  D2g="$T/p2g"; mkdir -p "$D2g"; cp "$D2b/targets.txt" "$D2g/targets.txt"
+  bash "$ME" status "$D2g" >/dev/null 2>&1; chk "2g-status-targets-only-rc" 2 $?
+  bash "$ME" brief  "$D2g" >/dev/null 2>&1; chk "2g-brief-targets-only-rc"  2 $?
+
+  # --- arm 2h (#443 F-3): ONE poll id — brief names the id watch.json froze ---
+  # `open` derived the id from the poll's own frozen bytes AND its open instant
+  # and wrote it into watch.json; `brief` hashed the path alone — so the
+  # poller's watcher and the lane's own brief named one poll by two ids and no
+  # log line could be matched to a brief.
+  D2h="$T/p2h"; tlist "$T/t2h.txt" "$A"
+  bash "$ME" open "$D2h" --targets "$T/t2h.txt" --until 1s --notify "$S1" --drain 1s >/dev/null 2>&1
+  chk "2h-open" 0 $?
+  pid_watch="$(sed -n 's/.*"poll_id":[[:space:]]*"\([^"]*\)".*/\1/p' "$D2h/watch.json" | head -n 1)"
+  pid_brief="$(bash "$ME" brief "$D2h" 2>/dev/null | sed -n 's/^POLL \([0-9a-f]*\) —.*/\1/p' | head -n 1)"
+  eqv "2h-brief-names-the-watch-poll-id" "$pid_watch" "$pid_brief"
+  if [ -n "$pid_watch" ]; then P=$((P+1)); else F=$((F+1)); echo "  FAIL oc-poll - 2h-watch-json-carries-a-poll-id" >&2; fi
+  waitfor "$(waitbudget)" wgone "$D2h"; chk "2h-watcher-exits" 0 $?
+
+  # --- arm 2i (#444 C-2): answer-all sweeps a cycle's proposals ---------------
+  # Of 13 logged oc-poll rows `answer` never appeared once: lanes hand-wrote
+  # proposals/*.md and no receipt was ever minted, so a cycle read answered=0
+  # with the files sitting right there. The sweep goes through the SAME write
+  # path, so a target is receipted and a NON-target gets rc 5 with no receipt.
+  D2i="$T/p2i"; mkdir -p "$D2i/poll" "$D2i/proposals"
+  tlist "$T/t2i.txt" "$A" "$B"
+  bash "$ME" open "$D2i/poll" --targets "$T/t2i.txt" >/dev/null 2>&1; chk "2i-open" 0 $?
+  cp "$T/bodyA.md" "$D2i/proposals/$A.md"
+  cp "$T/bodyB.md" "$D2i/proposals/$B.md"
+  printf 'pre-image\n' > "$D2i/proposals/$A.md.bak"
+  printf 'not a proposal\n' > "$D2i/proposals/README.md"
+  o="$(bash "$ME" answer-all "$D2i" "$D2i/proposals" 2>&1)"; chk "2i-answer-all-rc" 0 $?
+  eqv "2i-two-receipts" "2" "$(grep -cF "receipt: " <<< "$o")"
+  has "$o" "receipt: $A sha256=" "2i-receipts-the-target-a"
+  has "$o" "receipt: $B sha256=" "2i-receipts-the-target-b"
+  has "$o" "not a uuid-keyed proposal — skipped" "2i-names-the-skipped-file"
+  has "$o" "answered=2" "2i-summary-counts-the-answers"
+  eqv "2i-index-rows-written" "2" "$(wc -l < "$D2i/poll/index.log" | tr -d ' ')"
+  # idempotent: a second sweep writes NOTHING new (rc 3 per file, summary says
+  # already=2) — re-running a sweep must not be able to double-count a poll
+  o="$(bash "$ME" answer-all "$D2i" "$D2i/proposals" 2>&1)"; chk "2i-second-sweep-rc" 0 $?
+  has "$o" "already=2" "2i-second-sweep-reports-already-answered"
+  eqv "2i-second-sweep-adds-no-row" "2" "$(wc -l < "$D2i/poll/index.log" | tr -d ' ')"
+  # a NON-target proposal is recorded but NOT receipted: rc 5, no `receipt:` line
+  printf 'x\n' > "$D2i/proposals/$Z.md"
+  cp "$T/bodyZ.md" "$D2i/proposals/$Z.md"
+  o="$(bash "$ME" answer-all "$D2i" "$D2i/proposals" 2>&1)"; chk "2i-nontarget-sweep-rc" 5 $?
+  hasnt "$o" "receipt: $Z" "2i-nontarget-proposal-gets-no-receipt"
+
+  # --- arm 2j (#444 C-1): intake is the Duty-4 join in ONE line --------------
+  # hq.md says the intake read is a join across poll/ and proposals/ that NO
+  # oc-poll invocation performs, then prescribes four counts and a delta by
+  # hand. Deterministic arithmetic over two directories belongs in the tool:
+  # targeted=N filed=M answered=K backed_up=B delta=N-M.
+  D2j="$T/p2j"; mkdir -p "$D2j/poll" "$D2j/proposals"
+  tlist "$T/t2j.txt" "$A" "$B" "$C"
+  bash "$ME" open "$D2j/poll" --targets "$T/t2j.txt" >/dev/null 2>&1; chk "2j-open" 0 $?
+  cp "$T/bodyA.md" "$D2j/proposals/$A.md"
+  cp "$T/bodyB.md" "$D2j/proposals/$B.md"
+  printf 'pre-image\n' > "$D2j/proposals/$A.md.bak"
+  o="$(bash "$ME" intake "$D2j" 2>&1)"; chk "2j-intake-rc" 0 $?
+  has "$o" "targeted=3 filed=2 answered=0 backed_up=1 delta=1" "2j-intake-line"
+  # `answered` is the RECEIPT count, never the file count: two proposals on
+  # disk and answered STILL 0, because no index row exists yet (#382/#391 read
+  # as arithmetic). A file-count implementation reddens here.
+  bash "$ME" answer-all "$D2j" "$D2j/proposals" >/dev/null 2>&1; chk "2j-answer-all" 0 $?
+  o="$(bash "$ME" intake "$D2j" 2>&1)"; chk "2j-intake-after-rc" 0 $?
+  has "$o" "targeted=3 filed=2 answered=2 backed_up=1 delta=1" "2j-intake-counts-receipts-not-files"
+  # intake on a non-poll dir is the SAME refusal as every other verb (one
+  # predicate, #443 E-3) and never a confident targeted=0 at rc 0
+  bash "$ME" intake "$T" >/dev/null 2>&1; chk "2j-intake-non-poll-rc" 2 $?
+
   # --- rc contract: --help is 0 ----------------------------------------------
   bash "$ME" --help >/dev/null 2>&1; chk "help-rc" 0 $?
   bash "$ME" bogus >/dev/null 2>&1;  chk "unknown-verb-rc" 2 $?
@@ -1937,11 +2371,13 @@ case "${1:-}" in
   --selftest|selftest)  cmd_selftest ;;
   open)                 shift; cmd_open "$@" ;;
   answer)               shift; cmd_answer "$@" ;;
+  answer-all)           shift; cmd_answer_all "$@" ;;
+  intake)               shift; cmd_intake "$@" ;;
   status)               shift; cmd_status "$@" ;;
   summary)              shift; cmd_summary "$@" ;;
   brief)                shift; cmd_brief "$@" ;;
   watch)                shift; cmd_watch "$@" ;;
-  "")                   die 2 "missing verb (usage: oc-poll open|answer|status|summary|brief|watch <dir> ...)";;
-  *)                    die 2 "unknown verb '$1' (usage: oc-poll open|answer|status|summary|brief|watch <dir> ...)";;
+  "")                   die 2 "missing verb (usage: oc-poll open|answer|answer-all|status|summary|intake|brief|watch <dir> ...)";;
+  *)                    die 2 "unknown verb '$1' (usage: oc-poll open|answer|answer-all|status|summary|intake|brief|watch <dir> ...)";;
 esac
 exit 0
