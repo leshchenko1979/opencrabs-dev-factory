@@ -123,7 +123,7 @@ and it is still mandatory:
    are sourced by 16 files. A new logging/notify/snapshot/claim helper that
    duplicates one of these is a defect, not a feature; if the existing helper
    almost fits, extend it rather than forking a parallel one.
-4. **Logging goes through `lib/oc-log.sh`** — every tool in `tools/` appends its
+4. **Logging goes through `tools/lib/oc-log.sh`** — every tool in `tools/` appends its
    one JSONL line on exit through it. Hand-rolled JSONL writes drift from the
    schema at `tools/docs/RC-CONTRACT.md` §Unified tools log.
 5. **rc semantics are contract, not preference.** Check the register before
