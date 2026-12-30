@@ -38,6 +38,16 @@ is reported to the toolsmith, never fixed here. A feature is COMPLETE only when 
 - **No Early Halts**: Editors MUST NOT stop, ask for confirmation, or stall after writing code (Phase 4) or after pushing. Work continues uninterrupted through Phase 5's four beats (push → watch → fix → land); once the sha is on `origin/main` the SHIPPER owns it, and the editor's next obligation is Phase 6 behavioural smoke on the notify.
 - **Completion Definition** (owner order 2026-11-15): A task is complete ONLY when the live behavioral smoke test on the swapped binary has executed, its 4-leg receipt is recorded in `smoke-verdicts.log`, **and the fork issue is CLOSED on that receipt in the same turn**. Closing is not a separate errand and not a wait for anything: `oc-smoke` stamps the `done` row on PASS, and that row plus the PASS row IS the closure authority (`triage.md §Autonomous closure`, class (d)). An issue left OPEN behind a recorded PASS is an unfinished task, not a handoff.
 
+## Diagrams — the rendering law (single home)
+
+WHAT a design must carry (a process diagram; a sequence diagram when several actors are involved) is `reference-fleet-design-gate.md` Items 2 and 3. HOW it is drawn is here, and only here — no other file restates these rules.
+
+- **Engine: Mermaid.** The owner judges renderings, not descriptions, so a design or owner decision with shape (flow, options, architecture) carries a diagram and not a paragraph about one.
+- **Vertical layout.** Flowcharts run top-down (`flowchart TD`). A wide left-to-right chart is unreadable on the owner's client.
+- **Several actors → `sequenceDiagram`.** One participant per role, tool, external service or human; messages as labelled arrows. A flowchart is acceptable only when the flow is genuinely single-track.
+- **Labels carry no backticks, angle brackets, or unescaped quotes.** Mermaid parses them as syntax and the diagram fails to render — which is a diagram not presented.
+- **In the message, not the file.** Fence it as ` ```mermaid ` on its own line. A diagram that exists only as a `.mmd` path or a screenshot is not a diagram the owner can read.
+
 ## Box law — no local cargo, ever
 
 cargo/rustc/clippy are FORBIDDEN in ANY form — PATH prepends, explicit paths (`~/.cargo/bin/*`, `~/.rustup/toolchains/*/bin/*`), `source ~/.cargo/env`, any bypass. The `/usr/local/bin` BLOCKED stubs are the floor, not the rule: `/root/.rustup` is gone and **no compiler exists on this host — an invocation that WORKS is still a violation.**

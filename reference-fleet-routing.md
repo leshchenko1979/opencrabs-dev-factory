@@ -158,8 +158,9 @@ and Duty-4 (skill input). When the owner says **"run a Decision Rollcall"**:
    (text auto-posts). `telegram_send` / `send_document` / media calls are
    forbidden in a Rollcall post.
 7. **Context + diagrams.** Each decision is presented WITH its context and,
-   where the decision has shape (flow, options, architecture), a mermaid
-   diagram — the owner judges renderings, not descriptions.
+   where the decision has shape (flow, options, architecture), a diagram — the
+   owner judges renderings, not descriptions. HOW the diagram is drawn:
+   `editor.md` §Diagrams — the rendering law.
 8. **One decision per message.** Present 1 by 1 — sequential posts, never a
    batched wall. Each post: decision + recommendation + context (+ diagram).
 9. **Owner gates designs and special cases.** A lane does NOT implement a

@@ -33,6 +33,15 @@ skill by its pre-rename path on four lines (30, 54, 175, 258). `writing-for-agen
 **`agent-doc-authoring`**; the two sections those lines point at (`§When the rule should be a tool`,
 `§One right way`) both still exist in the renamed skill, so the fix is the path alone.
 
+Also in this bump (owner order 2026-12-30, voice: *"Move the mermaid guidance to editor.md"*):
+the diagram RENDERING rules had no owner. `reference-fleet-design-gate.md` Item 2 and Item 3 each
+restated part of them (vertical Mermaid, `sequenceDiagram` when several actors, the label
+character rules) while `reference-fleet-routing.md` item 7 restated another part, so the same rules
+lived in three files and drifted. They now live in ONE place — a new `editor.md` §Diagrams — the
+rendering law — and the two other files point at it and keep only WHAT a design must carry
+(the gate requirement, the multi-actor requirement). Deleted, not amended: the duplicated rule text
+in all three. A rendering bug now has exactly one file to fix.
+
 ## v0.4.437 — oc-land is binary-only: a workaround reclassified as law
 
 Owner ruling 2026-12-30, verbatim across three messages: *"OC land is for binary only"* ·
