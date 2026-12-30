@@ -8789,6 +8789,34 @@ JSONL
   chk "vs-unknown-field-nonzero" 1 "$VS_RC"
   case "$VS_OUT" in *"UNKNOWN-FIELD"*"field=sneaky"*) ok ;; *) bad "vs-unknown-field-named: $VS_OUT" ;; esac
 
+  # ARM 2b — a kind OUTSIDE the vocabulary is a LYING row: a `kind` value no
+  # writer admits to, which every `kind`-keyed reader silently skips. The gate
+  # is a DECLARED vocabulary (`KINDS` + the three measured extras), not the enum
+  # alone: `skill-bump` (written by sync), `roster-hygiene` (written by
+  # `roster repair`) and `ledger-prune` (a one-off prune) are real live rows the
+  # enum never admitted, so keying on `KINDS` alone reported the healthy record
+  # as 144 violations. Both directions are pinned below.
+  cat > "$VS/badkind.jsonl" <<'JSONL'
+{"n":1,"t":"2026-01-01T00:00:00Z","by":"hq","kind":"note","what":"one"}
+{"n":2,"t":"2026-01-01T00:01:00Z","by":"hq","kind":"bogus-kind","what":"two"}
+JSONL
+  _vs "$VS/badkind.jsonl" --legacy-lines 0
+  chk "vs-unknown-kind-nonzero" 1 "$VS_RC"
+  case "$VS_OUT" in *"line=2"*"UNKNOWN-KIND"*) ok ;; *) bad "vs-unknown-kind-names-row: $VS_OUT" ;; esac
+  case "$VS_OUT" in *"bogus-kind"*) ok ;; *) bad "vs-unknown-kind-names-value: $VS_OUT" ;; esac
+  # CONTROL: a declared extra is legal, so the arm above is not passing because
+  # every kind is refused
+  cat > "$VS/extrakind.jsonl" <<'JSONL'
+{"n":1,"t":"2026-01-01T00:00:00Z","by":"hq","kind":"skill-bump","what":"v0.4.437 bump"}
+JSONL
+  _vs "$VS/extrakind.jsonl" --legacy-lines 0 --no-chains --changelog "$VS/none.md"
+  chk "vs-declared-extra-kind-rc0" 0 "$VS_RC"
+  case "$VS_OUT" in *"UNKNOWN-KIND"*) bad "vs-declared-extra-kind-not-refused: $VS_OUT" ;; *) ok ;; esac
+  # the vocabulary is PRINTED, so the allowance is a reading and not a silent
+  # tolerance, and the count of rows actually carrying an extra is reported
+  case "$VS_OUT" in *"kind vocabulary"*"skill-bump"*) ok ;; *) bad "vs-kind-vocab-printed: $VS_OUT" ;; esac
+  case "$VS_OUT" in *"extra: 1"*) ok ;; *) bad "vs-extra-kind-counted: $VS_OUT" ;; esac
+
   # ARM 3 — an unpaired START (a write that began and never finished)
   cat > "$VS/unpaired.jsonl" <<'JSONL'
 {"n":1,"t":"2026-01-01T00:00:00Z","by":"hq","kind":"shipchain","what":"[CHAIN-aaa-20260101T000000Z] START sha=abc1234 branch=x"}
@@ -10698,6 +10726,18 @@ SCHEMA_REQUIRED_FIELDS="n t by kind what"
 SCHEMA_OPTIONAL_FIELDS="state issues tip law_digest law_files chains factory"
 SCHEMA_LEGACY_LINE_MAX="${OC_LEDGER_LEGACY_LINE_MAX:-430}"
 SCHEMA_CHAIN_TERMINALS="DONE FAIL CANCELLED"
+# THE KIND VOCABULARY the validator judges against: the enum every `stamp`
+# writer admits to (`KINDS`) PLUS the kinds the live record carries that the
+# enum never admitted. MEASURED live 2026-12-30 over the 19598 current rows:
+# `skill-bump` 141 (written by `sync`, which owns the kind — `stamp` refuses it
+# by name), `roster-hygiene` 2 (written by `oc-ledger roster repair` itself,
+# n=5146 and n=20525) and `ledger-prune` 1 (n=17688, a one-off prune). All are
+# REAL rows, so a validator keyed on `KINDS` alone would report the healthy
+# record as 144 violations; the defect is in the vocabulary (a kind the tool
+# writes and the enum does not list), not in these rows — so the extras are
+# DECLARED and printed, and any OTHER kind is a lying row and a verdict.
+SCHEMA_KIND_EXTRAS="${OC_LEDGER_KIND_EXTRAS:-skill-bump roster-hygiene ledger-prune}"
+SCHEMA_KIND_VOCAB=""        # set at run time: KINDS + SCHEMA_KIND_EXTRAS
 
 # _vs_jq_struct — streaming, one finding per TSV line:
 #   line  n  CLASS  field-or-detail
@@ -10706,6 +10746,7 @@ SCHEMA_CHAIN_TERMINALS="DONE FAIL CANCELLED"
 _VS_JQ_STRUCT='
   def REQ: ["n","t","by","kind","what"];
   def ALLOWED: ["n","t","by","kind","what","state","issues","tip","law_digest","law_files","chains","factory"];
+  def KINDOK: ($kindok | split(" ") | map(select(length > 0)));
   if (type != "object") then
     "\(input_line_number)\t-\tROW-NOT-AN-OBJECT\t(\(type))"
   elif (input_line_number <= $lmax) then
@@ -10716,6 +10757,10 @@ _VS_JQ_STRUCT='
           | "\(input_line_number)\t\(($r.n // "-")|tostring)\tUNKNOWN-FIELD\t\($k)" ] )
     + ( [ REQ[] as $k | select(($ks|index($k)) == null)
           | "\(input_line_number)\t\(($r.n // "-")|tostring)\tMISSING-FIELD\t\($k)" ] )
+    + ( [ select((($ks|index("kind")) != null) and (($r.kind|type) == "string") and (($r.kind|length) > 0))
+          | .kind as $kd
+          | select( (KINDOK|index($kd)) == null )
+          | "\(input_line_number)\t\(($r.n // "-")|tostring)\tUNKNOWN-KIND\tkind (not in the KINDS vocabulary, and not a declared extra: \($kd))" ] )
     + ( [ REQ[] as $k | select(($ks|index($k)) != null) | $r[$k] as $v
           | if ($k == "n") then
               (if ($v|type) != "number" then
@@ -10798,11 +10843,20 @@ cmd_verify_schema() {
   # was checked against would be a claim, not a reading)
   pren="$( [ "$nlegacy" -gt 0 ] && head -n "$nlegacy" "$src" | jq -c 'select((type=="object") and (has("n")|not)) | 1' 2>/dev/null | wc -l | tr -d ' ' || echo 0 )"
 
-  local struct="" sf=0
-  struct="$(jq -r -c --argjson lmax "$legacy" "$_VS_JQ_STRUCT" "$src" 2>/dev/null | grep -c '' || true)"
+  # The declared kind vocabulary: KINDS (what every writer admits to) plus the
+  # two kinds the live record carries that the enum never admitted. Printed, so
+  # the allowance is a reading and not a silent tolerance.
+  SCHEMA_KIND_VOCAB="$KINDS $SCHEMA_KIND_EXTRAS"
+  local struct="" sf=0 kn=0
+  struct="$(jq -r -c --argjson lmax "$legacy" --arg kindok "$SCHEMA_KIND_VOCAB" "$_VS_JQ_STRUCT" "$src" 2>/dev/null | grep -c '' || true)"
   sf="${struct:-0}"
   local findings=""
-  [ "$sf" -gt 0 ] && findings="$(jq -r -c --argjson lmax "$legacy" "$_VS_JQ_STRUCT" "$src" 2>/dev/null)"
+  [ "$sf" -gt 0 ] && findings="$(jq -r -c --argjson lmax "$legacy" --arg kindok "$SCHEMA_KIND_VOCAB" "$_VS_JQ_STRUCT" "$src" 2>/dev/null)"
+  # how many CURRENT rows carry a declared EXTRA kind (reported, never a verdict)
+  kn="$(tail -n +$((nlegacy + 1)) "$src" 2>/dev/null | jq -r --arg x " $SCHEMA_KIND_EXTRAS " \
+        'select((.kind|type) == "string") | .kind as $kd
+         | select($x|contains(" " + $kd + " ")) | 1' 2>/dev/null | grep -c '' || true)"
+  kn="${kn:-0}"
 
   # ---- H-5: unpaired chain START / end rows ---------------------------------
   # A write that BEGAN and never finished leaves a START with no terminal, and a
@@ -10941,9 +10995,11 @@ cmd_verify_schema() {
       --argjson legrows "$nlegacy" --argjson currows "$ncurrent" --argjson pren "$pren" \
       --argjson violations "$sf" --argjson unpaired "$unp" --argjson orphan "$orph" \
       --arg mono "$mono" --argjson rc "$rc" \
-      --arg req "$SCHEMA_REQUIRED_FIELDS" --arg opt "$SCHEMA_OPTIONAL_FIELDS" '
+      --arg req "$SCHEMA_REQUIRED_FIELDS" --arg opt "$SCHEMA_OPTIONAL_FIELDS" \
+      --arg kextras "$SCHEMA_KIND_EXTRAS" --argjson kextra_n "$kn" '
       {record:$record, rows:$rows,
-       schema:{required:($req|split(" ")), optional:($opt|split(" "))},
+       schema:{required:($req|split(" ")), optional:($opt|split(" ")),
+               kind_extras:($kextras|split(" ")), extra_kind_rows:$kextra_n},
        legacy_allowance:{lines:("1.."+($leglines|tostring)), rows:$legrows, pre_n_rows:$pren},
        current_rows:$currows, violations:$violations,
        unpaired_start:$unpaired, orphan_terminal:$orphan,
@@ -10952,6 +11008,7 @@ cmd_verify_schema() {
     echo "verify-schema: record=$src rows=$nrows${note:+ ($note)}"
     echo "verify-schema: field set (current) required=[$SCHEMA_REQUIRED_FIELDS] optional=[$SCHEMA_OPTIONAL_FIELDS]"
     echo "verify-schema: legacy allowance = journal lines 1..$legacy ($nlegacy row(s), of them $pren carry NO \`n\`); those rows are validated as JSON OBJECTS ONLY, not against the current field set"
+    echo "verify-schema: kind vocabulary = KINDS + declared extras ($SCHEMA_KIND_EXTRAS); a current row carrying an extra: $kn"
     echo "verify-schema: current-schema rows validated=$ncurrent violations=$sf"
     if [ "$sf" -gt 0 ]; then
       echo "verify-schema: VIOLATIONS (line<TAB>n<TAB>class<TAB>field) — first 20 of $sf:"
