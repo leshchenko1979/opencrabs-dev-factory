@@ -1,3 +1,40 @@
+
+## v0.4.435 — two law inputs moved after the v0.4.434 stamp: a committed `reference-tools.md` row and the out-of-repo root `AGENTS.md`
+
+Found by the `oc-version-heartbeat` cron on 2026-12-30T02:14:19Z: `oc-ledger check-version` rc 1,
+`CAUSE UNBUMPED-LAW` — all four version fields agreeing at `0.4.434` (SKILL.md frontmatter, the
+newest CHANGELOG heading, the `v0.4.434` tag on `742aa5114`, the ledger), so no bump was attempted
+while the declared law digest had moved `7c431701b2e0` → `865a89eb6076`.
+
+**What moved — two inputs, both reproduced exactly.** Recomputing the digest over the pre-edit
+bytes of each candidate reproduces the stamped `7c431701b2e0` (and the pair reproduces it only
+together — neither alone does):
+
+- `reference-tools.md`, a declared LAW_FILES member, gained the `./tools/audit/oc-skill validate`
+  row in `e21f6cec0` (the `oc-skill` frontmatter guard, six `skills-ref` checks, stdlib-only).
+  Committed, but no bump published it.
+- `~/.opencrabs/AGENTS.md`, the always-a-member out-of-repo corpus file (#406's documented open
+  half), gained a `## Mac CDP браузер` section (the headed Mac browser on `localhost:9222`,
+  `browser_exit_node` before geo-blocked sites) at 2026-12-29 08:05:33Z. Each alone leaves the
+  digest off the stamp; the stamp is reproduced only with BOTH pre-edit payloads.
+
+**What this bump does.** Publishes the two law edits that already landed; adds no law text of its
+own.
+
+| | |
+|---|---|
+| range | `a9d286f0b..e21f6cec0` |
+| non-merge commits | 3 (`742aa5114` receipt, `772035387` C8 naming, `e21f6cec0` the tool + its row) |
+| law (declared) | 1 skill-repo file — `reference-tools.md`, +1 row; 1 out-of-repo corpus member — root `AGENTS.md`, +5 lines |
+| battery | 1207 passed, 6 skipped, 0 failed — run `local-20261230T021849Z-2841963` at `e21f6cec0`, tree_dirty=false |
+| digest | `7c431701b2e0` → `865a89eb6076` |
+
+The 2026-12-29 battery receipt on disk was RED (1206 passed / 1 failed —
+`e2e/test_entry_preamble.py::test_relative_invocation_returns`); a re-run at `e21f6cec0` on
+2026-12-30 takes the full battery to 1207 passed, 0 failed, so the receipt this sync reads is
+green.
+
+
 ## v0.4.434 — editor.md trimmed per the owner's 10 review notes (441 → 368 lines)
 
 The owner read `editor.md` on the annotatable page and left 10 notes: nine "Remove" and one
