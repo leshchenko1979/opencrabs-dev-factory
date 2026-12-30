@@ -15,8 +15,11 @@
 #
 # Usage: oc-vendor-drift [--json] [--repo <path>] [--ref <ref>]
 #                        [--advisory-only] [--selftest]
-# Exit:  0 every entry IN_SYNC / 1 DRIFTED or LOCAL_MISSING found
-#        2 usage (bad manifest) / 3 UPSTREAM_UNREACHABLE (nothing comparable)
+# Exit:  0 every entry IN_SYNC, OR the manifest declares zero entries (nothing
+#          to vendor is a CLAIM, not a bad manifest -- see the guard below)
+#        1 DRIFTED or LOCAL_MISSING found
+#        2 usage (bad manifest: unreadable, or `vendor` missing / not a list)
+#        3 UPSTREAM_UNREACHABLE (nothing comparable)
 # Emits: one line per entry plus a summary; --json emits the same as data.
 #
 # VERDICTS (each is the FACT read, never a guess):
@@ -351,6 +354,23 @@ rc, out = check(mpath, local, up)
 ck(rc == 1 and "DRIFTED" in out and "neither 'match' nor" in out,
    "a delta with no matcher -> DRIFTED, never a silent strip (rc=%d)" % rc)
 
+# LEG 8 -- an EMPTY `vendor` list is a DECLARATION (rc 0), not a malformed
+# manifest (rc 2). Measured 2026-12-30: the Open Questions register left this
+# repo by owner ruling, its manifest entries went with it, and the old guard
+# answered "manifest declares no vendored files" rc 2 -- so a factory that
+# vendors NOTHING carried a permanent finding for saying so honestly. The
+# companion control is LEG 8b: a manifest with no `vendor` KEY at all is still
+# a malformed manifest, because that is a file nobody finished writing.
+write_manifest({"upstream_repo": up, "vendor": []})
+rc, out = check(mpath, local, up)
+ck(rc == 0 and "0 vendored" in out,
+   "empty vendor list -> rc 0, 0 vendored (rc=%d)" % rc)
+
+write_manifest({"upstream_repo": up})
+rc, out = check(mpath, local, up)
+ck(rc == 2,
+   "CONTROL: a manifest with NO vendor key is still rc 2 (rc=%d)" % rc)
+
 shutil.rmtree(tmp, ignore_errors=True)
 print("selftest: %d passed, %d failed" % (ok, bad))
 sys.exit(1 if bad else 0)
@@ -456,10 +476,32 @@ except (OSError, ValueError) as exc:
     sys.exit(2)
 
 repo = UPSTREAM or man.get("upstream_repo", "")
-entries = man.get("vendor", [])
-if not entries:
-    print("oc-vendor-drift: manifest declares no vendored files", file=sys.stderr)
+# An EMPTY `vendor` list is a DECLARATION, not a malformed manifest: a repo that
+# vendors nothing says so by naming nothing, and the manifest keeps its shape so
+# the reader does not have to change. Measured 2026-12-30: with the Open
+# Questions register removed from this factory by owner ruling (it lives ONLY in
+# the meta-factory), `vendor` became `[]` -- and the old guard refused it rc 2,
+# turning "nothing is vendored" into a permanent "bad manifest" finding. The
+# distinction kept here is the one that matters: a MISSING or NON-LIST `vendor`
+# key is still a malformed manifest (rc 2), because that is a file nobody wrote
+# correctly, while an explicitly empty list is a claim this tool can verify --
+# it is honestly 0 vendored, 0 drifted, 0 unreachable.
+_raw_entries = man.get("vendor", None)
+if not isinstance(_raw_entries, list):
+    print("oc-vendor-drift: manifest declares no 'vendor' LIST (%s)" % MANIFEST,
+          file=sys.stderr)
     sys.exit(2)
+entries = _raw_entries
+if not entries:
+    if AS_JSON:
+        print(json.dumps({"verdicts": [], "drifted": 0, "unreachable": 0,
+                          "upstream_head": ""}, indent=2))
+    else:
+        print("summary: 0 vendored, 0 drifted, 0 unreachable")
+    print("oc-vendor-drift: %s declares NO vendored files -- nothing to "
+          "compare (rc 0: declared empty, not a malformed manifest)"
+          % MANIFEST, file=sys.stderr)
+    sys.exit(0)
 
 results = []
 drift = 0
