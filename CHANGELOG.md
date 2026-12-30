@@ -1,3 +1,13 @@
+## v0.4.446 — shipper.md stops teaching the retired `--scope` detach
+
+Factory [#454](https://github.com/leshchenko1979/opencrabs-dev-factory/issues/454). `oc-ship`'s dedup default is no longer `systemd-run --user --scope --collect`; it is a transient systemd **service**. The law said otherwise, and the old text was the DANGEROUS reading: a `--scope` lives in the launcher's cgroup and is collected with it, so the chain is SIGKILLed at the launcher's own deadline (measured field case `CHAIN-c39e1223-20261230T145712Z`, SIGTERMed at 118 s with its marker absent).
+
+- `shipper.md:117` — the parenthetical default now names the service, the reason, and #454. `shipchain_ensure_detached` is re-derived at THIS tree: **`oc-ship:2473`**, not the `:2470` this doc carried for a day nor the `:2273` it carried for a year. The `#454` arm inserted lines above the function, which is exactly why the citation names the FUNCTION beside the number.
+- `shipper.md:119` — the `rc=143` note said a chain dies *"even inside its own user scope"*; the service default makes that false. It is a scope **of the launcher's** that kills it.
+- No law edit is owed for #455: `oc-swap`'s detach is described in **no** law `.md` (`shipper.md:63` mentions the verb only to forbid invoking it directly; the `OC_SWAP_*` hits are trunk-gate timeouts, a different mechanism).
+
+This bump's own commits: `766bfede5` (the doc edit, so C8 can name it) and the bump commit itself.
+
 ## v0.4.445 — c34 Duty-4 half: six worker findings c33 polled and never triaged
 
 Cycle `20261230-c34`. c33 polled three worker lanes, collected two proposal files, and its triage table covered **67 Duty-6 findings only** — the word `proposal` appears zero times in its close manifest (positive control armed). Eight evidenced P1 items came out of those files and ride here; two are routed, not written.
