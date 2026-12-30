@@ -39,7 +39,9 @@ change only on census evidence + owner word (see FAMILY: META).
      dangling markdown `](x.md)` links ONLY, so its rc 0 says nothing about
      literals. Second, `doc-lint --check literal --fail-on warn --cap 32768`
      with the repeatable `--root` set and the adjudicated `--allow-missing`
-     list — `literal` is OPT-IN and warns, so a default run is silent on it,
+     list — `literal` is OPT-IN, so a default run's rc 0 says nothing about
+     literals (the tool notes this on stderr, but ONLY on a clean verdict —
+     never beside another check's finding),
      and a finding is EITHER dead (fix the doc) OR a dated citation of a
      closed issue's surface (allowlist it — rewriting falsifies the record),
      never bulk-fixed. Copyable form and every WHY: `TOOLS.md`, The literal
