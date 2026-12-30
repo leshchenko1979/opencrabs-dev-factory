@@ -65,6 +65,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import time
 
 import pytest
 
@@ -249,6 +250,33 @@ def _dispatched(rig):
     return sum(1 for ln in rig["arm_log"].read_text().splitlines() if ln.strip())
 
 
+# THE DISPATCH IS ASYNCHRONOUS BY DESIGN, SO THE LEG MUST WAIT FOR IT (factory
+# #451). `ship_watch_arm_chain` launches the dispatcher as a DETACHED child
+# (`( setsid env ... & )`) and returns after at most OC_WATCH_ARM_VERIFY_SECS —
+# the `unverified` path returns 0 on purpose, because the dispatch is the act.
+# Reading `arm.log` on the very next instruction is therefore a RACE against the
+# child's first scheduling: on a loaded box it has not run yet and the file is
+# legitimately empty. Measured 2026-12-30 on this box with the `ship-arm` stub
+# made to sleep 3 s before its append (i.e. slower than the 2 s verify budget):
+# `rc=0 dispatch_now=0 dispatch_after_wait=1 stamp=True`. A full SLOW battery at
+# load ~19 reddened this leg with exactly that shape (`rc 0`, `want exactly 1
+# dispatch, got 0: ''`), while the same test passed in isolation in 0.68 s.
+#
+# So every dispatch assertion POLLS with a bounded deadline instead of reading
+# once — the bound is the module's own TICK_TIMEOUT.
+DISPATCH_WAIT = 30.0
+
+
+def _wait_dispatched(rig, timeout=DISPATCH_WAIT):
+    """Poll until the detached dispatch lands, or the deadline expires."""
+    deadline = time.monotonic() + timeout
+    n = _dispatched(rig)
+    while n == 0 and time.monotonic() < deadline:
+        time.sleep(0.1)
+        n = _dispatched(rig)
+    return n
+
+
 def test_a_bare_stderr_write_is_killed_by_this_fixture():
     """NON-VACUITY: the dead-pipe construct really does produce a SIGPIPE.
 
@@ -278,9 +306,10 @@ def test_tick_on_a_dead_stderr_stamps_the_ration(rig):
     rc, out, _ = _tick(rig, dead_stderr=True)
 
     assert rc == 0, "rc=%s, want 0" % rc
-    assert _dispatched(rig) == 1, (
+    got = _wait_dispatched(rig)
+    assert got == 1, (
         "want exactly 1 dispatch, got %d: %r"
-        % (_dispatched(rig), rig["arm_log"].read_text()))
+        % (got, rig["arm_log"].read_text()))
     assert rig["stamp"].is_file() and rig["stamp"].read_text().strip(), (
         "the unarmed-delta stamp did NOT land: the tick died of SIGPIPE on its "
         "own diagnostic before the write (factory #439)")
@@ -297,7 +326,7 @@ def test_second_tick_with_the_same_delta_mints_no_chain(rig):
     """
     rc1, _, _ = _tick(rig, dead_stderr=True)
     assert rc1 == 0, "tick 1 rc=%s" % rc1
-    after_one = _dispatched(rig)
+    after_one = _wait_dispatched(rig)
     assert after_one == 1, (
         "tick 1 must dispatch exactly once, got %d" % after_one)
     stamp_after_one = rig["stamp"].read_text().strip()
@@ -305,6 +334,11 @@ def test_second_tick_with_the_same_delta_mints_no_chain(rig):
     rc2, out2, _ = _tick(rig, dead_stderr=True)
 
     assert rc2 == 0, "tick 2 rc=%s" % rc2
+    # tick 2 is the RATIONED tick: it must mint NOTHING. A settle window is what
+    # makes that claim non-vacuous — tick 1's dispatch is a detached child, so a
+    # count read the instant tick 2 returns could still be racing tick 1's own
+    # write, and "no new dispatch" would be asserting on an empty file twice.
+    time.sleep(2.0)
     assert _dispatched(rig) == after_one, (
         "tick 2 MINTED A FRESH CHAIN for the same delta: %d dispatches, want %d"
         % (_dispatched(rig), after_one))
