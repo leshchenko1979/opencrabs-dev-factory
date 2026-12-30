@@ -1,3 +1,20 @@
+## v0.4.448 — the gate that names an unpublishable tools landing catches one: its own
+
+Four tool fixes and one law line reached `main` with no bump, and [factory #452](https://github.com/leshchenko1979/opencrabs-dev-factory/issues/452) — the gate that landed inside the same batch — is what named them. The recursion is the finding: until this cycle `check-version` read `ok` while tool code shipped unpublished, because `LAW_FILES` digests law `.md` and never one tool script.
+
+- `oc-ledger check-version` prints `UNPUBLISHED-TOOLS` with the offending paths when a version's named tree does not carry tool files that sit on HEAD, beside the existing `MISMATCH` digest arm ([factory #452](https://github.com/leshchenko1979/opencrabs-dev-factory/issues/452), `d42520060`).
+- `oc-ship` refuses an editor's ship-chain arm **at arm time** and names the hand-back, instead of letting the chain succeed and leaving a completion notify indistinguishable from the shipper's own ([factory #457](https://github.com/leshchenko1979/opencrabs-dev-factory/issues/457), `565af1754`).
+- `oc-ship`'s unarmed-delta ration is keyed to the tip it rationed and cleared on a verified swap, so re-running the same tip no longer consumes a second ration (`c582d270b`, [factory #450](https://github.com/leshchenko1979/opencrabs-dev-factory/issues/450)).
+- `oc-opt-refresh` splits `OPT-DEPLOYED` from `OPT-ALREADY` by first token and sizes `bin_sha=<64>` against `source_sha=<40>` by width (`e10af2e64`, [factory #438](https://github.com/leshchenko1979/opencrabs-dev-factory/issues/438)).
+- `toolsmith.md:126` cites `tools/lib/oc-log.sh` — the helper's actual home, and the path its own next sentence already implies — rather than the bare `lib/oc-log.sh` (`b457c4901`).
+- `tools/docs/RC-CONTRACT.md` rows synced for `oc-ship-watch`'s ration and `oc-ship`'s rc-3, and for `oc-opt-refresh` and `oc-ledger`'s new arm (`3ec9ae458`, `1e7c3b1ce`).
+
+Battery: **1266 passed, 0 failed** at `565af1754`, receipt `83e4f473f`; every commit above the graded tree is documentation or the receipt itself, so the #302 containment leg holds without a re-run.
+
+Worth recording, because the cause is easy to misread: the `MISMATCH` did **not** come from the two `RC-CONTRACT` commits — `tools/docs/` sits deliberately outside `LAW_FILES` (`oc-ledger:2453-2524`). It came from the one-line `toolsmith.md` edit, because `toolsmith.md` **is** a `LAW_FILE` (`oc-ledger:2530`). A path correction in role markdown moved the law digest; a register sync under `tools/docs/` did not.
+
+Commit roster: `c582d270b` · `e10af2e64` · `b457c4901` · `d42520060` · `565af1754` · `83e4f473f` (receipt) · `8511c4cc2` (merge) · `3ec9ae458` · `1e7c3b1ce` · `82e1ba629` (the v0.4.447 entry's own C8 fix, landed after that tag).
+
 ## v0.4.447 — the post-migration sweep names both halves, and the tool that cannot see one of them
 
 Factory [#456](https://github.com/leshchenko1979/opencrabs-dev-factory/issues/456) proposed replacing Reviewer A's hand-grepped churn-drift item (c) with a `doc-lint` call. The tool is real and the `--cap 32768` half is correct (its default is 40000, `doc-lint:391`). The substitution is not: item (c)'s target is a **bare path literal in prose**, and `check_pointers` regexes markdown link syntax only (`re.finditer(r"\]\(([^)#]+\.md)\)")`, `doc-lint:156`). Probe: one dangling link beside two stale literals returned **the link alone** — and on the live corpus the call returns 0 findings / rc 0, a clean verdict that asserts nothing about what the sweep exists to find.
