@@ -1,3 +1,16 @@
+## v0.4.442 — fork `main` gains a pre-push gate, and a brain scrub moves the digest from outside the repo
+
+Factory [#453](https://github.com/leshchenko1979/opencrabs-dev-factory/issues/453) landed by an editor lane between the `v0.4.441` tag and `0c2f779b6`, with no bump of its own — fourth occurrence in the record. This entry publishes it, and names the second thing the same hour proved.
+
+1. **#453: nothing on fork `main` refused an ungated sha.** `0c2f779b6` adds `hooks/pre-push` (118 lines) plus the `tools/lib/oc-deploy-lib.sh` / `oc-build` / `oc-land` wiring and a 342-line `test_pre_push_gate.py`. A direct push to `main` walked past `oc-land` entirely; measured on `71181fb55`, six commits held. The hook is the enforcement `oc-land` could never be for a caller that never invoked it.
+2. **The brain scrub, and the digest it moved from outside the repo.** BS-2/BS-3/BS-6/BS-7 applied under owner approval: `BOOT.md` 161 → 121 lines, `SECURITY.md` 36,186 → 19,515 B (17,151 B of exposure records moved verbatim to `SECURITY-EXPOSURES.md`, `cmp` identical), `AGENTS.md` rule 14 4 lines → 2 with every numeric threshold preserved. Immediately afterwards `check-version` read `MISMATCH` with **no repo edit at all** — because `oc_law_agents_files` puts each profile's `AGENTS.md` into the digest from disk, outside this repo, and `ops/AGENTS.md` is one of them. That is the half factory [#406](https://github.com/leshchenko1979/opencrabs-dev-factory/issues/406) recorded as still open in `law_digest`'s own comment, and it fired on the first brain-file edit since. The scrub is correct and the digest is behaving as designed; the design is what is not finished.
+
+Receipt: `tools/tests/battery-last.json` at `0c2f779b6`, verdict PASS, **1248 passed / 0 failed**, `tree_dirty: false`, 1325 s, parallel `jobs=4`. No code rides above the graded tree — the only commit above it is that receipt — so this bump re-uses it.
+
+This entry adds no repo law text of its own; the law it publishes lives in the three brain files named above.
+
+Bundled with this bump: `0c2f779b6` (the #453 fix) and `854054291` (its receipt).
+
 ## v0.4.441 — `oc-gate`'s blind-guard sandbox, a dispatch race, and the backstop nobody wrote
 
 Factory [#449](https://github.com/leshchenko1979/opencrabs-dev-factory/issues/449) and [#451](https://github.com/leshchenko1979/opencrabs-dev-factory/issues/451), both landed by editor lane `2fae1230` between the `v0.4.440` tag and `09cf86fc8` — and again with **no version bump**, one landing after the bump that existed to publish exactly this. Third occurrence in the record, second today, so the count is now evidence rather than an anecdote.
