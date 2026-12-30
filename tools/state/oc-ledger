@@ -8842,6 +8842,30 @@ JSONL
 JSONL
   _vs "$VS/legonly.jsonl" --legacy-lines 0
   chk "vs-progress-leg-is-not-a-terminal" 1 "$VS_RC"
+  # WATCHDOG IS A TERMINAL (oc-ship:1864 says so in words, #304) — and the
+  # omission of it from this set reported 5 HEALTHY live chains as unpaired.
+  # Two-sided: the watchdog-ended chain is clean, and the set that says so is
+  # PRINTED, so the vocabulary cannot silently shrink again.
+  cat > "$VS/watchdog.jsonl" <<'JSONL'
+{"n":1,"t":"2026-01-01T00:00:00Z","by":"hq","kind":"shipchain","what":"[CHAIN-ddd-20260101T000000Z] START sha=abc1234"}
+{"n":2,"t":"2026-01-01T00:01:00Z","by":"hq","kind":"shipchain","what":"[CHAIN-ddd-20260101T000000Z] LEG5 swap done"}
+{"n":3,"t":"2026-01-01T00:02:00Z","by":"hq","kind":"shipchain","what":"[CHAIN-ddd-20260101T000000Z] WATCHDOG observed DEAD chain=CHAIN-ddd-20260101T000000Z"}
+JSONL
+  _vs "$VS/watchdog.jsonl" --legacy-lines 0
+  chk "vs-watchdog-is-a-terminal" 0 "$VS_RC"
+  case "$VS_OUT" in *UNPAIRED-START*) bad "vs-watchdog-terminal-not-unpaired: $VS_OUT" ;; *) ok ;; esac
+  # CONTROL: the declared set is PRINTED, so a reader can see WATCHDOG in it
+  # rather than inferring the vocabulary from the count
+  case "$VS_OUT" in *"DECLARED set ["*"WATCHDOG"*"]"*) ok ;; *) bad "vs-terminal-vocab-printed: $VS_OUT" ;; esac
+  # `SHIP-LOCK released` is NOT a terminal: it fires after LEG3, before LEG4
+  # dispatches, so a chain that aborted there genuinely reached no end and must
+  # stay a finding (55 such chains sit on the live record, measured 2026-12-30)
+  cat > "$VS/lockrel.jsonl" <<'JSONL'
+{"n":1,"t":"2026-01-01T00:00:00Z","by":"hq","kind":"shipchain","what":"[CHAIN-eee-20260101T000000Z] START sha=abc1234"}
+{"n":2,"t":"2026-01-01T00:01:00Z","by":"hq","kind":"shipchain","what":"[CHAIN-eee-20260101T000000Z] SHIP-LOCK released"}
+JSONL
+  _vs "$VS/lockrel.jsonl" --legacy-lines 0
+  chk "vs-lock-released-is-not-a-terminal" 1 "$VS_RC"
   # an ORPHAN TERMINAL — an end whose start is absent from the record — is
   # reported too, and named as that class rather than as an unpaired start
   cat > "$VS/orphan.jsonl" <<'JSONL'
@@ -10725,7 +10749,27 @@ cmd_worker() { # oc-ledger worker --uuid U [--json]
 SCHEMA_REQUIRED_FIELDS="n t by kind what"
 SCHEMA_OPTIONAL_FIELDS="state issues tip law_digest law_files chains factory"
 SCHEMA_LEGACY_LINE_MAX="${OC_LEDGER_LEGACY_LINE_MAX:-430}"
-SCHEMA_CHAIN_TERMINALS="DONE FAIL CANCELLED"
+# THE CHAIN TERMINALS: the verbs that END a chain. It is a DECLARED set, and
+# every member has an owner that says so — a terminal is not "any row that is
+# not a START" (most shipchain rows are progress LEGs, so that reading would
+# report a healthy in-flight chain as unpaired).
+#   DONE / FAIL / CANCELLED — oc-ship's own liveness reader: the jq at
+#     `oc-ship` `select(.ev | test("^(DONE|RELEASED|FAIL|CANCELLED|WATCHDOG)$"))`.
+#   WATCHDOG — oc-ship:1864 states it in words: "#304: WATCHDOG is TERMINAL,
+#     and that is a statement about what the row OBSERVED ... the chain is
+#     over" (the watchdog may stamp it only for a pid it can prove dead, and
+#     without the arm it re-stamped the same chain forever). Omitting it here
+#     made this validator report 5 HEALTHY chains as unpaired_start on the live
+#     record, measured 2026-12-30 — the same defect class as the `KINDS`
+#     vocabulary above: a vocabulary that was inferred on one side of the
+#     fleet and declared on the other.
+# NOT terminal, deliberately: `SHIP-LOCK released`. It fires when the lock is
+#   dropped after LEG3, BEFORE LEG4 dispatches the build, so a chain that
+#   aborted at LEG3 PRE-ANCESTRY and released its lock genuinely reached no
+#   terminal — 55 such chains sit on the live record and they are TRUE findings
+#   (a shipchain that stopped without saying it failed), which is exactly what
+#   this verdict exists to surface.
+SCHEMA_CHAIN_TERMINALS="DONE FAIL CANCELLED WATCHDOG"
 # THE KIND VOCABULARY the validator judges against: the enum every `stamp`
 # writer admits to (`KINDS`) PLUS the kinds the live record carries that the
 # enum never admitted. MEASURED live 2026-12-30 over the 19598 current rows:
@@ -11015,7 +11059,7 @@ cmd_verify_schema() {
       printf '%s\n' "$findings" | head -n 20 | awk -F'\t' '{printf "  line=%s n=%s %s field=%s\n", $1, $2, $3, $4}'
     fi
     if [ "$chains" -eq 1 ]; then
-      echo "verify-schema: chain pairing — unpaired_start=$unp orphan_terminal=$orph (a START with no DONE/FAIL/CANCELLED is a write that began and never finished; an orphan terminal is an end whose start is absent from the record)"
+      echo "verify-schema: chain pairing — unpaired_start=$unp orphan_terminal=$orph (terminals are the DECLARED set [$SCHEMA_CHAIN_TERMINALS]; a START with none of them is a write that began and never finished, an orphan terminal is an end whose start is absent from the record)"
       [ -n "$pairlist" ] && printf '%s\n' "$pairlist" | awk -F'\t' '{ if ($1=="ORPHAN-TERMINAL") printf "  %s line=%s n=%s chain=%s verb=%s\n", $1,$2,$3,$4,$5; else printf "  %s line=%s n=%s chain=%s\n", $1,$2,$3,$4 }'
     fi
     echo "verify-schema: bump/CHANGELOG monotonicity: $mono"
