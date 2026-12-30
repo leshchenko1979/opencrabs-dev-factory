@@ -3413,6 +3413,235 @@ shipchain_bus_manager" 2>/dev/null)"
 shipchain_bus_manager" 2>/dev/null)"
   [ "$_mgr" = "user" ] && ok "421-classifier-says-user" || bad "421-classifier-says-user (got '$_mgr')"
 
+
+  # ---- #454: THE DETACH MUST OUTLIVE ITS LAUNCHER ---------------------------
+  # THE DEFECT: `shipchain_ensure_detached` re-exec'd under `systemd-run --user
+  # --scope --collect`. A `--scope` is a transient SCOPE IN THE LAUNCHER'S OWN
+  # CGROUP, so when the launcher's unit is collected the chain is collected with
+  # it — the scope's own pgid buys nothing (measured on this box: `--scope …
+  # setsid -w` gives the chain a NEW pgid and it dies at the launcher's
+  # deadline anyway, terminal marker ABSENT after 9 s). FIELD CASE
+  # CHAIN-c39e1223-20261230T145712Z: SIGTERM at 118 s against a 120 s launcher
+  # deadline, commit already ff-merged onto main — a landed-but-unshipped tip
+  # and nothing announcing it.
+  #
+  # THE FIX: a transient SERVICE in its own cgroup (`…/app.slice/<unit>.service`)
+  # which the launcher's teardown does not reach.
+  #
+  # WHY THIS IS A LIVE ARM AND NOT A FAKE ONE: §21 above drives a FIXTURE
+  # (`OC_SHIPCHAIN_DETACH_CMD=$T/fake-detach`) because a fixture cannot build
+  # cgroups. That seam STAYS, but it means every arm above answers "does the
+  # chain detach", never "does the DEFAULT construct survive the launcher". The
+  # arms below exercise the REAL default end to end. The argv is not copied
+  # here: `exec` is shadowed by a function and the shipped
+  # `shipchain_ensure_detached` body is lifted out of $SELF and RUN, so the
+  # words asserted on are the words the tool actually execs (a copy would drift
+  # silently and the assertion would prove nothing about what ships).
+  #
+  # HERMETICITY (#454 req): the battery also runs on boxes with NO systemd user
+  # bus. `systemd-run --user` cannot run there at all, so these arms ask the bus
+  # first and SKIP — loudly, through the suite's SKIP counter, never a silent
+  # green. `systemd-run --user --scope --collect /bin/true` is the SAME probe
+  # shipchain_user_bus_probe already uses, so the arm and the tool cannot
+  # disagree about whether the bus is there.
+  _has_user_bus() { [ -n "${XDG_RUNTIME_DIR:-}" ] || return 1; systemd-run --user --scope --collect /bin/true >/dev/null 2>&1; }
+
+  # The payload the detached service runs. Writes its terminal marker LAST, and
+  # logs over 6 s while the launcher dies at 2 s.
+  cat > "$T/d454-payload.sh" <<'P454'
+#!/usr/bin/env bash
+M="$1"; N="${2:-6}"; i=0
+while [ "$i" -lt "$N" ]; do i=$((i+1)); sleep 1; echo "d454 tick $i"; done
+printf 'D454 COMPLETED\n' >> "$M"
+P454
+  # rc payloads.
+  printf '#!/usr/bin/env bash\nexit 7\n'                      > "$T/d454-exit7.sh"
+  printf '#!/usr/bin/env bash\nsleep 1; kill -TERM $$\n'      > "$T/d454-term.sh"
+  printf '#!/usr/bin/env bash\nsleep 1; kill -KILL $$\n'      > "$T/d454-kill.sh"
+  printf '#!/usr/bin/env bash\necho "D454 CWD=$(pwd)"; echo "D454 DET=${OC_SHIPCHAIN_DETACHED:-<unset>}"; echo "D454 LOG=${OC_SHIPCHAIN_LOG:-<unset>}"\n' > "$T/d454-env.sh"
+  chmod +x "$T/d454-payload.sh" "$T/d454-exit7.sh" "$T/d454-term.sh" "$T/d454-kill.sh" "$T/d454-env.sh"
+
+  # Dumps the argv the SHIPPED default builds. `exec` is a bash builtin a
+  # function may shadow (POSIX sh has no such hook), so the exec's own arguments
+  # are captured verbatim — the array, not a word-split echo of it.
+  cat > "$T/d454-argv.sh" <<'A454'
+#!/usr/bin/env bash
+_SELF_UNDER="$1"; SELF="$2"; shift 2
+ORIG_ARGS=("$@")
+SHA="${OC_PROBE_SHA:-4cc236bc7deadbeef0000000000000000000000}"
+OC_SHIPCHAIN_IN_UNIT_CGROUP=1
+OC_SHIPCHAIN_SELFTEST=1
+eval "$(awk '/^shipchain_in_bounce_cgroup\(\)/,/^}/' "$_SELF_UNDER")"
+eval "$(awk '/^shipchain_user_bus_probe\(\)/,/^}/' "$_SELF_UNDER")"
+eval "$(awk '/^shipchain_ensure_detached\(\)/,/^}/' "$_SELF_UNDER")"
+exec() { printf '%s\0' "$@" > "$ARGV_DUMP"; }
+shipchain_ensure_detached
+A454
+  chmod +x "$T/d454-argv.sh"
+
+  ARGV_DUMP="$T/d454-argv.bin" OC_SHIPCHAIN_LOG="$T/d454-argv-dlog.log" \
+    bash "$T/d454-argv.sh" "$SELF" "$SELF" /bin/true 2>/dev/null
+  if [ -s "$T/d454-argv.bin" ]; then
+    mapfile -d '' -t _D454A < "$T/d454-argv.bin"
+  else
+    _D454A=()
+  fi
+  if [ "${#_D454A[@]}" -eq 0 ]; then
+    bad "454-default-detach-argv-modified"
+  else
+    ok "454-default-detach-argv-modified"
+    case " ${_D454A[*]} " in
+      *" --scope "*|*" --scope") bad "454-default-detach-is-not-a-scope (the scope shape is the #454 defect)" ;;
+      *) ok "454-default-detach-is-not-a-scope" ;;
+    esac
+    case " ${_D454A[*]} " in
+      *" --collect "*|*" --collect") ok "454-default-detach-collects" ;;
+      *) bad "454-default-detach-collects" ;;
+    esac
+    case " ${_D454A[*]} " in
+      *" --wait "*|*" --wait") ok "454-default-detach-waits" ;;
+      *) bad "454-default-detach-waits" ;;
+    esac
+    case " ${_D454A[*]} " in
+      *" --pipe "*|*" --pipe") ok "454-default-detach-pipes-stdio" ;;
+      *) bad "454-default-detach-pipes-stdio" ;;
+    esac
+    case " ${_D454A[*]} " in
+      *" --same-dir "*|*" --same-dir") ok "454-default-detach-same-dir" ;;
+      *) bad "454-default-detach-same-dir" ;;
+    esac
+    case " ${_D454A[*]} " in
+      *" --expand-environment=no "*|*" --expand-environment=no") ok "454-default-detach-pins-expand-environment" ;;
+      *) bad "454-default-detach-pins-expand-environment" ;;
+    esac
+    case " ${_D454A[*]} " in
+      *" --unit=oc-ship-chain-"*) ok "454-default-detach-names-a-unit" ;;
+      *) bad "454-default-detach-names-a-unit" ;;
+    esac
+    case " ${_D454A[*]} " in
+      *" --setenv=OC_SHIPCHAIN_DETACHED=1 "*) ok "454-default-detach-sets-the-guard-var" ;;
+      *) bad "454-default-detach-sets-the-guard-var (the service starts with the caller's exported env DROPPED, so the loop guard var has to be passed with --setenv or the child re-detaches forever)" ;;
+    esac
+    case " ${_D454A[*]} " in
+      *" --setenv=OC_SHIPCHAIN_LOG=$T/d454-argv-dlog.log "*) ok "454-default-detach-sets-the-log-var" ;;
+      *) bad "454-default-detach-sets-the-log-var (without it the child re-derives /tmp/oc-ship-detached-<its own pid>.log — the #211 defect)" ;;
+    esac
+    # the rc wrapper, asserted as an EXACT argv word — a substring test would
+    # match a comment or a quoted mention, and the word has to be the whole
+    # argument systemd hands to `bash -c`.
+    _d454_wrap=0
+    for _d454_w in "${_D454A[@]}"; do
+      [ "$_d454_w" = '"$@"; exit $?' ] && { _d454_wrap=1; break; }
+    done
+    if [ "$_d454_wrap" = "1" ]; then
+      ok "454-default-detach-wraps-rc"
+    else
+      bad "454-default-detach-wraps-rc (the wrapper restores 143/137; without it a signal death reads 0 or 1, so a chain killed mid-leg reports success)"
+    fi
+  fi
+
+  if ! _has_user_bus; then
+    skip "454-detach-deadline-survives (no systemd user bus on this box)"
+    skip "454-detach-rc-passthrough (no systemd user bus on this box)"
+    skip "454-detach-env-and-cwd-survive (no systemd user bus on this box)"
+  else
+    # The array prefix UP TO AND INCLUDING the `_` argument placeholder. The
+    # payload + its args are appended by each arm, exactly as the shipped
+    # `exec "${_args[@]}" "$SELF" "${ORIG_ARGS[@]}"` appends them.
+    _D454P=(); _d454_i=0; _d454_found=0
+    for _d454_w in "${_D454A[@]}"; do
+      _D454P+=("$_d454_w"); _d454_i=$((_d454_i+1))
+      if [ "$_d454_w" = "_" ]; then _d454_found=1; break; fi
+    done
+    # NO PLACEHOLDER = NO WRAPPER. This is a FAIL, never a skip: the arms below
+    # then run the WHOLE argv with the payload appended, which is the honest
+    # thing to do with an implementation that hands systemd no `bash -c` at all —
+    # and it is what makes the mutation control (the pre-#454 `--scope` default)
+    # redden instead of quietly skipping itself green.
+    if [ "$_d454_found" != "1" ]; then
+      _D454P=("${_D454A[@]}")
+      bad "454-detach-wrapper-placeholder-present (the argv has no `_` argument: the rc wrapper is gone, so a signal death reads 0 or 1)"
+    fi
+
+    # (a) DEADLINE. THIS IS THE ARM THAT REDS CANDIDATE A. The launcher is
+    #     `timeout 2` and the payload needs 6 s, so the launcher is dead long
+    #     before the payload finishes: an unterminated `--scope` takes the chain
+    #     down with it, and the marker is never written. A pgid-difference arm
+    #     would have GREENED THIS — measured: `--scope … setsid -w` gives the
+    #     chain its own pgid and the marker is still ABSENT.
+    #
+    #     `|| _d454_lrc=$?` IS LOAD-BEARING: this suite is sourced into oc-ship,
+    #     which runs under `set -e` (:326), and `timeout` reports 124 BY DESIGN
+    #     here — an unguarded call aborts the WHOLE suite at this line with no
+    #     summary and no FAIL, which is what the first draft of this arm did.
+    rm -f "$T/d454-marker.sh" "$T/d454-deadline.log"
+    _d454_lrc=0
+    setsid timeout -k 2 2 "${_D454P[@]}" "$T/d454-payload.sh" "$T/d454-marker.sh" 6 \
+      </dev/null >>"$T/d454-deadline.log" 2>&1 || _d454_lrc=$?
+    _d454_w=0
+    while [ "$_d454_w" -lt 120 ] && [ ! -f "$T/d454-marker.sh" ]; do
+      _d454_w=$((_d454_w+1)); sleep 0.25
+    done
+    if [ -f "$T/d454-marker.sh" ]; then
+      ok "454-detach-deadline-survives"
+      # POSITIVE CONTROL for the arm above: the payload really did outlive the
+      # launcher (a payload that had already finished before the deadline would
+      # green the arm with NO detach at all). The launcher is reported 124 by
+      # `timeout` and the log must show the payload's own tick lines.
+      [ "$_d454_lrc" = "124" ] && ok "454-detach-deadline-really-fired" \
+        || bad "454-detach-deadline-really-fired (launcher rc=$_d454_lrc, want 124 from timeout — the payload may have finished before the deadline)"
+      grep -q 'd454 tick 1' "$T/d454-deadline.log" \
+        && ok "454-detach-deadline-payload-ran" || bad "454-detach-deadline-payload-ran"
+    else
+      bad "454-detach-deadline-survives (no marker after 30 s — the chain did not outlive its launcher)"
+    fi
+
+    # (b) RC FIDELITY — THE SIGNAL CARRIES THE DISCRIMINATION. `exit 7` alone is
+    #     GREEN WITH NO WRAPPER AT ALL, so it cannot be the rc arm: the two that
+    #     can are a self-SIGTERM (-> 143) and a self-SIGKILL (-> 137). A bare
+    #     service reports those as 0 on one payload and 1 on another (both
+    #     measured) — never 143/137 — so an implementation that dropped the
+    #     wrapper reds HERE and only here.
+    _d454_rc() { # $1=payload $2=want-rc $3=label
+      local _got=0
+      "${_D454P[@]}" "$T/$1" </dev/null >/dev/null 2>&1 || _got=$?
+      [ "$_got" = "$2" ] && ok "$3" || bad "$3 (want rc=$2 got $_got)"
+    }
+    _d454_rc d454-term.sh  143 "454-detach-rc-sigterm-143"
+    _d454_rc d454-kill.sh  137 "454-detach-rc-sigkill-137"
+    _d454_rc d454-exit7.sh   7 "454-detach-rc-exit7-7"
+    # POSITIVE CONTROL for the whole rc group: a plain success must read 0, or an
+    # implementation that reported 143/137 unconditionally would pass above.
+    /bin/true 2>/dev/null; _d454_zero=0
+    "${_D454P[@]}" /bin/true </dev/null >/dev/null 2>&1 || _d454_zero=$?
+    [ "$_d454_zero" = "0" ] && ok "454-detach-rc-zero-control" \
+      || bad "454-detach-rc-zero-control (want rc=0 got $_d454_zero)"
+
+    # (c) ENV + CWD. THE ARM THAT REDS A PLAIN SERVICE while (a) and (b) stay
+    #     green: a transient service starts with the caller's exported env and
+    #     cwd DROPPED (measured: CWD=/root, DET/LOG unset). Losing the guard var
+    #     weakens the loop guard; losing the log var sends the child to
+    #     re-derive /tmp/oc-ship-detached-$$.log from its OWN pid — the #211
+    #     defect the HQ order of 2026-11-21 exists to prevent.
+    mkdir -p "$T/d454-cwd"
+    ( cd "$T/d454-cwd" && "${_D454P[@]}" "$T/d454-env.sh" </dev/null >"$T/d454-env.out" 2>&1 ) \
+      || bad "454-detach-env-probe-rc (the env probe did not exit 0)"
+    grep -qF "D454 CWD=$T/d454-cwd" "$T/d454-env.out" \
+      && ok "454-detach-preserves-cwd" || bad "454-detach-preserves-cwd (got: $(tr '\n' '|' < "$T/d454-env.out"))"
+    grep -qF "D454 DET=1" "$T/d454-env.out" \
+      && ok "454-detach-preserves-guard-var" || bad "454-detach-preserves-guard-var (got: $(tr '\n' '|' < "$T/d454-env.out"))"
+    grep -qF "D454 LOG=$T/d454-argv-dlog.log" "$T/d454-env.out" \
+      && ok "454-detach-preserves-log-var" || bad "454-detach-preserves-log-var (got: $(tr '\n' '|' < "$T/d454-env.out"))"
+
+    # (d) THE LOOP GUARD MUST NOT RE-ENTER ON THE SERVICE'S OWN CGROUP. A
+    #     `.service` unit must not match the bounce predicate, or the chain
+    #     re-execs forever. Asserted through the SAME seam the #211 legs use, on
+    #     the REAL cgroup a transient service lands in.
+    _cg3="$(_cg_verdict "0::/user.slice/user-0.slice/user@0.service/app.slice/oc-ship-chain-4cc236bc-12345-1798644612.service")"
+    [ "$_cg3" = "stay" ] && ok "454-detach-service-cgroup-does-not-reenter" \
+      || bad "454-detach-service-cgroup-does-not-reenter (the transient service's own cgroup matched the bounce predicate: '$_cg3' — the chain would re-exec forever)"
+  fi
+
   # ---- #77: scheduling class. A chain is BACKGROUND work and must not compete
   # with the daemon, so `low` is the DEFAULT -- and the class is read back off
   # the kernel, never echoed from the flag we just parsed.
