@@ -159,13 +159,13 @@ TOOLS = [
     # only 1.13x headroom -- one loaded box away from a spurious red, the exact
     # defect the shell harness documented. 600 s is 2.3x and the slow marker keeps
     # it out of a quick gate.
-    ("oc-notify-fanout",        600),   # 266 s; 103 cases; needs a real ledger file
-    ("oc-gate",                 600),   # 118.4 s
-    ("oc-commit",               600),   # 124.2 s
-    ("oc-ledger",               600),   # ~296 s   the longest in the battery
-    ("oc-ship",                 900),   # orchestrator; execs into ship-selftest.sh
-    ("oc-issue-dispatch",       900),   # 226+ legs; oc-roster classify has a 120 s budget
-    ("oc-land",                 300),   # ~240 s  real git fixtures (bare origin + lane tree)
+    ("oc-notify-fanout",        600),   # 103 cases; needs a real ledger file; loaded=81.63 s @load1 5.13 standalone
+    ("oc-gate",                 600),   # loaded=169.46 s @load1 9.31 standalone
+    ("oc-commit",               600),   # loaded=40.78 s @load1 10.80 standalone
+    ("oc-ledger",               600),   # loaded=299.55 s @load1 1.71 standalone (PASS=1068); @-n 4 the leg REDS on OC_DEV_STATE (562.58 s) -- see #437
+    ("oc-ship",                 900),   # orchestrator, execs ship-selftest.sh; loaded=355.51 s @load1 8.07 standalone
+    ("oc-issue-dispatch",       900),   # 226+ legs; oc-roster classify 120 s budget; loaded=26.99 s @load1 4.77 standalone
+    ("oc-land",                 300),   # real git fixtures (bare origin + lane tree); loaded=41.99 s @load1 4.82 standalone
     # -- coverage gap closed (#270): tools whose --selftest no pytest leg drove.
     # Each wall time below was MEASURED standalone on 2026-11-30, not inherited;
     # the bound is ~3x that so a loaded box does not red them spuriously.
@@ -194,8 +194,22 @@ TOOLS = [
     # the SLOW tier's two heaviest legs. Both tools were retired to
     # tools/archive/ with zero live callers, so their legs are gone -- and with
     # them 590 s of the battery's wall time.
-    ("oc-swap",                 600),   # 166.5 s  replaces the live binary
-    ("oc-fanout",               900),   # 184.3 s  593 legs
+    # #437 RESIZE (600 -> 900), sized on a 2026-12-30 measurement, NOT a hunch.
+    # The old row read "166.5 s" -- measured 2026-11-30 at e8b0cb87b, when
+    # `tools/tests/deploy-selftest.sh` (the suite oc-swap execs) was 3059 lines
+    # and `oc-swap` itself 693. They are 6053 and 1527 today, so the figure
+    # described a tree HALF this size: stale by construction, the same defect
+    # class as the #381 figures it sat beside.
+    #   measured 2026-12-30 on this 4-core box:
+    #     423.70 s  the pytest leg at `-n 0` (serial quiet floor), load1 0.85
+    #     407.71 s  standalone --selftest, load1 0.34 (the quiet-box re-measure)
+    #     409.15 s  the leg under the GATE's own `-n 4`, four SLOW legs at once
+    #               (the semaphore's full width) -- NO amplification vs the floor
+    #   900 s = 2x the WORST of those (423.70 -> 847.4, rounded up), matching the
+    #   oc-ship / oc-fanout / oc-issue-dispatch tier. Sized on the highest figure
+    #   observed, never on a friendly one (#381's doctrine).
+    ("oc-swap",                 900),   # replaces the live binary; loaded=423.70 s @load1 0.85 serial (409.15 s @-n 4, 407.71 s standalone)
+    ("oc-fanout",               900),   # 593 legs; loaded=423.83 s @load1 1.15 standalone (407.06 s @-n 4) -- 2.12x, bound unchanged
     # #304: the WATCHDOG had NO leg in this list, so its 38 selftest arms — and
     # the end-to-end stamp round trip added with the fix — never ran in the gate.
     # That is the same shape as the defect it fixes: a green battery over a tool
