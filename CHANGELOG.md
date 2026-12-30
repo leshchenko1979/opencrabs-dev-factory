@@ -7,7 +7,7 @@ Toolsmith lane 2fae1230 sent a hunk for `shipper.md:117` after a child lane wrot
 
 No code changed. No battery was re-run: the receipt at `0c2f779b6` (PASS, 1248 passed / 0 failed, `tree_dirty: false`, 66 min old in the same 6 h window) is the graded tree, and every commit above it — the #453 code fix's receipt plus this bump — is docs-only under `_sync_docs_or_receipt_only` (§302 exemption), so re-use is legitimate rather than assumed.
 
-This entry publishes no prior landing: the only commits above the graded tree are #453's own receipt and this bump, both publishable at `v0.4.442`.
+This entry publishes no prior landing: the only commits above the graded tree are #453's own receipt and this bump, both publishable at `v0.4.442`. This bump's own commit: `748622383` (the `shipper.md` re-anchor plus the `SKILL.md` version field).
 
 ## v0.4.442 — fork `main` gains a pre-push gate, and a brain scrub moves the digest from outside the repo
 
