@@ -6,7 +6,14 @@ Factory [#454](https://github.com/leshchenko1979/opencrabs-dev-factory/issues/45
 - `shipper.md:119` — the `rc=143` note said a chain dies *"even inside its own user scope"*; the service default makes that false. It is a scope **of the launcher's** that kills it.
 - No law edit is owed for #455: `oc-swap`'s detach is described in **no** law `.md` (`shipper.md:63` mentions the verb only to forbid invoking it directly; the `OC_SWAP_*` hits are trunk-gate timeouts, a different mechanism).
 
-This bump's own commits: `766bfede5` (the doc edit, so C8 can name it) and the bump commit itself.
+This bump's own commits: `766bfede5` (the doc edit, so C8 can name it) and `14afbf333` (the bump).
+
+Bundled, not this lane's: `577b7dbff` — the #454 battery receipt (1240 passed, 0 failed) — and
+`2f83b975e`, factory [#458](https://github.com/leshchenko1979/opencrabs-dev-factory/issues/458)
+(`oc-swap` joins `LOAD_SENSITIVE`, the costliest leg had no retry), which landed on `main` without a
+bump. That is the THIRD unpublishable tool landing today after #446/#448 and #449/#451: tool code is
+in no digested population, so nothing reddens until a law edit happens to ride the same bump
+(factory [#452](https://github.com/leshchenko1979/opencrabs-dev-factory/issues/452)).
 
 ## v0.4.445 — c34 Duty-4 half: six worker findings c33 polled and never triaged
 
