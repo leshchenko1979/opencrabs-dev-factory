@@ -29,12 +29,23 @@ So the receipt now records the other two inputs (``gate_base``,
   * ``conftest.record_gate_selection`` — records what was selected, at the
     controller's session finish.
 
-The collector's module state is NOT reachable from the controller: measured,
-``test_tool_wrappers`` is in neither ``sys.modules`` nor importable by name at
-``pytest_sessionfinish`` under ``-n 4``, and NOT under ``-n 0`` either (both
-read ``in_sys_modules=False``). Importing a ~1700-line collection module into
-the controller to read one global would also re-run its import-time git work in
-a process that runs no tests and double the ``[#437]`` console line.
+The collector's module state is NOT reliably reachable from the controller, so
+this module never reads it. MEASURED, with a ``pytest_sessionfinish`` probe
+that distinguishes the two roles:
+
+  * ``-n 4`` — four ``role=WORKER`` lines carry ``in_sys_modules=True`` with
+    ``SLOW_AWOKEN=[]``; the single ``role=CONTROLLER`` line reads
+    ``in_sys_modules=False SLOW_AWOKEN=ABSENT``. The controller runs no
+    collection and never imports the module, so the set is unreachable there.
+  * ``-n 0`` — no workers exist, so the sole ``role=CONTROLLER`` line reads
+    ``in_sys_modules=True SLOW_AWOKEN=[]``: the controller IS the collecting
+    process and does hold the real set.
+
+So visibility is a function of ``-n``, and a consumer that branched on it would
+be correct in one mode and blind in the other. Importing a ~1700-line collection
+module into the controller to read one global would instead re-run its
+import-time git work in a process that runs no tests and double the ``[#437]``
+console line.
 
 A SECOND COPY of the rule in conftest was the other option and is REJECTED: a
 selector that reports one thing and selects another is worse than no field at
