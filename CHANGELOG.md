@@ -1,3 +1,60 @@
+## v0.4.457 — the receipt records its own gate selection, so its number can be re-derived from the artifact
+
+A battery receipt carried `pass` and `head_sha` and nothing else about WHY that many tests ran. The
+same tree could report two different counts, both green, both clean, with no field saying why — so
+"why 1272 here and 1268 there?" had no answer inside the artifact. It had one in the environment,
+and this release records it.
+
+### #467 — the executed count was a function of three inputs, and the receipt named one
+
+Measured: two receipts, **same commit** `1c8345002`, both clean, both PASS, differing by four.
+
+| Run | `gate_base` | SLOW legs | `pass` |
+|---|---|---|---|
+| worktree, 11:14Z | `8ebef0880` — started before the ff-merge landed | 4 woken | **1272** |
+| main, 11:42Z | `1c8345002` — base == HEAD, empty diff | 4 deselected | **1268** |
+
+`tools/tests/pytest/tools/test_tool_wrappers.py` computed the conditional SLOW tier **at import**,
+i.e. at collection: `_touched_paths(REPO_ROOT)` diffed from `merge-base origin/main HEAD`, and the
+marks were applied at collection — so `pytest.ini`'s `-m "not slow"` **deselected those legs at
+collection**. Nothing failed; they were never selected. The four in play: `test_tool_selftest[oc-ship]`,
+`[oc-swap]`, `[oc-fanout]`, `[oc-gate]`.
+
+So `pass` was a function of **the tree**, **the gate base** and **`OC_GATE_ALL_SLOW`**, and the
+receipt recorded only the first.
+
+`tools/tests/pytest/lib/gate_select.py` (283 lines) is now the ONE selector, consumed by both
+`test_tool_wrappers` and `conftest`; `test_tool_wrappers` defines nothing itself. `receipt.FIELDS`
+goes 23 → 25:
+
+- **`gate_base`** — the sha the selection diffed from, or `null`.
+- **`slow_awoken`** — the sorted tool names whose SLOW legs the gate woke, or `null`.
+
+`[]` and `null` are **distinct and mandatory**: `[]` means *the range resolved and nothing woke*;
+`null` means *the range could not be resolved, so nothing waking is the fallback rather than a
+finding*. Pinned by opposite tests. A determined zero must never be able to look like a failure to
+look (#354).
+
+**The controller recomputes, it does not read the worker.** `SLOW_AWOKEN` is a module global in a
+collection module the controller does not hold under `-n 4`, so `record_gate_selection` calls the
+same selector over the same inputs instead — the recorded value therefore cannot describe a selection
+other than the one the marks were decided by. `OC_GATE_BASE` is in the environment and inherited by
+the controller, so the recomputation sees the worker's range.
+
+**It instruments the gate, it does not alter it** — the check that matters, reproduced here on the
+landed tree:
+
+- `test_tool_wrappers` collected **61/70** (base == HEAD) and **65/70** (`OC_GATE_BASE=8ebef0880`) —
+  identical to the pre-change numbers measured on `main` before a line was touched.
+- Whole-suite node ids: **1289 vs 1293**, and the difference is exactly the four legs named above,
+  nothing else.
+- `OC_GATE_ALL_SLOW=1` collects all **70**, unchanged.
+
+The fix is diagnostic only: no threshold moved, no leg renamed, no selection changed. It made an
+existing selection legible.
+
+Refs #467 · parent #406
+
 ## v0.4.456 — four tool defects publish: two false smoke verdicts, a mirror paid by `--help`, and a wake nobody asked for
 
 Published on the battery receipt that TOOLSMITH's four fixes landed on. `oc-ledger check-version`
