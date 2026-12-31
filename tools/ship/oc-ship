@@ -331,7 +331,20 @@ _oc_r="$(cd "$(dirname "$0")" 2>/dev/null && pwd)" || _oc_r="."; _oc_d="$_oc_r";
 if [ "$(basename "$_oc_r")" = "tools" ]; then _oc_d="$_oc_r"; fi
 if [ -f "$_oc_r/lib/oc-root.sh" ] && [ ! -L "$_oc_r/lib" ]; then . "$_oc_r/lib/oc-root.sh"; else OC_TOOLS_DIR="$(cd "$_oc_d" && pwd)"; fi
 _OC_SNAP="$OC_TOOLS_DIR/lib/oc-snap.sh"
-if [ -f "$_OC_SNAP" ]; then . "$_OC_SNAP"; oc_snap_guard "$0" "$@"; fi
+# #464: SOURCE the lib here, but do NOT call the guard yet. oc-snap.sh is
+# define-only (two functions, no top-level statement — verified), so sourcing
+# it here costs nothing and keeps it available to every later site. The CALL
+# is deferred to post-parse sites below, so a usage path (--help, an unknown
+# arg, `--n` without its verb) never pays for the ~9.7 MB mirror it provably
+# cannot use.
+if [ -f "$_OC_SNAP" ]; then . "$_OC_SNAP"; fi
+# #464: the ORIGINAL argv, captured BEFORE the selftest dispatch and the parse
+# loop shift anything. The guard EXECs the mirror with the argv it is handed;
+# handing it an already-drained "$@" would re-run the tool with every parsed
+# option silently stripped. Every deferred call site below expands this ONE
+# capture. (CHAIN_ARGV at :345 and ORIG_ARGS at :1377 are separate captures for
+# the re-arm supervisor and the #21 detach re-exec — left as they were.)
+_OC_ARGV=("$@")
 
 set -e
 set -u
@@ -1364,6 +1377,14 @@ GATE_WAIT="${OC_SHIPCHAIN_GATE_WAIT:-2700}"        # 45 min — one gate, comfor
 # group (`ship-linux-<run_id>`) and is unaffected. Recompute this from a
 # fresh census if the envelope moves; do not round it back down.
 WAIT="${OC_SHIPCHAIN_SHIP_WAIT:-3600}"             # 60 min — two carrier builds (queue + build)
+# #464: DEFERRED GUARD CALL — the selftest is a REAL run (it executes the whole
+# chain against fixtures) and it EXECs here, so it keeps its mirror. The `||
+# true` is load-bearing under `set -e`: a guard returning non-zero (its own
+# documented degrade paths) would otherwise abort an invocation that used to
+# work. Expands the ONE capture (_OC_ARGV, above).
+if [ "$SELFTEST_MODE" = "1" ] && [ -f "$_OC_SNAP" ] && command -v oc_snap_guard >/dev/null 2>&1; then
+  { oc_snap_guard "$0" "${_OC_ARGV[@]}"; } || true
+fi
 [ "$SELFTEST_MODE" = "1" ] && OC_SHIPCHAIN_IMPL=1 OC_SHIPCHAIN_SELFTEST=1 exec bash "$SELF"
 if [ "$SELFTEST_MODE" = "2" ]; then   # body lives in tests/ship-selftest.sh
   _csf="$TOOLS_DIR/tests/ship-selftest.sh"
@@ -2146,6 +2167,12 @@ done
 # verb is read-only, takes no --sha/--branch, and must not reniced or gated as a
 # chain attempt (that is where it exited from before, inside the loop).
 if [ "$INFLIGHT" = "1" ]; then
+  # #464: DEFERRED GUARD CALL — `--in-flight` is a REAL run (it reads the
+  # ledger) and it EXITS here, so the shared post-parse site below would never
+  # be reached from it.
+  if [ -f "$_OC_SNAP" ] && command -v oc_snap_guard >/dev/null 2>&1; then
+    { oc_snap_guard "$0" "${_OC_ARGV[@]}"; } || true
+  fi
   ship_in_flight "$INFLIGHT_N"; exit $?
 fi
 # ---- #361 E1: the `--status` DISPATCH ---------------------------------------
@@ -2155,6 +2182,11 @@ fi
 # because it COMPOSES the census --in-flight is part of, and its verdict line is
 # the one an operator should read.
 if [ "$STATUS" = "1" ]; then
+  # #464: DEFERRED GUARD CALL — `--status` is a REAL run (it composes the
+  # census --in-flight is part of) and it EXITS here.
+  if [ -f "$_OC_SNAP" ] && command -v oc_snap_guard >/dev/null 2>&1; then
+    { oc_snap_guard "$0" "${_OC_ARGV[@]}"; } || true
+  fi
   ship_status; exit $?
 fi
 # `--n` is `--in-flight`'s and `--status`'s window and nothing else's. A chain
@@ -2164,6 +2196,17 @@ fi
 # its verb.
 if [ -n "$INFLIGHT_N" ]; then
   die "--n <rows> only applies to --in-flight or --status (usage: oc-ship --in-flight [--n <rows>])" 2
+fi
+
+# #464: DEFERRED GUARD CALL — the shared post-parse site. Every usage path has
+# already returned by here: --help exited 0 in the loop above, an unknown arg
+# died 2 there, a bad --priority/--n died 2 there, and the --n-without-its-verb
+# refusal died 2 on the line above. What is left is the first real work below
+# (the scheduling priority and then the chain itself), so THIS is where the
+# immutable mirror becomes load-bearing. The `|| true` is load-bearing under
+# `set -e`, not defensive padding.
+if [ -f "$_OC_SNAP" ] && command -v oc_snap_guard >/dev/null 2>&1; then
+  { oc_snap_guard "$0" "${_OC_ARGV[@]}"; } || true
 fi
 
 # ---- scheduling priority (#77) ----------------------------------------------
