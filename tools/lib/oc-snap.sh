@@ -13,11 +13,21 @@
 # Design + probe receipts:
 #   ~/.opencrabs/profiles/ops/projects/toolsmith-167/files/design-inplace-rewrite-guard.md
 #
-# USAGE — as the first executable lines of a long-running tool, directly under
-# the shebang and BEFORE `set -e`/`set -u` and before any lib is sourced:
+# USAGE (#464) — the lib is sourced near the top (it is DEFINITIONS ONLY, zero
+# top-level statements, so sourcing costs nothing), and the GUARD CALL is
+# deferred to the argument-parse tail, so a usage path (--help, an unknown arg)
+# never pays for the ~9.7 MB mirror it provably cannot use:
 #
-#   _OC_SNAP="$OC_TOOLS_DIR/lib/oc-snap.sh"   # after the oc-root bootstrap
-#   if [ -f "$_OC_SNAP" ]; then . "$_OC_SNAP"; oc_snap_guard "$0" "$@"; fi
+#   # near the top, after the oc-root bootstrap, before set -e/-u:
+#   _OC_SNAP="$OC_TOOLS_DIR/lib/oc-snap.sh"
+#   if [ -f "$_OC_SNAP" ]; then . "$_OC_SNAP"; fi
+#   _OC_ARGV=("$@")          # BEFORE any parse site drains "$@"
+#
+#   # at each real work site, AFTER parsing succeeded:
+#   if [ -f "$_OC_SNAP" ]; then oc_snap_guard "$0" "${_OC_ARGV[@]}" || true; fi
+#
+# The OLD one-line idiom — `. oc-snap.sh; oc_snap_guard "$0" "$@"` directly
+# under the shebang — was retired here: it paid the mirror on every usage path.
 #
 # oc_snap_guard either EXECs (it never returns in that case) or returns 0 with
 # the tool running from an immutable copy. It never aborts a run: any failure
