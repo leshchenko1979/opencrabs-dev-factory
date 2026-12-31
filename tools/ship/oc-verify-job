@@ -33,7 +33,16 @@ _oc_r="$(cd "$(dirname "$0")" 2>/dev/null && pwd)" || _oc_r="."; _oc_d="$_oc_r";
 if [ "$(basename "$_oc_r")" = "tools" ]; then _oc_d="$_oc_r"; fi
 if [ -f "$_oc_r/lib/oc-root.sh" ] && [ ! -L "$_oc_r/lib" ]; then . "$_oc_r/lib/oc-root.sh"; else OC_TOOLS_DIR="$(cd "$_oc_d" && pwd)"; fi
 _OC_SNAP="$OC_TOOLS_DIR/lib/oc-snap.sh"
-if [ -f "$_OC_SNAP" ]; then . "$_OC_SNAP"; oc_snap_guard "$0" "$@"; fi
+# #464: SOURCE the lib here, but do NOT call the guard yet. oc-snap.sh is
+# define-only (two functions, no top-level statement — verified), so sourcing
+# it here costs nothing and keeps it available to every later site. The CALL
+# is deferred to a post-parse site below, so a usage path (--help, an unknown
+# flag) never pays for the ~9.7 MB mirror it provably cannot use.
+if [ -f "$_OC_SNAP" ]; then . "$_OC_SNAP"; fi
+# #464: the ORIGINAL argv, captured BEFORE any parse site shifts it. The guard
+# EXECs the mirror with the argv it is handed; handing it an already-drained
+# "$@" would re-run the tool with every parsed option silently stripped.
+_OC_ARGV=("$@")
 
 set -u
 set -o pipefail   # F7 (lens F, v0.4.72): pipeline failures are never masked
@@ -345,7 +354,18 @@ while [ $# -gt 0 ]; do
     --json)     JSON_OUT=1; shift ;;
     --identity-only) IDENTITY_ONLY=1; shift ;;
     --verbose)  VERBOSE=1; shift ;;
-    --selftest) selftest; exit $? ;;
+    --selftest)
+      # #464: THIS IS A REAL RUN — the selftest executes the tool, so it keeps
+      # the mirror. It is the FIRST of this file's TWO parse sites (the second
+      # is the gate after the loop below) and it must carry its own guard call:
+      # `selftest; exit $?` never returns, so a guard deferred only to the
+      # post-loop site would leave --selftest running off the MUTABLE original
+      # — re-opening the #167 hole this guard exists to close. Both sites expand
+      # the ONE capture (_OC_ARGV, above), so neither can strip an option.
+      if [ -f "$_OC_SNAP" ] && command -v oc_snap_guard >/dev/null 2>&1; then
+        { oc_snap_guard "$0" "${_OC_ARGV[@]}"; } || true
+      fi
+      selftest; exit $? ;;
     -h|--help)  usage 0; exit 0 ;;   # C-#3: help = 0 on STDOUT (usage takes the stream)
     *)
       if [ -z "$RUN_ID" ]; then RUN_ID="$1"
@@ -359,6 +379,18 @@ done
 [ -n "$REF" ] || fail 1 "missing <source-ref-40hex>"
 printf '%s' "$RUN_ID" | grep -Eq '^[0-9]+$' || fail 1 "run-id must be numeric, got '$RUN_ID'"
 printf '%s' "$REF" | grep -Eq '^[0-9a-fA-F]{40}$' || fail 1 "source_ref must be a FULL 40-char sha (short shas fetch a literal <sha>* branch)"
+
+# #464: DEFERRED GUARD CALL. Every usage path has already returned by here:
+# --help printed and exited 0 in the arg loop, an unknown arg died rc 1 in the
+# same loop, and a missing/malformed run-id or source-ref died rc 1 above.
+# What is left is the first long-running action below (the gh run view), so
+# THIS is where the immutable mirror becomes load-bearing.
+# The `|| true` is load-bearing, not defensive: a guard returning non-zero (its
+# own documented degrade paths) would otherwise abort an invocation that used
+# to work — turning degrade-to-silence into a hard failure.
+if [ -f "$_OC_SNAP" ] && command -v oc_snap_guard >/dev/null 2>&1; then
+  { oc_snap_guard "$0" "${_OC_ARGV[@]}"; } || true
+fi
 
 # ---- 1. RUN EXISTS + initial state -----------------------------------------
 # The stderr carrier is created HERE, in the parent shell, because vj_gh_read
