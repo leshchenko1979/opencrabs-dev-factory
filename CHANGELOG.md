@@ -1,3 +1,47 @@
+## v0.4.454 — a sub-agent's worktree is cut from the parent SESSION's cwd
+
+Owner report: *the editor lanes fail to produce worktrees on subagent spawn because of their
+incorrect cwd.* True, and the cause is narrower than "cwd" — no repository lookup exists anywhere in
+the path, so the check fails on the SESSION regardless of which repo the lane believes it is in.
+
+### The chain, measured at the bytes
+`worktree::create(&context.working_dir(), agent_id)` — `src/brain/tools/subagent_host/spawn.rs:386`
+→ `is_git_repo(parent_dir)` — `src/brain/tools/subagent/worktree.rs:141` → **not a work tree ⇒
+`None` ⇒ the child silently shares the parent's directory.** A lane rooted at `~` or `/` gets no
+tree and no error, however many repositories sit under `/root`.
+
+### Why it hid
+`working_directory` is **not a config key** — `src/config/startup_checks.rs` refuses it by name and
+serde drops it silently — so `None` means the session never set one and the launch cwd (`/`, not a
+work tree) applies. The counter-fact that made it look like a default: an explicit
+`set_working_directory` **does** stick (`sessions.working_directory` is non-null from then on), so a
+path sitting in a lane's prompt reads as the box default when it was a one-time edit.
+
+### Measured live (2026-12-31)
+- **1** detached tree in `~/.opencrabs/profiles/ops/worktrees/` for **11** children spawned that day.
+- `grep 'sub-agent worktree:'` on the day's log: one created, **zero** `git refused` — the non-repo
+  signature, not a git failure. With a non-repo parent `git worktree add` is never attempted, so no
+  stderr can reach the log.
+- Lane cwds in the same window: `/root` and `/tmp`; `git rev-parse` on `/tmp` is rc 128.
+
+### What landed
+The fact in `SKILL.md §Shared environment facts` — **always-loaded, so a cold session cannot miss
+it** — carrying the remedy: root the lane in a repository before spawning
+(`set_working_directory` absolute, or `/cd <path>`), and the tree lands at
+`~/.opencrabs/profiles/ops/worktrees/<agent-id>` on branch `subagent/<agent-id>`.
+
+`environment.md` is deliberately left **byte-identical**. It was already 87 B over the 32 KiB cap
+(32,855 B) before this change, and a new section there would have paid fresh debt on a file that
+cannot take it; the fact belongs in the router anyway, which every role loads and this file is
+reached from on demand.
+
+### Related
+- [opencrabs#1333](https://github.com/leshchenko1979/opencrabs/issues/1333) — `receipt_line` renders
+  **one** sentence for five distinct causes (including "git binary missing"), so the transcript could
+  never have told the owner which one he hit. Open, editor territory.
+- No battery re-run is owed: this bump touches no `tools/**`, and `oc-ledger`'s own selftest arm (e)
+  pins that a docs-only commit above the receipt stays green.
+
 ## v0.4.453 — the brain scrub lands, and #460's tool drop is published with it
 
 Two unrelated causes in one bump, both named so the next reader can tell them apart.
