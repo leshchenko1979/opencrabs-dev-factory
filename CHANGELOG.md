@@ -42,6 +42,8 @@ reached from on demand.
 - No battery re-run is owed: this bump touches no `tools/**`, and `oc-ledger`'s own selftest arm (e)
   pins that a docs-only commit above the receipt stays green.
 
+This bump's own commits: `65139120e` (the law) · `da4e212f2` (bump).
+
 ## v0.4.453 — the brain scrub lands, and #460's tool drop is published with it
 
 Two unrelated causes in one bump, both named so the next reader can tell them apart.
