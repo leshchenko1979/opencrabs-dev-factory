@@ -8,6 +8,14 @@
 #
 # Usage: oc-smoke <issue> [--verdict PASS|FAIL] [--probe <cmd>]
 #                         [--markers m1,m2] [--evidence <text>]
+#   --probe <cmd> is EXECUTED, never described: the argument is handed to
+#   `bash -c <cmd>` verbatim as a SHELL COMMAND, so a human-language
+#   description ("human: tap the probe button") is not rejected at parse time —
+#   bash -n calls it syntactically VALID and it only fails when the shell tries
+#   to run it, rc 127 "command not found". rc 126/127 from that shell means the
+#   command NEVER RAN, which is not an observation about the issue: no verdict
+#   row is written and oc-smoke exits 3 (#462). See the probe-contract note in
+#   the --probe option below.
 #   --probe and --evidence are INDEPENDENT and BOTH land in the row (#409:
 #   an elif used to drop the whole --evidence argument whenever a probe was
 #   supplied — i.e. on exactly the rows the 4-leg rubric requires).
@@ -25,7 +33,10 @@
 #   0 Smoke PASS (identity match + probe pass + verdict row recorded)
 #   1 Smoke FAIL (identity mismatch or probe failure; verdict row recorded)
 #   2 Usage error (missing issue argument, invalid options)
-#   3 Precondition/infra failure (state-dir missing, daemon dead)
+#   3 Precondition/infra failure (state-dir missing, daemon dead) — ALSO the
+#     #462 case: a --probe that NEVER RAN (rc 126/127 from `bash -c`, or an
+#     rc 2 that fails `bash -n`). Nothing was measured, so NO verdict row is
+#     written; the caller fixes the probe or declares the leg (--behavioral).
 # =============================================================================
 # --- oc-snap guard: run from an immutable mirror (fork #167; tools/lib/oc-snap.sh)
 # --- oc-root bootstrap: resolve the tools dir at ANY depth (tools/lib/oc-root.sh)
@@ -122,7 +133,23 @@ usage: $PROG <issue> [--verdict PASS|FAIL] [--probe <cmd>]
 Options:
   <issue>             Issue number or slug (e.g. 235 or #235)
   --verdict <V>       Verdict token: PASS (default) or FAIL
-  --probe <cmd>       Optional shell command to execute for behavioral proof
+  --probe <cmd>       Optional shell command for behavioral proof. It is
+                      EXECUTED, not described: the argument is handed to
+                      \`bash -c <cmd>\` as a shell command. So a description
+                      ("human: tap the probe button") is syntactically valid
+                      and fails only at run time, rc 127.
+                      PROBE CONTRACT (#462): rc 126/127 from that shell means
+                      the command NEVER RAN (typo, missing binary, not
+                      executable, a directory) — as does rc 2 that fails
+                      \`bash -n\` (a shell PARSE error). That is not an
+                      observation about the issue: NO verdict row is written
+                      and oc-smoke exits 3. A real non-zero rc (including rc 2
+                      from the command itself, e.g. grep's bad-regex 2) is
+                      still a FAIL with behavioral=failed.
+                      NOTE: a pipeline reports the LAST stage's status, so
+                      wrapping a command in \`| grep ...\` HIDES the wrapped
+                      command's rc — never use one to steer a probe verdict.
+                      Check the command by hand before using it as a probe.
   --markers <m1,m2>   Comma-separated presence markers to verify in binary
   --evidence <text>   Prose summary of verification evidence (recorded IN
                       ADDITION to --probe, never instead of it)
@@ -162,7 +189,9 @@ Exit codes:
   0 Smoke PASS
   1 Smoke FAIL
   2 Usage error
-  3 Precondition/infra failure
+  3 Precondition/infra failure — including a --probe that NEVER RAN (#462:
+    rc 126/127 from the executing shell, or rc 2 that fails `bash -n`), which
+    writes NO verdict row and is not a claim about the issue.
 EOF
   exit "$code"
 }
@@ -1175,6 +1204,168 @@ FAKEGHEOF
     t_bad "an unreadable repo must never read as absent — guard 7 rc 2 and no close (rc=$rc calls=$(tr '\n' '|' < "$d/gh.calls" 2>/dev/null) out=$(printf '%s' "$out" | tr '\n' '|'))"
   fi
 
+  # ---- #462: A PROBE THAT NEVER RAN MUST NOT BECOME A BEHAVIOURAL FAIL ------
+  # oc-smoke runs --probe through `bash -c`, so rc 126 ("cannot execute": a 644
+  # file, a DIRECTORY) and rc 127 ("command not found": a typo, a missing
+  # binary) mean the command NEVER RAN. Compiling that into VERDICT=FAIL wrote
+  # FAIL rows into the canonical log about #317, #1140, #1307 and #1323 — a
+  # behavioural claim about a measurement that does not exist. The arms below
+  # are a SET: the defect (no row, rc 3), then POSITIVE CONTROLS proving the new
+  # branch did not swallow a REAL failure or a real pass.
+  #
+  # Row accounting is by BYTE COUNT of the canonical log (`wc -c`), not by a
+  # grep for the issue number: a grep would also pass on the day the tool wrote
+  # a row with a DIFFERENT issue number, which is the shape a mis-addressed row
+  # takes. The count is taken immediately around a single invocation.
+  local _p_before _p_after _p_row _p_rc _p_out _p_missing _p_644
+  _p_missing="no-such-cmd-462-xyz"
+  _p_644="$d/probe462-644"
+  printf '#!/usr/bin/env bash\necho should-not-run\n' > "$_p_644"
+  chmod 644 "$_p_644"
+
+  # (462-a) missing command -> rc 127 from `bash -c` -> rc 3, NO row.
+  _p_before="$(wc -c < "$d/state/smoke-verdicts.log")"
+  _p_rc=0
+  _p_out="$(OC_DEPLOY_STATE_DIR="$d/state" OC_SMOKE_EVIDENCE_BIN="$d/fake-evidence" \
+    OC_LEDGER_BIN="$d/fake-ledger" OPENCRABS_SESSION_ID="test-session-uuid" OC_TOOLS_NOLOG=1 \
+    "$0" 900142 --probe "$_p_missing" 2>&1)" || _p_rc=$?
+  _p_after="$(wc -c < "$d/state/smoke-verdicts.log")"
+  if [ "$_p_rc" -eq 3 ] && [ "$_p_before" = "$_p_after" ] \
+     && case "$_p_out" in *"NEVER RAN"*) true ;; *) false ;; esac \
+     && case "$_p_out" in *"rc=127"*) true ;; *) false ;; esac \
+     && case "$_p_out" in *"no-such-cmd-462-xyz"*) true ;; *) false ;; esac \
+     && ! grep -q 'issue=#900142' "$d/state/smoke-verdicts.log"; then
+    t_ok "a --probe that is a MISSING command never ran: rc 3, stderr names rc=127, NO row appended (#462)"
+  else
+    t_bad "a missing-command probe must be rc 3 with no verdict row (#462) — rc=$_p_rc bytes $_p_before->$_p_after out=$(printf '%s' "$_p_out" | tr '\n' '|')"
+  fi
+
+  # (462-b) existing file, mode 644 -> rc 126 -> rc 3, NO row. Distinct from 127:
+  # the file EXISTS, so `bash -n` lints the argument itself clean and only the
+  # exec step refuses. That is why the numeric 126 arm is load-bearing and not
+  # covered by the 127 one.
+  _p_before="$(wc -c < "$d/state/smoke-verdicts.log")"
+  _p_rc=0
+  _p_out="$(OC_DEPLOY_STATE_DIR="$d/state" OC_SMOKE_EVIDENCE_BIN="$d/fake-evidence" \
+    OC_LEDGER_BIN="$d/fake-ledger" OPENCRABS_SESSION_ID="test-session-uuid" OC_TOOLS_NOLOG=1 \
+    "$0" 900143 --probe "$_p_644" 2>&1)" || _p_rc=$?
+  _p_after="$(wc -c < "$d/state/smoke-verdicts.log")"
+  if [ "$_p_rc" -eq 3 ] && [ "$_p_before" = "$_p_after" ] \
+     && case "$_p_out" in *"NEVER RAN"*) true ;; *) false ;; esac \
+     && case "$_p_out" in *"rc=126"*) true ;; *) false ;; esac \
+     && ! grep -q 'issue=#900143' "$d/state/smoke-verdicts.log"; then
+    t_ok "a --probe pointing at a 644 file never ran (rc 126): rc 3, NO row appended (#462)"
+  else
+    t_bad "a non-executable --probe must be rc 3 with no verdict row (#462) — rc=$_p_rc bytes $_p_before->$_p_after out=$(printf '%s' "$_p_out" | tr '\n' '|')"
+  fi
+
+  # (462-c) THE PRODUCTION CASE: a human-language DESCRIPTION passed to --probe.
+  # `bash -n -c 'human: tap the probe button'` exits 0, so NO lint pre-check can
+  # catch this — it is why rc 127 at EXECUTION is the predicate, not a parse gate.
+  _p_before="$(wc -c < "$d/state/smoke-verdicts.log")"
+  _p_rc=0
+  _p_out="$(OC_DEPLOY_STATE_DIR="$d/state" OC_SMOKE_EVIDENCE_BIN="$d/fake-evidence" \
+    OC_LEDGER_BIN="$d/fake-ledger" OPENCRABS_SESSION_ID="test-session-uuid" OC_TOOLS_NOLOG=1 \
+    "$0" 900144 --probe "human: tap the probe button" 2>&1)" || _p_rc=$?
+  _p_after="$(wc -c < "$d/state/smoke-verdicts.log")"
+  if [ "$_p_rc" -eq 3 ] && [ "$_p_before" = "$_p_after" ] \
+     && case "$_p_out" in *"NEVER RAN"*) true ;; *) false ;; esac \
+     && ! grep -q 'issue=#900144' "$d/state/smoke-verdicts.log"; then
+    t_ok "a --probe holding a human DESCRIPTION never ran: rc 3, NO row (#462, the production typo)"
+  else
+    t_bad "a description-shaped --probe must be rc 3 with no verdict row (#462) — rc=$_p_rc bytes $_p_before->$_p_after out=$(printf '%s' "$_p_out" | tr '\n' '|')"
+  fi
+
+  # (462-d) POSITIVE CONTROL — a REAL failure still fails. `exit 1` must be
+  # VERDICT=FAIL, behavioral=failed, and MUST append a row. Without this arm
+  # the new branch could be satisfied by routing every non-zero probe to rc 3,
+  # which would erase genuine behavioural failures from the record.
+  _p_before="$(wc -c < "$d/state/smoke-verdicts.log")"
+  _p_rc=0
+  _p_out="$(OC_DEPLOY_STATE_DIR="$d/state" OC_SMOKE_EVIDENCE_BIN="$d/fake-evidence" \
+    OC_LEDGER_BIN="$d/fake-ledger" OPENCRABS_SESSION_ID="test-session-uuid" OC_TOOLS_NOLOG=1 \
+    "$0" 900145 --probe "exit 1" 2>&1)" || _p_rc=$?
+  _p_after="$(wc -c < "$d/state/smoke-verdicts.log")"
+  _p_row="$(grep 'issue=#900145' "$d/state/smoke-verdicts.log" | tail -n 1)"
+  if [ "$_p_rc" -eq 1 ] && [ "$_p_after" -gt "$_p_before" ] \
+     && [ "$(printf '%s' "$_p_row" | awk -F'\t' '{print $2}')" = "FAIL" ] \
+     && grep -q 'behavioral=failed' <<< "$_p_row"; then
+    t_ok "POSITIVE CONTROL: --probe 'exit 1' is still a REAL failure — rc 1, FAIL row, behavioral=failed (#462)"
+  else
+    t_bad "a probe that RAN and exited 1 must still be a FAIL row (#462 control) — rc=$_p_rc row=$_p_row"
+  fi
+
+  # (462-e) POSITIVE CONTROL — rc 2 stays a real outcome. `grep` returns 2 for a
+  # bad regex and 1 for no-match, and `exit 2` is the same number a shell PARSE
+  # failure uses. `bash -n` separates them (lints clean here), so this must
+  # remain a genuine FAIL: laundering it into "never ran" would be a FALSE GREEN.
+  _p_before="$(wc -c < "$d/state/smoke-verdicts.log")"
+  _p_rc=0
+  _p_out="$(OC_DEPLOY_STATE_DIR="$d/state" OC_SMOKE_EVIDENCE_BIN="$d/fake-evidence" \
+    OC_LEDGER_BIN="$d/fake-ledger" OPENCRABS_SESSION_ID="test-session-uuid" OC_TOOLS_NOLOG=1 \
+    "$0" 900146 --probe 'exit 2' 2>&1)" || _p_rc=$?
+  _p_after="$(wc -c < "$d/state/smoke-verdicts.log")"
+  _p_row="$(grep 'issue=#900146' "$d/state/smoke-verdicts.log" | tail -n 1)"
+  if [ "$_p_rc" -eq 1 ] && [ "$_p_after" -gt "$_p_before" ] \
+     && [ "$(printf '%s' "$_p_row" | awk -F'\t' '{print $2}')" = "FAIL" ] \
+     && grep -q 'behavioral=failed' <<< "$_p_row"; then
+    t_ok "POSITIVE CONTROL: --probe 'exit 2' is a REAL failure (rc 2, bash -n clean) — FAIL row (#462)"
+  else
+    t_bad "a probe that RAN and exited 2 must still be a FAIL row (#462 control) — rc=$_p_rc row=$_p_row"
+  fi
+
+  # (462-f) POSITIVE CONTROL — rc 2 reachable as a wrapped command's OWN code:
+  # `echo x | grep -q '['` is a bad regex, so grep exits 2 and `bash -n` lints 0.
+  # Same rc as (462-g), opposite meaning; the lint is what tells them apart.
+  _p_before="$(wc -c < "$d/state/smoke-verdicts.log")"
+  _p_rc=0
+  _p_out="$(OC_DEPLOY_STATE_DIR="$d/state" OC_SMOKE_EVIDENCE_BIN="$d/fake-evidence" \
+    OC_LEDGER_BIN="$d/fake-ledger" OPENCRABS_SESSION_ID="test-session-uuid" OC_TOOLS_NOLOG=1 \
+    "$0" 900147 --probe 'echo x | grep -q "["' 2>&1)" || _p_rc=$?
+  _p_after="$(wc -c < "$d/state/smoke-verdicts.log")"
+  _p_row="$(grep 'issue=#900147' "$d/state/smoke-verdicts.log" | tail -n 1)"
+  if [ "$_p_rc" -eq 1 ] && [ "$_p_after" -gt "$_p_before" ] \
+     && grep -q 'behavioral=failed' <<< "$_p_row"; then
+    t_ok "POSITIVE CONTROL: grep's own rc 2 (bad regex) is a REAL failure, not 'never ran' (#462)"
+  else
+    t_bad "grep's own rc 2 must stay a FAIL row (#462 control) — rc=$_p_rc row=$_p_row"
+  fi
+
+  # (462-g) the other half of the rc-2 split: a genuine shell PARSE failure. Same
+  # exec rc (2), but `bash -n` rejects the text — so NOTHING ran and it takes the
+  # never-ran path: rc 3, no row. Both arms are needed; either alone would pass
+  # with a predicate that ignores the lint.
+  _p_before="$(wc -c < "$d/state/smoke-verdicts.log")"
+  _p_rc=0
+  _p_out="$(OC_DEPLOY_STATE_DIR="$d/state" OC_SMOKE_EVIDENCE_BIN="$d/fake-evidence" \
+    OC_LEDGER_BIN="$d/fake-ledger" OPENCRABS_SESSION_ID="test-session-uuid" OC_TOOLS_NOLOG=1 \
+    "$0" 900148 --probe 'if [ 1 -eq 1; then echo x' 2>&1)" || _p_rc=$?
+  _p_after="$(wc -c < "$d/state/smoke-verdicts.log")"
+  if [ "$_p_rc" -eq 3 ] && [ "$_p_before" = "$_p_after" ] \
+     && case "$_p_out" in *"NEVER RAN"*) true ;; *) false ;; esac \
+     && ! grep -q 'issue=#900148' "$d/state/smoke-verdicts.log"; then
+    t_ok "rc 2 from a shell PARSE failure (bash -n rejects it) never ran: rc 3, NO row (#462)"
+  else
+    t_bad "a parse-failure probe must be rc 3 with no verdict row (#462) — rc=$_p_rc bytes $_p_before->$_p_after out=$(printf '%s' "$_p_out" | tr '\n' '|')"
+  fi
+
+  # (462-h) POSITIVE CONTROL — the happy path is untouched: a probe that runs and
+  # prints still PASSes. A branch inserted ABOVE this one is exactly where a
+  # regression would hide, so the pass shape is re-pinned here.
+  _p_before="$(wc -c < "$d/state/smoke-verdicts.log")"
+  _p_rc=0
+  _p_out="$(OC_DEPLOY_STATE_DIR="$d/state" OC_SMOKE_EVIDENCE_BIN="$d/fake-evidence" \
+    OC_LEDGER_BIN="$d/fake-ledger" OPENCRABS_SESSION_ID="test-session-uuid" OC_TOOLS_NOLOG=1 \
+    "$0" 900149 --probe "echo probe-ok" 2>&1)" || _p_rc=$?
+  _p_after="$(wc -c < "$d/state/smoke-verdicts.log")"
+  _p_row="$(grep 'issue=#900149' "$d/state/smoke-verdicts.log" | tail -n 1)"
+  if [ "$_p_rc" -eq 0 ] && [ "$_p_after" -gt "$_p_before" ] \
+     && grep -q 'behavioral=verified' <<< "$_p_row"; then
+    t_ok "POSITIVE CONTROL: --probe 'echo probe-ok' still PASSes with behavioral=verified (#462)"
+  else
+    t_bad "a passing probe must still PASS (#462 control) — rc=$_p_rc row=$_p_row"
+  fi
+
   # ---- #240 CONTROL: the top-of-function guard is LOAD-BEARING --------------
   # Two legs, because either alone is a test that cannot fail:
   #   (a) the guard is installed, and it FAILS CLOSED;
@@ -1417,6 +1608,73 @@ if [ -n "$PROBE_CMD" ]; then
   PROBE_RC=$?
   set -e
   printf '%s\n' "$PROBE_OUT"
+  # ---- #462: A PROBE THAT NEVER RAN IS NOT A BEHAVIOURAL FAIL -----------------
+  # The --probe argument is EXECUTED by `bash -c`, never described. So a
+  # human-language description ("human: tap the probe button") is
+  # syntactically VALID — `bash -n -c` exits 0 on it — and only fails HERE, at
+  # execution, with 127. A missing binary, a 644 file and a DIRECTORY also
+  # fail to start (127/126/126). None of those measured anything, yet the
+  # generic branch below compiled them into VERDICT=FAIL and appended a FAIL
+  # row about the ISSUE. Measured blast radius: 6 rows in the canonical log,
+  # across #317, #1140, #1307 and #1323 — each a FAIL followed within a minute
+  # by a PASS of the same sha, from the same run.
+  #
+  # CLASSIFICATION, and NOTHING beyond it:
+  #   1. rc 126 or 127 — the shell could not START the command. NUMERIC ONLY,
+  #      NO TEXT ARM on the output: a probe that RAN and exited 1 while
+  #      legitimately printing "Permission denied" is a REAL failing
+  #      assertion, and matching that phrase would launder it into "never
+  #      ran". oc-gate:1958 uses such a text arm against its OWN setpriv
+  #      child, where the phrase IS the exec failure; the VOCABULARY ("never
+  #      ran", a vacuous verdict) is taken from that precedent and the text
+  #      arm is a deliberate departure from it, because --probe here is
+  #      ARBITRARY user shell. A 644 file and a DIRECTORY both land on 126, so
+  #      the numeric predicate covers them for free.
+  #   2. rc 2 — AMBIGUOUS ALONE: `bash -c` returns 2 for a shell PARSE failure
+  #      AND for the wrapped command's OWN rc 2 (grep exits 2 on a bad regex, 1
+  #      on no-match). `bash -n -c` on the SAME text separates them: a real
+  #      parse failure lints non-zero, a command that genuinely RAN and
+  #      returned 2 lints clean. rc 2 + lint failure = never ran. rc 2 + lint
+  #      clean = a REAL outcome and it falls through to the generic branch
+  #      UNCHANGED (VERDICT=FAIL, behavioral=failed, row written). Laundering
+  #      a real rc-2 failure into "never ran" would be a FALSE GREEN —
+  #      strictly worse than the bug this fixes. Do NOT widen this to "any
+  #      rc 2".
+  #      `bash -n` is SAFE here for one reason only: the probe has ALREADY
+  #      been executed at this point, and -n merely PARSES the same text — it
+  #      runs nothing, so it adds no execution surface and no side effect. It
+  #      is a lint, not a second run; do not read it as double-executing.
+  #   3. A PIPELINE DOES NOT STEER A VERDICT, IT HIDES ONE. A pipeline reports
+  #      the LAST stage's status: `no-such-cmd 2>&1 | grep -q 'not found'`
+  #      returns 0 for a TYPO and `false | grep -q x` returns 0 for a genuine
+  #      failing assertion. Never wrap a probe in a pipeline to avoid 127 — it
+  #      buys a false PASS, which leaves no trace for a reader to adjudicate.
+  #
+  # ON "NEVER RAN": write NO verdict row and exit 3 — already documented as
+  # "Precondition/infra failure", so no new rc code. The canonical log exists to
+  # make statements about ISSUES, and a probe that never started makes none: a
+  # row would be a durable claim about a measurement that does not exist. This
+  # exit is BEFORE the append in step 4 below, so no done row is stamped, the
+  # issue is not closed, and not a byte reaches the log.
+  _probe_never_ran=0
+  if [ "$PROBE_RC" -eq 126 ] || [ "$PROBE_RC" -eq 127 ]; then
+    _probe_never_ran=1
+  elif [ "$PROBE_RC" -eq 2 ] && ! bash -n -c "$PROBE_CMD" >/dev/null 2>&1; then
+    _probe_never_ran=1
+  fi
+  if [ "$_probe_never_ran" -eq 1 ]; then
+    _p_first="${PROBE_OUT%%$'\n'*}"
+    echo "$PROG: PROBE NEVER RAN (rc=$PROBE_RC): $(clip "$_p_first" "$SMOKE_PROBE_CAP")" >&2
+    echo "$PROG: the --probe argument is EXECUTED via \`bash -c\`; rc 126/127 (or rc 2 that" >&2
+    echo "$PROG: fails \`bash -n\`) means the shell could not START or PARSE it — a typo, a" >&2
+    echo "$PROG: missing command, a non-executable file, a directory. NOTHING WAS MEASURED," >&2
+    echo "$PROG: so that rc is not an observation about issue #$ISSUE and NO verdict row" >&2
+    echo "$PROG: was written." >&2
+    echo "$PROG: check the probe command BY HAND before invoking oc-smoke as the probe — or," >&2
+    echo "$PROG: if the leg is genuinely untestable, re-run WITHOUT --probe and declare it:" >&2
+    echo "$PROG: --behavioral na, or omit --behavioral (which records behavioral=absent, #598)." >&2
+    die 3 "behavioral probe NEVER RAN (rc=$PROBE_RC) — no verdict row written"
+  fi
   if [ "$PROBE_RC" -ne 0 ]; then
     echo "$PROG: behavioral probe FAILED (rc=$PROBE_RC)" >&2
     VERDICT="FAIL"
