@@ -46,7 +46,7 @@ per-file sha, so the ledger cannot answer "which law file moved?" · the `oc-smo
 claimed 12 accepted while 8 distinct ids appeared. Root cause: `check-cycle` counts REPORTS,
 never FINDINGS, so a cycle passes its gate with every report present and every finding unread.
 
-Landed in this batch: `f4da85a99` · `02fb09899` · `963695fa0` · `f73d14355`` (lens + Duty-4 law).
+Landed in this batch: `f4da85a99` · `02fb09899` · `963695fa0` · `f73d14355` (lens + Duty-4 law), then this entry's own commit `ef43dbe8d`.
 
 ## v0.4.450 — the opt-in note is not silent, and not always printed
 
