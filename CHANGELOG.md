@@ -78,6 +78,43 @@ passed, 0 failed, 6 skipped @ 1c8345002`, the receipt this version publishes on,
 this version's own bump commit. Neither carries a ship date of its own; the entry above is the only
 place it exists.
 
+### Correction — the 1272-vs-1268 gap is SLOW-tier SELECTION, not receipt staleness
+
+This entry first recorded the count gap between the TOOLSMITH worktree battery (1272) and this
+lane's main-checkout battery (1268) as staleness. **That cause is wrong, and there were two.** The
+staleness was real and was a genuine trigger — `battery-last.json` is per-worktree, so the main
+checkout graded `3672bc27f` while fifteen `tools/` paths sat above it — but it does not explain the
+delta. TOOLSMITH measured the mechanism; reproduced here on one commit, one checkout, `--collect-only`
+(writes no receipt): `b86aeceb3` collects **61/70 (9 deselected)** with no `OC_GATE_BASE`, and
+**65/70 (5 deselected)** with `OC_GATE_BASE=8ebef0880`. Delta 4, same tree.
+
+**The mechanism.** `tools/tests/pytest/tools/test_tool_wrappers.py` computes the conditional SLOW
+tier AT IMPORT — `_GATE_TOUCHED = _touched_paths(cf.REPO_ROOT)` (the #437 fallback returns EMPTY on
+an empty touched set), then `SLOW_AWOKEN = _woken_slow_tools(...)`, then `marks=_leg_marks(tool,
+SLOW_AWOKEN)`. `pytest.ini`'s `-m "not slow"` therefore deselects at COLLECTION, and `_touched_paths`
+diffs from `merge-base origin/main HEAD` or `$OC_GATE_BASE`. So the executed count is a function of
+three inputs — the tree, the gate base, and `OC_GATE_ALL_SLOW` — and **only the first is in the
+receipt**. The four legs that appear or vanish are `test_tool_selftest[oc-ship]`, `[oc-swap]`,
+`[oc-fanout]`, `[oc-gate]`.
+
+The two runs sit either side of `1c8345002` reaching `origin/main`: the worktree run started 11:14Z
+and based on `8ebef0880`, whose diff touches those four closure members, so the SLOW legs woke and
+ran (which is also why it took 24.7 min against 3.7). The main run started 11:42Z with base == HEAD,
+empty diff, the same four deselected.
+
+**Receipt-quality defect, filed as factory #467 (TOOLSMITH's fix):** a receipt whose headline number
+cannot be re-derived from its own `head_sha` is not a receipt of the tree it claims. `FIELDS` carries
+neither `gate_base` nor `slow_awoken` (nor the deselected delta), so two agents grading the same
+commit legitimately disagree by 4 and neither number is wrong. The fix persists those fields plus
+their population in `build()` and `test_receipt_parity`. One related gap, stated as scope rather than
+defect: `selection_problem()` (#214) returns empty for BOTH runs — each carries the gate's own `-m` —
+so the scoped-receipt refusal is blind to a count that moves on an axis it does not cover.
+
+**One refusal code corrected too.** `UNPUBLISHED-TOOLS` is `oc-ledger check-version`'s **rc 1** cause
+(factory #452, "a `tools/` path on HEAD is absent from the tag that shipped"). It is NOT the battery
+gate's refusal, which is **rc 5**. #437's tier works as designed and no closure decision was affected:
+`oc-issue-close` reads verdict / fail_rows / head_sha, never `pass` against a floor.
+
 ## v0.4.455 — the AGENTS.md roster splits: lint keeps every brain, the digest keeps ours
 
 `tools/lib/oc-law-corpus.sh` published ONE roster of AGENTS.md files read by TWO consumers that
