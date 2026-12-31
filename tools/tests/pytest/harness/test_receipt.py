@@ -20,8 +20,8 @@ import conftest as cf
 from lib import receipt as R
 
 
-def test_receipt_has_twenty_three_fields():
-    """The schema is 23 fields, and the list is the one the writer validates.
+def test_receipt_has_twenty_five_fields():
+    """The schema is 25 fields, and the list is the one the writer validates.
 
     18 were inherited from the shell harness; ``head_sha`` and ``run_id`` were
     added by #234 so the pass count travels with the tree it graded,
@@ -30,11 +30,14 @@ def test_receipt_has_twenty_three_fields():
     only way that matters to a reader), ``retried`` by #267 because a leg
     that failed once on box load and passed on the declared retry is GREEN and
     must stay green — while the fact that it took two attempts has to be in the
-    artifact the version-bump gate reads, or the gate learns to lie — and
-    ``load`` by #354 because ``wall_ms`` is uninterpretable without knowing what
-    else the box was running.
+    artifact the version-bump gate reads, or the gate learns to lie — ``load``
+    by #354 because ``wall_ms`` is uninterpretable without knowing what else
+    the box was running, and ``gate_base``/``slow_awoken`` by #467 because a
+    count is not a property of the tree alone: #437 made the expensive tier
+    conditional on the gate's DIFF RANGE, so two runs at one sha can select
+    differently and the receipt must say which selection it made.
     """
-    assert len(R.FIELDS) == 23, (
+    assert len(R.FIELDS) == 25, (
         "the receipt schema is %d fields (%s) — consumers read it by name"
         % (len(R.FIELDS), list(R.FIELDS)))
 

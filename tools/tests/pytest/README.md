@@ -98,8 +98,8 @@ tools/tests/battery-last.json
 ```
 
 Written **controller-only** (`if not hasattr(config, "workerinput")`), carrying
-the **23 fields**: the shell harness's 18 plus `head_sha`, `run_id`,
-`tree_dirty`, `retried` and `load`. `head_sha`/`run_id`/`tree_dirty` are the tree
+the **25 fields**: the shell harness's 18 plus `head_sha`, `run_id`,
+`tree_dirty`, `retried` and `load`, `gate_base` and `slow_awoken`. `head_sha`/`run_id`/`tree_dirty` are the tree
 and run that produced the numbers (#234) and whether that tree carried uncommitted
 changes when the run started (#151 — a commit is not a tree: a dirty checkout and
 a clean one at the same `head_sha` are different evidence, and `tree_changed`
@@ -126,6 +126,21 @@ within an hour on a 4-core box carrying a `llama-server` at ~73% CPU, and a
 reader could not tell a real speed-up from a quiet moment. A reading that cannot
 be taken (no PSI in this kernel, or `/proc` hidden in a container) is `null`,
 never `0` — `0` is a real measurement and would make an absent sensor look idle.
+
+`gate_base` and `slow_awoken` are #467: a `pass` count is not a property of the
+TREE alone. #437 made the SLOW tier conditional on the gate's diff range, so the
+selection is a function of (tree, gate base, `OC_GATE_ALL_SLOW`) and the receipt
+recorded only the tree — two PASS runs at one sha could read 1272 and 1268 with
+nothing to explain the gap. `gate_base` is the 40-char sha the range started at,
+or `null` when no range resolved (never a fabricated `""`); `slow_awoken` is the
+SORTED list of SLOW tool names whose legs this gate ran, where `[]` means the
+read succeeded and nothing woke and `null` means the selection could not be
+determined. Both consumers — the marks, decided in
+`tools/test_tool_wrappers.py`, and the receipt, recorded by
+`conftest.record_gate_selection` — call the one selector in
+`lib/gate_select.py`, so a recorded value cannot describe a selection other than
+the one made. Measured at one commit: `--collect-only` gives 61/70 with no base
+and 65/70 with `OC_GATE_BASE=8ebef0880`, the delta exactly the four woken legs.
 
 The path is not a preference:
 `oc-ledger sync` reads that exact file and dies rc 5 on a missing, stale (>6h) or

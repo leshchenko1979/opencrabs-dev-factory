@@ -51,6 +51,7 @@ if str(_PYTEST_DIR) not in sys.path:
     sys.path.insert(0, str(_PYTEST_DIR))
 
 from lib import cgroup as _cgroup  # noqa: E402
+from lib import gate_select as _gate_select  # noqa: E402
 from lib import harness as H  # noqa: E402
 from lib import lastrun as _lastrun  # noqa: E402
 from lib import receipt as _receipt  # noqa: E402
@@ -235,6 +236,52 @@ def record_priority(config) -> None:
     for field in ("nice", "ioprio"):
         if rec.get(field):
             overrides[field] = rec[field]
+
+def record_gate_selection(config) -> None:
+    """Record WHAT THE GATE SELECTED into the receipt's two #467 fields.
+
+    A battery's ``pass`` count is a function of (tree, gate base,
+    ``OC_GATE_ALL_SLOW``) since #437 made the SLOW tier conditional, and the
+    receipt recorded only the tree -- so two receipts at one sha could disagree
+    by the size of the conditional tier with nothing to explain the gap.
+
+    COMPUTED HERE, not read from the collecting module. Measured: at
+    ``pytest_sessionfinish`` the controller holds ONLY ``conftest`` under
+    ``-n 4`` (``test_tool_wrappers`` is in neither ``sys.modules`` nor
+    importable by name), and under ``-n 0`` it is the collecting process and
+    does hold the real set. Rather than branch on that, both this hook and
+    ``test_tool_wrappers`` call the SAME selector
+    (``lib/gate_select.select``) over the same inputs -- so the recorded value
+    cannot describe a selection other than the one the marks were decided by.
+    ``OC_GATE_BASE`` is in the environment and inherited by the controller, so
+    the recomputation sees exactly the worker's range.
+
+    NEVER RAISES (a failed determination writes ``null``, never a red run): this
+    runs at session finish, after the tests, and a crash here would lose the
+    whole receipt. But never silent either -- one stderr line, in the tone of
+    the ``[#437] slow tier woken`` print, and from the controller only.
+    """
+    run = getattr(config, "_oc_run", None)
+    if run is None or hasattr(config, "workerinput"):
+        return                       # controller only, same rule as the receipt
+    try:
+        sel = _gate_select.select(REPO_ROOT, tool_path)
+        gate_base, slow_awoken = sel.gate_base, sel.slow_awoken
+        problem = sel.problem
+    except Exception as exc:         # noqa: BLE001 - must not red the run
+        gate_base, slow_awoken = None, None
+        problem = "selector raised %s: %s" % (type(exc).__name__, exc)
+    overrides = run.extra.setdefault("receipt_overrides", {})
+    overrides["gate_base"] = gate_base
+    overrides["slow_awoken"] = slow_awoken
+    if problem:
+        # `slow_awoken: null` is a legitimate answer, but a reader who finds it
+        # must be able to learn WHY from the console that produced the receipt.
+        print("pytest-gate-selection: %s -- recording gate_base=%s "
+              "slow_awoken=%s"
+              % (problem, gate_base or "null",
+                 "null" if slow_awoken is None else ",".join(slow_awoken) or "[]"),
+              file=sys.stderr)
 
 # =============================================================================
 # Constants
@@ -1743,10 +1790,12 @@ def pytest_runtest_logreport(report):
 def pytest_sessionfinish(session, exitstatus):
     # Order matters: cgroup records its receipt overrides, then the priority
     # this run SET (#378 — a failed set must reach the receipt as a failure, not
-    # as the clean ``0`` the reader would otherwise see), then the receipt is
+    # as the clean ``0`` the reader would otherwise see), then what the gate
+    # SELECTED (#467 — the pass count is a function of it), then the receipt is
     # written once (controller only, enforced inside each).
     _cgroup.pytest_sessionfinish(session, exitstatus)
     record_priority(session.config)
+    record_gate_selection(session.config)
     _receipt.pytest_sessionfinish(session, exitstatus)
 
 

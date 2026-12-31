@@ -80,6 +80,7 @@ import tempfile
 import pytest
 
 import conftest as cf
+from lib import gate_select as _gate_select
 from lib import receipt as _receipt
 
 # ---------------------------------------------------------------------------
@@ -252,21 +253,12 @@ TOOLS = [
 # "PASS=17 FAIL=0", "593 pass, 0 fail", "148/148 OK"), which is the evidence
 # `test_tool_selftest` asserts on.
 
-SLOW = frozenset({
-    "oc-notify-fanout",
-    "oc-gate",
-    "oc-commit",
-    "oc-ledger",
-    "oc-ship",
-    "oc-issue-dispatch",
-    "oc-land",
-    # the measured-minutes tier added by #270: each is >100 s standalone, so a
-    # quick gate must be able to deselect them with -m "not slow".
-    # #348 retired oc-harvest-census and oc-harvest-dispatch to tools/archive/,
-    # so their SLOW memberships went with their TOOLS rows.
-    "oc-swap",
-    "oc-fanout",
-})
+# The roster moved to `lib/gate_select.py` by #467 and is RE-EXPORTED here as
+# `SLOW`: the receipt records which slow legs the gate woke, so the roster the
+# marks are decided over and the roster that is recorded must be one list. The
+# per-tool measurements live with the tool's own row in TOOLS; the tier
+# membership itself is `gate_select.SLOW_TOOLS`.
+SLOW = _gate_select.SLOW_TOOLS
 
 TIMEOUTS = dict(TOOLS)
 
@@ -324,130 +316,63 @@ TIMEOUTS = dict(TOOLS)
 #   `python3 -m pytest -m slow` is the whole-suite request; this env var is for
 #   a gate-shaped run that wants the tier inside the gate's own `-n 4`.
 
-_GIT_TIMEOUT_S = 30
-_ENV_GATE_BASE = "OC_GATE_BASE"
-_ENV_ALL_SLOW = "OC_GATE_ALL_SLOW"
+_GIT_TIMEOUT_S = _gate_select.GIT_TIMEOUT_S
+_ENV_GATE_BASE = _gate_select.ENV_GATE_BASE
+_ENV_ALL_SLOW = _gate_select.ENV_ALL_SLOW
 
-
-def _git(root, *args):
-    """stdout of a git call in ``root``, or ``None`` when git cannot answer.
-
-    Every failure mode (git missing, not a repo, bad sha, timeout) returns
-    ``None`` rather than raising: this runs at COLLECTION time, and a
-    collection-time exception would turn a missing `origin/main` into an
-    import error that kills the whole battery. ``None`` reads as "range
-    unavailable", which the caller turns into "keep the current behaviour".
-
-    THE `except` IS NAMED, NOT BARE (#437). A bare ``except Exception`` turned a
-    programming error inside this helper into "range unavailable", which is a
-    LEGITIMATE, SILENT, COVERAGE-LOSING state -- so the whole tier could be
-    deselected for ever while every leg read green. It did exactly that: this
-    module used ``subprocess`` without importing it, so every call raised
-    ``NameError``, the bare clause swallowed it, ``_touched_paths`` returned
-    ``None`` and no SLOW leg ever woke. A ``NameError``/``AttributeError`` is a
-    bug in the helper and must PROPAGATE; only the three failures that MEAN
-    "git could not answer" are swallowed here.
-    """
-    try:
-        proc = subprocess.run(
-            ["git", "-C", str(root), *args],
-            capture_output=True, text=True, timeout=_GIT_TIMEOUT_S)
-    except (OSError, subprocess.SubprocessError, ValueError):
-        return None
-    if proc.returncode != 0:
-        return None
-    return proc.stdout
-
-
-def _gate_base(root):
-    """``(base, source)`` for the gate's diff range; ``(None, why)`` when none.
-
-    ``$OC_GATE_BASE`` WINS over the merge-base, because a caller who sets it is
-    stating the range explicitly (an A/B harness, a PR against another base, a
-    lane whose origin/main has moved). It is taken verbatim and VERIFIED by the
-    diff call rather than validated here: a bogus sha makes `git diff` fail,
-    which yields ``None``, which is the safe direction.
-    """
-    env = os.environ.get(_ENV_GATE_BASE, "").strip()
-    if env:
-        return env, _ENV_GATE_BASE
-    out = _git(root, "merge-base", "origin/main", "HEAD")
-    if out and out.strip():
-        return out.strip().splitlines()[0], "merge-base origin/main HEAD"
-    return None, "no %s and no 'origin/main' merge-base" % _ENV_GATE_BASE
-
-
-def _touched_paths(root):
-    """Repo-relative paths touched in the gate range; ``None`` if unavailable.
-
-    ``None`` (unavailable) and ``frozenset()`` (an empty diff) mean the same
-    thing to the caller -- wake nothing -- but stay distinct so a test can tell
-    "the range could not be resolved" from "the range resolved to nothing":
-    the first is a fallback, the second is a clean tree.
-    """
-    base, _why = _gate_base(root)
-    if base is None:
-        return None
-    diff = _git(root, "diff", "--name-only", base)
-    if diff is None:
-        return None
-    touched = {ln.strip() for ln in diff.splitlines() if ln.strip()}
-    others = _git(root, "ls-files", "--others", "--exclude-standard", "--", "tools")
-    for ln in (others or "").splitlines():
-        if ln.strip():
-            touched.add(ln.strip())
-    # Rewritten by every battery run -- see the block comment above.
-    touched.discard("tools/tests/battery-last.json")
-    return frozenset(touched)
+# #467: THE SELECTOR IS NOT DEFINED IN THIS FILE ANY MORE.
+#
+# It lives in `lib/gate_select.py` because it has TWO consumers: this module
+# decides the MARKS from it at collection time, and `conftest`'s
+# `record_gate_selection` RECORDS what it decided into the battery receipt.
+# Those two must be one implementation -- a receipt that reports one selection
+# while the gate made another is worse than no field at all -- and the
+# controller cannot read this module's globals instead: measured at
+# `pytest_sessionfinish`, `test_tool_wrappers` is in neither `sys.modules` nor
+# importable by name under `-n 4` (the controller holds only `conftest`), and
+# importing a ~1600-line collection module into a process that runs no tests
+# would re-run this import-time git work and print the `[#437]` line twice.
+#
+# The names below are the aliases this module has always exposed -- its own
+# tests drive them -- now bound to that one implementation. The wrappers that
+# only needed `cf.tool_path` / `cf.REPO_ROOT` keep taking their original
+# arguments, so every call site and every test is unchanged.
+_git = _gate_select.git
+_gate_base = _gate_select.gate_base
+_touched_paths = _gate_select.touched_paths
+_woken_slow_tools = _gate_select.woken_slow_tools
 
 
 def _slow_dependency_closure(tool):
     """``{repo-relative paths}`` whose change must wake ``tool``'s SLOW leg.
 
-    The tool's own file plus the transitive `tools/lib` / `tools/tests`
-    closure from `lib.cache.sourced_libs`. `lib.cache` is imported LAZILY: it
-    is a pytest plugin registered by conftest, and importing it any earlier
-    than conftest has registered it re-creates the rewrite ordering defect
-    conftest.py:58 documents.
+    Same contract as before #467; the closure itself is
+    `gate_select.slow_dependency_closure`, given this module's
+    ``cf.tool_path`` / ``cf.REPO_ROOT`` (conftest owns both).
     """
-    from lib import cache as _cache
-    path = cf.tool_path(tool)
-    closure = {path.resolve().relative_to(cf.REPO_ROOT).as_posix()}
-    closure.update(_cache.sourced_libs(path))
-    return frozenset(closure)
-
-
-def _woken_slow_tools(touched, closures, all_slow=False):
-    """The SLOW legs this gate must RUN, as a frozenset.
-
-    Pure on purpose, so every rule below is driven by a test with synthetic
-    inputs and none of it depends on the live checkout's git state:
-
-    * ``all_slow`` (``OC_GATE_ALL_SLOW=1``) -> every SLOW leg;
-    * ``touched`` is None or empty -> NOTHING wakes (the #437 fallback: a clean
-      tree and an unresolvable range both behave as they did before the fix);
-    * otherwise -> every SLOW leg whose closure intersects ``touched``.
-    """
-    if all_slow:
-        return frozenset(closures)
-    if not touched:
-        return frozenset()
-    return frozenset(tool for tool, closure in closures.items()
-                     if closure & touched)
+    return _gate_select.slow_dependency_closure(tool, cf.tool_path, cf.REPO_ROOT)
 
 
 # Only SLOW members that are genuinely legs of this module can be woken: a name
 # in SLOW with no TOOLS row has no path to mark or unmark.
 _SLOW_LEGS = frozenset(t for t in SLOW if t in TIMEOUTS)
-_SLOW_CLOSURES = {t: _slow_dependency_closure(t) for t in sorted(_SLOW_LEGS)}
-_GATE_TOUCHED = _touched_paths(cf.REPO_ROOT)
-SLOW_AWOKEN = _woken_slow_tools(
-    _GATE_TOUCHED, _SLOW_CLOSURES,
-    all_slow=os.environ.get(_ENV_ALL_SLOW) == "1")
+_SLOW_CLOSURES = _gate_select.slow_closures(_SLOW_LEGS, cf.tool_path, cf.REPO_ROOT)
+_GATE_TOUCHED = _gate_select.touched_paths(cf.REPO_ROOT)
+
+# ONE call computes the selection the marks are decided on AND the selection the
+# receipt records: `select()` is what `conftest.record_gate_selection` calls too.
+SELECTION = _gate_select.select(cf.REPO_ROOT, cf.tool_path, tools=_SLOW_LEGS)
+
+# A frozenset of the woken legs, as before #467: `select()` reports a SORTED
+# list (or None when the range could not be resolved, which wakes nothing --
+# the #437 fallback) and the marks only ever ask membership.
+SLOW_AWOKEN = frozenset(SELECTION.slow_awoken or ())
 
 if SLOW_AWOKEN:
     # Never silent: a gate that has just decided to run ten-minute legs says so
     # on the collection output, so the wall time has a visible cause.
+    # The RAW base is printed (it may be a ref, e.g. a plain `origin/main`):
+    # the receipt records the RESOLVED sha, this line reports what was asked.
     print("[#437] slow tier woken for %d leg(s) touched in %s: %s"
           % (len(SLOW_AWOKEN), _gate_base(cf.REPO_ROOT)[0] or "<unavailable>",
              ", ".join(sorted(SLOW_AWOKEN))))
