@@ -194,6 +194,12 @@ else
 fi
 trap 'oc_log_finish $?' EXIT
 
+# The fork-cycle bump predicate has ONE home (factory #465):
+# tools/lib/oc-cycle.sh, shared with oc-ship-discover and oc-fanout. Missing or
+# unreadable, both wrappers below return 1 -- the tick arms as it always did.
+_OC_CYCLE_LIB="$(cd "$(dirname "$SELF")/.." 2>/dev/null && pwd)/lib/oc-cycle.sh"
+if [ -f "$_OC_CYCLE_LIB" ]; then . "$_OC_CYCLE_LIB"; fi
+
 # =============================================================================
 # A DIAGNOSTIC MUST NOT BE ABLE TO KILL THE TICK (factory #439)
 # =============================================================================
@@ -750,21 +756,10 @@ ship_watch_delta() { # [$1=dep] -> "<delta>" | rc 1
 # silently dropped commit is far worse than the loop this prevents: the loop is
 # loud on every tick, a dropped commit is invisible forever.
 ship_watch_cycle_only() { # <sha> -- 0 = a cycle bump and nothing else
-  local s="${1:-}" paths p content repo
-  repo="${OC_WATCH_FORK_REPO:-${OC_FORK_REPO:-$HOME/opencrabs}}"
-  case "$s" in ''|-) return 1 ;; esac
-  git -C "$repo" rev-parse --git-dir >/dev/null 2>&1 || return 1
-  paths="$(git -C "$repo" diff-tree --no-commit-id --name-only -r "$s" 2>/dev/null)" || return 1
-  [ -n "$paths" ] || return 1                  # empty or unreadable diff: arm it
-  while IFS= read -r p; do
-    [ -n "$p" ] || continue
-    [ "$p" = "fork-cycle" ] || return 1        # any other path: real work
-  done <<OC_WATCH_CYCLE_PATHS
-$paths
-OC_WATCH_CYCLE_PATHS
-  content="$(git -C "$repo" show "$s:fork-cycle" 2>/dev/null)" || return 1
-  case "$content" in ''|*[!0-9]*) return 1 ;; esac   # not a bare integer: arm it
-  return 0
+  # ONE implementation (factory #465): tools/lib/oc-cycle.sh. The wrapper name
+  # stays -- the selftest arms and both call sites read this symbol.
+  command -v oc_cycle_only >/dev/null 2>&1 || return 1
+  oc_cycle_only "${OC_WATCH_FORK_REPO:-${OC_FORK_REPO:-$HOME/opencrabs}}" "${1:-}"
 }
 
 # ship_watch_delta_cycle_only <dep> <tip> -> 0 = EVERY unshipped commit is a
@@ -781,23 +776,10 @@ OC_WATCH_CYCLE_PATHS
 # it did before. Fail toward arming, always: the loop is loud on every tick, a
 # dropped commit is invisible forever.
 ship_watch_delta_cycle_only() { # <dep> <tip> -- 0 = cycle bumps only
-  local dep="${1:-}" tip="${2:-}" repo shas s n=0
   [ "${OC_WATCH_NO_CYCLE_GUARD:-0}" = "1" ] && return 1   # neuter control, selftest only
-  case "$dep" in ''|-) return 1 ;; esac
-  [ "${#tip}" -eq 40 ] || return 1
-  repo="${OC_WATCH_FORK_REPO:-${OC_FORK_REPO:-$HOME/opencrabs}}"
-  git -C "$repo" rev-parse --git-dir >/dev/null 2>&1 || return 1
-  shas="$(git -C "$repo" rev-list "${dep}..${tip}" 2>/dev/null)" || return 1
-  [ -n "$shas" ] || return 1
-  while IFS= read -r s; do
-    [ -n "$s" ] || continue
-    n=$((n + 1))
-    ship_watch_cycle_only "$s" || return 1
-  done <<OC_WATCH_CYCLE_SHAS
-$shas
-OC_WATCH_CYCLE_SHAS
-  [ "$n" -gt 0 ] || return 1
-  return 0
+  # ONE implementation (factory #465): tools/lib/oc-cycle.sh.
+  command -v oc_cycle_only_range >/dev/null 2>&1 || return 1
+  oc_cycle_only_range "${OC_WATCH_FORK_REPO:-${OC_FORK_REPO:-$HOME/opencrabs}}" "${1:-}" "${2:-}"
 }
 
 # THE FLEET LINE IS THE ONE NUMBER THAT DECIDES A TICK, AND IT RIDES THE WAKE.

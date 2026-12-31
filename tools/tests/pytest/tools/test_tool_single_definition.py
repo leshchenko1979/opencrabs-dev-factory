@@ -62,6 +62,14 @@ SINGLE_DEFINITION = {
         "tools/lib/oc-deploy-lib.sh",
         r"^shipwait_candidate_built_sha\(\)",
     ),
+    # shell: factory #465 — the publish leg's `fork-cycle` BUMP predicate. It lived
+    # in oc-ship-discover (shipchain_cycle_only), was ported to oc-ship-watch
+    # (ship_watch_cycle_only + its delta form), and oc-fanout had no reading of it
+    # at all — that was #465. Three copies is how a predicate drifts (the issue
+    # asks for one shared copy), so both former copies are now thin wrappers that
+    # delegate here, and the consumers keep their own wrapper names.
+    "oc_cycle_only": ("tools/lib/oc-cycle.sh", r"^oc_cycle_only\(\)"),
+    "oc_cycle_only_range": ("tools/lib/oc-cycle.sh", r"^oc_cycle_only_range\(\)"),
     # python: the four verbatim-duplicated harvest helpers
     "parse_iso_ts": ("tools/lib/oc_harvest_shared.py", r"^def parse_iso_ts\("),
     "get_issue_smoke_pass_ts": (

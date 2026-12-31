@@ -314,6 +314,17 @@ if [ "$_OC_SESSIONS_MISSING" = 1 ]; then
   }
 fi
 
+# factory #465 — THE `fork-cycle` BUMP PREDICATE, ONE HOME: tools/lib/oc-cycle.sh
+# (shared with oc-ship-discover and oc-ship-watch). Sourced HERE, beside the
+# oc-sessions lib, so an `OC_DEPLOY_FUNCS_ONLY=1` shell gets the predicate too.
+# ABSENT or not defining oc_cycle_only, the filter in green_leg is SKIPPED and
+# every contributor is notified: the only unrecoverable direction is a lane NOT
+# woken for real work, and a missing library says nothing about the commits.
+_OC_CYCLE_LIB="$OC_TOOLS_DIR/lib/oc-cycle.sh"
+_OC_CYCLE_MISSING=0
+if [ -f "$_OC_CYCLE_LIB" ]; then . "$_OC_CYCLE_LIB"; fi
+command -v oc_cycle_only >/dev/null 2>&1 || _OC_CYCLE_MISSING=1
+
 notify_one() { # $1=uuid $2=role $3=title $4=text $5=run -> journals notified|skip|unresolved
   local nrc RETRIES=0 uuid="${1:-}" extra=""
   # (#192) resolve FIRST — before the dry-run branch, so a dry run reports what a
@@ -422,8 +433,55 @@ green_leg() { # $1=run id $2=built sha — one notify per contributing session
     echo "fanout green: no novel commits in range $range — nothing to notify"
     return 0
   fi
+  # factory #465 — A PUBLISH-LEG `fork-cycle` BUMP IS NOT LANE WORK.
+  #
+  # The publish leg writes its own commit whose ONLY path is `fork-cycle` and
+  # whose content is a bare integer, and it stamps that commit with the
+  # Session-Id of the sha it published (lib/oc-deploy-lib.sh
+  # `_publish_session_id`). The bump therefore arrives in the deployed range
+  # wearing a real lane's uuid, and this leg used to wake that lane for a
+  # counter going up — indistinguishable, from the lane's side, from "your
+  # feature is live". The predicate lives ONCE, in tools/lib/oc-cycle.sh, and
+  # the two ship tools read the same two functions.
+  #
+  # THE FILTER IS PER SESSION AND COMMIT-LEVEL, and it DROPS A SESSION ONLY
+  # WHEN EVERY SHA ATTRIBUTED TO IT IS A BUMP: a session with one bump and one
+  # real commit in range still ships. ANY DOUBT IS REAL WORK — an unresolvable
+  # sha (a stub, a shallow clone, an abbreviated sha git will not accept), an
+  # unreadable diff, a non-integer content, a second path in the diff, or a
+  # missing library all count as work and notify. The one direction that leaves
+  # no trace is a lane that was NOT woken, so that is the direction this refuses.
+  local cyc_drop="" cyc_pat="" cyc_row cyc_s cyc_shas cyc_sha cyc_full cyc_all
+  if [ "${_OC_CYCLE_MISSING:-1}" != 1 ]; then
+    while IFS= read -r cyc_row; do
+      [ -n "$cyc_row" ] || continue
+      cyc_s="$(printf '%s' "$cyc_row" | cut -f1)"
+      cyc_shas="$(printf '%s' "$cyc_row" | cut -f3)"
+      case "$cyc_s" in ''|'(unsigned)') continue ;; esac
+      [ -n "$cyc_shas" ] || continue          # no sha to read: real work
+      cyc_all=1
+      for cyc_sha in $(printf '%s' "$cyc_shas" | tr ',' ' '); do
+        [ -n "$cyc_sha" ] || continue
+        cyc_full="$(git -C "$REPO_DIR" rev-parse --verify --quiet "${cyc_sha}^{commit}" 2>/dev/null)" || cyc_full=""
+        if [ -z "$cyc_full" ] || ! oc_cycle_only "$REPO_DIR" "$cyc_full"; then
+          cyc_all=0; break                 # an unresolvable sha IS real work
+        fi
+      done
+      if [ "$cyc_all" = 1 ]; then
+        case "$cyc_drop" in
+          *"|$cyc_s|"*) ;;
+          *) cyc_drop="$cyc_drop|$cyc_s|"; cyc_pat="$cyc_pat$cyc_s " ;;
+        esac
+      fi
+    done <<OC_FANOUT_CYCLE_ROWS
+$rows
+OC_FANOUT_CYCLE_ROWS
+    if [ -n "$cyc_drop" ]; then
+      rows="$(printf '%s\n' "$rows" | awk -F'\t' -v pat="$cyc_drop" 'index(pat, "|" $1 "|") == 0')"
+    fi
+  fi
   sessions="$(printf '%s\n' "$rows" | awk -F'\t' '$1 ~ /^[0-9a-fA-F]{8}-[0-9a-fA-F-]{27}$/ {print $1}' | LC_ALL=C sort -u)"
-  jline contributors 0 "{\"range\":\"$range\",\"sessions\":[$(printf '%s\n' "$sessions" | sed '/^$/d' | sed 's/.*/"&"/' | paste -sd, -)]}"
+  jline contributors 0 "{\"range\":\"$range\",\"sessions\":[$(printf '%s\n' "$sessions" | sed '/^$/d' | sed 's/.*/"&"/' | paste -sd, -)],\"cycle_only\":[$(printf '%s' "$cyc_pat" | tr ' ' '\n' | sed '/^$/d' | sed 's/.*/"&"/' | paste -sd, -)]}"
   if [ -z "$sessions" ]; then
     echo "fanout green: no session-attributed commits in $range — nothing to notify"
     return 0
@@ -441,7 +499,7 @@ red_leg() { # $1=run id $2=run json — RED blame attribution + suspect cc (issu
   local head sha range sites site f l cs culprit cu uuid s title text
   local blamed_json suspect_json suspects cap tot
   local _fb_sessions _fb_s _sus_s
-  local jobs_json jobs_rc jobs_n _hbody _act
+  local jobs_json jobs_rc jobs_n _hbody _act _cyc_actor
   head="$(printf '%s' "$runjson" | jq -r '.head_sha // empty')"
   echo "$head" | grep -Eq '^[0-9a-f]{40}$' || die 3 "fanout red: no usable head_sha for run $run"
   git -C "$REPO_DIR" fetch -q "$REMOTE" main 2>/dev/null || true
@@ -516,14 +574,40 @@ red_leg() { # $1=run id $2=run json — RED blame attribution + suspect cc (issu
       || die 3 "fanout red: cannot READ the head commit body of $head — instrument fault, NOT a fact about the run (#303); the run is left unmarked so the next scan retries."
     _act="$(oc_session_trailer "$_hbody")" \
       || die 3 "fanout red: cannot READ the Session-Id trailer set of head $head — git interpret-trailers could not run. Instrument fault, NOT an unsigned commit (#266); the run is left unmarked so the next scan retries."
+    # factory #465 — the single-commit recipient derivation is a BUMP-EXEMPT path
+    # too. This arm addresses ONE lane off the HEAD commit's trailer; if that HEAD
+    # is the publish leg's own `fork-cycle` bump, the trailer is the uuid of the
+    # sha that was published (`_publish_session_id`), and the lane would be woken
+    # for a counter going up. Exempted, it falls into the existing no-actor arm:
+    # nobody is mailed, the fact is raised on the HUMAN-FLAG surface, the run is
+    # still marked done — the same honest answer the untrailered head already
+    # gets, and it invents no second recipient. Doubt is REAL WORK: the predicate
+    # only answers 0 on a complete reading. A MISSING library leaves the guard
+    # OFF (fail toward notifying), which is the direction this tool refuses to
+    # lose.
+    if [ -n "$_act" ] && [ "${_OC_CYCLE_MISSING:-1}" != 1 ] \
+       && oc_cycle_only "$REPO_DIR" "$head"; then
+      _act=""
+      _cyc_actor=1
+    else
+      _cyc_actor=0
+    fi
     if [ -n "$_act" ]; then
       jline attributed 0 "{\"run\":\"$run\",\"owner\":\"-\",\"blamed\":[],\"suspect\":[],\"fallback\":\"workflow-level\",\"actor\":\"$_act\",\"jobs\":0}"
       title="CI RED: no jobs ran"
       text="CI did not run: GitHub dispatched 0 jobs, so nothing was built or tested. Your push ${head:0:8} is the actor — the workflow is unschedulable (no jobs: key, or invalid YAML). Fix it and re-push."
       notify_one "$_act" actor "$title" "$text" "$run"
     else
-      jline attributed 0 "{\"run\":\"$run\",\"owner\":\"-\",\"blamed\":[],\"suspect\":[],\"fallback\":\"workflow-level-no-actor\",\"actor\":\"-\",\"jobs\":0}"
-      printf '%s\n' "$OC_DEPLOY_PROG: CI RED: run $run — workflow-level failure (HUMAN-FLAG): GitHub dispatched 0 jobs, so nothing was built and no code is implicated, and head ${head:0:8} carries no Session-Id trailer. No address is derivable without sweeping the commit range — which is the #303 defect — so NO lane was notified; inspect the workflow manually. (issue #303)" >&2
+      if [ "${_cyc_actor:-0}" = 1 ]; then
+        # its OWN token: a reader must be able to tell "no trailer at all" from
+        # "the head was a publish-leg counter bump the lane is not answerable
+        # for". The notify set is identical (nobody), the reason is not.
+        jline attributed 0 "{\"run\":\"$run\",\"owner\":\"-\",\"blamed\":[],\"suspect\":[],\"fallback\":\"workflow-level-cycle-actor\",\"actor\":\"-\",\"jobs\":0}"
+        printf '%s\n' "$OC_DEPLOY_PROG: CI RED: run $run — workflow-level failure (HUMAN-FLAG): GitHub dispatched 0 jobs and head ${head:0:8} is a publish-leg fork-cycle bump (its Session-Id trailer was copied off the sha it published), so the lane it names did NOT write it. NO lane was notified; inspect the workflow manually. (factory #465)" >&2
+      else
+        jline attributed 0 "{\"run\":\"$run\",\"owner\":\"-\",\"blamed\":[],\"suspect\":[],\"fallback\":\"workflow-level-no-actor\",\"actor\":\"-\",\"jobs\":0}"
+        printf '%s\n' "$OC_DEPLOY_PROG: CI RED: run $run — workflow-level failure (HUMAN-FLAG): GitHub dispatched 0 jobs, so nothing was built and no code is implicated, and head ${head:0:8} carries no Session-Id trailer. No address is derivable without sweeping the commit range — which is the #303 defect — so NO lane was notified; inspect the workflow manually. (issue #303)" >&2
+      fi
     fi
     return 0
   fi

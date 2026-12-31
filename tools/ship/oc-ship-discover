@@ -116,6 +116,11 @@ if [ "$(basename "$_oc_r")" = "tools" ]; then _oc_d="$_oc_r"; fi
 if [ -f "$_oc_r/lib/oc-root.sh" ] && [ ! -L "$_oc_r/lib" ]; then . "$_oc_r/lib/oc-root.sh"; else OC_TOOLS_DIR="$(cd "$_oc_d" && pwd)"; fi
 _OC_LIB="$OC_TOOLS_DIR/lib/oc-log.sh"   # unified tools log (D0, 2026-08-28)
 if [ -f "$_OC_LIB" ]; then source "$_OC_LIB"; oc_log_init "oc-ship-discover" "$@"; else oc_log_init() { :; }; oc_log_extra() { :; }; oc_log_finish() { :; }; oc_log_scan() { return 4; }; oc_log_rotate() { :; }; oc_log_flood_guard() { :; }; fi
+# The fork-cycle bump predicate has ONE home (factory #465) -- see
+# tools/lib/oc-cycle.sh. If it is missing, shipchain_cycle_only() fails toward
+# ARMING, never toward dropping a commit.
+_OC_CYCLE_LIB="$OC_TOOLS_DIR/lib/oc-cycle.sh"
+if [ -f "$_OC_CYCLE_LIB" ]; then . "$_OC_CYCLE_LIB"; fi
 trap 'oc_log_finish $?' EXIT
 
 usage_text() {
@@ -730,20 +735,14 @@ _owned() { # <sha> <chain-id> -- does this chain belong to THIS delta?
 # unreadable diff means git is broken, not that the commit is disposable, and a
 # silently dropped commit is far worse than the loop this prevents: the loop is
 # loud on every tick, a dropped commit is invisible forever.
+# ONE implementation (factory #465): tools/lib/oc-cycle.sh. The wrapper name
+# stays because the selftest arm and the arming loop below read this symbol.
+# A missing/unreadable lib returns 1 -- the commit is ARMED, never silently
+# dropped: an unreadable diff means git is broken, not that the commit is
+# disposable.
 shipchain_cycle_only() { # <sha> -- 0 = a cycle bump and nothing else
-  local s="$1" paths p content
-  case "$s" in ''|-) return 1 ;; esac
-  paths="$(git -C "$REPO" diff-tree --no-commit-id --name-only -r "$s" 2>/dev/null)" || return 1
-  [ -n "$paths" ] || return 1                  # empty or unreadable diff: arm it
-  while IFS= read -r p; do
-    [ -n "$p" ] || continue
-    [ "$p" = "fork-cycle" ] || return 1        # any other path: real work
-  done <<OC_CYCLE_PATHS
-$paths
-OC_CYCLE_PATHS
-  content="$(git -C "$REPO" show "$s:fork-cycle" 2>/dev/null)" || return 1
-  case "$content" in ''|*[!0-9]*) return 1 ;; esac   # not a bare integer: arm it
-  return 0
+  command -v oc_cycle_only >/dev/null 2>&1 || return 1
+  oc_cycle_only "$REPO" "${1:-}"
 }
 
 # ---- step 7: arm one chain per unshipped sha -------------------------------

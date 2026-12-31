@@ -493,7 +493,7 @@ case "$*" in
   *actions/runs/997/jobs*) echo "HTTP 500: Server Error" >&2; exit 1 ;;
   *actions/runs/997*) echo '{"status":"completed","conclusion":"success"}' ;;
   *workflows/ship-linux.yml/runs*) echo '{"workflow_runs":[{"id":111}]}' ;;
-  *actions/runs/222/jobs*|*actions/runs/555/jobs*|*actions/runs/789/jobs*|*actions/runs/790/jobs*|*actions/runs/791/jobs*|*actions/runs/774/jobs*) echo '{"jobs":[{"name":"ORDER gates"},{"name":"Linux amd64 (cccccccccccccccccccccccccccccccccccccccc, telegram)"}]}' ;;
+  *actions/runs/222/jobs*|*actions/runs/555/jobs*|*actions/runs/789/jobs*|*actions/runs/790/jobs*|*actions/runs/791/jobs*|*actions/runs/774/jobs*|*actions/runs/821/jobs*|*actions/runs/822/jobs*|*actions/runs/823/jobs*|*actions/runs/824/jobs*|*actions/runs/825/jobs*) echo '{"jobs":[{"name":"ORDER gates"},{"name":"Linux amd64 (cccccccccccccccccccccccccccccccccccccccc, telegram)"}]}' ;;
   *actions/runs/333/jobs*) echo '{"jobs":[{"name":"ORDER gates"},{"name":"Linux amd64 (dddddddddddddddddddddddddddddddddddddddd, telegram)"}]}' ;;
   *actions/runs/668/jobs*) echo '{"jobs":[{"name":"Linux amd64 (ffffffffffffffffffffffffffffffffffffffff, telegram)","conclusion":"failure","check_run_url":"https://api.github.com/repos/leshchenko1979/opencrabs/check-runs/9002"}]}' ;;
   *check-runs/9002/annotations*) echo '[]' ;;
@@ -508,9 +508,9 @@ case "$*" in
   # 683 is the NEGATIVE CONTROL: a "fix" that suppressed every RED notification
   # would pass 680/681/682 while destroying the tool's core behaviour.
   *actions/runs/680/jobs*) echo "HTTP 500: Server Error" >&2; exit 1 ;;
-  *actions/runs/681/jobs*|*actions/runs/682/jobs*) echo '{"total_count":0,"jobs":[]}' ;;
+  *actions/runs/681/jobs*|*actions/runs/682/jobs*|*actions/runs/685/jobs*|*actions/runs/686/jobs*) echo '{"total_count":0,"jobs":[]}' ;;
   *actions/runs/683/jobs*) echo '{"total_count":1,"jobs":[{"name":"Linux amd64 (build)","conclusion":"failure","check_run_url":"https://api.github.com/repos/leshchenko1979/opencrabs/check-runs/9002"}]}' ;;
-  *actions/runs/680*|*actions/runs/681*|*actions/runs/682*|*actions/runs/683*)
+  *actions/runs/680*|*actions/runs/681*|*actions/runs/682*|*actions/runs/683*|*actions/runs/685*|*actions/runs/686*)
     if [ -f "${OC_DEPLOY_STATE_DIR:-}/red-head-303" ]; then
       echo "{\"status\":\"completed\",\"conclusion\":\"failure\",\"head_sha\":\"$(cat "${OC_DEPLOY_STATE_DIR}/red-head-303")\"}"
     else
@@ -519,7 +519,7 @@ case "$*" in
   *actions/runs/672/jobs*|*actions/runs/673/jobs*|*actions/runs/674/jobs*|*actions/runs/666/jobs*|*actions/runs/667/jobs*|*actions/runs/669/jobs*|*actions/runs/670/jobs*|*actions/runs/676/jobs*) echo '{"jobs":[{"name":"ORDER gates","conclusion":"success"},{"name":"Linux amd64 (eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee, telegram)","conclusion":"failure","check_run_url":"https://api.github.com/repos/leshchenko1979/opencrabs/check-runs/9001"}]}' ;;
   *check-runs/9001/annotations*) echo '[{"path":"bad.txt","start_line":3}]' ;;
   *actions/runs/444*) echo '{"status":"in_progress","conclusion":null}' ;;
-  *actions/runs/222*|*actions/runs/333*|*actions/runs/555*|*actions/runs/789*|*actions/runs/790*|*actions/runs/791*|*actions/runs/774*) echo '{"status":"completed","conclusion":"success"}' ;;
+  *actions/runs/222*|*actions/runs/333*|*actions/runs/555*|*actions/runs/789*|*actions/runs/790*|*actions/runs/791*|*actions/runs/774*|*actions/runs/821*|*actions/runs/822*|*actions/runs/823*|*actions/runs/824*|*actions/runs/825*) echo '{"status":"completed","conclusion":"success"}' ;;
   *actions/runs/66*|*actions/runs/67*|*actions/runs/77*|*actions/runs/88*)
     RED=""
     case "$*" in *actions/runs/66*|*actions/runs/67*|*actions/runs/77*|*actions/runs/88*) RED=1 ;; esac
@@ -2984,6 +2984,110 @@ NSTUB2
   check_lacks "416-warn-not-journaled-as-fanout-start-rc2" "$(cat "$FJ4" 2>/dev/null)" '"step":"fanout-start","exit":2'
   # ...AND THE START ROW IS STILL `fanout-start` (positive control on the same
   # producer, other arm): the green run 222 above wrote it, asserted at 17/2782.
+  # 17g. factory #465 — A PUBLISH-LEG `fork-cycle` BUMP IS NOT LANE WORK.
+  #      The publish leg (lib/oc-deploy-lib.sh `_publish_session_id`) writes its
+  #      own commit whose ONLY path is `fork-cycle` with a bare-integer body, and
+  #      stamps it with the Session-Id of the sha it published. The bump therefore
+  #      arrives in the deployed range WEARING a real lane's uuid, and the green
+  #      leg used to wake that lane for a counter going up — indistinguishable,
+  #      from the lane's side, from "your feature is live" (the measured
+  #      a75c47053 "chore(fork-cycle): bump to 568").
+  #
+  #      The predicate has ONE home, tools/lib/oc-cycle.sh, shared with
+  #      oc-ship-discover and oc-ship-watch. These arms pin the DIRECTION that
+  #      matters: a session whose EVERY sha is a bump is dropped and journalled,
+  #      and ANY DOUBT still notifies — a real commit beside the bump, a
+  #      non-integer counter, a second path in the diff, an unresolvable sha.
+  #      A fixture sha that resolves in no repo is a STUB token: it must count as
+  #      real work, which is why 17/17b above (abc1234/def5678) keep notifying.
+  git init -q -b main "$T/cyc"
+  git -C "$T/cyc" config user.email t@t; git -C "$T/cyc" config user.name t
+  # A BASE COMMIT FIRST: the bump legs below read `diff-tree` on a non-root
+  # commit, which is the shape the predicate was written for (a bump is a
+  # publish-leg commit ON TOP of something, never a repo's first commit).
+  printf 'base\n' > "$T/cyc/base.txt"; git -C "$T/cyc" add base.txt
+  git -C "$T/cyc" commit -qm "base"
+  printf '1\n' > "$T/cyc/fork-cycle"; git -C "$T/cyc" add fork-cycle
+  git -C "$T/cyc" commit -qm "chore(fork-cycle): bump to 1"
+  local CYC_BUMP; CYC_BUMP="$(git -C "$T/cyc" rev-parse --short=7 HEAD)"
+  printf 'code\n' > "$T/cyc/code.txt"; git -C "$T/cyc" add code.txt
+  git -C "$T/cyc" commit -qm "feat: real work"
+  local CYC_REAL; CYC_REAL="$(git -C "$T/cyc" rev-parse --short=7 HEAD)"
+  printf 'abc\n' > "$T/cyc/fork-cycle"; git -C "$T/cyc" add fork-cycle
+  git -C "$T/cyc" commit -qm "chore(fork-cycle): not a bare integer"
+  local CYC_NOTINT; CYC_NOTINT="$(git -C "$T/cyc" rev-parse --short=7 HEAD)"
+  printf '2\n' > "$T/cyc/fork-cycle"; printf 'more\n' > "$T/cyc/code.txt"
+  git -C "$T/cyc" add fork-cycle code.txt
+  git -C "$T/cyc" commit -qm "feat: bump beside code"
+  local CYC_MIXED; CYC_MIXED="$(git -C "$T/cyc" rev-parse --short=7 HEAD)"
+  local CYC_UNRES="fffffff"   # no such object: doubt => REAL WORK
+  # The attrib shim: one session, its comma-separated sha list taken verbatim.
+  _cyc_attrib_stub() { # $1=path $2=sha-list
+    printf '#!/usr/bin/env bash\nprintf "aaaaaaaa-1111-2222-3333-444444444444\\t#465\\t%%s\\n" "%s"\n' "$2" > "$1"
+    chmod +x "$1"
+  }
+  # (a) the lane's ONLY sha is a cycle bump -> NOTHING to notify, rc 0, journaled
+  _cyc_attrib_stub "$SD/tools/attrib-stub-cycle" "$CYC_BUMP"
+  : > "$NOTIFY_LOG"
+  out="$(OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_GH="$SD/gh" OC_DEPLOY_ATTRIB="$SD/tools/attrib-stub-cycle" \
+    OC_DEPLOY_NOTIFY="$SD/notify" OC_DEPLOY_REPO="$T/cyc" "$FANOUT_BIN" fanout --run 821 2>&1)"; rc=$?
+  check_rc "465-cycle-only-rc" $rc 0
+  check_has "465-cycle-only-line" "$out" "no session-attributed commits"
+  check_has "465-cycle-only-counts" "$out" "notified=0 skipped=0"
+  [ -s "$NOTIFY_LOG" ] && { fail=$((fail+1)); echo "SELFTEST FAIL: #465 a lane was woken for its OWN fork-cycle bump"; } || pass=$((pass+1))
+  FJC="$(ls -t "$SD/oc-deploy/journal/"fanout-821-*.jsonl 2>/dev/null | head -1)"
+  grep -q '"cycle_only":\["aaaaaaaa-1111-2222-3333-444444444444"\]' "$FJC" 2>/dev/null \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: #465 the suppressed session is not journalled under cycle_only (got: $(tr '\n' ' ' < "$FJC" 2>/dev/null | cut -c1-400))"; }
+  grep -q '"step":"contributors"' "$FJC" 2>/dev/null && grep -q '"sessions":\[\]' "$FJC" 2>/dev/null \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: #465 the cycle-only session is still listed among the contributors"; }
+  jq -e '.runs["821"].notified == 0' "$SD/fanout.state" >/dev/null 2>&1 \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: #465 the cycle-only run was not marked done (rc 0 is a verdict, not a retry)"; }
+  # (b) bump AND a real commit for the SAME session -> STILL notified. The
+  #     filter is per SESSION OVER ALL ITS SHAS, so a bump must not swallow the
+  #     lane's real work sitting in the same deployed range.
+  _cyc_attrib_stub "$SD/tools/attrib-stub-cycle2" "$CYC_BUMP,$CYC_REAL"
+  : > "$NOTIFY_LOG"
+  out="$(OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_GH="$SD/gh" OC_DEPLOY_ATTRIB="$SD/tools/attrib-stub-cycle2" \
+    OC_DEPLOY_NOTIFY="$SD/notify" OC_DEPLOY_REPO="$T/cyc" "$FANOUT_BIN" fanout --run 822 2>&1)"; rc=$?
+  check_rc "465-bump-plus-work-rc" $rc 0
+  check_has "465-bump-plus-work-counts" "$out" "notified=1"
+  grep -q "aaaaaaaa-1111" "$NOTIFY_LOG" && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: #465 a lane with a REAL commit beside its bump was NOT notified"; }
+  FJC="$(ls -t "$SD/oc-deploy/journal/"fanout-822-*.jsonl 2>/dev/null | head -1)"
+  grep -q '"cycle_only":\[\]' "$FJC" 2>/dev/null \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: #465 the mixed session was still counted as cycle-only"; }
+  # (c) NON-INTEGER counter content -> not a bump -> REAL WORK
+  _cyc_attrib_stub "$SD/tools/attrib-stub-cycle3" "$CYC_NOTINT"
+  : > "$NOTIFY_LOG"
+  out="$(OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_GH="$SD/gh" OC_DEPLOY_ATTRIB="$SD/tools/attrib-stub-cycle3" \
+    OC_DEPLOY_NOTIFY="$SD/notify" OC_DEPLOY_REPO="$T/cyc" "$FANOUT_BIN" fanout --run 823 2>&1)"; rc=$?
+  check_rc "465-noninteger-rc" $rc 0
+  check_has "465-noninteger-counts" "$out" "notified=1"
+  grep -q "aaaaaaaa-1111" "$NOTIFY_LOG" && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: #465 a fork-cycle whose content is not a bare integer was suppressed as a bump"; }
+  # (d) a commit touching `fork-cycle` AND another path -> REAL WORK
+  _cyc_attrib_stub "$SD/tools/attrib-stub-cycle4" "$CYC_MIXED"
+  : > "$NOTIFY_LOG"
+  out="$(OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_GH="$SD/gh" OC_DEPLOY_ATTRIB="$SD/tools/attrib-stub-cycle4" \
+    OC_DEPLOY_NOTIFY="$SD/notify" OC_DEPLOY_REPO="$T/cyc" "$FANOUT_BIN" fanout --run 824 2>&1)"; rc=$?
+  check_rc "465-two-paths-rc" $rc 0
+  check_has "465-two-paths-counts" "$out" "notified=1"
+  grep -q "aaaaaaaa-1111" "$NOTIFY_LOG" && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: #465 a commit touching fork-cycle AND code.txt was suppressed as a bump"; }
+  # (e) POSITIVE CONTROL, the DIRECTION of the predicate: a sha that resolves
+  #     in NO repo is a doubt, and doubt is REAL WORK. This is also what keeps
+  #     every stub-shaped leg above (abc1234/def5678) notifying.
+  _cyc_attrib_stub "$SD/tools/attrib-stub-cycle5" "$CYC_UNRES"
+  : > "$NOTIFY_LOG"
+  out="$(OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_GH="$SD/gh" OC_DEPLOY_ATTRIB="$SD/tools/attrib-stub-cycle5" \
+    OC_DEPLOY_NOTIFY="$SD/notify" OC_DEPLOY_REPO="$T/cyc" "$FANOUT_BIN" fanout --run 825 2>&1)"; rc=$?
+  check_rc "465-unresolvable-rc" $rc 0
+  check_has "465-unresolvable-counts" "$out" "notified=1"
+  grep -q "aaaaaaaa-1111" "$NOTIFY_LOG" && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: #465 an UNRESOLVABLE sha was suppressed — doubt must count as real work"; }
+  # and the predicate itself is ONE function, read from the shared lib: the two
+  # ship tools must not have re-grown private copies of the diff-tree walk.
+  [ "$(grep -c 'diff-tree' "$SRC_FANOUT" 2>/dev/null)" = 0 ] \
+    && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: #465 oc-fanout grew its own diff-tree copy of the fork-cycle predicate"; }
+  . "$OC_TOOLS_DIR/lib/oc-cycle.sh" 2>/dev/null
+  oc_cycle_only "$T/cyc" "$(git -C "$T/cyc" rev-parse HEAD~3)" && pass=$((pass+1)) || { fail=$((fail+1)); echo "SELFTEST FAIL: #465 oc_cycle_only does not answer 0 for the fixture bump commit"; }
+  oc_cycle_only "$T/cyc" "$(git -C "$T/cyc" rev-parse HEAD~2)" && { fail=$((fail+1)); echo "SELFTEST FAIL: #465 oc_cycle_only answered 0 for a commit that touched code.txt"; } || pass=$((pass+1))
   # 17f. RED leg fixture 1 — culprit blamed, innocent run owner untouched, suspect cc
   git init -q --bare -b main "$T/red1.git"
   git init -q -b main "$T/redc1"; git -C "$T/redc1" remote add origin "$T/red1.git"; git -C "$T/redc1" config user.email t@t; git -C "$T/redc1" config user.name t
@@ -3197,6 +3301,60 @@ Session-Id: aaaaaaaa-1111-2222-3333-444444444444"
   _t303="$(cat "$FJ303" "$FJ303B" "$FJ303C" "$FJ303D" 2>/dev/null | grep -o '"fallback":"[^"]*"' | LC_ALL=C sort -u | paste -sd' ' -)"
   [ "$_t303" = '"fallback":"jobs-unreadable" "fallback":"no-sites" "fallback":"workflow-level" "fallback":"workflow-level-no-actor"' ] && pass=$((pass+1)) \
     || { fail=$((fail+1)); echo "SELFTEST FAIL: #303 the four arms do not carry four distinct journal tokens (got: $_t303)"; }
+  # 17i-ter. factory #465 — THE SINGLE-COMMIT RECIPIENT PATH IS BUMP-EXEMPT TOO.
+  #      ARM A above derives ONE address from the HEAD commit's Session-Id
+  #      trailer (`$_act`). When that head IS the publish leg's own fork-cycle
+  #      bump, the trailer was copied off the sha it published, so the lane
+  #      named is exactly the lane that never wrote it — the #465 recipient one
+  #      arm over from the GREEN leg. It must fall into the no-actor arm: nobody
+  #      mailed, the fact on the HUMAN-FLAG surface, the run still marked done,
+  #      under its OWN journal token so a reader can tell it from "no trailer".
+  #
+  #      (685 = the bump as HEAD -> NOBODY; 686 = CONTROL, an ordinary head with
+  #      a trailer -> the actor IS notified, so a guard that silenced arm A
+  #      outright reddens here.)
+  git init -q --bare -b main "$T/f465.git"
+  git init -q -b main "$T/f465c"; git -C "$T/f465c" remote add origin "$T/f465.git"
+  git -C "$T/f465c" config user.email t@t; git -C "$T/f465c" config user.name t
+  printf 'base\n' > "$T/f465c/base.txt"; git -C "$T/f465c" add base.txt; git -C "$T/f465c" commit -qm "chore: base"
+  git -C "$T/f465c" commit -q --allow-empty -m "feat: real lane work
+
+Session-Id: dddddddd-1111-2222-3333-444444444444"
+  git -C "$T/f465c" push -q "$T/f465.git" HEAD
+  printf '1\n' > "$T/f465c/fork-cycle"; git -C "$T/f465c" add fork-cycle
+  git -C "$T/f465c" commit -qm "chore(fork-cycle): bump to 1
+
+Session-Id: aaaaaaaa-1111-2222-3333-444444444444"
+  local F465_BUMP; F465_BUMP="$(git -C "$T/f465c" rev-parse HEAD)"
+  git -C "$T/f465c" push -q "$T/f465.git" HEAD
+  printf '%s\n' "$F465_BUMP" > "$SD/red-head-303"
+  rm -f "$SD/oc-deploy/journal/"fanout-685-*.jsonl
+  : > "$NOTIFY_LOG"; : > "$NOTIFY_LOG.addr"
+  out="$(OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_GH="$SD/gh" OC_DEPLOY_REPO="$T/f465c" OC_DEPLOY_REMOTE="$T/f465.git" \
+    OC_DEPLOY_NOTIFY="$SD/notify" "$FANOUT_BIN" fanout --run 685 2>&1)"; rc=$?
+  check_rc "465-red-bumpactor-rc" $rc 0
+  [ ! -s "$NOTIFY_LOG.addr" ] && pass=$((pass+1)) \
+    || { fail=$((fail+1)); echo "SELFTEST FAIL: #465 a zero-job run whose HEAD is a fork-cycle bump mailed $(tr '\n' ' ' < "$NOTIFY_LOG.addr" 2>/dev/null) — the bump's copied trailer is not an actor"; }
+  check_has "465-red-bumpactor-says-so" "$out" "workflow-level failure (HUMAN-FLAG)"
+  FJ465="$(ls "$SD/oc-deploy/journal/"fanout-685-*.jsonl 2>/dev/null | head -1)"
+  grep -q '"fallback":"workflow-level-cycle-actor"' "$FJ465" 2>/dev/null && pass=$((pass+1)) \
+    || { fail=$((fail+1)); echo "SELFTEST FAIL: #465 the bump-actor arm has no journal token of its own (got: $(tr '\n' ' ' < "$FJ465" 2>/dev/null | cut -c1-300))"; }
+  # CONTROL: the same shape with an ORDINARY head carrying a trailer — the
+  # actor IS notified (arm A unchanged). Without this, deleting the whole
+  # actor-notify block would pass the leg above.
+  git -C "$T/f465c" commit -q --allow-empty -m "ci: drain worker
+
+Session-Id: 99999999-8888-7777-6666-555555555555"
+  local F465_ACTOR; F465_ACTOR="$(git -C "$T/f465c" rev-parse HEAD)"
+  git -C "$T/f465c" push -q "$T/f465.git" HEAD
+  printf '%s\n' "$F465_ACTOR" > "$SD/red-head-303"
+  rm -f "$SD/oc-deploy/journal/"fanout-686-*.jsonl
+  : > "$NOTIFY_LOG"; : > "$NOTIFY_LOG.addr"
+  out="$(OC_DEPLOY_STATE_DIR="$SD" OC_DEPLOY_GH="$SD/gh" OC_DEPLOY_REPO="$T/f465c" OC_DEPLOY_REMOTE="$T/f465.git" \
+    OC_DEPLOY_NOTIFY="$SD/notify" "$FANOUT_BIN" fanout --run 686 2>&1)"; rc=$?
+  check_rc "465-red-actorcontrol-rc" $rc 0
+  grep -qx "99999999-8888-7777-6666-555555555555" "$NOTIFY_LOG.addr" && pass=$((pass+1)) \
+    || { fail=$((fail+1)); echo "SELFTEST FAIL: #465 CONTROL — an ordinary head with a trailer stopped notifying its actor (addressed: $(tr '\n' ' ' < "$NOTIFY_LOG.addr" 2>/dev/null))"; }
   # 17j. RED fixture 5 — culprit session DEAD: skip journal, run still completes
   git init -q --bare -b main "$T/red5.git"
   git init -q -b main "$T/redc5"; git -C "$T/redc5" remote add origin "$T/red5.git"; git -C "$T/redc5" config user.email t@t; git -C "$T/redc5" config user.name t
