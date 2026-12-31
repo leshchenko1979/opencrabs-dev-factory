@@ -18,6 +18,9 @@ any per-process value. Recorded with the half that is easy to get wrong — a MO
 does not fix it (each worker imports the module itself; measured: three processes, three ids), so
 the ids must be literals while the bodies keep the live clock.
 
+**Bundled (other lanes' work, shipped in this bump):** `b17b290bc` names the bump's own commit in
+the v0.4.451 entry (C8).
+
 **Ruling recorded, not tracked:** the same batch's first full run reddened
 `test_swap.py::test_features_addition_is_not_refused` at load average 8.55. That test is a bare
 `rc == 0` on an ADDITION (#108: additions are never refused) with no retry seam, and the harness
