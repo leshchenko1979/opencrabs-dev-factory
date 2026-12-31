@@ -1,6 +1,6 @@
 # review-lenses.md — Duty-6 reviewer lens catalog
 
-Full briefs for the Duty-6 review lenses (A–J + standing brain-scrub; regrouped v0.4.81 with C joining TOOLS and D sole in ARTIFACTS — H later joined D in ARTIFACTS, v0.4.113/115; the MECHANICAL family + Reviewer J added v0.4.161 on owner order). The operative Duty-6 contract is `tools/state/oc-review-persist` (`check-cycle` derives the lens set from this catalog). `docs/instruments/review-rotation.md`, in `/root/agent-factories/`, is the meta-factory contract and is NOT OPERATIVE for this factory — see `hq.md §Duty 4` ⚠ banner. This file owns the per-lens scope briefs
+Full briefs for the Duty-6 review lenses (A–J + standing brain-scrub). The operative Duty-6 contract is `tools/state/oc-review-persist` (`check-cycle` derives the lens set from this catalog). `docs/instruments/review-rotation.md`, in `/root/agent-factories/`, is the meta-factory contract and is NOT OPERATIVE for this factory — see `hq.md §Duty 4` ⚠ banner. This file owns the per-lens scope briefs
 (brain-scrub brief lives at `review-lenses.md § STANDING LENS: brain-scrub`). Letters keep chronological
 birth order (stable report/persist keys, not an ordering). Reviewer-performance
 loop lessons fold INTO these briefs at ship time (see FAMILY: META),
@@ -106,7 +106,7 @@ change only on census evidence + owner word (see FAMILY: META).
      PLUS the ONE-TRIGGER-PER-BRANCH pointer test: a context pointer's
      branches are the distinct cases that reach the material; synonyms
      renaming one branch are one branch written twice — collapse them.
-     PLUS the SUBSUMED PROCEDURE PRUNING RULE (v0.4.182): when a composite or
+     PLUS the SUBSUMED PROCEDURE PRUNING RULE: when a composite or
      milestone tool ships (e.g. `oc-start`, `oc-ship`, `oc-smoke`),
      lower-level step-by-step plumbing rituals (manual worktree manipulation,
      manual `oc-gate` loops, manual issue log comments, manual push to main,
@@ -130,7 +130,7 @@ change only on census evidence + owner word (see FAMILY: META).
      for CO-LOCATION (a concept's definition, rules, and caveats under one
      heading). Findings must weigh the cost of a split (cross-refs, worker
      reading load) against the cost of growth.
-     PLUS the EXPLORATION & DRY VERIFICATION GATE (v0.4.182): every code-producing
+     PLUS the EXPLORATION & DRY VERIFICATION GATE: every code-producing
      role file (e.g. `editor.md` Phase 3) MUST explicitly mandate structural symbol
      exploration (`index_search scope="files"`) and DRY verification before
      editing or writing code. Flag any exploration phase that permits blind code edits
@@ -189,7 +189,7 @@ change only on census evidence + owner word (see FAMILY: META).
      cheaper place to catch it.
      THE STANDING EXEMPLAR (the finding that created this lens): the docs-only LEG1
      exclusion set — law shipped a 21-path snapshot PLUS a `grep` telling a lane to
-     re-derive it, i.e. agent memory as a gate input. Amended v0.4.161 so the TOOL
+     re-derive it, i.e. agent memory as a gate input. Amended so the TOOL
      derives the set at gate time and the paths are illustrative only; the tool half
      is defect #20.
      NOT THIS LENS — whether a law-cited verb or flag EXISTS on the tool it names
@@ -228,8 +228,8 @@ change only on census evidence + owner word (see FAMILY: META).
      whose calls cluster on rc 2 is a broken interface), documented tools
      never invoked in the window (YAGNI/deletion evidence for Reviewer D),
      hand-built ritual artifacts that a proposal should replace. Findings
-     cite the log rows they rest on. ADOPTION-COMPLIANCE CHECK (v0.4.120,
-     owner-ordered): every C pass samples runtime `Detaching '...'` records
+     cite the log rows they rest on. ADOPTION-COMPLIANCE CHECK:
+     every C pass samples runtime `Detaching '...'` records
      and flags a `gh run watch` WITHOUT `--interval 30|60` (the forbidden 3s
      default → `UNTHROTTLED_WATCH`, or an off-spec interval →
      `OFF_SPEC_INTERVAL`) or any hand-rolled nohup/sleep CI poller spawn as a
@@ -240,7 +240,7 @@ change only on census evidence + owner word (see FAMILY: META).
      a SECOND `--wait` used as a verdict waiter is the double-duty flagged. Each
      violation names the session id from the log row. Boundary watch vs A/B: C's dimension is
      GAPS (what should be a command), not doc wording or weight.
-     MUTATION-DISCRIMINATION LEG (v0.4.299, opencrabs-dev-factory#48):
+     MUTATION-DISCRIMINATION LEG:
      for every battery or selftest leg ADDED or AMENDED in the window, NAME
      THE MUTANT IT KILLS — delete the code the leg exists for (isolated
      worktree, `tree_changed: false`) and confirm the leg reddens. A leg that
@@ -278,7 +278,7 @@ change only on census evidence + owner word (see FAMILY: META).
      step writes its log line BEFORE the next step — owner tool-logging
      rule), selftest coverage vs the documented interface, dead flags/verbs,
      divergence between SKILL.md tool-table rows and actual behavior (flags,
-     rc, paths). Findings cite file:line. Fold of ruling n=2265 (v0.4.127
+     rc, paths). Findings cite file:line. Fold of the ruling on
      ACCEPTED): the F adoption check also covers Duty-4 notify-brief quality
      (no separate lens).
 
@@ -303,7 +303,7 @@ change only on census evidence + owner word (see FAMILY: META).
      quote the query + scope for every negative-existence claim) / ARCHIVE / KEEP with that reference list as the evidence. **The reference enumeration is a TOOL-HALF wherever a tool already computes it** (J's T2 boundary — `oc-health --class git_vcs` (checks 6 and 18), `oc-claims-single-source`, `oc-watcher-audit`): NAME the tool and its command rather than hand-grepping, and where NO tool covers a class, say so and propose it. A hand grep held in a reviewer's head is agent memory as a gate input, which is the defect J exists to find.
      "Looks stale" is a hypothesis, never a verdict. Nothing deletes without
      HQ's poll triple-check + owner word.
-   - **Reviewer H — LEDGER HEALTH (shipped v0.4.114, owner GO 2026-09-08 20:16Z):**
+   - **Reviewer H — LEDGER HEALTH:**
      the ledger read AS A WHOLE (`events.jsonl`), not per-slice — the slice tools
      (`oc-ledger claims`, `oc-audit-ship`) each audit one family and stay the
      enforcement surface, while the `oc-roster-detached-sweep` cron sweeps
@@ -319,9 +319,8 @@ change only on census evidence + owner word (see FAMILY: META).
      asserting the opposite of earlier rows for the same object without a
      retraction, (5) CADENCE/VERSION SYNC — skill-bump rows vs tags vs
      CHANGELOG monotonicity, (6) CHANGELOG CONTENT ACCURACY — an entry's PROSE is
-     checked against the artifact it cites, not only its version ordering (v0.4.341, now in
-     `tools/docs/archive/CHANGELOG-pre-v0.4.354.md`: the v0.4.317 entry's "300 s = **3.9×**"
-     sentence still stands beside the v0.4.311 entry recording the carrier at
+     checked against the artifact it cites, not only its version ordering (the archived
+     entries: one recording "300 s = **3.9×**" still stands beside the entry recording the carrier at
      `STALLWATCH_SECS: "480"` / 6.25×; the stale sentence carries an inline SUPERSEDED marker,
      so a whole-entry reader is safe and a grep-a-number reader is not — that reader is the one
      this subject protects). Cite the heading and quote the sentence; NEVER a
@@ -338,7 +337,7 @@ change only on census evidence + owner word (see FAMILY: META).
      A reviewer that stamps a row has contaminated the object of review; the
      correction is an HQ note row, never a second write by the reviewer.
 
-#### FAMILY: META — review machinery and catalog (added v0.4.114)
+#### FAMILY: META — review machinery and catalog
 
 **Ship-time fold:** reviewer-performance loop lessons fold INTO these briefs at ship time, attributed to the reviewer that produced the evidence. Membership and grouping change only on census evidence + owner word.
 
@@ -374,10 +373,11 @@ change only on census evidence + owner word (see FAMILY: META).
      a total:** `grep`'s counter saturates, so
      report "≥N (grep saturated)" or count with `grep -c` on a fixed corpus, never
      a bare "N rows" read off a truncated display.
-     **The old `grep -i 'retract\|reject'` query is RETIRED** — re-measured 2026-12-13 it
-     catches 33 of the 317 `CORRECTION` rows (89.6 % missed) while 38 of its own 172 hits are
-     mechanical `LEG1 gate resume rejected` rows. Noisy and lossy in one query; re-derive both
-     numbers at read time, the ledger grows every turn. The vocabulary above is the predicate
+     **The old `grep -i 'retract\|reject'` query is RETIRED** — measured, it misses
+     most `CORRECTION` rows while most of its own hits are mechanical
+     `LEG1 gate resume rejected` rows. Noisy and lossy in one query. The figures
+     and their measurement date are in `CHANGELOG.md`; re-derive at read time if you
+     need them, the ledger grows every turn. The vocabulary above is the predicate
      that isolates the subject. Owed to
      Toolsmith: `oc-ledger corrections` phantom — the verb does not exist
      today (the tool has no such subcommand); it would print
@@ -420,4 +420,4 @@ Scrubs the ops profile's brain files for opencrabs-dev process content living ou
 2. **MEMORY.md** carries no discipline laws — passive memory never binds on a cold session (shipped template law); directives found there are findings.
 3. **Every finding lands as a move-with-verification:** the canonical copy is verified present in the skill BEFORE anything is removed from the brain file. Brain files are append-only — shrink/cleanup requires explicit owner approval and `dedup_intent`/`cleanup_intent`.
 
-Reports persist via `oc-review-persist brain-scrub <text|@file>`. Same mechanics as every other lens: verdict consolidated → stamped per the cadence-stamp law at `hq.md §Cadence boundary is stamped at review consolidation` (close form `oc-ledger stamp note "v<version> ACCEPTED"`, NOT `review-battery`, which does not reset the counter).
+Reports persist via `oc-review-persist brain-scrub <text|@file> --dir $OC_DEV_STATE/reviews/<cycle>/reports` (`--dir` is REQUIRED since #390 and has no default; the verb does NOT append `/reports`, and a cycle-root `--dir` is refused rc 2). Same mechanics as every other lens: verdict consolidated → stamped per the cadence-stamp law at `hq.md §Cadence boundary is stamped at review consolidation` (close form `oc-ledger stamp note "v<version> ACCEPTED"`, NOT `review-battery`, which does not reset the counter).
