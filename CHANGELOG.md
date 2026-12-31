@@ -58,6 +58,23 @@ group; the third ran in a `systemd-run` transient scope, outside that cgroup.
 
 Battery: **1267 passed, 0 failed, 6 skipped** @ `3672bc27f`, `tree_dirty: false`.
 
+### Commits this bump bundles (C8)
+
+The range also carries two other lanes' landings that published no bump of their own, so their
+ship date exists only here:
+
+- `607a23f75` · `380776c43` — fix(oc-smoke): a `--probe` that never ran is rc 3 with no verdict row
+  (#462). The row is the record; a probe that never executed must not leave one behind.
+- `f56af6ec8` — fix(docs): #462's blast radius is 5 rows, not 6 — the count had no classifier
+  behind it, which is the same defect the row was about.
+- `445757477` · `2e8570b6c` — fix(oc-smoke)/docs(rc-contract): `--probe` gets a wall-clock bound, so a
+  hung probe is rc 3 with no row (#463).
+- `a94773ca4` — feat(tools): `oc-skill` rule 7, a 200-char description budget (soft, ERROR under
+  `--strict`). 25 of 35 live descriptions exceeded 200 and the coverage curve flattens exactly there.
+- `3672bc27f` — the roster split this entry documents.
+- `85b5eb0a8` — the battery receipt.
+- `279909852` — this bump.
+
 ## v0.4.454 — a sub-agent's worktree is cut from the parent SESSION's cwd
 
 Owner report: *the editor lanes fail to produce worktrees on subagent spawn because of their
