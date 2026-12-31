@@ -1,4 +1,4 @@
-"""The battery receipt -- the shell harness's 18 fields plus the graded tree.
+"""The battery receipt — the shell harness's 18 fields plus the graded tree.
 
 **The canonical path is ``tools/tests/battery-last.json``, and it is deliberate.**
 That file is the fleet's version-bump gate: ``oc-ledger sync`` reads it, refuses
@@ -19,10 +19,10 @@ Four rules this module enforces:
   and every predicate ``oc-ledger sync`` checks passed on 9 tests. So a run whose
   selection is not the full gate REFUSES the canonical path: it writes its
   receipt to a scratch path and says so. ``sync`` then keeps reading the last
-  full verdict -- the honest answer -- and no consumer changes. See
+  full verdict — the honest answer — and no consumer changes. See
   ``selection_problem()`` for the boundary and why ``-m "not slow"`` is FULL.
 * **Controller-only.** No xdist worker may write the canonical path. Guarded with
-  ``if not hasattr(config, "workerinput")`` -- that attribute is set by xdist on
+  ``if not hasattr(config, "workerinput")`` — that attribute is set by xdist on
   worker processes only, so it is the cheapest and most reliable test for
   "am I the controller".
 * **The graded tree is IN the record (#234).** ``head_sha`` and ``run_id`` are
@@ -34,7 +34,7 @@ Four rules this module enforces:
 * **A commit is not a tree (#151).** ``tree_dirty`` is read at the same instant
   as ``head_sha`` and says whether the working tree carried uncommitted changes
   when the run started. Without it two receipts can name one commit and describe
-  different code -- the clean one is evidence, the dirty one measures code that
+  different code — the clean one is evidence, the dirty one measures code that
   exists in no commit. ``tree_changed`` cannot stand in: it compares the tools
   fingerprint across the run, so an ALREADY-dirty tree reads ``false``.
 * **Fail rows are per-worker files, concatenated by the controller.** The shell
@@ -73,15 +73,15 @@ FIELDS = (
     "nice",
     "ioprio",
     "wall_ms",
-    # #354: `wall_ms` is UNINTERPRETABLE alone -- it says how long the battery
+    # #354: `wall_ms` is UNINTERPRETABLE alone — it says how long the battery
     # took, not what it was racing. The SAME 894-test battery was reported at
     # 316 s and at 282 s inside one hour on this 4-core box while a
     # `llama-server` held ~73% CPU for 19 days, and the receipt could not tell a
     # real speed-up from a quiet moment. So the load regime is read at the SAME
     # instant as `wall_ms`, in `build()`: a dict `{load1, load5, psi_cpu_avg10,
-    # cpus}` (like `timing`) -- `/proc/loadavg` fields 1 and 2 (floats), CPU PSI
+    # cpus}` (like `timing`) — `/proc/loadavg` fields 1 and 2 (floats), CPU PSI
     # `some avg10` from `/proc/pressure/cpu` (float, or `null` where no PSI
-    # exists -- never a fabricated 0), and `os.cpu_count()` so load reads
+    # exists — never a fabricated 0), and `os.cpu_count()` so load reads
     # per-core. The scheduling fields above say what WE asked for; this says
     # what the BOX was doing.
     "load",
@@ -89,7 +89,7 @@ FIELDS = (
     "run_id",
     # #151: `head_sha` names a COMMIT, which is not the same as naming the TREE
     # that was graded. A run on a dirty checkout of X and a run on clean X share
-    # a `head_sha` and differ in every way a reader cares about -- the second is
+    # a `head_sha` and differ in every way a reader cares about — the second is
     # evidence, the first measures code that is in no commit. `tree_changed`
     # cannot answer this: it compares the tools fingerprint at configure time to
     # session finish, so a tree that was ALREADY dirty when the run started reads
@@ -107,7 +107,7 @@ FIELDS = (
     "retried",
     # #467: A `pass` COUNT IS NOT A PROPERTY OF THE TREE ALONE. Two runs at one
     # sha, both `tree_dirty: false` and both PASS, read pass=1272 and pass=1268
-    # and the receipt could not say why -- the gate had SELECTED differently.
+    # and the receipt could not say why — the gate had SELECTED differently.
     # #437 made the SLOW tier conditional on the gate's diff range, so the
     # selection is a function of (tree, gate base, OC_GATE_ALL_SLOW) and only
     # the tree was recorded. Measured at one commit, `--collect-only` gives
@@ -117,18 +117,18 @@ FIELDS = (
     #
     # `gate_base` is the 40-char sha that range started at, or `null` when no
     # range could be resolved (no OC_GATE_BASE and no `origin/main` merge-base)
-    # -- never a fabricated `""`, which satisfies a presence check while naming
+    # — never a fabricated `""`, which satisfies a presence check while naming
     # no commit (the `load` rule: unreadable is `null`, never a made-up 0).
     #
     # `slow_awoken` is the SORTED list of tool names whose SLOW legs this gate
-    # ran. `[]` means the read SUCCEEDED and nothing woke (a clean range);
-    # `null` means the selection could NOT be determined -- the two are different
-    # facts and are never collapsed into one. Which one you get depends on the
-    # run shape: under `-n 0` the controller IS the collecting process, so it
-    # holds the real set; under `-n 4` the collection happens in a worker and
-    # the controller cannot see it, which reads as `null` unless recomputed --
-    # and a recomputation is only admissible because it is the SAME selector
-    # (`lib/gate_select.py`) the marks were decided by.
+    # ran. `[]` means the read SUCCEEDED and nothing woke (an empty diff);
+    # `null` means the selection could NOT be determined — the two are
+    # different facts and are never collapsed into one. Which one you get
+    # depends on the run shape: under `-n 0` the controller IS the collecting
+    # process and holds the real set; under `-n 4` the controller holds only
+    # `conftest`, so it RECOMPUTES from the same selector
+    # (`lib/gate_select.py`) — admissible precisely because it is the same
+    # implementation the marks were decided by.
     "gate_base",
     "slow_awoken",
 )
@@ -137,7 +137,7 @@ FAIL_ROWS_CAP = int(os.environ.get("OC_BATTERY_FAIL_ROWS_CAP", "200"))
 SLOWEST_N = 10          # ten rows is the whole receipt needs to show a trend
 
 # #354: the two /proc files behind the `load` field. Module-level so a test can
-# point them at a fixture -- or at a path that does not exist, which is the
+# point them at a fixture — or at a path that does not exist, which is the
 # case that matters: PSI is optional at kernel build time and absent inside
 # many containers, so "unreadable" is a normal answer and must read as `null`.
 LOADAVG_PATH = Path("/proc/loadavg")
@@ -147,11 +147,11 @@ REPO_ROOT = Path(__file__).resolve().parents[4]
 TOOLS_DIR = REPO_ROOT / "tools"
 DEFAULT_RECEIPT = TOOLS_DIR / "tests" / "battery-last.json"
 
-# The receipt's path RELATIVE TO THE GRADED REPO -- the form ``read_tree_dirty``
+# The receipt's path RELATIVE TO THE GRADED REPO — the form ``read_tree_dirty``
 # excludes from its dirtiness read (factory #265). DERIVED from
 # ``DEFAULT_RECEIPT``, never restated: the exclusion and the path contract above
 # are then the same fact, and cannot drift apart. ``""`` when the receipt is
-# somehow outside the graded tree, which makes the exclusion a no-op -- an
+# somehow outside the graded tree, which makes the exclusion a no-op — an
 # exclusion naming nothing is honest, while a guessed path could hide a real
 # edit.
 try:
@@ -159,7 +159,7 @@ try:
 except ValueError:      # pragma: no cover - the receipt is inside the tree by construction
     RECEIPT_REL_PATH = ""
 
-# The battery's own directory and ini -- the tree the gate means by "everything".
+# The battery's own directory and ini — the tree the gate means by "everything".
 PYTEST_DIR = Path(__file__).resolve().parents[1]
 PYTEST_INI = PYTEST_DIR / "pytest.ini"
 
@@ -167,20 +167,20 @@ def _norm_expr(expr) -> str:
     """Whitespace-normalised ``-m`` expression (``"not  slow "`` -> ``"not slow"``)."""
     return " ".join(str(expr or "").split())
 
-# The gate's own -m expression. Read from ``pytest.ini``'s ``addopts`` -- the
-# file that DEFINES the gate -- rather than kept here as a second copy that
+# The gate's own -m expression. Read from ``pytest.ini``'s ``addopts`` — the
+# file that DEFINES the gate — rather than kept here as a second copy that
 # drifts the moment someone edits the gate. ``slow`` means "on request" (minutes
 # per leg), so DESELECTING the slow legs is the gate, not a narrowing of it: a
 # run carrying exactly this expression executes every test a version bump may
-# rely on. Anything else -- ``-m slow``, ``-m serial``, ``-m "not slow and not
-# e2e"`` -- is a subset. The literal is the fallback for an unreadable ini.
+# rely on. Anything else — ``-m slow``, ``-m serial``, ``-m "not slow and not
+# e2e"`` — is a subset. The literal is the fallback for an unreadable ini.
 GATE_MARKEXPR_FALLBACK = "not slow"
 
 def gate_markexpr() -> str:
     """The ``-m`` value ``addopts`` supplies, whitespace-normalised.
 
     ``shlex``, not ``str.split()``: ``-m "not slow"`` is ONE argument and a
-    plain split yields ``"not`` + ``slow"``, which reads as no ``-m`` at all --
+    plain split yields ``"not`` + ``slow"``, which reads as no ``-m`` at all —
     the same trap ``test_gate_defaults.addopts()`` documents.
     """
     import shlex
@@ -264,14 +264,14 @@ def read_load() -> dict:
     describes what the BOX was doing.
 
     ``load1``/``load5`` are ``/proc/loadavg`` fields 1 and 2 as FLOATS (raw, not
-    normalised -- ``cpus`` travels with them so a reader divides);
+    normalised — ``cpus`` travels with them so a reader divides);
     ``psi_cpu_avg10`` is the ``some avg10`` of ``/proc/pressure/cpu`` as a float
     (share of the last 10 s with at least one task stalled on CPU); ``cpus`` is
     ``os.cpu_count()``.
 
     An unreadable key is ``None``, NEVER an exception and NEVER a fabricated
     ``0``: ``0`` is a real measurement ("idle"), so a fabricated one would make
-    a kernel without CONFIG_PSI -- or a container hiding ``/proc/pressure`` --
+    a kernel without CONFIG_PSI — or a container hiding ``/proc/pressure`` —
     indistinguishable from a quiet box, the very confusion this field ends. Same
     fail-honest polarity as ``read_pids_max`` returning ``""``. The paths are
     module-level so a test can aim them at a fixture or a nonexistent path.
@@ -306,7 +306,7 @@ def read_head_sha() -> str:
     of 2026-11-28 (n=20366/20385/20444/20445) each carried a pass count and no
     sha, and the counts were consistent only by inference.
 
-    ``""`` when the tree is not a git checkout -- NEVER a placeholder like
+    ``""`` when the tree is not a git checkout — NEVER a placeholder like
     ``"unknown"``, because a placeholder would satisfy a "does the field exist"
     check while naming no commit. ``oc-ledger sync`` refuses an empty value
     (rc 5) rather than quoting one.
@@ -327,7 +327,7 @@ def read_head_sha() -> str:
 def _porcelain_paths(text: str) -> list[str]:
     """The repo-relative paths a ``git status --porcelain`` listing names.
 
-    Porcelain v1 is ``XY <path>`` -- two status columns, a space, then the path.
+    Porcelain v1 is ``XY <path>`` — two status columns, a space, then the path.
     A RENAME is ``XY <old> -> <new>`` and yields BOTH paths: renaming the
     receipt is not "the run rewrote its own output", it is a real change to the
     tree, so it must be able to read as dirt. Anything too short to carry a path
@@ -349,14 +349,14 @@ def read_tree_dirty() -> bool:
     """Whether the graded tree carried uncommitted changes WHEN THE RUN STARTED.
 
     #151: the receipt's job is to name the tree it measured, and `head_sha`
-    alone names a COMMIT -- not a tree. Two runs on the same commit, one clean and
+    alone names a COMMIT — not a tree. Two runs on the same commit, one clean and
     one with a working-tree edit, produce the same `head_sha` and different
     evidence; without this flag a reader cannot tell them apart, and the dirty
     one silently claims to describe the commit.
 
     `tree_changed` is NOT this: it fingerprints the tools at configure and at
     session finish, so a tree that was ALREADY dirty when the run began reads
-    `false` -- "nothing moved during the run", which is true and irrelevant.
+    `false` — "nothing moved during the run", which is true and irrelevant.
 
     Read ONCE, at configure time, before the first section runs: a later read
     would report dirt the run itself created (a scratch file, a receipt), which
@@ -366,7 +366,7 @@ def read_tree_dirty() -> bool:
     with its empty sentinel.
 
     **The receipt itself is EXCLUDED from the dirt it reports (#265).** The
-    canonical path is a TRACKED file -- that is a contract with `oc-ledger sync`,
+    canonical path is a TRACKED file — that is a contract with `oc-ledger sync`,
     which reads it, names it in its die message, and refuses a dirty-tree receipt
     (rc 5); `oc-issue-close` refuses one too (rc 6). Every full run REWRITES it
     at sessionfinish, so without this exclusion run N+1 opens with
@@ -375,7 +375,7 @@ def read_tree_dirty() -> bool:
     a row without a manual ``git checkout --`` between runs. The file is the
     run's own OUTPUT, not evidence about the code it graded, so a change to it
     says nothing about whether the tree matches its commit. Excluding it is
-    therefore safe in exactly the sense the flag needs -- and the exclusion is
+    therefore safe in exactly the sense the flag needs — and the exclusion is
     NARROW: it matches that one repo-relative path, so any real edit beside it
     still reads dirty (pinned in both directions by
     ``harness/test_receipt.py::test_a_run_does_not_grade_its_own_previous_receipt_as_dirt``
@@ -384,7 +384,7 @@ def read_tree_dirty() -> bool:
     The exclusion is path-wide, not status-aware: a modified, staged, deleted or
     untracked receipt all describe the receipt's own bookkeeping rather than the
     code, and the run rewrites the file at sessionfinish either way. A RENAME is
-    deliberately NOT swallowed -- the destination is a real change to the tree, so
+    deliberately NOT swallowed — the destination is a real change to the tree, so
     ``_porcelain_paths`` reads both sides of ``old -> new``.
 
     A path git CHOOSES to quote (non-ASCII bytes, control characters) cannot
@@ -405,12 +405,12 @@ def read_tree_dirty() -> bool:
     return any(p != RECEIPT_REL_PATH for p in _porcelain_paths(out.stdout))
 
 def read_run_id() -> str:
-    """This run's identity -- CI's run id when there is one, else a local stamp.
+    """This run's identity — CI's run id when there is one, else a local stamp.
 
     ``OC_RUN_ID`` wins so a CI invocation can bind the receipt to its own run;
     ``GITHUB_RUN_ID`` is honoured next because that is the identity every other
     artifact in this fleet already cites. Locally there is no run id to be had,
-    so one is DERIVED from the run's own start time and pid -- honest (it names
+    so one is DERIVED from the run's own start time and pid — honest (it names
     THIS run, not a fabricated CI id) and unique enough to tell two runs apart.
     """
     for var in ("OC_RUN_ID", "GITHUB_RUN_ID"):
@@ -461,16 +461,16 @@ def tree_fingerprint() -> str:
     return h.hexdigest()
 
 # =============================================================================
-# selection provenance (#214) -- who is allowed to stamp the bump gate
+# selection provenance (#214) — who is allowed to stamp the bump gate
 # =============================================================================
 # The canonical receipt is the fleet's version-bump gate, and pytest is built to
 # be run SCOPED. The two facts together mean a one-file run would otherwise hand
 # ``oc-ledger sync`` a green verdict backed by the nine tests it happened to
-# select -- the same false-green the receipt exists to prevent, one layer out.
+# select — the same false-green the receipt exists to prevent, one layer out.
 #
 # The question this section answers is NOT "was the run big?" (a pass count is a
 # number a run can be short of for honest reasons) but "was the SELECTION the
-# gate's own?" -- which the controller knows exactly, before a single test runs.
+# gate's own?" — which the controller knows exactly, before a single test runs.
 # Every attribute below was READ from a real pytest 9 config at
 # ``pytest_configure`` time, not guessed: ``option.file_or_dir``,
 # ``option.keyword``, ``option.markexpr``, ``option.deselect``,
@@ -501,11 +501,11 @@ def selection_problem(config) -> str:
 
     * no ``-k`` expression;
     * ``-m`` exactly the gate's own expression, read from ``pytest.ini`` by
-      ``gate_markexpr()`` -- the slow legs are deselected BY the gate, so
+      ``gate_markexpr()`` — the slow legs are deselected BY the gate, so
       requiring their absence is not a narrowing;
     * no re-run narrowing (``--lf`` / ``--nf`` / ``--ff`` / ``--sw``) and no
       ``--deselect`` / ``--ignore`` / ``--ignore-glob`` / ``--pyargs``;
-    * every path argument names the battery tree itself -- or there are none, in
+    * every path argument names the battery tree itself — or there are none, in
       which case ``testpaths`` supplies it and the ini in force must be the
       battery's own.
 
@@ -570,8 +570,8 @@ def refusal_target(config) -> tuple[Path, str]:
     """``(receipt path this run may write, why it was refused or "")``.
 
     The refusal keys off the CANONICAL PATH, not off how the path was chosen: if
-    a scoped run would land on ``DEFAULT_RECEIPT`` -- whether by default or by an
-    explicit ``OC_PYTEST_RECEIPT`` aimed there -- it is redirected to a scratch
+    a scoped run would land on ``DEFAULT_RECEIPT`` — whether by default or by an
+    explicit ``OC_PYTEST_RECEIPT`` aimed there — it is redirected to a scratch
     file inside this session's run dir. An override aimed anywhere else is
     honoured untouched, which is what every scoped leg in the suite uses.
     """
@@ -612,7 +612,7 @@ class Run:
         # never tested if a concurrent lane committed mid-run (#234).
         self.head_sha = read_head_sha()
         # #151: captured at the SAME instant and for the same reason as head_sha
-        # -- the tree as the run FOUND it, not as it was left.
+        # — the tree as the run FOUND it, not as it was left.
         self.tree_dirty = read_tree_dirty()
         self.run_id = read_run_id()
         self.cgroup = read_cgroup()
@@ -710,7 +710,7 @@ class Run:
     def timing(self) -> dict:
         """``{max_concurrency, section_count, sum_ms, slowest[<=10]}``.
 
-        max_concurrency is the peak overlap of the intervals -- the direct answer
+        max_concurrency is the peak overlap of the intervals — the direct answer
         to "did the pool ever actually hold N tests?", which a duration sum
         cannot answer.
         """
@@ -769,11 +769,11 @@ class Run:
             # #354: read at the SAME instant as `wall_ms`, because the point is
             # to say what the box was doing WHILE this number was being spent.
             # A dict (like `timing`), and its unreadable keys are `null`, never
-            # a fabricated 0 -- see `read_load`.
+            # a fabricated 0 — see `read_load`.
             "load": read_load(),
             # #234: the tree these numbers grade. `oc-ledger sync` refuses (rc 5)
             # a receipt whose `head_sha`/`run_id` are empty, so a count can never
-            # ship bound to no commit -- the #214 defect one level up.
+            # ship bound to no commit — the #214 defect one level up.
             "head_sha": self.head_sha,
             "run_id": self.run_id,
             # #151: the tree, not just the commit. `head_sha` on a dirty checkout
@@ -785,12 +785,12 @@ class Run:
             # consumer must be able to distinguish "no retry happened" from
             # "this receipt predates the field" without guessing.
             "retried": self.collected_retries(),
-            # #467: the two inputs of the SELECTION, which the `pass` count is a
-            # function of (see the FIELDS block). Both start at `null` and are
+            # #467: the two INPUTS of the selection, which the `pass` count is
+            # a function of (see the FIELDS block). Both start at `null` and are
             # filled by `conftest.record_gate_selection` through
             # `receipt_overrides` before this dict is returned; a run that never
-            # reached that hook (a scoped/dry run) therefore reads `null` --
-            # "not determined" -- rather than a fabricated empty answer.
+            # reached that hook (collect-only, a dry run) therefore reads `null`
+            # — "not determined" — rather than a fabricated empty answer.
             "gate_base": None,
             "slow_awoken": None,
         }
@@ -815,7 +815,7 @@ class Run:
 
 
 # =============================================================================
-# hooks -- called from conftest.py (a hook must be defined where pytest sees it)
+# hooks — called from conftest.py (a hook must be defined where pytest sees it)
 # =============================================================================
 # The run object for THIS process. ``pytest_runtest_logreport``'s hookspec takes
 # only ``report`` (no config), so the object is published here at configure time.
@@ -839,7 +839,7 @@ def pytest_configure(config) -> None:
             for stale in run_dir.glob(pattern):
                 stale.unlink(missing_ok=True)
         # #214: a scoped run must not stamp the version-bump gate. Decided HERE,
-        # at configure time, from the controller's own parsed selection -- before
+        # at configure time, from the controller's own parsed selection — before
         # a single test runs, and on the one process that writes the receipt.
         receipt_path, refused = refusal_target(config)
         config._oc_run = Run(config, receipt_path, refused=refused)  # type: ignore[attr-defined]
