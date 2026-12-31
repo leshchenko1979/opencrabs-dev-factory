@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # =============================================================================
-# oc-health — 8-class rotating fleet health & cleanliness sweep (owner order 2026-09-11).
+# oc-health — rotating fleet health & cleanliness sweep (owner order 2026-09-11). Roster + count: ALL_CLASSES below.
 #
 # Spec + per-check remediation: tools/docs/HEALTH-CLASSES.md & tools/docs/HEALTH-CHECKS.md.
 # This tool is the MECHANICAL half: it measures, decides SAFE vs QUIRK vs WARN,
@@ -11,7 +11,7 @@
 #   --class <name>  audit specific class: filesystem, runtime_procs, persistence,
 #                   git_vcs, schedulers, fleet_lanes, logs, issue_portfolio,
 #                   probe_homes, or all
-#   --all           execute all 9 classes in a single full sweep
+#   --all           execute every class in ALL_CLASSES in a single full sweep
 #   --rotate        advance round-robin pointer in health-rotation.json (default)
 #   --status        show rotation history and next class up without executing sweep
 #   --json          machine-readable findings (the cron's contract)
