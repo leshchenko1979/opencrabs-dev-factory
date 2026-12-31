@@ -73,6 +73,11 @@ copy to go stale.
 sub-rows); the rc surface is documented per tool, never as a shared enumeration, so a new cause is
 added to the row of the tool that emits it.
 
+**Bundled in this version, this lane's own acts.** `1bd1750ef` — `chore(battery): receipt — 1268
+passed, 0 failed, 6 skipped @ 1c8345002`, the receipt this version publishes on, and `44dc51c2b` —
+this version's own bump commit. Neither carries a ship date of its own; the entry above is the only
+place it exists.
+
 ## v0.4.455 — the AGENTS.md roster splits: lint keeps every brain, the digest keeps ours
 
 `tools/lib/oc-law-corpus.sh` published ONE roster of AGENTS.md files read by TWO consumers that
