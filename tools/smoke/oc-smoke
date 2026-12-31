@@ -48,7 +48,16 @@ _oc_r="$(cd "$(dirname "$0")" 2>/dev/null && pwd)" || _oc_r="."; _oc_d="$_oc_r";
 if [ "$(basename "$_oc_r")" = "tools" ]; then _oc_d="$_oc_r"; fi
 if [ -f "$_oc_r/lib/oc-root.sh" ] && [ ! -L "$_oc_r/lib" ]; then . "$_oc_r/lib/oc-root.sh"; else OC_TOOLS_DIR="$(cd "$_oc_d" && pwd)"; fi
 _OC_SNAP="$OC_TOOLS_DIR/lib/oc-snap.sh"
-if [ -f "$_OC_SNAP" ]; then . "$_OC_SNAP"; oc_snap_guard "$0" "$@"; fi
+# #464: SOURCE the lib here, but do NOT call the guard yet. oc-snap.sh is
+# define-only (two functions, no top-level statement — verified), so sourcing
+# it here costs nothing and keeps it available to every later site. The CALL
+# is deferred to a post-parse site below, so a usage path (--help, an unknown
+# flag) never pays for the ~9.7 MB mirror it provably cannot use.
+if [ -f "$_OC_SNAP" ]; then . "$_OC_SNAP"; fi
+# #464: the ORIGINAL argv, captured BEFORE any parse site shifts it. The guard
+# EXECs the mirror with the argv it is handed; handing it an already-drained
+# "$@" would re-run the tool with every parsed option silently stripped.
+_OC_ARGV=("$@")
 
 set -u
 set -o pipefail
@@ -1586,6 +1595,16 @@ NEOGH
 # Handle selftest flag before argument verification
 for arg in "$@"; do
   if [ "$arg" = "--selftest" ]; then
+    # #464: THIS IS A REAL RUN — the selftest executes the tool, so it keeps
+    # the mirror. It is the FIRST of this file's TWO parse sites (the second is
+    # the `while` loop below) and it must carry its own guard call: do_selftest
+    # never returns (it ends in `exit`), so a guard deferred only to the
+    # post-parse site would leave --selftest running off the MUTABLE original
+    # — re-opening the #167 hole this guard exists to close. Both sites expand
+    # the ONE capture (_OC_ARGV, above), so neither can strip an option.
+    if [ -f "$_OC_SNAP" ] && command -v oc_snap_guard >/dev/null 2>&1; then
+      { oc_snap_guard "$0" "${_OC_ARGV[@]}"; } || true
+    fi
     do_selftest
   fi
 done
@@ -1742,6 +1761,21 @@ ACTOR="${ACTOR:-unknown-actor}"
 TARGET="${TARGET:-live-ops}"
 
 EVIDENCE_BIN="${OC_SMOKE_EVIDENCE_BIN:-$EVIDENCE_TOOL}"
+
+# #464: DEFERRED GUARD CALL — the second of the two parse sites' exit points.
+# Every usage path has already returned by here: --help printed and exited 0 in
+# the arg loop, an unknown flag died rc 2 in the same loop, a missing issue
+# died rc 2 above, a malformed --probe-timeout died rc 2 above, and a missing
+# state dir died rc 3. What is left is the first long-running action below
+# (identity verification, then the probe), so THIS is where the immutable
+# mirror becomes load-bearing.
+# The `|| true` is load-bearing, not defensive: these tools run under `set -e`,
+# and the guard returns non-zero on its own degrade paths. Without it a failed
+# guard would abort an invocation that used to work — turning the documented
+# degrade-to-silence property into a hard failure.
+if [ -f "$_OC_SNAP" ] && command -v oc_snap_guard >/dev/null 2>&1; then
+  { oc_snap_guard "$0" "${_OC_ARGV[@]}"; } || true
+fi
 
 # 1. Run live identity verification
 IDENTITY_OUT=""
