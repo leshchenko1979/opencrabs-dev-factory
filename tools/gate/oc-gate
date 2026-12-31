@@ -84,7 +84,20 @@ _oc_r="$(cd "$(dirname "$0")" 2>/dev/null && pwd)" || _oc_r="."; _oc_d="$_oc_r";
 if [ "$(basename "$_oc_r")" = "tools" ]; then _oc_d="$_oc_r"; fi
 if [ -f "$_oc_r/lib/oc-root.sh" ] && [ ! -L "$_oc_r/lib" ]; then . "$_oc_r/lib/oc-root.sh"; else OC_TOOLS_DIR="$(cd "$_oc_d" && pwd)"; fi
 _OC_SNAP="$OC_TOOLS_DIR/lib/oc-snap.sh"
-if [ -f "$_OC_SNAP" ]; then . "$_OC_SNAP"; oc_snap_guard "$0" "$@"; fi
+# #464: SOURCE the lib here, but do NOT call the guard yet. oc-snap.sh is
+# define-only (two functions, no top-level statement — verified), so sourcing
+# it here costs nothing and keeps both symbols reachable from every later site.
+# The CALL is deferred to post-parse sites below, so a usage path (--help, an
+# unknown flag, a missing ref) never pays for the ~9.7 MB mirror it provably
+# cannot use. A side benefit (measured): a sourced copy no longer fires a
+# spurious guard on the sourcing process.
+if [ -f "$_OC_SNAP" ]; then . "$_OC_SNAP"; fi
+# #464: the ORIGINAL argv, captured BEFORE the parse loop shifts "$@" away. The
+# guard EXECs the mirror with the argv it is handed; handed an already-drained
+# "$@" it would re-run the tool with every parsed option silently stripped.
+# Every deferred call site below expands this ONE capture. (ORIG_ARGS at the
+# #727 block is a separate capture for the detach re-exec — left alone.)
+_OC_ARGV=("$@")
 
 set -u
 set -o pipefail   # F7 (lens F, v0.4.72): pipeline failures are never masked
@@ -108,9 +121,10 @@ if [ -f "$_OC_LIB" ]; then
   fi
 else oc_log_init() { :; }; oc_log_extra() { :; }; oc_log_finish() { :; }; oc_log_scan() { return 4; }; oc_log_rotate() { :; }; oc_log_flood_guard() { :; }; fi
 # #727: the re-exec target and the argv to replay, captured BEFORE the parse loop
-# shifts "$@" away. SELF is read AFTER oc_snap_guard (line above), so it names the
-# IMMUTABLE MIRROR copy when the guard is active — re-execing the mutable original
-# would re-open the in-place-rewrite hole (fork #167) for the detached run.
+# shifts "$@" away. SELF is read AFTER the oc-snap SOURCE above, and since #464
+# the guard CALL runs later — it EXECs this file from its mirror, so by the time
+# a detach re-execs SELF we are already the IMMUTABLE MIRROR copy. Re-execing the
+# mutable original would re-open the in-place-rewrite hole (fork #167).
 SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 ORIG_ARGS=("$@")
 _OC_PATCH_LIB="$OC_TOOLS_DIR/lib/oc-patch.sh"   # #631: oc_job_sha for the adoption sha pin
@@ -2594,7 +2608,16 @@ Exit: 0 GREEN / 2 usage-or-shape-fork-lane / 3 RED / 4 dispatch-or-api-or-lock /
 EOH
   exit 0
 fi
-[ "${1:-}" = "--selftest" ] || [ "${1:-}" = "selftest" ] && { do_selftest; exit $?; }
+if [ "${1:-}" = "--selftest" ] || [ "${1:-}" = "selftest" ]; then
+  # #464: the selftest EXECUTES the tool, so it is a REAL run that KEEPS its
+  # mirror — and it ENDS IN EXIT, so the shared post-parse site below would
+  # never be reached from here. It carries its own call, expanding the ONE
+  # capture (_OC_ARGV, above). Same shape as the other carriers.
+  if [ -f "$_OC_SNAP" ] && command -v oc_snap_guard >/dev/null 2>&1; then
+    { oc_snap_guard "$0" "${_OC_ARGV[@]}"; } || true
+  fi
+  do_selftest; exit $?
+fi
 CALL_ARGS="$*"   # C-#1: backoff identity — same args dying rc=2 repeatedly
 
 # ---------- arg parse ---------------------------------------------------------
@@ -2652,6 +2675,13 @@ if [ "$FIND_MODE" -eq 1 ]; then
     *[!0-9a-fA-F]*) usage "find --sha needs a hex sha (got '$FIND_SHA')" ;;
   esac
   [ "${#FIND_SHA}" -eq 40 ] || usage "find --sha needs a FULL 40-char sha (got ${#FIND_SHA} chars: '$FIND_SHA') — a short sha cannot discriminate, the receipt stores the full one"
+  # #464: `find` is a REAL run that EXITS here, before the shared post-parse
+  # site — so it carries its own call. All of its usage paths (missing --sha,
+  # non-hex, short sha) have already returned via `usage` above, so a bad find
+  # still pays no mirror.
+  if [ -f "$_OC_SNAP" ] && command -v oc_snap_guard >/dev/null 2>&1; then
+    { oc_snap_guard "$0" "${_OC_ARGV[@]}"; } || true
+  fi
   _pr_find_by_sha "$(printf '%s' "$FIND_SHA" | tr 'A-F' 'a-f')"
   exit $?
 fi
@@ -2672,6 +2702,20 @@ if [ "$WAIT_SUBCOMMAND" -eq 1 ]; then
 fi
 if [ "$RESUME_MODE" -eq 1 ]; then   # #74 H2: positional is a NUMERIC run id, not a sha/branch
   case "$REF" in ''|*[!0-9]*) usage "resume needs a numeric run id (got '$REF')" ;; esac
+fi
+
+# #464: DEFERRED GUARD CALL — the shared post-parse site. Every usage path has
+# already returned by here: --help exited 0 above, an unknown flag / the find
+# shape checks / the empty-ref check / the wait and resume validations all died
+# 2 via `usage` without doing any work. What is left is the first real work
+# (step 1 resolves the sha over the network), so THIS is where the immutable
+# mirror becomes load-bearing — and it sits BEFORE the #727 detach re-exec, so
+# the detached child re-execs the mirror copy, not the mutable original.
+# The `|| true` is load-bearing, not defensive: a guard returning non-zero (its
+# own documented degrade paths) would otherwise abort an invocation that used
+# to work — turning degrade-to-silence into a hard failure.
+if [ -f "$_OC_SNAP" ] && command -v oc_snap_guard >/dev/null 2>&1; then
+  { oc_snap_guard "$0" "${_OC_ARGV[@]}"; } || true
 fi
 
 # ---------- #121: CARRIER-TREE guard -- RETIRED 2026-12-17 (#410) -----------
