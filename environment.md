@@ -27,6 +27,7 @@ build/carrier surface, and the daemon facts.
   saturation, not merely a symptom: all such scans land under one daemon, each in D state on
   directory reads. Measured 2026-11-19: a stuck `flock` on the ledger froze state writes fleet-wide
   for ~25 minutes, and the holder's own scans were the load.
+
 ## Stuck flock — read it in this order
 
 - **A stuck `flock` is not proof of an un-releasable deadlock — read it in this order (measured

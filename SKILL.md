@@ -193,8 +193,21 @@ HQ in RED triage. No second copy here.
 the dispatch/feature-set rules, **which workflow files exist (fork CI is ONE ref — `main` —
 since the owner's 2026-12-17 "simplify all CI" order; the `ci/quick-build-linux` carrier
 is RETIRED)**, the daemon facts, the cargo ban and actor attribution. It carries 18 `## ` sections, so cite the one you need
-(`grep -n '^## ' environment.md`) instead of reading the whole file. One fact is inlined, because
+(`grep -n '^## ' environment.md`) instead of reading the whole file. Three facts are inlined, because
 no §Hard rules bullet carries it:
+
+- **A sub-agent's worktree is cut from the PARENT SESSION's working directory — never from a repo
+  lookup.** `worktree::create(&context.working_dir(), agent_id)`
+  (`subagent_host/spawn.rs:386`) → `is_git_repo(parent_dir)` (`worktree.rs:141`) → **not a work tree
+  ⇒ `None` ⇒ the child silently shares the parent's directory**, so an editor lane rooted at `~` or
+  `/` produces NO worktree and no error, however many repos sit under `/root`. `working_directory`
+  is **not a config key** (`src/config/startup_checks.rs` refuses it by name — serde drops it
+  silently), so `None` means the session never set one and the launch cwd (`/`) applies; an explicit
+  `set_working_directory` DOES stick, which is what makes a path in a lane's prompt look like a
+  default when it was one edit. Remedy is the SESSION, not the spawn: root the lane in a repository
+  before spawning (`set_working_directory` absolute, or `/cd <path>`), and the tree lands at
+  `~/.opencrabs/profiles/ops/worktrees/<agent-id>`. The receipt renders ONE sentence for five causes
+  (`opencrabs#1333`), so read the daemon log for `sub-agent worktree:` — never the receipt.
 
 - **`gh` in `~/opencrabs` has exactly one remote (`origin` → `leshchenko1979/opencrabs`).** `-R`/`--repo`
   is still MANDATORY on every call: an unscoped call relies on the default and 404s on a typo.
