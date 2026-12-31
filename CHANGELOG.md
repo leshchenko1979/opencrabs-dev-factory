@@ -1,3 +1,56 @@
+## v0.4.453 — the brain scrub lands, and #460's tool drop is published with it
+
+Two unrelated causes in one bump, both named so the next reader can tell them apart.
+
+**`check-version` reported both at once, and the split matters.** `UNPUBLISHED-TOOLS` named 23
+tool paths from #460's merge (`449d37285`) — a landing that shipped no bump of its own. The
+`law_digest` DRIFT was *not* from those commits: it came from `profiles/ops/AGENTS.md`, a roster
+member read straight off disk, which this session edited under owner approval. One is a code
+landing nobody published; the other is law edited outside every repo (factory #406). Same red,
+two different failures, and only one of them is a discipline problem.
+
+### Owner-approved brain scrub (BS-4, BS-9, BS-10/12)
+
+Approval was for three shrinks; execution found that two of the prescribed destinations did not
+hold what the findings assumed, so each was routed by KIND instead of by the report's suggestion.
+
+- **BS-4a — the artifact rule moved to `AGENTS.md` rule 16.** It read: a peer's claim to have
+  disarmed a surface is a claim about an artifact. Rewritten around the part that actually bites:
+  the check covers the **POPULATION**, not one copy — "copied and verified" is a claim about the
+  file you looked at, never the seventeen you did not. `MEMORY.md` keeps the incident and a
+  pointer. It was inert there: `MEMORY.md` is reached only by a search whose terms you must
+  already know.
+- **BS-4b — the foreign-clone commit rule moved to `CODE.md`.** A commit convention is code
+  discipline, not workspace process. Rewritten around the deciding fact: **ownership, not
+  locality** — a repo of ours under `/root` keeps the factory conventions, a clone of someone
+  else's upstream does not.
+- **BS-9 — `SECURITY.md`'s stale tail.** It said changes "should be logged in memory"; that
+  memory no longer exists. Now points at `SECURITY-EXPOSURES.md`, which is where a record goes.
+- **BS-10/12 — `TELEGRAM.md §Mermaid` cut 2,305 B to 964 B.** The six syntax bullets and the
+  styling law are now single-homed at `editor.md §Diagrams` and `USER.md §Diagrams`, and the
+  section points instead of restating. **Two facts were kept because their canonical home does
+  not exist yet:** the label lexer limits are channel-capability facts pending in the binary as
+  opencrabs#1321, and the no-Kroki rule is an owner order with no other copy. A pointer to a
+  home that does not exist is a deletion, so those stayed.
+- **`USER.md` absorbed the owner's diagram styling orders** (numbered nodes, styling carries
+  meaning) rather than losing them with `TELEGRAM.md`'s block.
+
+### #460 — the vendored questions CLI is dropped (`449d37285`)
+
+`8d2f0066c` removes the vendored CLI and renderer from this factory; `7fd2155c7` retires its
+`RC-CONTRACT.md` row rather than leaving it as a register row pointing at nothing; `cf6317245`
+and `e580b8d23` repoint INSTALL/ARCHITECTURE and the remaining references at the meta-factory;
+`26bb38f98` moves the #271 leak guard with them. `af9e48ff0` fixes the discovery this exposed:
+an **empty** vendor list is a declaration, not a bad manifest.
+
+### The lesson worth carrying
+
+Three of this scrub's four deviations were the finding mis-stating its own destination:
+`USER.md §Diagrams` held owner *preferences*, not syntax rules; `AGENTS.md` had no
+"positive control" bullet to sit beside; `TOOLS.md` had no `oc-commit` section for BS-4b. The
+scan that produced them read a file's **presence**, and a presence check cannot tell you what
+kind of content a file holds. Verify the KIND before moving a law into it.
+
 ## v0.4.452 — #461 lands, and a collection defect gets a rule
 
 Publishes three tool paths that `v0.4.451` did not contain — `check-version` named them as
