@@ -1,3 +1,53 @@
+## v0.4.451 — cycle c35: the batch (11 lenses + 5 Duty-4 lanes, 21 findings)
+
+Cycle `20261231-c35` over `v0.4.443..v0.4.450` (30 commits, 29 files, +2205/-135).
+Brief committed BEFORE dispatch; `check-cycle` OK (11 persisted, 0 waived, 0 unreceipted).
+
+**21 findings adjudicated, 13 accepted, 5 refuted, 3 routed.** The refutation rate held at
+roughly one in three, and every refuted one was a lane that could not run the tool reading
+structure and labelling it.
+
+**Three of the accepted were defects I authored:**
+- `editor.md` said `oc-skill validate` "enumerates nothing". It names every skill it reports on
+  (`WARN <root>/<skill>`). A false absence inside the bullet written to prevent false absences.
+- v0.4.444 renamed `Item 2`'s heading (`Design gate` → `Design approval`) while landing a
+  promise that "every heading is carried unchanged". The rename was right; the promise was the lie.
+- The post-compaction reload anchor named the file it sat inside, and `fleet-directives.md:5`
+  denied a rename that `:37` documented — a contradiction my own fix created.
+
+**The systemic finding is hand-maintained coordinates in prose.** Three classes, one root: a
+`file:FUNCTION:LINE` numeral, a prose class census (8 vs `ALL_CLASSES` 9), and a heading-set
+claim. All three restate a fact the system already knows, and **no gate reads any of them**:
+`oc-lint-laws` resolves `§` headings only, `doc-lint literal` validates a path's existence and
+not an offset inside it. `shipper.md`'s `oc-ship` numeral has now held three different wrong
+values in two days. The v0.4.446 rule ("cite the function beside the line") did NOT work — the
+function name stayed correct while the numeral rotted beside it. Standing rule now: name the
+target, omit the numeral.
+
+**Duty 4 — 5 of 5 lanes answered, 14 proposals, three defects found by running the verb itself:**
+- **W8 pager guard** — no pager on a non-interactive stream: it blocks, not fails, so the command
+  looks alive. A bare `git log` held a landing chain 13 minutes; **0 of 84** `oc-*` tools guarded it.
+- **Three ways an absence control gets defeated** — a correctly-instrumented zero is still
+  unproven; the control must run through the SAME instrument as the zero; and a fixture must
+  reproduce the real failure **rc included** (`oc-smoke`'s fake `gh` returns rc 0 for a missing
+  issue, making the ABSENT branch unreachable in production while arm 14 passes).
+- **A linter must render-check, not byte-check** — two measured false-reds, three checks still raw.
+- **A guard must be able to say why it cannot pass** — `oc-issue-close` guard 7 is unsatisfiable
+  for a shared-tier fix and its prescribed `--depth` remedy cannot reach another repo.
+- `oc-poll intake` documents `<cycle>` but resolves a PATH, and exits **rc 0** while doing it.
+- `delta` **subtracts lanes from files**: `targeted=5 filed=0 answered=5 delta=5` — every lane
+  answered and the verb reported five gone missing.
+
+**Routed, not written here:** `oc-issue-close` rc 7's remedy text · `law-digest` persists no
+per-file sha, so the ledger cannot answer "which law file moved?" · the `oc-smoke` fake `gh` rc.
+
+**Also recorded — an HQ self-finding against my own c34 close:** that manifest dispositioned
+**8 of 37** returned findings (`grep -c 'I-'` → 0 against a control of 4), and its own heading
+claimed 12 accepted while 8 distinct ids appeared. Root cause: `check-cycle` counts REPORTS,
+never FINDINGS, so a cycle passes its gate with every report present and every finding unread.
+
+Landed in this batch: `f4da85a99` · `02fb09899` · `963695fa0` · `f73d14355`` (lens + Duty-4 law).
+
 ## v0.4.450 — the opt-in note is not silent, and not always printed
 
 v0.4.449 described `doc-lint`'s `literal` opt-in as making a default run *silent* on dead path literals. Measured at the bytes, that word was wrong in **both** directions, so the clause is now the measured shape:
