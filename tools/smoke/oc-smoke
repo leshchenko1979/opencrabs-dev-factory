@@ -35,8 +35,12 @@
 #   2 Usage error (missing issue argument, invalid options)
 #   3 Precondition/infra failure (state-dir missing, daemon dead) — ALSO the
 #     #462 case: a --probe that NEVER RAN (rc 126/127 from `bash -c`, or an
-#     rc 2 that fails `bash -n`). Nothing was measured, so NO verdict row is
+#     rc 2 that fails `bash -n`), AND the #463 case: a --probe that NEVER
+#     FINISHED (the --probe-timeout wall-clock bound fired: rc 124/137 with
+#     elapsed >= bound). Neither measured anything, so NO verdict row is
 #     written; the caller fixes the probe or declares the leg (--behavioral).
+#     A probe that exits 124 BY ITSELF inside the bound is a REAL failure
+#     (rc 1, FAIL row) — the discriminator is elapsed-vs-bound, not rc.
 # =============================================================================
 # --- oc-snap guard: run from an immutable mirror (fork #167; tools/lib/oc-snap.sh)
 # --- oc-root bootstrap: resolve the tools dir at ANY depth (tools/lib/oc-root.sh)
@@ -67,6 +71,7 @@ PROG="oc-smoke"
 ISSUE=""
 VERDICT="PASS"
 PROBE_CMD=""
+PROBE_ELAPSED=0
 MARKERS=""
 EVIDENCE_TEXT=""
 TARGET=""
@@ -124,7 +129,7 @@ usage() {
   # help text. Do NOT "fix" this to <<'EOF' without removing $PROG first.
   cat <<EOF >&$fd
 usage: $PROG <issue> [--verdict PASS|FAIL] [--probe <cmd>]
-                 [--markers m1,m2] [--evidence <text>]
+                 [--probe-timeout <secs>] [--markers m1,m2] [--evidence <text>]
                  [--lineage verified|failed|unverified]
                  [--behavioral verified|failed|absent|na]
                  [--target <name>] [--unit <unit>] [--no-ledger]
@@ -150,6 +155,21 @@ Options:
                       wrapping a command in \`| grep ...\` HIDES the wrapped
                       command's rc — never use one to steer a probe verdict.
                       Check the command by hand before using it as a probe.
+                      BOUND (#463): the probe runs under a WALL-CLOCK BOUND
+                      (default 120s, see \`--probe-timeout\`). A probe that
+                      does not return inside it measured NOTHING: it is
+                      killed as a process GROUP (children die with it), NO
+                      verdict row is written, and oc-smoke exits 3 — the
+                      same ruling as the never-ran case, reached by a
+                      different route. A probe that exits 124 ON ITS OWN
+                      inside the bound is a REAL failure (rc 1, FAIL row).
+  --probe-timeout <secs>
+                      Wall-clock bound for the --probe command, in whole
+                      SECONDS (default 120; env OC_SMOKE_PROBE_TIMEOUT). A
+                      non-integer is rc 2. 0 means UNBOUNDED — and an
+                      UNBOUNDED PROBE CAN HANG THIS TOOL FOREVER: no rc, no
+                      diagnostic, no row, the leg stuck with it. Use 0 only
+                      when you know the probe terminates on its own.
   --markers <m1,m2>   Comma-separated presence markers to verify in binary
   --evidence <text>   Prose summary of verification evidence (recorded IN
                       ADDITION to --probe, never instead of it)
@@ -190,8 +210,10 @@ Exit codes:
   1 Smoke FAIL
   2 Usage error
   3 Precondition/infra failure — including a --probe that NEVER RAN (#462:
-    rc 126/127 from the executing shell, or rc 2 that fails `bash -n`), which
-    writes NO verdict row and is not a claim about the issue.
+    rc 126/127 from the executing shell, or rc 2 that fails `bash -n`), and a
+    --probe that NEVER FINISHED (#463: the --probe-timeout wall-clock bound
+    fired — rc 124/137 with elapsed >= bound). Either way NO verdict row is
+    written and it is not a claim about the issue.
 EOF
   exit "$code"
 }
@@ -210,6 +232,13 @@ die() {
 # 200-char probe from a truncated one. The cap is overridable so a lane that
 # needs more probe detail does not have to edit the tool.
 SMOKE_PROBE_CAP="${OC_SMOKE_PROBE_CAP:-400}"
+# #463: the --probe wall-clock bound, in whole seconds. 120s is the bound the
+# battery already imposes on these invocations (conftest.py BOUND), so the tool
+# stops being slower than its own harness. 0 = UNBOUNDED, an explicit opt-out
+# that preserves the pre-#463 behaviour — and one that can hang the tool
+# forever with no rc, no diagnostic and no row. --probe-timeout overrides it;
+# a non-integer is die 2 (validated right after the arg parse below).
+SMOKE_PROBE_TIMEOUT="${OC_SMOKE_PROBE_TIMEOUT:-120}"
 clip() {
   local txt="$1" cap="$2" len
   len="${#txt}"
@@ -1366,6 +1395,123 @@ FAKEGHEOF
     t_bad "a passing probe must still PASS (#462 control) — rc=$_p_rc row=$_p_row"
   fi
 
+  # ---- #463: A PROBE KILLED AT THE BOUND MEASURED NOTHING -------------------
+  # The --probe leg had NO wall-clock bound: `bash -c "$PROBE_CMD"` ran until
+  # the probe returned, so a probe that never returned hung oc-smoke FOREVER —
+  # no rc, no diagnostic, no row. It now runs under `timeout --kill-after=5
+  # --signal=TERM <bound>` with bound = --probe-timeout / OC_SMOKE_PROBE_TIMEOUT
+  # (default 120; 0 = unbounded). The arms below are a SET, in the #462 shape:
+  # the defect (rc 3, NO row), the DISCRIMINATOR positive control that fails if
+  # the fix widens "timed out" to "any rc 124", and the wrapper-regression
+  # control. Row accounting is by BYTE COUNT (`wc -c`), as in the #462 arms —
+  # a grep-only assertion would pass on a row addressed to a DIFFERENT issue.
+  #
+  # (463-a) THE DEFECT: a probe that sleeps past a 1s bound is killed at the
+  # bound, writes NO verdict row, and exits 3 with the bound AND the elapsed
+  # figure in the stderr diagnostic.
+  _p_before="$(wc -c < "$d/state/smoke-verdicts.log")"
+  _p_rc=0
+  _p_out="$(OC_DEPLOY_STATE_DIR="$d/state" OC_SMOKE_EVIDENCE_BIN="$d/fake-evidence" \
+    OC_LEDGER_BIN="$d/fake-ledger" OPENCRABS_SESSION_ID="test-session-uuid" OC_TOOLS_NOLOG=1 \
+    "$0" 900150 --probe "sleep 600" --probe-timeout 1 2>&1)" || _p_rc=$?
+  _p_after="$(wc -c < "$d/state/smoke-verdicts.log")"
+  if [ "$_p_rc" -eq 3 ] && [ "$_p_before" = "$_p_after" ] \
+     && case "$_p_out" in *"PROBE TIMED OUT"*) true ;; *) false ;; esac \
+     && case "$_p_out" in *"bound=1s"*) true ;; *) false ;; esac \
+     && case "$_p_out" in *"elapsed="*) true ;; *) false ;; esac \
+     && case "$_p_out" in *"--probe-timeout"*) true ;; *) false ;; esac \
+     && ! grep -q 'issue=#900150' "$d/state/smoke-verdicts.log"; then
+    t_ok "a --probe that sleeps past its bound is KILLED: rc 3, stderr names bound+elapsed, NO row (#463)"
+  else
+    t_bad "a probe that never returns must be rc 3 with no verdict row (#463) — rc=$_p_rc bytes $_p_before->$_p_after out=$(printf '%s' "$_p_out" | tr '\n' '|')"
+  fi
+
+  # (463-b) THE DISCRIMINATOR — the arm this whole fix turns on. A probe that
+  # exits 124 BY ITSELF inside the bound produces the SAME rc as a killed one,
+  # so rc alone cannot classify it: only `elapsed >= bound` separates the two
+  # (measured 2026-12-31: `timeout --kill-after=2 --signal=TERM` gives rc 124 at
+  # 1s for a sleeping probe AND rc 124 at 0s for `exit 124`). This probe must
+  # therefore still be a REAL failure: rc 1, FAIL row, behavioral=failed. If a
+  # future edit widens "timed out" to "any rc 124", THIS arm reddens.
+  _p_before="$(wc -c < "$d/state/smoke-verdicts.log")"
+  _p_rc=0
+  _p_out="$(OC_DEPLOY_STATE_DIR="$d/state" OC_SMOKE_EVIDENCE_BIN="$d/fake-evidence" \
+    OC_LEDGER_BIN="$d/fake-ledger" OPENCRABS_SESSION_ID="test-session-uuid" OC_TOOLS_NOLOG=1 \
+    "$0" 900151 --probe "exit 124" --probe-timeout 60 2>&1)" || _p_rc=$?
+  _p_after="$(wc -c < "$d/state/smoke-verdicts.log")"
+  _p_row="$(grep 'issue=#900151' "$d/state/smoke-verdicts.log" | tail -n 1)"
+  if [ "$_p_rc" -eq 1 ] && [ "$_p_after" -gt "$_p_before" ] \
+     && [ "$(printf '%s' "$_p_row" | awk -F'\t' '{print $2}')" = "FAIL" ] \
+     && grep -q 'behavioral=failed' <<< "$_p_row"; then
+    t_ok "POSITIVE CONTROL: --probe 'exit 124' INSIDE the bound is a REAL failure — rc 1, FAIL row (#463 discriminator)"
+  else
+    t_bad "a probe that exits 124 ON ITS OWN must stay a FAIL row — the bound is elapsed-vs-bound, not rc (#463 discriminator) — rc=$_p_rc bytes $_p_before->$_p_after row=$_p_row"
+  fi
+
+  # (463-c) POSITIVE CONTROL — no wrapper regression on the happy path. The
+  # bound is now on EVERY probe run, so a passing probe is re-pinned under it:
+  # rc 0, PASS row, behavioral=verified.
+  _p_before="$(wc -c < "$d/state/smoke-verdicts.log")"
+  _p_rc=0
+  _p_out="$(OC_DEPLOY_STATE_DIR="$d/state" OC_SMOKE_EVIDENCE_BIN="$d/fake-evidence" \
+    OC_LEDGER_BIN="$d/fake-ledger" OPENCRABS_SESSION_ID="test-session-uuid" OC_TOOLS_NOLOG=1 \
+    "$0" 900152 --probe "echo ok" --probe-timeout 60 2>&1)" || _p_rc=$?
+  _p_after="$(wc -c < "$d/state/smoke-verdicts.log")"
+  _p_row="$(grep 'issue=#900152' "$d/state/smoke-verdicts.log" | tail -n 1)"
+  if [ "$_p_rc" -eq 0 ] && [ "$_p_after" -gt "$_p_before" ] \
+     && [ "$(printf '%s' "$_p_row" | awk -F'\t' '{print $2}')" = "PASS" ] \
+     && grep -q 'behavioral=verified' <<< "$_p_row"; then
+    t_ok "POSITIVE CONTROL: --probe 'echo ok' under the bound still PASSes with behavioral=verified (#463)"
+  else
+    t_bad "a passing probe under the bound must still PASS (#463 control) — rc=$_p_rc row=$_p_row"
+  fi
+
+  # (463-d) `--probe-timeout 0` is the EXPLICIT UNBOUNDED opt-out: no `timeout`
+  # wrapper at all, the probe runs to completion and PASSes. Pinned because 0
+  # is a MEANINGFUL value here, not a validation failure — an arm that rejected
+  # 0, or that passed 0 to `timeout` (which ERRORS), would break the opt-out.
+  _p_before="$(wc -c < "$d/state/smoke-verdicts.log")"
+  _p_rc=0
+  _p_out="$(OC_DEPLOY_STATE_DIR="$d/state" OC_SMOKE_EVIDENCE_BIN="$d/fake-evidence" \
+    OC_LEDGER_BIN="$d/fake-ledger" OPENCRABS_SESSION_ID="test-session-uuid" OC_TOOLS_NOLOG=1 \
+    "$0" 900153 --probe "echo unbounded-ok" --probe-timeout 0 2>&1)" || _p_rc=$?
+  _p_after="$(wc -c < "$d/state/smoke-verdicts.log")"
+  _p_row="$(grep 'issue=#900153' "$d/state/smoke-verdicts.log" | tail -n 1)"
+  if [ "$_p_rc" -eq 0 ] && [ "$_p_after" -gt "$_p_before" ] \
+     && grep -q 'behavioral=verified' <<< "$_p_row"; then
+    t_ok "--probe-timeout 0 means UNBOUNDED: the probe runs to completion and PASSes (#463)"
+  else
+    t_bad "--probe-timeout 0 must run the probe unbounded (#463) — rc=$_p_rc row=$_p_row"
+  fi
+
+  # (463-e) a non-integer bound is a USAGE error (rc 2), never a silently
+  # ignored flag: `timeout abc` would otherwise die obscurely at the probe.
+  _p_rc=0
+  _p_out="$("$0" 900154 --probe "echo ok" --probe-timeout abc 2>&1)" || _p_rc=$?
+  if [ "$_p_rc" -eq 2 ] \
+     && case "$_p_out" in *"--probe-timeout"*) true ;; *) false ;; esac; then
+    t_ok "--probe-timeout abc is a USAGE error: rc 2 (#463)"
+  else
+    t_bad "a non-integer --probe-timeout must be rc 2 (#463) — rc=$_p_rc out=$(printf '%s' "$_p_out" | tr '\n' '|')"
+  fi
+
+  # (463-f) the ENV knob is the same contract by another door (the flag must not
+  # be the only way to set it), and the bound still fires with no row: shows
+  # the default is read from OC_SMOKE_PROBE_TIMEOUT, not hardcoded.
+  _p_before="$(wc -c < "$d/state/smoke-verdicts.log")"
+  _p_rc=0
+  _p_out="$(OC_SMOKE_PROBE_TIMEOUT=1 OC_DEPLOY_STATE_DIR="$d/state" OC_SMOKE_EVIDENCE_BIN="$d/fake-evidence" \
+    OC_LEDGER_BIN="$d/fake-ledger" OPENCRABS_SESSION_ID="test-session-uuid" OC_TOOLS_NOLOG=1 \
+    "$0" 900155 --probe "sleep 600" 2>&1)" || _p_rc=$?
+  _p_after="$(wc -c < "$d/state/smoke-verdicts.log")"
+  if [ "$_p_rc" -eq 3 ] && [ "$_p_before" = "$_p_after" ] \
+     && case "$_p_out" in *"bound=1s"*) true ;; *) false ;; esac \
+     && ! grep -q 'issue=#900155' "$d/state/smoke-verdicts.log"; then
+    t_ok "OC_SMOKE_PROBE_TIMEOUT=1 bounds the probe too: rc 3, bound named, NO row (#463)"
+  else
+    t_bad "OC_SMOKE_PROBE_TIMEOUT must drive the same bound (#463) — rc=$_p_rc bytes $_p_before->$_p_after out=$(printf '%s' "$_p_out" | tr '\n' '|')"
+  fi
+
   # ---- #240 CONTROL: the top-of-function guard is LOAD-BEARING --------------
   # Two legs, because either alone is a test that cannot fail:
   #   (a) the guard is installed, and it FAILS CLOSED;
@@ -1463,6 +1609,13 @@ while [ $# -gt 0 ]; do
       PROBE_CMD="$2"
       shift 2
       ;;
+    --probe-timeout)
+      # #463: the --probe wall-clock bound. Validated after the loop so the
+      # env default takes the same check; a non-integer is rc 2 either way.
+      [ $# -ge 2 ] || die 2 "--probe-timeout requires a whole number of seconds (0 = unbounded)"
+      SMOKE_PROBE_TIMEOUT="$2"
+      shift 2
+      ;;
     --markers|--strings)
       [ $# -ge 2 ] || die 2 "--markers requires a comma-separated list"
       MARKERS="$2"
@@ -1552,6 +1705,15 @@ done
 [ -n "$ISSUE" ] || die 2 "issue number or identifier required (e.g. oc-smoke 235)"
 ISSUE="${ISSUE###}" # strip leading # if provided
 
+# #463: the probe bound must be a whole number of seconds — 0 included, because
+# 0 is a MEANINGFUL value (unbounded), which is why this is not a `-gt 0` gate.
+# Checked BEFORE the state-dir probe so a malformed bound is rc 2 whatever the
+# state of the machine.
+case "$SMOKE_PROBE_TIMEOUT" in
+  ''|*[!0-9]*)
+    die 2 "--probe-timeout / OC_SMOKE_PROBE_TIMEOUT must be a whole number of seconds, 0 = unbounded (got: '$SMOKE_PROBE_TIMEOUT')" ;;
+esac
+
 # Verify state directory
 [ -d "$STATE_DIR" ] || die 3 "state directory not found: $STATE_DIR"
 
@@ -1603,11 +1765,82 @@ fi
 PROBE_DETAILS=""
 if [ -n "$PROBE_CMD" ]; then
   echo "$PROG: running behavioral probe: $PROBE_CMD"
+  # #463: THE PROBE RUNS UNDER A WALL-CLOCK BOUND. Before this, the line below
+  # was a bare `PROBE_OUT="$(bash -c "$PROBE_CMD" 2>&1)"` with NO bound: a
+  # probe that never returned (a `sleep`, a `read` on a tty, a hung `docker
+  # run`, a `tail -f`) hung oc-smoke FOREVER — no rc, no diagnostic, no row,
+  # and the last line printed was the probe command itself, which reads like
+  # progress rather than the point of failure. A caller-side bound then killed
+  # oc-smoke at the caller's level with rc 124, indistinguishable from a real
+  # failure (#115/#299/#83/#109: the false-RED class).
+  #
+  # SHAPE: `timeout --kill-after=5 --signal=TERM <bound> bash -c <cmd>`, with
+  # `--kill-after` so a probe that IGNORES SIGTERM still dies (measured on GNU
+  # coreutils 9.4: TERM ignored => rc 137 after the kill-after grace), and
+  # stderr kept merged (2>&1) inside the existing `set +e` envelope. The kill
+  # is a PROCESS-GROUP kill: `sleep 300 & sleep 300` under the bound leaves 0
+  # leftover processes.
+  #
+  # ELAPSED IS `date +%s` ARITHMETIC, NOT `$SECONDS`: the probe runs in a
+  # command substitution (a SUBSHELL), so a SECONDS counter set inside it never
+  # reaches this scope. Both timestamps are taken out here, around the call.
+  _probe_t0="$(date +%s)"
   set +e
-  PROBE_OUT="$(bash -c "$PROBE_CMD" 2>&1)"
-  PROBE_RC=$?
+  if [ "$SMOKE_PROBE_TIMEOUT" -gt 0 ]; then
+    PROBE_OUT="$(timeout --kill-after=5 --signal=TERM "$SMOKE_PROBE_TIMEOUT" bash -c "$PROBE_CMD" 2>&1)"
+    PROBE_RC=$?
+  else
+    # --probe-timeout 0: UNBOUNDED, the explicit opt-out (pre-#463 behaviour).
+    PROBE_OUT="$(bash -c "$PROBE_CMD" 2>&1)"
+    PROBE_RC=$?
+  fi
   set -e
+  _probe_t1="$(date +%s)"
+  PROBE_ELAPSED=$(( _probe_t1 - _probe_t0 ))
+  [ "$PROBE_ELAPSED" -ge 0 ] || PROBE_ELAPSED=0
   printf '%s\n' "$PROBE_OUT"
+  # ---- #463: A PROBE KILLED AT THE BOUND MEASURED NOTHING ---------------------
+  # Classified BEFORE the #462 never-ran arm because it is the same RULING
+  # reached by a different route: "my probe did not return" is a statement
+  # about the PROBE, not about the issue, so it must not mint a verdict row.
+  #
+  # rc ALONE IS AMBIGUOUS — measured 2026-12-31, GNU coreutils 9.4,
+  # `timeout --kill-after=2 --signal=TERM`:
+  #   probe sleeps past a 1s bound  => rc 124, elapsed 1s   (the bound fired)
+  #   probe ignores TERM            => rc 137, elapsed 3s   (the bound fired)
+  #   probe runs `exit 124` in 0s   => rc 124, elapsed 0s   (the probe's OWN
+  #                                                          outcome)
+  # So the DISCRIMINATOR IS ELAPSED-VS-BOUND, and rc only narrows it:
+  # `elapsed >= bound` AND rc in 124|137 => the bound fired. A probe that exits
+  # 124 BY ITSELF inside the bound is a REAL failing assertion and falls
+  # through to the generic branch UNCHANGED (VERDICT=FAIL, behavioral=failed,
+  # row written). Widening this to "any rc 124" would launder a genuine
+  # failing assertion into "unmeasured" — the same class of error as #462's
+  # rc-2 arm, in the opposite direction. Do NOT widen it.
+  # KNOWN COLLISION, stated not hidden: with integer-second elapsed, a probe
+  # exiting 124 in the exact second the bound fires reads as "timed out". That
+  # probe is being killed that second anyway, and the comparison errs toward
+  # *unmeasured* rather than toward a false claim about the issue.
+  _probe_bound_fired=0
+  if [ "$SMOKE_PROBE_TIMEOUT" -gt 0 ] \
+     && [ "$PROBE_ELAPSED" -ge "$SMOKE_PROBE_TIMEOUT" ] \
+     && { [ "$PROBE_RC" -eq 124 ] || [ "$PROBE_RC" -eq 137 ]; }; then
+    _probe_bound_fired=1
+  fi
+  if [ "$_probe_bound_fired" -eq 1 ]; then
+    echo "$PROG: PROBE TIMED OUT — the wall-clock bound FIRED (bound=${SMOKE_PROBE_TIMEOUT}s elapsed=${PROBE_ELAPSED}s rc=$PROBE_RC)" >&2
+    echo "$PROG: the probe did not return inside the ${SMOKE_PROBE_TIMEOUT}s bound and was KILLED as a" >&2
+    echo "$PROG: process group (--kill-after=5 --signal=TERM), so its children died with it." >&2
+    echo "$PROG: NOTHING WAS MEASURED beyond the bound, so that is not an observation" >&2
+    echo "$PROG: about issue #$ISSUE and NO verdict row was written." >&2
+    echo "$PROG: probe: $(clip "$PROBE_CMD" "$SMOKE_PROBE_CAP")" >&2
+    echo "$PROG: remedy: give it more time with --probe-timeout <secs> (or" >&2
+    echo "$PROG: OC_SMOKE_PROBE_TIMEOUT); --probe-timeout 0 is UNBOUNDED and can hang" >&2
+    echo "$PROG: this tool forever. If the leg is genuinely untestable, re-run WITHOUT" >&2
+    echo "$PROG: --probe and declare it: --behavioral na, or omit --behavioral (which" >&2
+    echo "$PROG: records behavioral=absent, #598)." >&2
+    die 3 "behavioral probe TIMED OUT at the ${SMOKE_PROBE_TIMEOUT}s bound (rc=$PROBE_RC, elapsed=${PROBE_ELAPSED}s) — no verdict row written"
+  fi
   # ---- #462: A PROBE THAT NEVER RAN IS NOT A BEHAVIOURAL FAIL -----------------
   # The --probe argument is EXECUTED by `bash -c`, never described. So a
   # human-language description ("human: tap the probe button") is
