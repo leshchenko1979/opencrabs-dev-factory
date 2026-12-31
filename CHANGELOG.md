@@ -1,3 +1,63 @@
+## v0.4.455 — the AGENTS.md roster splits: lint keeps every brain, the digest keeps ours
+
+`tools/lib/oc-law-corpus.sh` published ONE roster of AGENTS.md files read by TWO consumers that
+want different populations, so a foreign agent editing its own brain moved this skill's version
+digest and minted a release naming no law change here. That is the v0.4.403 shape one layer up.
+
+### The measurement that decided it
+
+Three members, and two of them are not this skill's files. `~/.opencrabs/AGENTS.md` — 16,947 B,
+edited four times in the fortnight before the ruling. `profiles/family/AGENTS.md` — 34,097 B, owned
+by another agent. `profiles/ops/AGENTS.md` — 9,223 B, ours. The version act was answering to edits
+in a file this skill neither owns nor governs.
+
+### The split — one resolver, two lists
+
+`_oc_law_agents_paths()` takes `home` (prepend the root file) followed by profile names, so the
+shared prefix is expressed once. Above it, two declarations:
+
+- `OC_LAW_AGENTS_PROFILES=(ops family)` — the **lint** population.
+- `OC_LAW_AGENTS_DIGEST_PROFILES=(ops)` — the **digest** population.
+
+`oc_law_agents_files()` resolves the first (home + both profiles, 3 paths); `oc_law_agents_digest_files()`
+resolves the second (1 path). Enrolling a profile in lint and in the digest are now two separate
+edits, and the header says so instead of leaving the coupling implicit — the whole failure was a
+coupling nobody had written down.
+
+### What deliberately did NOT change
+
+`oc-lint-laws --corpus` keeps the full population. The 32 KiB size cap and the citation sweep must
+catch an oversize or a stale citation wherever a brain lives, so its behaviour is byte-identical and
+only its ~1617 comment changed (it read "the ONE list both rosters read", which this ruling made
+false). `README.md` narrowed its version-act paragraph to the honest set: home and family are
+lint-corpus members and no longer move the version stamp.
+
+### The mutation proof, and the count that had already rotted
+
+The selftest arm asserting the removed behaviour was **inverted, not deleted**:
+`law-digest-ignores-home-AGENTS-md` requires an edit to the home file to leave the digest
+byte-identical, and `law-digest-ignores-other-profile-AGENTS-md` adds the family member. The
+surviving positive arm is controlled against the OTHER member's digest so a stale value cannot pass
+it. Pointing `law_digest()` back at the lint list reddens exactly those two arms (1132/0 → 1132/2);
+restored, **1134/0**.
+
+`law-digest-enrols-a-rostered-profile` asserted a member COUNT, `"3"`, and reddened the moment the
+family fixture landed (PASS=1133 FAIL=1) for a change that was correct. It is now a name test
+(`grep -q "/profiles/scratch/AGENTS\.md$"`). A count is a coordinate that rots, and this one had
+already rotted once.
+
+### Process note — #302 refused the first attempt, correctly
+
+The first bump fused this code with its own version line in one commit. `oc-ledger sync`'s #302
+containment gate walks `receipt.head_sha..HEAD` and refuses any commit landing non-exempt paths
+above the graded tree, so it refused: the pass count would have certified 1267 green over a tree
+that never contained this code. The prescribed repair — code commit, battery at that HEAD, then
+exempt receipt and bump commits — is the shape this release ships in, and the gate's own error text
+named it. Two earlier battery runs also died to an ops-daemon restart that SIGTERM'd their process
+group; the third ran in a `systemd-run` transient scope, outside that cgroup.
+
+Battery: **1267 passed, 0 failed, 6 skipped** @ `3672bc27f`, `tree_dirty: false`.
+
 ## v0.4.454 — a sub-agent's worktree is cut from the parent SESSION's cwd
 
 Owner report: *the editor lanes fail to produce worktrees on subagent spawn because of their
