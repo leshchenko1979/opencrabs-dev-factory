@@ -249,13 +249,23 @@ def test_the_same_tip_after_the_window_speaks_again(rig):
         "an aged stamp for THIS tip must re-open the window, got %r" % out)
 
 
+# `ids=` is not cosmetic: pytest derives a param id from the VALUE, and these
+# bodies carry `int(time.time())`. pytest-xdist collects in each worker
+# INDEPENDENTLY, so two workers started a second apart computed different ids
+# and the whole battery aborted with "Different tests were collected between
+# gw0 and gw2" (measured 2026-12-30, c35 batch). A module constant does not
+# help — each worker imports the module itself. The ids below are literals, so
+# the collected node ids are identical in every worker; the BODIES still use a
+# live epoch, which is what the shapes under test are about.
+_EPOCH = int(time.time())
+
 @pytest.mark.parametrize("body,why", [
     ("", "no stamp at all"),
     ("not-a-timestamp\n", "garbage"),
-    ("%d\n" % int(time.time()), "the pre-#450 epoch-only shape still on the live host"),
-    ("%d \n" % int(time.time()), "an epoch with an empty tip field"),
-    ("%d %s\n" % (int(time.time()), "deadbeef"), "a tip that is not 40 hex"),
-])
+    ("%d\n" % _EPOCH, "the pre-#450 epoch-only shape still on the live host"),
+    ("%d \n" % _EPOCH, "an epoch with an empty tip field"),
+    ("%d %s\n" % (_EPOCH, "deadbeef"), "a tip that is not 40 hex"),
+], ids=["empty", "garbage", "epoch-only", "epoch-empty-tip", "non-hex-tip"])
 def test_a_stamp_that_cannot_name_a_delta_rations_nothing(rig, body, why):
     """FAIL OPEN, in the one direction that matters: a stamp that cannot name
     the delta it rationed must not be read as "this tip, recently". Every one of
