@@ -156,6 +156,24 @@ CODE TESTS = the CI gate (`gate.yml`, fired by the PUSH — Phase 5 is push → 
 
 **`#[cfg(test)]` boundary — both directions, and the cost asymmetry is the point.** A test-only fn must never be called from production code: it reads as the production API and, with no local cargo, fails only at CI as `error[E0599]` — one ~30 min gate cycle. Mirror: a fn used ONLY by `src/tests` needs a `#[cfg(test)]` gate, not deletion (clippy `dead_code` fires in the non-test lib target).
 
+**A linter must RENDER-CHECK, not BYTE-CHECK (c35 D4 A10).** A check that scans raw bytes matches
+its own defining text: the law sentence that QUOTES a pattern reds the check that defines it. Measured
+twice — `check_pointers` scanned raw bytes until `mask_code` blanked fences and inline spans, so
+`review-lenses.md`'s own `](x.md)` example was reported dangling (rc 1 on a correct document; 0 after
+the fix, with a real dangling link still reddening alone). Three checks still read raw text
+(`check_xref`, `check_markers`, `check_heads`) and are the same class waiting to fire: a document that
+quotes a `#marker` or an `[xref]` token will red the check that defines it. Masks blank the line rather
+than dropping it, so line numbers stay true.
+
+**A guard must be able to SAY WHY IT CANNOT PASS (c35 D4 A8).** `oc-issue-close` guard 7 requires a
+commit within `--depth` of the graded sha to name the issue. For a fix whose bytes land in the SHARED
+skill tier (`/root/.agents/skills`) that requirement is unsatisfiable — the tree is not a git repo at
+any level (`rev-parse --show-toplevel` rc 128), so no commit exists that could name the issue, and the
+remedy the rc-7 text prescribes ("widen with `--depth`") is a false lever: no depth reaches another
+repo. Fail-closed is correct; closing by hand with the requirement stated is the sanctioned path. The
+defect is that a guard which cannot pass and cannot say why costs a lane a turn re-deriving the same
+wall. When you meet it: record the reason, close by hand, don't chase `--depth`.
+
 **`opencrabs eval skills` is a SCORECARD, not a lister** (c34 D4-1, a worker lane's P1). It
 prints the `C1@k` / `C2` / `C3` / `C4` scores plus an index count and **names no skill in its
 output** — so grepping it for a skill name is a false absence, and three such absence

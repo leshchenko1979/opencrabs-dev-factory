@@ -230,7 +230,18 @@ HARVEST role is RETIRED. Fork branch lifecycle is still Triage's
 - **EVERY ABSENCE ASSERTION NAMES A POSITIVE CONTROL (c31, 2026-12-02).** A claim that something is
   NOT there — `grep` → 0 hits, a file missing, a marker absent from a binary, a flag not supported —
   is admissible only where the SAME instrument prints non-zero on a known-present control in the
-  SAME run. Arm one scope you know exists, confirm the count is ≥ 1, then assert 0. Without the
+  SAME run. Arm one scope you know exists, confirm the count is ≥ 1, then assert 0.
+  **Three ways that control gets defeated (c35 D4, all three measured):** (i) **a correctly-instrumented
+  zero is still UNPROVEN** — `0 zombie keyboard(s) known` was the right tool, proving the code ran, and
+  vacuous because nothing had been cleared since boot; ask what the zero would look like if the thing
+  had ever been present. (ii) **the control must run through the SAME instrument that produced the
+  zero** — three false absences in one session came from a harness `grep` returning `0 matches` for
+  strings that were present (`usage` = 39 under bash), each "controlled" by a DIFFERENT tool, which is
+  how a dead instrument passes a check for dead instruments. (iii) **a fixture must reproduce the real
+  failure, rc included** — `oc-smoke`'s fake `gh` returns rc 0 with empty output for a missing issue
+  where real `gh` returns rc 1, so the probe `st=$(gh …) || …` never fires, the ABSENT branch is
+  unreachable in production, and selftest arm 14 still greps the marker and passes. Two behaviours a
+  resolver must discriminate come from two DIFFERENT knobs. Without the
   control the zero measures your own instrument, not the tree: this cycle produced five separate
   false-absence readings, and three of them were `grep` option-parsing artifacts (a pattern starting
   with `-`, a `|`-bearing literal, a binary treated as text) rather than findings. `strings` is the
