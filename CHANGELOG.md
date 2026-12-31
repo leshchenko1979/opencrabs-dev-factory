@@ -1,3 +1,78 @@
+## v0.4.456 — four tool defects publish: two false smoke verdicts, a mirror paid by `--help`, and a wake nobody asked for
+
+Published on the battery receipt that TOOLSMITH's four fixes landed on. `oc-ledger check-version`
+read `UNPUBLISHED-TOOLS` against v0.4.455: fifteen `tools/` paths were on `main` naming no version,
+so they were un-publishable while the version stood still. This bump is the only thing that could
+heal it, and only the HQ lane publishes — hence the release, not a fifth fix.
+
+### #462 — a probe the shell could never start was recorded as a BEHAVIOURAL FAIL
+
+`--probe` is EXECUTED by `bash -c`, never described, but a probe the shell could not START was
+compiled by the generic non-zero branch into `VERDICT=FAIL` + `behavioral=failed` + a FAIL row in
+the canonical `smoke-verdicts.log` **attributed to the issue**. Measured blast radius: 5 such rows
+across #317 (rc 126), #1140 (rc 2 parse failure AND rc 127 — two rows, one run), #1307 and #1323
+(rc 127 each), every one a FAIL followed within a minute by a PASS of the same sha from the same run.
+
+Nothing was measured, so no statement about the issue exists: on rc 126/127 `oc-smoke` now writes
+**no verdict row at all** and exits **3** (the already-documented precondition code, no new rc),
+before the append — so no done row is stamped and the issue is never closed. rc 2 is ambiguous
+ALONE and is deliberately NOT swept in: `bash -c` returns 2 both for a shell PARSE failure and for
+the wrapped command's own rc 2 (`grep` exits 2 on a bad regex, 1 on no-match), and laundering a real
+rc-2 failure into "never ran" would be a FALSE GREEN — strictly worse than the bug it fixes. rc 2 is
+disambiguated by `bash -n -c` on the same text. The predicate is NUMERIC ONLY, no text arm: a probe
+that RAN and exited 1 while printing `Permission denied` is a genuine failing assertion and must not
+be laundered. **A pipeline does not fix this, it hides it** — a pipeline reports its LAST stage's
+status, so a false PASS would leave no trace for a reader to adjudicate. Selftest 54 → 62.
+
+### #463 — `--probe` had no wall-clock bound
+
+`PROBE_OUT="$(bash -c "$PROBE_CMD" 2>&1)"` ran until the probe returned, so a probe that never
+returned (a `sleep`, a `read` on a tty, a hung `docker run`, a `tail -f`) hung oc-smoke FOREVER with
+no rc, no diagnostic and no row — the last line printed being the probe command itself, which reads
+like progress rather than the point of failure. The probe now runs under
+`timeout --kill-after=5 --signal=TERM <bound>`, bound = `--probe-timeout` / `OC_SMOKE_PROBE_TIMEOUT`,
+DEFAULT 120 (the bound the battery already imposes), `0` = unbounded as the explicit opt-out.
+
+**Classification is ELAPSED-VS-BOUND, not rc, and that is the whole design:** measured on GNU
+coreutils 9.4, `timeout` returns rc 124 for a probe that sleeps past the bound, rc 137 for one that
+IGNORES TERM, and rc 124 at 0 s for a probe that runs `exit 124` ITSELF — the same rc for two
+opposite meanings. So the bound is said to have fired only when `elapsed >= bound` AND rc is in
+`124|137`; a probe exiting 124 on its own inside the bound is a REAL failing assertion and falls
+through to the generic branch unchanged. Widening this to "any rc 124" would launder a genuine
+failure into "unmeasured" — #462's error class in the opposite direction. On the bound firing: no
+row, rc 3, and a diagnostic naming bound, elapsed, the process-group kill, the clipped probe text
+and the remedies. Known collision, stated not hidden: with integer-second elapsed a probe exiting
+124 in the exact second the bound fires reads as "timed out"; that probe is being killed that second
+anyway, and the comparison errs toward UNMEASURED rather than toward a false claim. Selftest 62 → 68
+including the DISCRIMINATOR positive control (`exit 124` with a 60 s bound must still FAIL with a row).
+
+### #464 — a usage path paid for a ~9.7 MB mirror it provably could not use
+
+`oc_snap_guard` protects a running tool from the in-place rewrite hazard (fork #167) by re-execing it
+from an immutable copy of `tools/`. The guard was called immediately under the shebang, so
+`oc-gate --help`, or any unknown argument, mirrored the whole tree before discovering there was no
+work to do. The guard call is now DEFERRED past argument parsing across **9 carriers / 21 call
+sites**: `--help` and unknown-arg pay **zero** mirrors (was 1 and 2), real runs still pay exactly 1.
+The lib is still sourced near the top — it is DEFINITIONS ONLY, zero top-level statements, so
+sourcing costs nothing — and the guard reads the ORIGINAL argv captured into `_OC_ARGV` before any
+parse site drains `"$@"`. The lib header previously prescribed the retired one-liner
+(`. oc-snap.sh; oc_snap_guard "$0" "$@"` under the shebang); it now documents the source-early,
+capture-argue, call-at-execution idiom, because the old form teaches exactly the trap this fixes.
+
+### #465 — `oc-fanout` woke a lane for the publish leg's own bump
+
+The publish leg's `fork-cycle` bump reached the fan-out as a contributing commit, so the lane that
+owns the cycle was woken to smoke-test a version line nobody had asked it to test. The predicate now
+lives ONCE in the new `tools/lib/oc-cycle.sh` and three copies that had drifted in `oc-fanout`,
+`oc-ship` and `oc-ship-discover` are collapsed onto it — one definition, one behaviour, no third
+copy to go stale.
+
+### Reference
+
+`tools/docs/RC-CONTRACT.md` carries both new rc-3 causes on the `oc-smoke` row (#462 and #463
+sub-rows); the rc surface is documented per tool, never as a shared enumeration, so a new cause is
+added to the row of the tool that emits it.
+
 ## v0.4.455 — the AGENTS.md roster splits: lint keeps every brain, the digest keeps ours
 
 `tools/lib/oc-law-corpus.sh` published ONE roster of AGENTS.md files read by TWO consumers that
