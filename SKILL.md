@@ -15,7 +15,7 @@ globs:
   - ~/opencrabs-wt/**
   - ~/oc-wt/**
   - ~/.opencrabs/profiles/*/projects/opencrabs-dev/**
-version: 0.4.451
+version: 0.4.452
 author: leshchenko1979
 metadata:
   tags: [opencrabs, rust, ci, quick-build, binary-swap, worktree, session-notify]
@@ -167,6 +167,16 @@ to another session, another role's topic, the forum General area, an unrelated c
 §Smoke-verdict rules — read them there before writing or judging a verdict.** The subject list
 lives in that heading and nowhere else: a pointer that re-enumerates it drifts the moment the
 section grows.
+
+- **A pytest parametrize id must not read a live clock, a pid, or any other per-process value**
+  (factory#461, 2026-12-31). `pytest-xdist` collects in every worker INDEPENDENTLY, so ids built
+  from `int(time.time())` differ between workers and the battery ABORTS at collection —
+  `ERROR gw2 - Different tests were collected between gw0 and gw2` — before a single test runs.
+  **A module-level constant does NOT fix it** (measured: three separate processes printed three
+  different ids, one per second, because each worker imports the module itself); pass explicit
+  literal `ids=[...]`. The test BODIES may keep the live clock — that is the shape under test;
+  only the collected node ids must be frozen. This is a COLLECTION defect, not a load one: a
+  serial run never sees it, and `-n 4` is in `addopts`.
 
 ## Glossary — official terms (v0.4.62; one concept = one name)
 

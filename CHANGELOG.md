@@ -1,3 +1,30 @@
+## v0.4.452 — #461 lands, and a collection defect gets a rule
+
+Publishes three tool paths that `v0.4.451` did not contain — `check-version` named them as
+`UNPUBLISHED-TOOLS` on its own, with no law drift to mask the report (#452 working as designed).
+
+- `89b3fb5f3` — `oc-health`'s header no longer restates a class count; it names `ALL_CLASSES`,
+  the declared roster. The prose said "8-class" and the roster has held **9** since `probe_homes`
+  landed. `RC-CONTRACT.md`'s two rotted `oc-health:NNNN` citations were replaced by named
+  targets, not re-pinned — the numeral is the part that rots.
+- `4b0e3439d` — a battery BLOCKER nobody owned: `test_ship_watch_unarmed_ration.py` built its
+  parametrize ids from `int(time.time())`, and `pytest-xdist` collects per worker, so two workers
+  a second apart derived different ids and the whole battery aborted at collection with
+  `Different tests were collected between gw0 and gw2`. Serial runs never see it.
+- `4879e78c9` — battery receipt at `4b0e3439d`, 1263 passed / 0 failed / 6 skipped.
+
+**New rule in `SKILL.md` §Test ontology:** a parametrize id must not read a live clock, a pid or
+any per-process value. Recorded with the half that is easy to get wrong — a MODULE-LEVEL CONSTANT
+does not fix it (each worker imports the module itself; measured: three processes, three ids), so
+the ids must be literals while the bodies keep the live clock.
+
+**Ruling recorded, not tracked:** the same batch's first full run reddened
+`test_swap.py::test_features_addition_is_not_refused` at load average 8.55. That test is a bare
+`rc == 0` on an ADDITION (#108: additions are never refused) with no retry seam, and the harness
+shrinks `OC_LEDGER_LOCK_WAIT` to 1 s, so a contended swap refuses before the feature logic is
+reached. Not a regression and not a `LOAD_SENSITIVE` candidate — that set is tool names for
+`--selftest` retry, a different mechanism. No issue filed: nothing acts on a row for a flake.
+
 ## v0.4.451 — cycle c35: the batch (11 lenses + 5 Duty-4 lanes, 21 findings)
 
 Cycle `20261231-c35` over `v0.4.443..v0.4.450` (30 commits, 29 files, +2205/-135).
