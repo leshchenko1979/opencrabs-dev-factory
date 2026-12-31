@@ -28,7 +28,24 @@ if [ "$(basename "$_oc_r")" = "tools" ]; then _oc_d="$_oc_r"; fi
 if [ -f "$_oc_r/lib/oc-root.sh" ] && [ ! -L "$_oc_r/lib" ]; then . "$_oc_r/lib/oc-root.sh"; else OC_TOOLS_DIR="$(cd "$_oc_d" && pwd)"; fi
 # --- oc-snap guard: run from an immutable mirror (fork #167; tools/lib/oc-snap.sh)
 _OC_SNAP="$OC_TOOLS_DIR/lib/oc-snap.sh"
-if [ -f "$_OC_SNAP" ]; then . "$_OC_SNAP"; oc_snap_guard "$0" "$@"; fi
+# #464: SOURCE the lib here, but do NOT call the guard yet. oc-snap.sh is
+# define-only (two functions, no top-level statement — verified), so sourcing
+# it here costs nothing and keeps it available to every later site. The CALL
+# is deferred to post-parse sites below, so a usage path (--help, an unknown
+# arg) never pays for the ~9.7 MB mirror it provably cannot use. A side benefit
+# (measured): the guard now sits BELOW the OC_DEPLOY_FUNCS_ONLY return, so
+# sourcing this file as a peer's function library no longer fires a spurious
+# guard on the sourcing process.
+if [ -f "$_OC_SNAP" ]; then . "$_OC_SNAP"; fi
+# #464: the ORIGINAL argv, captured BEFORE any parse site shifts it. The guard
+# EXECs the mirror with the argv it is handed; handing it an already-drained
+# "$@" would re-run the tool with every parsed option silently stripped.
+# NOT captured under the peer-load hook: `oc_deploy_load_funcs` sources this
+# file as a FUNCTION LIBRARY in the caller's own shell, so an unconditional
+# assignment would clobber the CALLER's capture with this file's own $@
+# ($@ inside the loader is the peer's name) — measured: oc-swap then called the
+# guard with argv `oc-fanout` and died "unknown arg".
+[ "${OC_DEPLOY_FUNCS_ONLY:-0}" = 1 ] || _OC_ARGV=("$@")
 
 # ----------------------------------------------------------------------------
 # functions moved VERBATIM (source 110-151): the #355 gate-before-land helpers
@@ -472,14 +489,44 @@ USAGE
 MODE="ship"
 case "${1:-}" in
   ship)       shift ;;
-  features)   shift; features_run "$@"; exit $? ;;
-  --selftest) selftest; exit $? ;;   # #168 cut 5: BARE — the suite takes no argv (a flag here reached `$1`)
+  features)   shift
+      # #464: DEFERRED GUARD CALL — `features` is a REAL run (it reads the
+      # carrier over the network) and it EXITS before oc_deploy_parse_args, so
+      # it carries the call itself. Expands the ONE capture (_OC_ARGV, above).
+      # The `|| true` is load-bearing under `set -e`: without it a guard
+      # returning non-zero would abort an invocation that used to work.
+      if [ -f "$_OC_SNAP" ] && command -v oc_snap_guard >/dev/null 2>&1; then
+        { oc_snap_guard "$0" "${_OC_ARGV[@]}"; } || true
+      fi
+      features_run "$@"; exit $? ;;
+  --selftest)
+      # #464: the selftest EXECUTES the tool, so it is a REAL run and keeps its
+      # mirror — and it ENDS IN EXIT, so the shared post-parse site below would
+      # never be reached from here. This is the second of this file's two parse
+      # sites; both expand the ONE capture (_OC_ARGV, above).
+      if [ -f "$_OC_SNAP" ] && command -v oc_snap_guard >/dev/null 2>&1; then
+        { oc_snap_guard "$0" "${_OC_ARGV[@]}"; } || true
+      fi
+      selftest; exit $? ;;   # #168 cut 5: BARE — the suite takes no argv (a flag here reached `$1`)
   -h|--help)  usage; exit 0 ;;
   '')         : ;;   # no flags: the ship arm's own validation answers (rc 2)
   -*)         : ;;   # flag-first spelling: `oc-build --sha S`
   *)          die 1 "unknown arg: $1" ;;
 esac
 oc_deploy_parse_args "$@"
+
+# #464: DEFERRED GUARD CALL — the shared post-parse site. Every usage path has
+# already returned by here: --help exited 0 in the dispatch above, an unknown
+# arg died 1 there, and a bad flag died 1 inside oc_deploy_parse_args on the
+# line above. What is left is the first real work below (priority + the network
+# feature read), so THIS is where the immutable mirror becomes load-bearing.
+# The `|| true` is load-bearing, not defensive: a guard returning non-zero (its
+# own documented degrade paths) would otherwise abort an invocation that used
+# to work — turning degrade-to-silence into a hard failure.
+if [ -f "$_OC_SNAP" ] && command -v oc_snap_guard >/dev/null 2>&1; then
+  { oc_snap_guard "$0" "${_OC_ARGV[@]}"; } || true
+fi
+
 oc_priority_apply "$PRIORITY"
 oc_priority_report
 # THE KILL BRAKE MUST PRECEDE CARRIER RESOLUTION (see oc-status's note, #143-bis):
