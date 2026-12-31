@@ -125,13 +125,12 @@ NON_TOOL_MARKERS = (
 GAP_RE = re.compile(r"GAP \(#\d+\)")
 
 EXEMPT = {
-    # --- deliberately held out of the blanket (#271) ----------------------
-    "oc-questions": (
-        "GAP (#271): its selftest ran past a 300 s wall and leaked "
-        "/tmp/questions-selftest-* dirs (9 orphans). Deliberately ABSENT from "
-        "TOOLS (test_tool_wrappers.py comment) until the trap+reap fix lands; "
-        "test_questions_selftest_no_leak.py drives only a kill-and-drain leg, "
-        "never a green rc-0 leg."),
+    # --- NOT a fleet tool any more: the register left this tree 2026-12-30 --
+    # `oc-questions` was REMOVED (owner ruling: the register belongs only in
+    # the meta-factory) so it is no longer a name that can be EXEMPT — an
+    # exemption must name a tool that exists. The #271 leak guard that drove
+    # it is repointed at the meta-factory CLI in
+    # test_questions_selftest_no_leak.py (skip-with-reason when absent).
     # --- retired to tools/archive/ (#348), zero live callers --------------
     "oc-harvest-census": "archived (#348) at tools/archive/oc-harvest-census; no live caller",
     "oc-harvest-dispatch": "archived (#348) at tools/archive/oc-harvest-dispatch; no live caller",

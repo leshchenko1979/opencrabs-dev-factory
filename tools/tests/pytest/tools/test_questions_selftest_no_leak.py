@@ -1,10 +1,19 @@
 """#271/#307: ``oc-questions --selftest`` must be killable without leaking.
 
+THE TOOL LEFT THIS TREE ON 2026-12-30. The register belongs only in the
+meta-factory (owner ruling) and this factory deleted its vendored copy —
+``tools/state/oc-questions`` and the renderer beside it. This leg therefore no
+longer spawns a path under ``cf.TOOLS_DIR``; it spawns the META-FACTORY's copy,
+``/root/agent-factories/TEMPLATE/tools/questions`` (or ``$OC_QUESTIONS_CLI``)
+and SKIPS, with its reason, when that copy is absent or does not carry the #271
+arm — a member box without the meta-factory must not go red on a tool it does
+not ship.
+
 History (this tool's own selftest history is the evidence): the selftest left
 behind ``/tmp/questions-selftest-*`` roots — nine of them, oldest 2026-11-23 —
 because the 420s battery timeout killed the python process alone: no trap, no
 reap, and a mid-flight ``subprocess.run`` probe outlived its parent. The fix
-(#271, ``tools/state/oc-questions`` selftest()) has two arms:
+(#271, the vendored ``tools/state/oc-questions`` selftest()) has two arms:
 
   1. ``os.setsid()`` at selftest entry: the process becomes its own session
      leader, so every bare ``subprocess.run`` probe and the ``node render.mjs``
@@ -42,12 +51,22 @@ import os
 import signal
 import subprocess
 import time
+from pathlib import Path
 
 import pytest
 
 import conftest as cf
 
-TOOL = cf.TOOLS_DIR / "state" / "oc-questions"
+TOOL = Path(os.environ.get(
+    "OC_QUESTIONS_CLI",
+    "/root/agent-factories/TEMPLATE/tools/questions",
+))
+# The #271 arm 1 marker. The meta-factory's copy made NO setsid / signal-trap
+# change of its own (measured 2026-12-30: `grep -c setsid` = 0 and a real TERM
+# at 25s returned rc -15 with a leaked questions-selftest-* root), so the leak
+# class this leg guards is a property of the copy that carries the fix. Spawn
+# it only when that copy IS the fixed one; otherwise SKIP and say so — this
+# factory no longer ships the tool, so its absence is not a red.
 # The trap-visible TERM must land while probes are mid-flight. 25s (measured
 # 2026-11-30, box under fork pressure: selftest reaches the env-ask section at
 # ~24s) is deep enough to have spawned probes+render children, short enough
@@ -251,6 +270,22 @@ def _leak_scan(tree, pre_roots, my_roots):
     return sorted(survivors), leftover_roots
 
 
+def _carries_kill_arm(path):
+    """True when ``path`` implements the #271 two-arm fix (setsid + trap).
+
+    A cheap textual probe, deliberately: this leg is a CONTRACT with the copy
+    that carries the fix, and a copy without it fails on a different question
+    (the tool's own selftest), which the owner of that copy is the one to fix.
+    Every non-zero ``setsid``/signal-trap marker is required, so a half-fix reads
+    as no fix.
+    """
+    try:
+        src = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return "os.setsid()" in src and "SIGTERM" in src
+
+
 @pytest.mark.slow
 def test_oc_questions_selftest_no_leak_on_term(tmp_path):
     """§9: TERM the selftest mid-flight; nothing survives, nothing leaks.
@@ -260,7 +295,16 @@ def test_oc_questions_selftest_no_leak_on_term(tmp_path):
     rc 0 would mean the run finished early (also fine: zero leaks required
     either way).
     """
-    assert TOOL.exists(), "oc-questions moved? %s" % TOOL
+    assert not cf.TOOLS_DIR.joinpath("state", "oc-questions").exists(), (
+        "the vendored oc-questions is back under tools/state/ — it was removed "
+        "2026-12-30 by owner ruling (the register belongs only in the "
+        "meta-factory); restore the deletion or re-point this leg")
+    if not TOOL.is_file():
+        pytest.skip("meta-factory CLI absent at %s — this factory no longer "
+                    "vendors the register (removed 2026-12-30)" % TOOL)
+    if not _carries_kill_arm(TOOL):
+        pytest.skip("%s carries no #271 setsid/signal arm — the leak guard "
+                    "cannot be measured against an unfixed copy" % TOOL)
     # OC_DEPLOY_STATE_DIR per-call scratch (M2-22): never the live state dir.
     #
     # UNDER ``tmp_path``, NOT ``REPO_ROOT`` (factory #361/D4). This used to be

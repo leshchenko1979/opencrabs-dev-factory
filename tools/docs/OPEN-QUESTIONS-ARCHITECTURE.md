@@ -54,7 +54,7 @@ token's own page meta (§4), so nothing there has to know which session asked.
 flowchart TD
   subgraph AGENTS["AGENT HOST (private)"]
     LANE[Agent lanes<br/>the sessions that ask]
-    CLI["oc-questions CLI<br/>tools/state/oc-questions"]
+    CLI["oc-questions CLI<br/>meta-factory TEMPLATE/tools/questions"]
     STORE[("store<br/>open.json + pages/")]
     RENDER["render.mjs<br/>+ node_modules"]
     BRIDGE["oc_questions_tool.py<br/>+ tools.toml entry"]
@@ -181,9 +181,10 @@ outbound from the agent host, so the public host needs no inbound port *for this
    is harmless if compromised — it holds a root path into the agent host.
 
 2. **An earlier backend revision hardcoded the CLI at `tools/oc-questions`.** When the CLI moved to
-   `tools/state/oc-questions`, every answer started failing with `rc=127` and surfaced only as a 502
-   to the reader. The deployed backend now resolves the path at call time (search the tools tree,
-   require **exactly one** match, exit 127 otherwise). Resolve, do not pin.
+   `tools/state/oc-questions` (and later, on 2026-12-30, out of this factory altogether, to the
+   meta-factory's `TEMPLATE/tools/questions`), every answer started failing with `rc=127` and
+   surfaced only as a 502 to the reader. The deployed backend now resolves the path at call time
+   (search the tools tree, require **exactly one** match, exit 127 otherwise). Resolve, do not pin.
 
 3. **The mirror of the backend was stale.** The deployed `/opt/questions/backend.py` and the
    in-repo copy had drifted to different revisions. If you keep a copy in your repo, sync it from

@@ -56,7 +56,7 @@ VENDORED = BODY.replace("upstream-name", "oc-questions")
 # A FLOOR, never an exact total: an exact number reddens on every legitimate new
 # leg, and the tempting repair is to lower it — which is how a leg gets deleted
 # (a hardcoded "8 passed" reddened the moment #44 took the total to 13).
-SELFTEST_FLOOR = 13
+SELFTEST_FLOOR = 15
 
 
 @pytest.fixture
@@ -189,6 +189,39 @@ def test_unresolvable_recorded_ref_is_rc_3(vd):
         "an unresolvable recorded ref read rc=%d, contract says 3\n%s"
         % (res.rc, res.combined[-1500:]))
     assert "UPSTREAM_UNREACHABLE" in res.out, res.combined[-1500:]
+
+
+def test_empty_vendor_list_is_a_declaration_not_a_bad_manifest(vd):
+    """A repo that vendors NOTHING says so with ``"vendor": []`` and reads clean.
+
+    Measured 2026-12-30: the Open Questions register left this factory by owner
+    ruling (it lives ONLY in the meta-factory) and its two manifest entries went
+    with it. The old guard answered rc 2 "manifest declares no vendored files",
+    so the honest statement of a true fact carried a permanent finding.
+    """
+    man = json.loads(vd.manifest.read_text())
+    man["vendor"] = []
+    vd.manifest.write_text(json.dumps(man))
+    res = vd.check()
+    assert res.rc == 0, (
+        "an empty vendor list read rc=%d, contract says 0\n%s"
+        % (res.rc, res.combined[-1500:]))
+    assert "0 vendored" in res.out, res.combined[-1500:]
+
+
+def test_missing_vendor_key_is_still_a_bad_manifest(vd):
+    """CONTROL: the relaxation above must not swallow a MALFORMED manifest.
+
+    A manifest with no ``vendor`` key at all is a file nobody finished writing,
+    not a declaration of zero — it stays rc 2.
+    """
+    man = json.loads(vd.manifest.read_text())
+    man.pop("vendor")
+    vd.manifest.write_text(json.dumps(man))
+    res = vd.check()
+    assert res.rc == 2, (
+        "a manifest with no vendor key read rc=%d, contract says 2\n%s"
+        % (res.rc, res.combined[-1500:]))
 
 
 def test_selftest_passes_with_a_floor(run_selftest):

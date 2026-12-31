@@ -17,10 +17,12 @@
 #   - a RENAMED name is folded into its successor (`oc-prchecks` -> `oc-gate`)
 #   - a name with NO single successor is bucketed as `<retired> <name>`, never
 #     merged into a live tool (oc-deploy SPLIT into four; claiming one would lie)
-#   - `questions` is NOT in the table and NOT folded: it is a log-key leak from
-#     an older revision of oc-questions, still writing today (RC-CONTRACT
-#     §LOG-KEY VIOLATION). It is left under its own key so the leak stays visible
-#     instead of being silently attributed to oc-questions.
+#   - `questions` is NOT in the table and NOT folded: it is the log-key the
+#     meta-factory's register writes (PROG = "questions"), while the copy this
+#     factory vendored until 2026-12-30 pinned LOG_TOOL = "oc-questions" — so
+#     the SAME register appears under two keys (RC-CONTRACT §LOG-KEY VIOLATION).
+#     It is left under its own key so the split stays visible instead of being
+#     silently attributed to `oc-questions`.
 #
 # Usage: bash tools/lib/oc-census-join.sh [path/to/tools.log]
 #        (default: $OC_TOOLS_LOG, else the profile's tools.log)

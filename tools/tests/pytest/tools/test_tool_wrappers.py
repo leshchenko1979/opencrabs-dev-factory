@@ -239,10 +239,12 @@ TOOLS = [
     ("oc-ship-watch",           600),   # 143 s quiet / 243 s at 4x / fired at 300 s
     ("oc-opt-refresh",          120),   # 5.9 s (15 hermetic arms, stub gh/systemctl/ssh)
 ]
-# DELIBERATELY ABSENT: `oc-questions`. Its selftest does not finish — it ran
-# past a 300 s wall and leaked /tmp/questions-selftest-* dirs (9 orphans, oldest
-# 2026-11-23). Adding it here before its trap+reap fix would put a hang inside
-# every battery run. It enters TOOLS with that fix (#271), not before.
+# REMOVED 2026-12-30: `oc-questions` used to be DELIBERATELY ABSENT from TOOLS.
+# Its selftest did not finish — it ran past a 300 s wall and leaked
+# /tmp/questions-selftest-* dirs (9 orphans, oldest 2026-11-23), so it was held
+# out until the trap+reap fix (#271). The register then LEFT THIS TREE by owner
+# ruling (the register belongs only in the meta-factory), so the name has no
+# TOOLS row to enter and no SLOW membership; it is gone, not held out.
 #
 # Measurement note: the wall times above come from a `time | tail -1` probe, so
 # the durations are sound but the probe's rc was `tail`'s, not the tool's. Each
@@ -264,7 +266,6 @@ SLOW = frozenset({
     # so their SLOW memberships went with their TOOLS rows.
     "oc-swap",
     "oc-fanout",
-    "oc-questions",
 })
 
 TIMEOUTS = dict(TOOLS)
@@ -436,8 +437,7 @@ def _woken_slow_tools(touched, closures, all_slow=False):
 
 
 # Only SLOW members that are genuinely legs of this module can be woken: a name
-# in SLOW with no TOOLS row (`oc-questions`, deliberately absent -- see the
-# comment above SLOW) has no path to mark or unmark.
+# in SLOW with no TOOLS row has no path to mark or unmark.
 _SLOW_LEGS = frozenset(t for t in SLOW if t in TIMEOUTS)
 _SLOW_CLOSURES = {t: _slow_dependency_closure(t) for t in sorted(_SLOW_LEGS)}
 _GATE_TOUCHED = _touched_paths(cf.REPO_ROOT)
