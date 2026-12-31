@@ -1615,9 +1615,12 @@ if [ -n "$PROBE_CMD" ]; then
   # execution, with 127. A missing binary, a 644 file and a DIRECTORY also
   # fail to start (127/126/126). None of those measured anything, yet the
   # generic branch below compiled them into VERDICT=FAIL and appended a FAIL
-  # row about the ISSUE. Measured blast radius: 6 rows in the canonical log,
-  # across #317, #1140, #1307 and #1323 — each a FAIL followed within a minute
-  # by a PASS of the same sha, from the same run.
+  # row about the ISSUE. Measured blast radius 2026-12-31: 5 rows in the
+  # canonical log across 4 issues — #317 (rc 126), #1140 (rc 2 syntax AND
+  # rc 127, two rows in the same run), #1307 and #1323 (rc 127 each). Every
+  # one is a FAIL followed within a minute by a PASS of the same sha from the
+  # same run. The count was first written as 6 from the "probe failed" row
+  # total instead of classifying each row's rc; 1+1+1+1+1 is the measurement.
   #
   # CLASSIFICATION, and NOTHING beyond it:
   #   1. rc 126 or 127 — the shell could not START the command. NUMERIC ONLY,
