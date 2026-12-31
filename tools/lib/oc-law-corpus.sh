@@ -47,15 +47,10 @@
 #             migration backup landing in every profile).
 #   oc1263probe, oc348probe, smoke845, smoke857 — named test artefacts (#1263,
 #             #348, smoke runs).
-# Adding a name here is the ONLY supported way to enrol a profile; removing one
-# takes its AGENTS.md out of both the digest and the lint corpus.
-#
-# THE DEFAULT PROFILE'S $root/AGENTS.md IS NOT IN THE LIST — it is always a
-# member (see below), because there is exactly one of it and it needs no
-# membership test. It is the half #406 does NOT close: that file sits outside
-# this repo and outside every profile dir, it is edited by the default-profile
-# agent, and its edits still move the digest without a skill bump. Recorded
-# plainly so nobody reads this fix as covering it.
+# Adding a name here is the ONLY supported way to enrol a profile in the LINT
+# corpus. Enrolling it in the VERSION DIGEST is a second, separate edit to
+# OC_LAW_AGENTS_DIGEST_PROFILES below — the two answers are not the same
+# question, and a name in one does not imply the other.
 #
 # WHY ONE HELPER AND NOT TWO COPIES. `test_law_rosters.py` asserts the two
 # rosters describe the SAME corpus. A second declaration would drift from the
@@ -85,23 +80,56 @@ OC_LAW_AGENTS_PROFILES=(
   family
 )
 
-oc_law_agents_files() { # prints one ABSOLUTE path per line; existing files only
+# THE DIGEST POPULATION — the SUBSET of the lint population whose edits owe a
+# SKILL VERSION (#406 residue, owner ruling 2026-12-31). One roster with two
+# consumers was the defect: `oc-lint-laws` wants the cross-profile files (the
+# 32 KiB cap and the citation sweep must catch an oversize brain wherever it
+# lives), while `oc-ledger`'s law_digest answers a different question — "what
+# law does THIS skill version contain" — and two of the three members are not
+# ours. Measured 2026-12-31:
+#     ~/.opencrabs/AGENTS.md              16,947 B  last edited 2026-12-29 (default-profile agent)
+#     profiles/family/AGENTS.md           34,097 B  last edited 2026-10-09 (another agent)
+#     profiles/ops/AGENTS.md               9,223 B  OURS
+# The home file was edited four times in the fortnight before this ruling and
+# moved the digest each time with no skill edit anywhere: every such edit minted
+# a release that named no law change here (the v0.4.403 shape, one layer up).
+# A foreign agent's brain edit is not a change to this skill's law.
+#
+# LINT keeps all three; THE DIGEST covers only what this skill owns.
+OC_LAW_AGENTS_DIGEST_PROFILES=(
+  ops
+)
+
+_oc_law_agents_paths() { # $1 = "home" to prepend the root AGENTS.md, then profile names
   local root="${OC_LAW_AGENTS_HOME:-$HOME/.opencrabs}" p n
-  # The default profile's brain file is a member unconditionally: it is unique,
-  # so there is nothing to declare and nothing to accidentally discover.
-  p="$root/AGENTS.md"
-  # `if`, not `[ ] &&`: a bare `&&` list returns 1 when the file is absent, and a
-  # future consumer running under `set -e` would die on a legitimately empty tree.
-  if [ -f "$p" ]; then printf '%s\n' "$p"; fi
-  # Every other member is named by the roster and resolved under THIS root. A
-  # profile dir the roster does not name is never consulted, so nothing a
-  # scratch profile drops on disk can join the population.
-  for n in "${OC_LAW_AGENTS_PROFILES[@]}"; do
+  if [ "${1:-}" = home ]; then
+    shift
+    # The default profile's brain file is a member of the LINT population
+    # unconditionally: it is unique, so there is nothing to declare and nothing
+    # to accidentally discover.
+    p="$root/AGENTS.md"
+    # `if`, not `[ ] &&`: a bare `&&` list returns 1 when the file is absent, and
+    # a future consumer running under `set -e` would die on a legitimately empty
+    # tree.
+    if [ -f "$p" ]; then printf '%s\n' "$p"; fi
+  fi
+  # Every other member is named by its roster and resolved under THIS root. A
+  # profile dir the roster does not name is never consulted, so nothing a scratch
+  # profile drops on disk can join the population.
+  for n in "$@"; do
     p="$root/profiles/$n/AGENTS.md"
     [ -f "$p" ] || continue
     printf '%s\n' "$p"
   done
   return 0
+}
+
+oc_law_agents_files() { # LINT population: home + every declared profile
+  _oc_law_agents_paths home "${OC_LAW_AGENTS_PROFILES[@]}"
+}
+
+oc_law_agents_digest_files() { # VERSION DIGEST population: THIS skill's own profiles only
+  _oc_law_agents_paths "${OC_LAW_AGENTS_DIGEST_PROFILES[@]}"
 }
 
 # oc_law_agents_list <label> — the `--corpus`-style report line, so a caller can

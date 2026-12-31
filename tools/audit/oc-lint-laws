@@ -1614,9 +1614,11 @@ ABS=""
 # on this box were test artefacts, three of them carrying a real config.toml and
 # a session db — so a scratch profile could join the digest and flip
 # `check-version` with no law change at all. Membership is therefore DECLARED in
-# tools/lib/oc-law-corpus.sh (the ONE list both rosters read): the default
-# profile's file plus the named profiles. A profile dir the list does not name is
-# never consulted, no matter what lands on disk.
+# tools/lib/oc-law-corpus.sh (ONE file, TWO lists): LINT takes the default
+# profile's file plus the named profiles, while the VERSION DIGEST takes only
+# this skill's own profile (owner ruling 2026-12-31, #406 residue) — a foreign
+# agent editing its own brain must not mint a release here. A profile dir
+# neither list names is never consulted, no matter what lands on disk.
 #
 # Only for the DEFAULT corpus. A `--file` run is a caller naming exactly what it
 # wants linted, and the selftest drives every leg that way to stay hermetic — so
@@ -1667,9 +1669,10 @@ ABS="$ABS$_AGENTS_ABS"
 # /root/.opencrabs/profiles/*/skills/opencrabs-dev` -> ops only). Silence is
 # worse than a counted pass: a file nobody measures reads exactly like a file
 # that is fine. The classification therefore lives HERE, in the finding/exit
-# path, and the shared roster is left as declared — it is the ONE list shared
-# with `oc-ledger`'s law digest and `test_agents_law_corpus.py` pins that (#377
-# invariant).
+# path, and the shared roster is left as declared — LINT keeps the whole
+# population, and the VERSION DIGEST takes only this skill's own profile
+# (owner ruling 2026-12-31, #406 residue), which `test_agents_law_corpus.py`
+# pins (#377 invariant).
 #
 # WHO OWNS THIS TREE. The profile whose `skills/opencrabs-dev` IS this skill dir
 # (the live tree), or — when the skill dir is a worktree outside `profiles/` —

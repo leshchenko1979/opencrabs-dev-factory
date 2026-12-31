@@ -76,10 +76,18 @@ Highlights:
 4. `tools/state/oc-ledger sync --version X.Y.Z --why "..."` (gates on the battery receipt + changelog entry).
 5. Push skill mirror (main + tag); state mirror parity sweep.
 
-**An out-of-repo corpus member owes the same version act as an in-repo one.** The
-law digest also covers the declared `AGENTS.md` roster (`tools/lib/oc-law-corpus.sh`:
-home + the named profiles), and those files sit outside this repo and are edited by
-many lanes. An edit there moves the digest with no bump — so the next version act
+**An out-of-repo corpus member owes the same version act as an in-repo one — and
+only OUR own brain file is a corpus member.** The law digest covers the declared
+`AGENTS.md` roster (`tools/lib/oc-law-corpus.sh`), which answers TWO questions
+since the #406 residue ruling (owner, 2026-12-31): LINT keeps every declared
+member (home + `ops` + `family` — the size cap and the citation sweep apply
+wherever a brain lives), while the VERSION DIGEST covers **only this skill's own
+profile** (`profiles/ops/AGENTS.md`). A foreign agent editing its own brain — the
+default profile's home file was edited four times in the fortnight before the
+ruling — no longer mints a release here.
+
+So the version act is owed only for a `profiles/ops/AGENTS.md` edit: that file
+sits outside this repo and moves the digest with no bump, so the next version act
 must be a bump whose entry NAMES the mover, exactly as for a skill file. The lane
 that made the edit owes it, in the same commit series; a lane that cannot bump
 (skill markdown is HQ-only) reports the edit to HQ in the same turn instead of

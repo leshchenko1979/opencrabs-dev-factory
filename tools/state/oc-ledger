@@ -241,6 +241,7 @@ if [ -f "$_OC_DIR/lib/oc-law-corpus.sh" ]; then
   . "$_OC_DIR/lib/oc-law-corpus.sh"
 else
   oc_law_agents_files() { return 0; }
+  oc_law_agents_digest_files() { return 0; }
   oc_law_agents_list() { printf '%s: 0 declared AGENTS.md member(s) (helper absent)\n' "${1:-AGENTS}"; return 0; }
   OC_LAW_AGENTS_PROFILES=()
 fi
@@ -2573,9 +2574,17 @@ law_digest() {
   # carry that refusal and must never be able to trigger it. Merging them would
   # make a missing brain dir look like a deleted law file.
   #
-  # STILL OPEN (#406): the DEFAULT profile's $root/AGENTS.md is a member
-  # unconditionally and lives outside this repo, so its edits still move the
-  # digest without a skill bump. That half of the defect is not addressed here.
+  # STILL-OPEN HALF CLOSED (#406 residue, owner ruling 2026-12-31). The default
+  # profile's $root/AGENTS.md and profiles/family/AGENTS.md were members
+  # unconditionally, so a FOREIGN agent editing its own brain moved this skill's
+  # digest — measured: the home file was edited four times in the fortnight
+  # before the ruling, each time minting a release that named no law change in
+  # this repo (the v0.4.403 shape, one layer up). The roster now answers TWO
+  # questions kept in one place (tools/lib/oc-law-corpus.sh): `oc-lint-laws`
+  # reads the LINT population (home + ops + family — the size cap and the
+  # citation sweep must catch an oversize brain wherever it lives), and THIS
+  # function reads the DIGEST population (this skill's OWN profile only). A
+  # foreign brain edit is not a change to this skill's law.
   #
   # The path is ABSOLUTE and keyed by its own name in the digest line, because
   # the population spans several profiles and a bare `AGENTS.md` would collide
@@ -2586,7 +2595,7 @@ law_digest() {
     h="$(sha256sum "$_af" 2>/dev/null | cut -d' ' -f1)"
     out="$out${_af#"$HOME"/}:$h"$'\n'
   done <<LAWDGEOF
-$(oc_law_agents_files)
+$(oc_law_agents_digest_files)
 LAWDGEOF
   if [ -n "$miss" ]; then
     local first rest
@@ -4076,9 +4085,13 @@ cmd_selftest() {
   # real one: a home AGENTS.md plus `profiles/ops` (a ROSTER member, so the
   # per-profile leg below has something to measure).
   export OC_LAW_AGENTS_HOME="$T/brain"
-  mkdir -p "$T/brain/profiles/ops"
+  mkdir -p "$T/brain/profiles/ops" "$T/brain/profiles/family"
   printf '# fixture AGENTS (home)\n' > "$T/brain/AGENTS.md"
   printf '# fixture AGENTS (ops profile)\n' > "$T/brain/profiles/ops/AGENTS.md"
+  # family is a LINT-ONLY member (#406 residue): the digest arm below proves a
+  # roster member that is not the owning profile cannot move the version stamp,
+  # so the fixture must carry the file for that leg to measure instead of a miss.
+  printf '# fixture AGENTS (family profile)\n' > "$T/brain/profiles/family/AGENTS.md"
   # v0.4.157: keep tools/ TRACKED in the fixture. An entirely-untracked directory
   # collapses to `?? tools/` in porcelain, which the stray-guard would (correctly)
   # read as an unrelated dirty path — a fixture artifact, not a guard bug. A .keep
@@ -5009,15 +5022,26 @@ EOF
   # is the same one the declared half uses — EDIT the file and the digest must
   # move. A digest that merely "includes" the file without hashing it would
   # still be blind, so this leg changes CONTENT, not presence.
+  #
+  # #406 RESIDUE (owner ruling 2026-12-31): the digest covers ONLY this skill's
+  # OWN profile — the home file and another profile's brain are LINT members, not
+  # digest members. Measured before the ruling: the default profile's
+  # ~/.opencrabs/AGENTS.md was edited four times in the fortnight, each edit
+  # moving this skill's digest with zero law change here (the v0.4.403 shape).
   _ldg0="$(bash "$ME" law-digest --json 2>/dev/null | jq -r '.current')"
   printf '# fixture AGENTS (home) — EDITED\n' > "$T/brain/AGENTS.md"
   _ldg1="$(bash "$ME" law-digest --json 2>/dev/null | jq -r '.current')"
-  if [ -n "$_ldg0" ] && [ -n "$_ldg1" ] && [ "$_ldg0" != "$_ldg1" ]; then ok; else bad "law-digest-moves-with-AGENTS-md (#377: home AGENTS.md edit must move the digest)"; fi
-  # …and a PROFILE's AGENTS.md counts too, which is the half a single-file
+  if [ -n "$_ldg0" ] && [ "$_ldg0" = "$_ldg1" ]; then ok; else bad "law-digest-ignores-home-AGENTS-md (#406 residue: a FOREIGN profile's brain edit must NOT move this skill's digest)"; fi
+  # …and an OTHER profile in the LINT roster (family) must not move it either —
+  # it is a real household agent's brain, not this skill's law.
+  printf '# fixture AGENTS (family profile) — EDITED\n' > "$T/brain/profiles/family/AGENTS.md"
+  _ldg1b="$(bash "$ME" law-digest --json 2>/dev/null | jq -r '.current')"
+  if [ -n "$_ldg1b" ] && [ "$_ldg1b" = "$_ldg1" ]; then ok; else bad "law-digest-ignores-other-profile-AGENTS-md (#406 residue: only this skill's own profile is digest law)"; fi
+  # …and THIS profile's AGENTS.md counts, which is the half a single-file
   # implementation would miss (and the reason the key is profile-qualified).
   printf '# fixture AGENTS (ops profile) — EDITED\n' > "$T/brain/profiles/ops/AGENTS.md"
   _ldg2="$(bash "$ME" law-digest --json 2>/dev/null | jq -r '.current')"
-  if [ -n "$_ldg2" ] && [ "$_ldg2" != "$_ldg1" ]; then ok; else bad "law-digest-moves-with-profile-AGENTS-md (#377: a profile AGENTS.md is law too)"; fi
+  if [ -n "$_ldg2" ] && [ "$_ldg2" != "$_ldg1b" ]; then ok; else bad "law-digest-moves-with-profile-AGENTS-md (#377: a profile AGENTS.md is law too)"; fi
   # ---- factory #406: a profile OUTSIDE the roster must not touch the digest ---
   # This is the defect in its ledger form: measured 2026-12-16, four of nine live
   # profile dirs were test artefacts, so creating one flipped check-version to
@@ -5035,9 +5059,14 @@ EOF
   # arm the leg above could pass because the population ignored profiles
   # wholesale — the #377 hole reopened. Resolved by overriding the list at the
   # helper, which is the only supported enrolment path.
-  _ldg4="$(OC_LAW_AGENTS_HOME="$T/brain" bash -c '. "$1"; OC_LAW_AGENTS_PROFILES=(ops family scratch); oc_law_agents_files' \
-    _ "$(_oc_dirname "$(_oc_dirname "$ME")")/lib/oc-law-corpus.sh" 2>/dev/null | wc -l | tr -d ' ')"
-  if [ "$_ldg4" = "3" ]; then ok; else bad "law-digest-enrols-a-rostered-profile (#406: declaring a profile must add its AGENTS.md; got $_ldg4 member(s))"; fi
+  #
+  # The assertion is MEMBERSHIP-BY-NAME, not a member count: a count restates a
+  # coordinate the fixture itself decides, and it broke the moment this leg file
+  # gained a family AGENTS.md (4 members, not 3) — the same class as a line
+  # citation that rots when code above it grows.
+  _ldg4_out="$(OC_LAW_AGENTS_HOME="$T/brain" bash -c '. "$1"; OC_LAW_AGENTS_PROFILES=(ops family scratch); oc_law_agents_files' \
+    _ "$(_oc_dirname "$(_oc_dirname "$ME")")/lib/oc-law-corpus.sh" 2>/dev/null)"
+  if printf '%s\n' "$_ldg4_out" | grep -q "/profiles/scratch/AGENTS\.md$"; then ok; else bad "law-digest-enrols-a-rostered-profile (#406: declaring a profile must add its AGENTS.md to the population)"; fi
   rm -rf "$T/brain/profiles/scratch"
   # The roster must NOT have become a way to smuggle the declared half's
   # refusal: an EMPTY population is legal (a tree with no profiles), and the
@@ -5048,6 +5077,7 @@ EOF
   # restore the fixture corpus so later legs see the state they expect
   printf '# fixture AGENTS (home)\n' > "$T/brain/AGENTS.md"
   printf '# fixture AGENTS (ops profile)\n' > "$T/brain/profiles/ops/AGENTS.md"
+  printf '# fixture AGENTS (family profile)\n' > "$T/brain/profiles/family/AGENTS.md"
   # ---- #363 rows 12/15: a DECLARATION change is not "the law files moved" ----
   # One digest, two events: a declared file's BYTES moved, or the LAW_FILES
   # MEMBERSHIP moved with every declared file byte-identical. The battery could

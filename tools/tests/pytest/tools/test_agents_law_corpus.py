@@ -47,6 +47,14 @@ WHAT THIS PINS
 REMAINS RED (stated, not hidden): the default profile's ``~/.opencrabs/AGENTS.md``
     is a member unconditionally and sits outside this repo, so an edit to it can
     still move the digest without a skill bump. #406 covers the profile half only.
+
+#406 RESIDUE (owner ruling 2026-12-31): the roster now answers TWO questions.
+    LINT (``oc_lint_laws``) keeps every declared member — the 32 KiB cap and the
+    citation sweep must catch an oversize brain wherever it lives. THE DIGEST
+    (``oc-ledger``'s ``law_digest``) covers only THIS skill's own profile, so a
+    foreign agent editing its own brain (the default profile's home file was
+    edited four times in the fortnight before the ruling) no longer mints a
+    release here.
 """
 
 from __future__ import annotations
@@ -303,14 +311,24 @@ def test_the_ledger_digest_covers_the_declared_population(tmp_path):
     before = digest()
     (root / "AGENTS.md").write_text("# home AGENTS — EDITED\n")
     after_home = digest()
-    assert after_home != before, (
-        "editing the home AGENTS.md did not move the law digest (#377)")
+    assert after_home == before, (
+        "editing the home AGENTS.md MOVED the law digest — that file belongs to "
+        "the default profile's agent, not to this skill (#406 residue, owner "
+        "ruling 2026-12-31): a foreign brain edit must not mint a version here")
+
+    (root / "profiles" / "family" / "AGENTS.md").write_text(
+        "# family AGENTS — EDITED\n")
+    after_family = digest()
+    assert after_family == after_home, (
+        "editing ANOTHER profile's AGENTS.md moved the digest — it is a LINT "
+        "roster member, not this skill's law (#406 residue)")
 
     (root / "profiles" / "ops" / "AGENTS.md").write_text("# ops AGENTS — EDITED\n")
     after_profile = digest()
-    assert after_profile != after_home, (
-        "editing a PROFILE's AGENTS.md did not move the law digest — the key must "
-        "be profile-qualified, not a bare basename")
+    assert after_profile != after_family, (
+        "editing the OWNING profile's AGENTS.md did not move the law digest — the "
+        "control: without it the two legs above could pass because the roster "
+        "stopped resolving at all")
 
     # #406: a profile OUTSIDE the roster must not move the digest, whatever it
     # puts on disk. This is the scratch-profile flip the disk glob allowed.
