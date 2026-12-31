@@ -161,8 +161,10 @@ prints the `C1@k` / `C2` / `C3` / `C4` scores plus an index count and **names no
 output** — so grepping it for a skill name is a false absence, and three such absence
 assertions were filed at rc 0. To ask whether a skill is PRESENT, read the tier directories
 (`~/.opencrabs/profiles/<profile>/skills/`, `~/.agents/skills/`, `<repo>/.agents/skills/`) or the
-session's `session_seen_skills`. `oc-skill validate` is no better for this: it validates
-`SKILL.md` frontmatter and enumerates nothing.
+session's `session_seen_skills`. `oc-skill validate` is NOT a substitute either, but for a different reason: it DOES
+enumerate — every finding line names the skill directory it came from (`WARN   <root>/<skill>`), so a
+skill with a frontmatter defect is PROVEN present. It is silent for a skill that is *clean*, so its
+output can confirm presence and can never prove absence.
 
 ## Telegram surface — editor duties (delta of SKILL.md §Telegram surface law)
 

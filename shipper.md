@@ -50,7 +50,7 @@ lane's to reconcile inside its repair ceiling.
   `Order`s die with it and the tip owns no state at all.
 - **Discover work from the trunk delta.** `git fetch origin main`, then diff against
   `deployed.sha` — which lives at **`$STATE_DIR/deployed.sha`**
-  (`~/.opencrabs/profiles/ops/opencrabs-dev/`, `oc-ship:2060`), **not** at
+  (`~/.opencrabs/profiles/ops/opencrabs-dev/`, resolved in `oc-ship` from `$STATE_DIR`), **not** at
   `~/.opencrabs/deployed.sha`, where a literal reader gets "nothing deployed".
   Commits in that delta are the manifest's Orders. Their `Issue-Ref` trailers
   name the issues. **A delta routinely carries SEVERAL editors' commits**, so
@@ -116,9 +116,10 @@ least attributable after the fact.
    load-bearing and it is not a flag.** `oc-ship` has no `--unit`/`--collect`; it detaches itself
    via `OC_SHIPCHAIN_DETACH_CMD` (default: a transient systemd SERVICE, not a `--scope` — a scope
    is collected WITH the launcher's cgroup and SIGKILLs the chain at the launcher's own deadline
-   (#454); built in `shipchain_ensure_detached`, `oc-ship:2473` — cite the FUNCTION beside the line,
-   because a bare line number into `tools/` drifts silently; this one read `:2273` for a year and
-   `:2470` for a day). ⚠️ A chain armed via the harness's
+   (#454); built in `shipchain_ensure_detached` — **name the function, never a line number.** This
+   citation carried a numeral at three different values in two days (`:2273` held a year, `:2470`
+   one day, then `:2473` was already wrong on arrival at 2563); a bare line number into `tools/`
+   rots silently because no gate reads one). ⚠️ A chain armed via the harness's
    `background:true` mode dies `rc=143` (SIGTERM) ~75 s after the wrapper exits, even inside a
    user scope of the launcher's own; the fix is to let `oc-ship` do its own re-exec (do not wrap it in a cgroup you
    then tear down). The cost is not just a lost chain: the killed run leaves its gate/build

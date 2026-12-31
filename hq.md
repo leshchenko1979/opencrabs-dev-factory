@@ -218,8 +218,9 @@ What STAYS at this factory, because it is process law about US and not about the
   reading nothing and reporting clean.
   **(Carrier, 2026-12-30 — the 2026-11-19 "no carrier" note is RETIRED, its measurement was wrong.)**
   The refusal IS mechanical: `oc-review-persist check-cycle … --channels` dies **rc 6** on an
-  unresolved or undeclared channel (`tools/state/oc-review-persist:274`, `:385`), with selftest arms
-  behind it (`:1157`, `:1164`, `:1169`). There is no manual duty to discharge.
+  unresolved or undeclared channel (`tools/state/oc-review-persist:274` for the undeclared/unreadable
+  leg, `:386` for the exit itself — `:385` is the sibling `echo`), with selftest arms behind it
+  (`:1157`, `:1164`, `:1169`). There is no manual duty to discharge.
 - **The authoritative intake read is armed with a RE-ARM, never a single fire** (2026-11-19). A
   cycle's close read is scheduled at or after the window close AND carries a backstop:
   either a recurring expression whose `trigger_cmd` tests for the AUTHORITATIVE read row
@@ -365,7 +366,6 @@ What STAYS at this factory, because it is process law about US and not about the
   cycle's proposals are untracked until the state sweep commits them, so the index under-reports the
   cycle being read. Measured c31, 2026-12-02T19:55:48Z: tracked 2, on-disk 12; `git grep` 6 headings
   vs 39 on disk.
-- **This lane's design-gate carve-out (EXCEPTION 3):** Duty 4 / Duty 6 finding remediation lands in ONE version batch with NO design gate, NO plan card and NO owner approval — scope and limits at `editor.md` §EXCEPTION 3.
 - **Landing discipline: see §Duty 6 — ONE version batch, no design gate, no plan card, no owner
   approval; a fix whose owner is elsewhere is ROUTED and recorded as routed.**
 - **Checkable Completion Formula**: `DONE = the poll was ISSUED and its row's instant recorded + the authoritative intake read POSTDATES that instant + every PROPOSAL in the census (counted as proposals, never as files) is read + each finding re-verified first-hand (an unreproduced finding is NOT a finding) + every accepted finding landed in a version batch SHIPPED AFTER the intake OR recorded as routed with its owner named + registry notes updated.`

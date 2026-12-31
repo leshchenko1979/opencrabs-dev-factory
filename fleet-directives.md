@@ -34,4 +34,4 @@
 
 Seven companions, `reference-fleet-*.md`, one per subject: attribution, build-ship, delivery, design-gate, ops, reload, routing. `reference-fleet-design-gate.md` is a POINTER since v0.4.439 — the design gate moved whole into `editor.md` §Design gate. **Each opens with its own `## ` heading list, so the map is a READ of the file, never a census kept here** — `grep -n '^## ' reference-fleet-*.md`. A hand-maintained index of headings is a copy of a lookup the environment already answers, and this one had drifted: five of its seven per-file counts were wrong.
 
-Every heading is carried unchanged, so every inbound `§` citation resolves. The wording below a heading was preserved except where a moved item cites a section that itself moved.
+Every heading is carried unchanged **except `Item 2`, whose heading was renamed to `Design approval` so that `§Design gate` and `§Item 2` resolve to distinct sections** — no inbound `§` citation names that heading, so every citation resolves. The wording below a heading was preserved except where a moved item cites a section that itself moved.

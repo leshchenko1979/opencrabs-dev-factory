@@ -34,7 +34,7 @@ change only on census evidence + owner word (see FAMILY: META).
      (c) POST-MIGRATION PATH SWEEP — after any artifact/path migration grep
      the ROOT literal of the OLD location (not the artifact name) across
      **every `*.md` in this skill root** (a count-free phrase — a hard count
-     goes stale). TWO calls, and BOTH must run — no single call covers both.
+     goes stale). The sweep is TWO calls; neither covers both.
      First, `doc-lint --check pointers --cap 32768 --exclude reviews/,tools/reports/,archive`:
      dangling markdown `](x.md)` links ONLY, so its rc 0 says nothing about
      literals. Second, `doc-lint --check literal --fail-on warn --cap 32768`
