@@ -2,7 +2,7 @@
 
 **Owner order 2026-09-11.** Toolsmith owns the cleanup/health process. This file
 is the operational runbook and remediation catalog mechanized by `tools/state/oc-health`
-(see `tools/docs/HEALTH-CLASSES.md` for the 8-class architecture and CLI contract).
+(see `tools/docs/HEALTH-CLASSES.md` for the 9-class architecture and CLI contract; the count is `ALL_CLASSES` in `oc-health`, never a prose census).
 
 **Primary rule (owner):** *workers clean after themselves.* This process exists to
 (a) catch mechanical debris automatically, and (b) **warn** on quirks — not to

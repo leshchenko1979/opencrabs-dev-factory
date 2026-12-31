@@ -36,7 +36,7 @@
 | `./tools/audit/oc-tg-audit <uuid> [--date D] [--days N] [--log-dir P]` | Telegram surface-law evidence scan |
 | `./tools/audit/oc-vendor-drift [--json] [--repo <path>] [--ref <ref>] [--advisory-only] [--selftest]` | detect drift in files vendored from another repository. Exit: 0 all IN_SYNC / 1 DRIFTED or LOCAL_MISSING / 2 usage / 3 UPSTREAM_UNREACHABLE |
 | `./tools/state/oc-ledger sync` CHANGELOG gate | the sync refuses a bump whose CHANGELOG entry is missing (die 6) and WARNS on bundled commits the entry does not name. Full register: `tools/docs/RC-CONTRACT.md` |
-| `./tools/state/oc-health [--class <name>\|--all] [--rotate] [--status] [--json] [--reap] [--quiet] [--selftest]` | 8-class rotating fleet health & cleanliness sweep (owner order 2026-09-11); spec + per-check remediation in `tools/docs/HEALTH-CLASSES.md` & `tools/docs/HEALTH-CHECKS.md`. `--reap` applies SAFE remediations only; without it the tool is a pure read |
+| `./tools/state/oc-health [--class <name>\|--all] [--rotate] [--status] [--json] [--reap] [--disposable] [--census] [--quiet] [--selftest]` | 9-class rotating fleet health & cleanliness sweep (owner order 2026-09-11); spec + per-check remediation in `tools/docs/HEALTH-CLASSES.md` & `tools/docs/HEALTH-CHECKS.md`. `--reap` applies SAFE remediations only; without it the tool is a pure read |
 | `./tools/state/oc-roster --selftest` | hermetic test runner for roster generation and classification |
 | `./tools/audit/oc-watcher-audit [--json] [--notify-orphans]` | detached watcher compliance and sleep-loop audit across active sessions |
 | `./tools/git/oc-start <issue-N> --branch <branch>` | unified entry: claim + branch + worktree initialization |
