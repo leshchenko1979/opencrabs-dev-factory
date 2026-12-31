@@ -18,6 +18,14 @@ RULES (the six `skills-ref validate` checks, with the two SOFT ones demoted)
     4  `description` present, non-empty, <=1024 chars              ERROR
     5  `name` equals the containing directory name                 WARNING (error under --strict)
     6  no unknown top-level frontmatter keys                       WARNING (error under --strict)
+    7  `description` <= 200 chars — the per-turn index budget    WARNING (error under --strict)
+
+    Rule 7 is OURS, not the spec's (rule 4 already enforces the spec's 1024):
+    every skill's `description` is rendered into the per-turn skill index, so a
+    long one is paid on every wake and is clipped mid-sentence. Measured
+    2026-12-31: 25 of 35 live descriptions exceed 200, and the coverage curve
+    flattens exactly there (200 buys 97% of trigger clauses, 250 and 300 buy
+    nothing more).
 
     Rules 5 and 6 are WARNINGS by default ON PURPOSE, and that decision is a
     measurement, not timidity: the live corpus carries FIVE rule-5 mismatches
@@ -61,6 +69,10 @@ SELF = os.path.abspath(__file__)
 
 MAX_NAME_LENGTH = 64
 MAX_DESCRIPTION_LENGTH = 1024
+# OUR budget, not the spec's: every skill's `description` is rendered into the
+# per-turn skill index, so length costs on EVERY wake and the harness clips it
+# mid-sentence. Measured 2026-12-31: 25 of 35 live descriptions exceed this.
+SOFT_DESCRIPTION_LENGTH = 200
 
 # The Agent Skills Spec's allowed top-level fields (skills-ref validator.py).
 ALLOWED_FIELDS = {
@@ -294,6 +306,15 @@ def validate_dir(skill_dir, strict=False):
         rec["errors"].append(
             "rule 4: description is %d chars, over the %d character limit"
             % (len(desc.strip()), MAX_DESCRIPTION_LENGTH))
+    elif len(desc.strip()) > SOFT_DESCRIPTION_LENGTH:
+        # rule 7 — OUR budget, not the spec's. The spec allows 1024 (rule 4);
+        # the harness renders every skill's description in the per-turn index,
+        # so a long one costs on every wake and is clipped mid-sentence.
+        msg = (
+            "rule 7: description is %d chars, over the %d-char budget the "
+            "per-turn skill index pays for (soft: ERROR under --strict)"
+            % (len(desc.strip()), SOFT_DESCRIPTION_LENGTH))
+        (rec["errors"] if strict else rec["warnings"]).append(msg)
 
     # rule 5 — name vs containing directory. SOFT unless --strict.
     mismatch = (
@@ -555,6 +576,27 @@ def selftest():
         recs = validate_all(enumerate_skill_dirs([longdesc]))
         ck("over-long description: rule 4 ERROR",
            "rule 4" in " ".join(recs[0]["errors"]), repr(recs[0]["errors"]))
+
+        # ---- rule 7: OUR 200-char budget, soft but strict-able --------------
+        # A description inside the spec's 1024 but over the index budget must
+        # WARN, not error, by default — and flip to ERROR under --strict.
+        softdesc = os.path.join(tmp, "softdesc")
+        write_skill(softdesc, "softdesc",
+                    content="---\nname: softdesc\ndescription: %s\n---\n\nBody.\n" % ("y" * 201))
+        recs = validate_all(enumerate_skill_dirs([softdesc]))
+        ck("201-char description: rule 7 WARNING, not an error",
+           "rule 7" in " ".join(recs[0]["warnings"])
+           and not recs[0]["errors"] and recs[0]["ok"], repr(recs[0]))
+        recs = validate_all(enumerate_skill_dirs([softdesc]), strict=True)
+        ck("201-char description: rule 7 becomes an ERROR under --strict",
+           "rule 7" in " ".join(recs[0]["errors"]) and not recs[0]["ok"], repr(recs[0]))
+        fitdesc = os.path.join(tmp, "fitdesc")
+        write_skill(fitdesc, "fitdesc",
+                    content="---\nname: fitdesc\ndescription: %s\n---\n\nBody.\n" % ("y" * 200))
+        recs = validate_all(enumerate_skill_dirs([fitdesc]))
+        ck("exactly 200 chars is INSIDE the budget (no rule 7)",
+           "rule 7" not in " ".join(recs[0]["warnings"]) and not recs[0]["errors"],
+           repr(recs[0]))
 
         # ---- group 7: the block-scalar and nested-block shapes the LIVE -----
         # corpus actually carries. `avito-realty-bot` uses `description: >` and

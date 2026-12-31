@@ -10,6 +10,7 @@ THE CONTRACT
       4  ``description`` present, non-empty, <=1024 chars            ERROR
       5  ``name`` equals the containing directory name               WARNING (error under --strict)
       6  no unknown top-level frontmatter keys                       WARNING (error under --strict)
+      7  ``description`` <= 200 chars — our per-turn index budget    WARNING (error under --strict)
 
     rc 0 = no errors (warnings allowed) · rc 1 = at least one error ·
     rc 2 = usage, a bad path, or **ZERO SKILLS CHECKED**.
@@ -222,6 +223,31 @@ def test_unknown_top_level_key_is_a_warning_and_strict_reddens(skill_tree, run_t
     res_strict = run_tool([str(TOOL), "validate", "--strict", str(root)], timeout=120)
     assert res_strict.rc == 1, (
         "--strict did not escalate rule 6 (rc=%s)\n%s" % (
+            res_strict.rc, res_strict.combined[-1000:]))
+
+
+def test_description_over_200_is_a_warning_and_strict_reddens(skill_tree, run_tool):
+    """Rule 7: a description over the 200-char index budget WARNS, strict errors.
+
+    Rule 4 already enforces the spec's 1024 ceiling. Rule 7 is OUR budget:
+    every skill's description is rendered into the per-turn skill index, so a
+    long one is paid on every wake and clipped mid-sentence. Measured
+    2026-12-31: 25 of 35 live descriptions exceed 200, so it cannot be an
+    error by default without making the corpus red on day one.
+    """
+    root, write = skill_tree
+    write("long-desc", _skill_md("long-desc", description="y" * 201))
+    res = run_tool([str(TOOL), "validate", str(root)], timeout=120)
+    assert res.rc == 0, (
+        "a 201-char description reddens rc=%s — rule 7 is a WARNING by default\n%s"
+        % (res.rc, res.combined[-1000:]))
+    assert "rule 7" in res.combined and "200" in res.combined, (
+        "the warning does not name rule 7 and the 200 budget:\n%s"
+        % res.combined[-1000:])
+
+    res_strict = run_tool([str(TOOL), "validate", "--strict", str(root)], timeout=120)
+    assert res_strict.rc == 1, (
+        "--strict did not escalate rule 7 (rc=%s)\n%s" % (
             res_strict.rc, res_strict.combined[-1000:]))
 
 
