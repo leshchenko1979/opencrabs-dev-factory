@@ -55,6 +55,17 @@ existing selection legible.
 
 Refs #467 · parent #406
 
+### Bundled in this range
+
+This sync also carries three commits that are documentation and evidence rather than code:
+
+- `8daf892c1` — the v0.4.456 correction: that entry's recorded cause (staleness, singular) was wrong;
+  the count gap is the SLOW-tier selection, and the release above is its fix.
+- `b86aeceb3` — names the commits v0.4.456 bundled.
+- `fd4fd045d` — this release's own battery receipt (`1283 passed, 0 failed, 6 skipped` at
+  `dda37cee3`, `tree_dirty: false`), committed alone so the graded tree and the version bump stay
+  separate commits and the #302 containment gate can read the gap as exempt.
+
 ## v0.4.456 — four tool defects publish: two false smoke verdicts, a mirror paid by `--help`, and a wake nobody asked for
 
 Published on the battery receipt that TOOLSMITH's four fixes landed on. `oc-ledger check-version`
