@@ -30,7 +30,7 @@ silently tidy up after sloppy lanes and hide the pattern.
 
 ## 2. Orphaned / unregistered worktrees — `SAFE` (report) + `QUIRK` (warn)
 
-- **Where:** `git -C ~/opencrabs worktree list` vs `/root/.opencrabs/profiles/ops/worktrees/*` (the profile root `oc-wt add` creates in) + the legacy roots `/root/opencrabs-wt/*`, `/root/oc-wt-*`, `/root/oc-work/*` (all kept in `WT_PATTERNS` — `~/opencrabs-wt/1138-notify-churn` is still a standalone clone)
+- **Where:** EVERY repo that owns a worktree admin dir, that repo being resolved from each on-disk candidate's own `.git` pointer (`<owner>/.git/worktrees/<name>` -> owner; a `.git` DIRECTORY is a standalone clone and its own owner) — one `git -C <owner> worktree list --porcelain` per DISTINCT owner, never per candidate (#468, #286/#288). Compared against the candidates in `WT_PATTERNS`: `/root/.opencrabs/profiles/ops/worktrees/*` (the profile root `oc-wt add` creates in) + the legacy roots `/root/opencrabs-wt/*`, `/root/oc-wt-*`, `/root/oc-work/*` (all kept in `WT_PATTERNS` — `~/opencrabs-wt/1138-notify-churn` is still a standalone clone). **The registered half was TWO HARDCODED REPOS (`$FORK`, `$SKILL_CHECK`) until 2027-01-01**, which read as 12 orphans in a directory that holds EIGHT repos' trees; every one of them was a live, clean, registered tree of another factory, and obeying the finding would have deleted it.
 - **Invariant:** Count registered worktrees vs directories on disk. Flag directories
   with no registration (crashed `oc-wt remove`) and registered worktrees whose
   branch is already merged into main.
