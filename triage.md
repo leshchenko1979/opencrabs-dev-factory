@@ -50,7 +50,7 @@ roster row per that section. Owner veto overrides retroactively, as with rulings
      | `tools/**`, `.github/workflows/**`, the shipping process | FACTORY (P1) | **TOOLSMITH** |
      | `src/**` | BINARY (P2) | **EDITOR** |
 
-     `oc-issue-scope`'s `resolved` field is what this reads — the resolved SURFACE, never the title prefix (gate 2 of §Factory-scoped patrol is the same test). **A factory-surface fix is never wired to an editor**: the toolsmith owns `tools/**`, every `.github/workflows/**` file in the binary repo, and the shipping process itself (`toolsmith.md` §Role boundaries, `SKILL.md` §ISSUE ROUTING). An editor owns `src/**` and the feature-set line only.
+     `oc-issue-scope`'s `resolved` field is what this reads — the resolved SURFACE, never the title prefix (gate 2 of §Factory-scoped patrol is the same test). **A factory-surface fix is never wired to an editor**: the toolsmith owns `tools/**`, every `.github/workflows/**` file in the binary repo, and the shipping process itself (`toolsmith.md` §Role boundaries, `SKILL.md` §Hard rules — ISSUE ROUTING). An editor owns `src/**` and the feature-set line only.
 
 ### Factory-scoped patrol — SCOPE IS A FILE-SURFACE TEST, NEVER A TITLE-PREFIX TEST (v0.4.236, HQ ruling 2026-09-22; raised self-caught by the Triage lane)
 

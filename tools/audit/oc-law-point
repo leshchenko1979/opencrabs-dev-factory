@@ -172,12 +172,72 @@ _section_resolves() {
 }
 
 # ---------------------------------------------------------------------------
+# _resolves_any <file> <raw-cited-text> — resolve a citation whose tail is
+# UNBOUNDED. A citation written `file.md` §Section (backtick closes before the
+# section) has no delimiter at its right end, so grep grabs the rest of the
+# sentence — "Post-compaction) in full. The set is NAMED, never counted".
+# Testing that raw tail reports a LIVE section as dead, so trim it at separator
+# boundaries, longest candidate first, and accept the first real heading.
+# Longest-first matters: accepting the shortest would let "Duty" resolve
+# "Duty 4 — worker polls" against the wrong section.
+# ---------------------------------------------------------------------------
+_resolves_any() {
+  local target="$1" cand heads h nh rest bestn=0
+  cand="$(_norm "$2")"
+  [ ${#cand} -ge 3 ] || return 1
+  # DIRECTION 1: a real heading PREFIXES the citation tail. This is the common
+  # shape once a citation carries no closing delimiter — the heading is exact
+  # and the prose after it is noise. LONGEST heading wins, so a tail starting
+  # "Duty 4/6," resolves against "Duty 4" rather than a shorter near-miss, and
+  # a boundary check keeps "Duty" from matching "Dutyfulness".
+  heads="$(_emit_sections "$target" | cut -f2-)"
+  while IFS= read -r h; do
+    nh="$(_norm "$h")"
+    [ ${#nh} -ge 3 ] || continue
+    [ ${#nh} -gt "$bestn" ] || continue
+    [ "${cand:0:${#nh}}" = "$nh" ] || continue
+    rest="${cand:${#nh}:1}"
+    [ -z "$rest" ] || [ "$rest" = " " ] || continue
+    bestn=${#nh}
+  done <<EOF
+$heads
+EOF
+  [ "$bestn" -ge 3 ] && return 0
+  # DIRECTION 2: a clause of the citation prefixes a heading, so the citation
+  # abbreviates a longer heading ("§Post-compaction" -> "Post-compaction skill
+  # reload …"). Peel separators from the right, longest clause first.
+  while :; do
+    _section_resolves "$target" "$cand" && return 0
+    case "$cand" in
+      *[\)\;\,\:\.]*) cand="${cand%[\)\;\,\:\.]*}" ;;
+      *) return 1 ;;
+    esac
+    cand="$(_norm "$cand")"
+    [ ${#cand} -ge 3 ] || return 1
+  done
+}
+
+# ---------------------------------------------------------------------------
 # cmd_verify — every "<file>.md §Section" citation in the corpus must resolve
-# to a real file AND a real heading. This is the check that would have caught
+# to a real file AND a real section. This is the check that would have caught
 # the 11 dangling citations, including editor.md:262 -> reload.md §Post-compaction.
+#
+# THE RESOLUTION IS PYTHON, and that is a correctness decision, not a preference.
+# Three bash drafts of this matcher each manufactured a different class of wrong
+# answer (c31: a false absence is the worst class):
+#   1. one form only (`<file>.md §X` with the backtick AFTER the section) — 16
+#      citations in the ` `<file>.md` §X ` form were never examined at all, so
+#      the tool printed VERIFY OK over them: a vacuous clean one level up;
+#   2. a greedy tail ran past the sentence into the next clause, reporting live
+#      sections DEAD;
+#   3. per-citation `grep -F` over prose tails is O(citations x headings x
+#      substrings) and took minutes on a 25-file corpus.
+# Word-boundary prefix matching is the operation this needs, and bash has no
+# portable one that is not a per-candidate fork. So: one Python pass, one
+# process, headings parsed once per file.
 # ---------------------------------------------------------------------------
 cmd_verify() {
-  local files f dead=0 total=0 seen
+  local files seen
   files="$(_corpus_files)"
   seen="$(_count_lines "$files")"
   if [ "${seen:-0}" -eq 0 ]; then
@@ -194,50 +254,151 @@ cmd_verify() {
     files="$(printf '%s\n' "$files" | grep -v '/CHANGELOG\.md$')"
     echo "SKIP: CHANGELOG.md (history, not live law) — --include-history to check" >&2
   fi
-  local tmpd
-  tmpd="$(mktemp -d)" || return 3
-  printf '%s\n' "$files" | while IFS= read -r f; do
-    # A citation is a BACKTICKED "<file>.md §<section>" — the corpus convention.
-    # Grabbing past the closing backtick swallows trailing prose and then reports
-    # a live section as dead, which is a false-absence generator (c31).
-    grep -oE '`[A-Za-z0-9_.-]+\.md §[^`]+`' "$f" 2>/dev/null | tr -d '`' | while IFS= read -r cit; do
-      local base sec target
-      base="${cit%% §*}"
-      sec="${cit#*§}"
-      # strip surrounding space and any trailing punctuation the prose added
-      sec="$(printf '%s' "$sec" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
-      target="$(printf '%s\n' "$files" | grep -F "/$base" | head -1)"
-      if [ -z "$target" ]; then
-        # A citation may legitimately point OUTSIDE this corpus — a brain file
-        # (TOOLS.md, USER.md) or a tool doc. That is not a dead pointer, so it
-        # must not be reported as one; it is DISCLOSED as out of scope. Only a
-        # name that resolves NOWHERE is DEAD-FILE.
-        if [ -f "${HOME}/.opencrabs/profiles/ops/$base" ] || [ -f "${HOME}/.opencrabs/$base" ]; then
-          printf 'OUTSIDE-CORPUS\t%s\t%s (resolves in the brain dir, not scanned)\n' "${f#$CORPUS/}" "$cit"
-        else
-          printf 'DEAD-FILE\t%s\t%s\n' "${f#$CORPUS/}" "$cit"
-        fi
+  local out rc listf
+  listf="$(mktemp)" || return 3
+  printf '%s\n' "$files" > "$listf"
+  # THE FILE LIST IS A FILE, NOT STDIN. `python3 - <<'PYEMB'` reads the PROGRAM
+  # from stdin, so anything piped there is consumed by the parser and sys.stdin
+  # is empty inside the script — the first version of this silently examined
+  # ZERO citations and printed VERIFY OK (caught by the injected-dead-citation
+  # control, not by review).
+  out="$(OC_LP_HOME="$HOME" OC_LP_CORPUS="$CORPUS" OC_LP_LIST="$listf" python3 - <<'PYEMB'
+import os, re, sys
+
+HOME = os.environ["OC_LP_HOME"]
+CORPUS = os.environ["OC_LP_CORPUS"]
+files = [l for l in open(os.environ["OC_LP_LIST"], encoding="utf-8").read().splitlines() if l]
+by_base = {}
+for f in files:
+    by_base.setdefault(os.path.basename(f), []).append(f)
+
+def norm(t):
+    t = t.replace("`", "").replace("*", "")
+    return re.sub(r"\s+", " ", t).strip().lower()
+
+heads = {}
+for f in files:
+    try:
+        txt = open(f, encoding="utf-8", errors="replace").read()
+    except OSError:
         continue
-      fi
-      if ! _section_resolves "$target" "$sec"; then
-        printf 'DEAD-SECTION\t%s\t%s\n' "${f#$CORPUS/}" "$cit"
-      fi
-    done
-  done > "$tmpd/out"
-  total="$(wc -l < "$tmpd/out" | tr -d ' ')"
-  dead="$(grep -c -E '^DEAD-(FILE|SECTION)' "$tmpd/out" || true)"
-  local outside
-  outside="$(grep -c '^OUTSIDE-CORPUS' "$tmpd/out" || true)"
-  [ "${outside:-0}" -gt 0 ] && echo "DISCLOSED: ${outside} citation(s) resolve outside this corpus (brain files) — not dead" >&2
-  if [ "${dead:-0}" -gt 0 ]; then
-    grep -E '^DEAD-' "$tmpd/out" | sort | head -40
-    [ "$dead" -gt 40 ] && echo "... $((dead - 40)) more" >&2
-    echo "VERIFY FAIL — $dead unresolved citation(s)" >&2
-    rm -rf "$tmpd"
+    hs = [norm(m.group(1)) for m in re.finditer(r"(?m)^#{2,}[ \t]+(.+)$", txt)]
+    # BOLD BULLET LABELS ARE ADDRESSABLE TOO. This corpus cites anchors that are
+    # not headings — `SKILL.md §Restart scope` is `- **Restart scope:** ...`;
+    # `reference-glossary.md §disk absorption` is a bold glossary entry; ISSUE
+    # ROUTING is a bullet in SKILL.md's Hard rules. Reading only `#` headings
+    # reported five LIVE citations dead, which is the same c31 false absence as
+    # the backtick-blind matcher, one anchor class over. A heading is still
+    # required for the `## Section` form to be meaningful, so both are indexed.
+    for m in re.finditer(r"(?m)^[ \t]*[-*][ \t]+\*\*([^*\n]{2,120}?)\*\*", txt):
+        hs.append(norm(m.group(1)).rstrip(":").strip())
+    heads[f] = [h for h in hs if h]
+
+# A citation tail is prose-bounded: it may be followed by anything the author
+# typed. Cut it at the first sentence/clause separator that is NOT part of the
+# section name, but keep enough to match the LONGEST heading.
+TAIL_CUT = re.compile(r"[).;,:!?]|\s[—–-]\s|\|")
+CIT = re.compile(r"`([A-Za-z0-9_.-]+\.md)`?[ \t]*§[ \t]*([^`\n]*)")
+
+def resolves(tail, cands):
+    """A citation resolves when a real heading and the cited text agree on a
+    word-boundary prefix, in EITHER direction.
+
+    Both directions are needed and both were measured:
+      - the corpus cites an exact heading followed by prose ("§Duty T5 owns the
+        duty and its predicates") -> the HEADING is a prefix of the tail;
+      - the corpus abbreviates a longer heading ("§Post-compaction" ->
+        "Post-compaction skill reload & context manifest curation") -> the TAIL
+        is a prefix of the heading.
+    And the cut must be a WORD BOUNDARY at every position, not only at a
+    separator: "Duty T5 owns..." has no punctuation between the heading and the
+    prose, so a separator-only trim reported a live section DEAD."""
+    t = norm(tail)
+    if len(t) < 2:
+        return True  # a bare "§" with no section names nothing to check
+    cuts = [len(t)] + [m.start() for m in re.finditer(r"(?<=\S)\s", t)]
+    for c in cuts:
+        # trailing punctuation belongs to the PROSE, not the section name:
+        # "§Post-compaction)" cites "Post-compaction", and leaving the ")" on
+        # makes a live heading compare unequal to itself.
+        seg = t[:c].strip().rstrip(").;,:!?)]}>'\"")
+        if len(seg) < 3:
+            continue
+        for h in cands:
+            if len(h) < 3:
+                continue
+            if seg == h:
+                return True
+            if h.startswith(seg) and (len(h) == len(seg) or not h[len(seg)].isalnum()):
+                return True
+            if seg.startswith(h) and (len(seg) == len(h) or not seg[len(h)].isalnum()):
+                return True
+    return False
+
+dead = 0
+outside = 0
+rows = []
+for f in files:
+    try:
+        txt = open(f, encoding="utf-8", errors="replace").read()
+    except OSError:
+        continue
+    for m in CIT.finditer(txt):
+        base, tail = m.group(1), m.group(2)
+        cit = "%s §%s" % (base, tail.strip())
+        paths = by_base.get(base, [])
+        # A MISSING FILE AND A FILE WITH NO ANCHORS ARE DIFFERENT VERDICTS.
+        # Collapsing them emitted DEAD-FILE for a file that is present but
+        # carries no `##` heading and no bold label — a false statement about
+        # the disk, which is the worst class this repo has paid for. A file in
+        # the corpus with an empty anchor set makes its citation unresolvable,
+        # and says so.
+        if not paths:
+            here = [os.path.join(HOME, ".opencrabs", "profiles", "ops", base),
+                    os.path.join(HOME, ".opencrabs", base)]
+            if any(os.path.isfile(x) for x in here):
+                outside += 1
+                rows.append("OUTSIDE-CORPUS\t%s\t%s (resolves in the brain dir, not scanned)"
+                            % (f, cit))
+            else:
+                dead += 1
+                rows.append("DEAD-FILE\t%s\t%s" % (f, cit))
+            continue
+        cands = [h for p in paths for h in heads.get(p, [])]
+        if not cands:
+            dead += 1
+            rows.append("DEAD-SECTION\t%s\t%s (the file carries NO addressable anchor)"
+                        % (f, cit))
+            continue
+        if not resolves(tail, cands):
+            dead += 1
+            rows.append("DEAD-SECTION\t%s\t%s" % (f, cit))
+
+print("SUMMARY\t%d\t%d" % (dead, outside))
+for r in rows:
+    print(r)
+PYEMB
+)"
+  rc=$?
+  rm -f "$listf"
+  local summary dead_n outside_n
+  summary="$(printf '%s\n' "$out" | head -1)"
+  dead_n="$(printf '%s' "$summary" | cut -f2)"
+  outside_n="$(printf '%s' "$summary" | cut -f3)"
+  printf '%s\n' "$out" | sed '1d' | sort > /tmp/.oc-law-point-verify.$$
+  [ "${outside_n:-0}" -gt 0 ] && echo "DISCLOSED: ${outside_n} citation(s) resolve outside this corpus (brain files) — not dead" >&2
+  if [ "${dead_n:-0}" -gt 0 ]; then
+    head -40 /tmp/.oc-law-point-verify.$$
+    echo "VERIFY FAIL — ${dead_n} unresolved citation(s)" >&2
+    rm -f /tmp/.oc-law-point-verify.$$
     return 1
   fi
-  rm -rf "$tmpd"
-  echo "VERIFY OK — every citation resolves" >&2
+  rm -f /tmp/.oc-law-point-verify.$$
+  if [ "$rc" -ne 0 ]; then
+    echo "VERIFY INDETERMINATE — the checker exited $rc" >&2
+    return 3
+  fi
+  echo "VERIFY OK — every citation resolves (${seen} files scanned)" >&2
   return 0
 }
 
@@ -372,8 +533,45 @@ B
   "$0" >/dev/null 2>&1; [ $? -eq 2 ] || say "no args is not rc 2"
   "$0" --bogus >/dev/null 2>&1; [ $? -eq 2 ] || say "unknown flag is not rc 2"
 
+  # 9. THE FORM THAT FOOLED THE FIRST THREE MATCHERS: the closing backtick falls
+  #    BEFORE the section symbol (`alpha.md` §Delivery discipline). The old
+  #    pattern knew only the form where the backtick follows the section, so 16
+  #    citations in the live corpus were never examined and the tool printed
+  #    VERIFY OK over them. A citation in this form must be CHECKED, and here it
+  #    is DEAD (the section exists but is on alpha, citing beta) — a vacuous
+  #    clean would pass this arm silently, so it asserts the FAIL.
+  # RESET, not append: arm 7 left a dead citation behind and this arm's rc check
+  # passed on THAT, not on the form it claims to pin (caught by the mutation
+  # control, which showed the arm still green with the matcher reverted — a
+  # vacuous arm is the same defect as a vacuous clean, one level in).
+  printf '# Beta\n\nSee `beta.md` §Delivery discipline for the tier rules.\n' > "$d/corpus/beta.md"
+  out="$(OC_LAW_CORPUS="$d/corpus" "$0" --verify 2>&1)"; rc=$?
+  [ $rc -eq 1 ] || say "backtick-before-§ citation was not examined (rc=$rc)"
+  grep -q 'DEAD-SECTION' <<< "$out" || say "backtick-before-§ citation not resolved against its target"
+  sed -i '/Delivery discipline for the tier rules\./d' "$d/corpus/beta.md" 2>/dev/null || true
+
+  # 10. A BOLD BULLET LABEL IS A CITABLE ANCHOR. `SKILL.md §Restart scope` is
+  #     `- **Restart scope:** ...` — not a # heading. Indexing headings only
+  #     reported five LIVE citations dead, so this arm asserts the LABEL form
+  #     resolves AND that a citation naming a label that does not exist still
+  #     reddens (the discriminator: the arm cannot pass on a matcher that
+  #     accepts everything).
+  cat >> "$d/corpus/alpha.md" <<'A'
+- **Restart scope:** ops swap restarts opencrabs-ops ONLY by default.
+A
+  # RESET beta.md: earlier arms leave their own dead citations behind, and an
+  # arm that inherits them fails for a reason it did not create (measured: this
+  # arm reddened on a stale `§Anything` left by arm 7, not on the label form).
+  printf '# Beta\n\nSee `alpha.md §Restart scope` and `alpha.md §Restart scope:` for it.\n' > "$d/corpus/beta.md"
+  OC_LAW_CORPUS="$d/corpus" "$0" --verify >/dev/null 2>&1 \
+    || say "bold-label anchor did not resolve (a LIVE citation read DEAD)"
+  printf 'See `alpha.md §Scoped restart never existed` for it.\n' >> "$d/corpus/beta.md"
+  out="$(OC_LAW_CORPUS="$d/corpus" "$0" --verify 2>&1)" || true
+  grep -q 'DEAD-SECTION.*Scoped restart never existed' <<< "$out" \
+    || say "a NON-EXISTENT bold label did not redden (matcher accepts anything)"
+
   if [ "$fails" -gt 0 ]; then echo "selftest: $fails FAILED" >&2; exit 1; fi
-  echo "selftest OK (8 cases)" >&2
+  echo "selftest OK (10 cases)" >&2
   exit 0
 fi
 
