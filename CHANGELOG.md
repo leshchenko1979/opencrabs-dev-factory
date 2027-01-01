@@ -43,6 +43,10 @@ single pass. Pre-existing, non-fatal, and TOOLSMITH's surface — filed rather t
 
 - `920fdefb9` fix(skill) — the withdrawal across the three law surfaces, plus the tool-header
   correction.
+- `2c517c032` chore(receipt) — battery PASS at `920fdefb9`, clean tree: 1284 passed, 0 failed,
+  6 skipped.
+- `4a852e15a` chore(release) — this bump.
+- `2ed64cd10` docs(release) — v0.4.459's own C8 addendum, landed after that sync and carried here.
 ## v0.4.459 — law is placed by its LOADER: `oc-law-point` is the L3 mechanism, and it can no longer lie
 
 Owner order 2027-01-01: *"we need to be aware of the mechanisms that load the files that we create …
