@@ -231,6 +231,67 @@ is_checkout_shaped() {
   [ -f "${1:-}/.git" ] && grep -q '^gitdir:' "$1/.git" 2>/dev/null
 }
 
+# --- WHO OWNS THIS WORKTREE? (check 2 only, factory #468) --------------------
+# Check 2's "registered" half was built from TWO HARDCODED REPOS ($FORK and
+# $SKILL_CHECK) while its on-disk half scanned $WT_PATTERNS — and the profile
+# root in those patterns is a SHARED directory: measured 2027-01-01 06:0x UTC it
+# held worktrees of EIGHT repos (opencrabs 66, opencrabs-dev 15, business-ideas 7,
+# agent-factories 3, redevest-ai 3, ai-antispam 2, miidas 2, notabene 1). The
+# registered side was truncated to the two the check was written for, so the
+# difference read as "11 dir(s) on disk are NOT registered worktrees" and carried
+# an instruction to remove them — all 11 were clean, 0-unpushed, legitimately
+# registered trees of OTHER factories. A lane obeying that instruction deletes
+# another factory's live tree (same class as the 2026-12-31 `worktree remove
+# --prune` sweep of a live sub-agent tree).
+#
+# THE SHAPE CHOSEN: (a) per-candidate owner resolution — read each candidate's
+# own `.git`, collect the DISTINCT owner repos, one `git worktree list` per owner.
+# Rejected (b) globbing `$HOME/*/.git/worktrees` + the two profile roots: that is
+# the SAME defect one level up — a hardcoded list of where the reader expects
+# repos to live. It would still miss a repo whose trees land in `$HOME/oc-wt-*`
+# or in a second profile's worktrees dir, and #407 is precedent that the roots
+# MOVE (148 trees relocated in one order). Shape (a) derives the registered
+# population from the same population being judged, so it cannot name the wrong
+# set of repos — there is no list to go stale.
+#
+# COST (#286/#288: 135 serial git calls, 348 s of a 908 s battery): one
+# `git worktree list` per DISTINCT OWNER — 6 today (opencrabs, opencrabs-dev,
+# business-ideas, ai-antispam, miidas, one standalone clone) against 67 on-disk
+# candidates, never one per candidate. The pointer read is a `sed` and two
+# parameter expansions, no `dirname` fork; `git worktree list` reads a text file
+# per repo and walks no working tree.
+worktree_owner() { # <checkout-shaped dir> -> the repo whose admin dir OWNS it
+  local d="${1:-}" g="" owner=""
+  [ -d "$d" ] || return 1
+  # A `.git` DIRECTORY is a repo's OWN main worktree — a standalone clone that
+  # merely LIVES under a WT_PATTERN (`~/opencrabs-wt/1138-notify-churn` is still
+  # one; HEALTH-CHECKS.md says so). Its owner is itself and `git worktree list`
+  # of it lists it, which is what makes it registered rather than leftover.
+  # `is_git_checkout` still gates it: an EMPTY `.git` dir is not a repo, and must
+  # keep counting as the leftover it is.
+  if [ -d "$d/.git" ]; then
+    is_git_checkout "$d" || return 1
+    printf '%s\n' "$d"; return 0
+  fi
+  [ -f "$d/.git" ] || return 1
+  g="$(sed -n 's/^gitdir:[[:space:]]*//p' "$d/.git" 2>/dev/null | head -1)"
+  [ -n "$g" ] || return 1
+  case "$g" in
+    /*) ;;
+    *) g="$d/$g" ;;   # a relative `gitdir:` is relative to the tree itself
+  esac
+  # The admin dir of a LINKED worktree is `<owner>/.git/worktrees/<name>`; the
+  # `worktrees` component is the discriminator, so a SUBMODULE pointer
+  # (`<super>/.git/modules/<name>`) is not mistaken for one.
+  g="${g%/*}"                                     # <owner>/.git/worktrees
+  [ "${g##*/}" = "worktrees" ] || return 1
+  owner="${g%/*}"                                 # <owner>/.git
+  owner="$(cd "$owner" 2>/dev/null && pwd -P)" || return 1
+  [ -n "$owner" ] || return 1
+  is_git_checkout "$owner" || return 1
+  printf '%s\n' "$owner"
+}
+
 # --- the RESIDUE CENSUS (check 6, factory #226) -------------------------------
 # Check 6 measured checkout cleanliness with `git status --porcelain`, and
 # porcelain is structurally blind to two whole residue classes:
@@ -2554,9 +2615,13 @@ fi
 if is_class_active "git_vcs"; then
   # 2. Orphaned / unregistered worktrees
   if is_git_checkout "$FORK"; then
-    reg="$( { git -C "$FORK" worktree list 2>/dev/null | tail -n +2 | awk '{print $1}'; \
-              is_git_checkout "$SKILL_CHECK" && git -C "$SKILL_CHECK" worktree list 2>/dev/null | tail -n +2 | awk '{print $1}'; } | sort -u )"
-    n_reg="$(printf '%s\n' "$reg" | grep -c . || true)"
+    # ENUMERATE FIRST, then build the registered set FROM the enumeration (#468).
+    # The old order was the defect: it named two repos and then compared their
+    # lists against a directory that holds eight repos' trees. Mediated by
+    # `worktree_owner`, the registered population now comes from every repo that
+    # OWNS a candidate — there is no repo list to go stale, and the cost is one
+    # `git worktree list` per DISTINCT owner (6 today, 67 candidates) instead of
+    # one per candidate (#286/#288).
     ondisk_list=()
     for p in $WT_PATTERNS; do
       [ -d "$p" ] || continue
@@ -2565,6 +2630,34 @@ if is_class_active "git_vcs"; then
     done
     ondisk="$(printf '%s\n' "${ondisk_list[@]}" | sort -u)"
     n_disk="$(printf '%s\n' "$ondisk" | grep -c . || true)"
+    # DISTINCT owners of those candidates. `$FORK` and `$SKILL_CHECK` are added
+    # unconditionally: a repo with ZERO linked worktrees on disk still REGISTERS
+    # the ones that were deleted from disk, and those must stay countable as
+    # "missing on disk" rather than vanishing from both sides of the diff.
+    _wt_owners="$( { worktree_owner "$FORK" 2>/dev/null
+                     worktree_owner "$SKILL_CHECK" 2>/dev/null
+                     while IFS= read -r _wtp; do
+                       [ -n "$_wtp" ] || continue
+                       worktree_owner "$_wtp" 2>/dev/null
+                     done <<EOF_OWN
+$ondisk
+EOF_OWN
+                   } | sort -u )"
+    reg="$(while IFS= read -r _wto; do
+             [ -n "$_wto" ] || continue
+             is_git_checkout "$_wto" || continue
+             # `--porcelain`, and `sed -n 's/^worktree //p'`: the old
+             # `tail -n +2 | awk '{print $1}'` was the CLASS-4 shape this tool
+             # elsewhere warns about (#226) — it also parsed the MAIN worktree
+             # away, so a bare repo's own checkout could never be seen as
+             # registered. The main worktree IS a registered path.
+             git -C "$_wto" worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p'
+           done <<EOF_REG
+$_wt_owners
+EOF_REG
+          )"
+    reg="$(printf '%s\n' "$reg" | sort -u)"
+    n_reg="$(printf '%s\n' "$reg" | grep -c . || true)"
     orphan="$(comm -13 <(printf '%s\n' "$reg") <(printf '%s\n' "$ondisk") | grep -c . || true)"
     if [ "${orphan:-0}" -gt 0 ]; then
       add_finding 2 QUIRK orphan-worktrees "$orphan dir(s) on disk are NOT registered worktrees ($n_disk on disk vs $n_reg registered) — remove via tools/git/oc-wt, never rm -rf"
