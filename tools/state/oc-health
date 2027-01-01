@@ -575,9 +575,23 @@ selftest_impl() {
   GC_LOOSE_OVERRIDE=64; RC=0; OUT="$(run --all 2>&1)" || RC=$?
   chk "state-gc-loose-under-threshold-rc0" 0 "$RC"
   case "$OUT" in *"state-gc-loose"*) bad "state-gc-loose-under-threshold-no-finding: $OUT" ;; *) ok ;; esac
+  #     (#471) The old leg here asserted LEVEL alone — over the 1 MiB gate and
+  #     red — which is the predicate this fix removes: an `ok` receipt leaves
+  #     loose at ~0, so bytes on disk above the gate are accumulation since a
+  #     ship, not a refused actuator. Arm (b) now fires only when the newest
+  #     receipt is a SKIP that ITSELF recorded loose at or above the gate, so the
+  #     leg plants exactly that receipt and keeps both directions.
+  printf '%s state-gc skipped (below threshold: 210 loose objs / 70000 KiB; gc.auto=6700, min=64 MiB)\n' \
+    "$(date -u -d '-1 hour' +%Y-%m-%dT%H:%M:%SZ)" > "$T/state-gc.log"
   GC_LOOSE_OVERRIDE=1; RC=0; OUT="$(run --all 2>&1)" || RC=$?
-  chk "state-gc-loose-over-threshold-rc1" 1 "$RC"
-  case "$OUT" in *"state-gc-loose"*) ok ;; *) bad "state-gc-loose-over-threshold-finding: $OUT" ;; esac
+  chk "state-gc-loose-over-gate-skip-above-rc1" 1 "$RC"
+  case "$OUT" in *"state-gc-loose"*) ok ;; *) bad "state-gc-loose-over-gate-skip-above-finding: $OUT" ;; esac
+  #     Same receipt, and the SAME bytes, against the 64 MiB gate the repo is
+  #     under: clean. Only the declared threshold moved, so the leg proves the
+  #     comparison and not the fixture.
+  GC_LOOSE_OVERRIDE=64; RC=0; OUT="$(run --all 2>&1)" || RC=$?
+  chk "state-gc-loose-under-threshold-rc0-skip-receipt" 0 "$RC"
+  case "$OUT" in *"state-gc-loose"*) bad "state-gc-loose-under-threshold-skip-no-finding: $OUT" ;; *) ok ;; esac
   GC_LOOSE_OVERRIDE=
   # (d) ABSENT log is a NOTE, never a finding: a profile that has never shipped
   #     has no receipts, and reporting that as a defect would be the "unset
@@ -2162,18 +2176,47 @@ fi
 #       540,584 KiB and the run that finally fired reclaimed 527 MiB / 1,881
 #       objs — 5.5x the largest prior reclaim. 48h fires on that class of outage
 #       and stays quiet on a normal shipping day.
-#   (b) CONSEQUENCE — is the repo fat RIGHT NOW? `git count-objects -v` on the
-#       state repo, the same read the actuator gates on. This arm exists because
-#       the log CANNOT answer it: every receipt's `loose A -> B KiB` is the value
-#       AT THE TIME OF THAT RUN, and after a successful gc it is 0 — so a log
-#       whose newest line is a month old reports 0 KiB loose and a repo that has
-#       since grown half a gigabyte reads clean. The monitor measures the object
-#       database, not the memory of measuring it.
+#   (b) RECLAMATION, not LEVEL (factory #471 — this arm's SECOND defect). The
+#       arm used to compare the state repo's loose bytes against the SAME 64 MiB
+#       gate the actuator fires on (`min_mib`, tools/ship/oc-ship:3118), and
+#       against no baseline: it accused the trigger of not having fired at
+#       exactly the value at which the trigger is configured to fire, so the only
+#       instant it could be quiet was the instant the actuator would have fired.
+#       Measured live: the repo accumulates 22.4 MiB/h (two windows, +240324
+#       KiB/10.83h and +140716 KiB/5.94h), so the gate is crossed in 2.9h, while
+#       the actuator only runs inside a ship and the ship gap is median 5.2h,
+#       max 85.2h. The receipts show the actuator behaving CORRECTLY:
+#       2027-01-01T15:37:43Z `state-gc skipped (below threshold: 180 loose objs /
+#       65020 KiB; gc.auto=6700, min=64 MiB)` — 516 KiB short, a right skip — and
+#       140716 KiB two hours later. Firing on that is a finding the owner cannot
+#       act on, once per run, forever.
+#       So the arm now asks the only question IT can answer — did the actuator
+#       DECLINE WHILE OVER ITS OWN GATE? — and takes its baseline from the
+#       actuator's receipt, because the receipt's `loose A -> B KiB` is the only
+#       record of what the actuator actually did:
+#         · current loose >= gate AND the newest receipt is a `skipped` whose own
+#           recorded loose figure is also >= gate → `state-gc-loose` fires: a
+#           genuine under-fire (the actuator refused while above its gate).
+#         · current loose >= gate and the newest receipt is NOT such a skip (an
+#           `ok`, which leaves loose at ~0) → accumulation since the last gc,
+#           which is the CADENCE arm's question at 48h. A clean line names the
+#           accumulation here and points there: one condition is never reported
+#           twice from two arms.
+#       The comparison basis is the CHECK's `GC_LOOSE_MIB`, read out of the
+#       receipt's `N loose objs / M KiB` (present in BOTH skip forms — the
+#       below-threshold one and the gc.auto=0 one, the latter carrying no
+#       `min=`), NOT out of the receipt's `min=` field: `min=` is the ACTUATOR's
+#       gate and a skip is by construction recorded below it, so comparing the
+#       two would make the predicate unreachable instead of discriminating.
 #
 # Both are rc-bearing REPORT findings (the tool's rc 1 class): a stale backstop is
 # a real defect, not an observation. An ABSENT log is a note, never a finding — a
 # profile that has never shipped has no receipts and that is not a defect.
 if [ -d "$STATE" ]; then
+  # What the NEWEST receipt claims happened. Arm (a) words its clean line from
+  # it (a skip is not a run) and arm (b) needs it as the baseline it judges
+  # against (#471), so it is parsed once, here, and read by both.
+  gc_last=""; gc_last_kind=""
   # (a) cadence
   if [ -r "$STATE_GC_LOG" ]; then
     # tail -1 of the receipt lines: the log is append-only and the runner stamps
@@ -2185,6 +2228,11 @@ if [ -d "$STATE" ]; then
       gc_ts="${gc_last%% *}"
       gc_epoch="$(date -u -d "$gc_ts" +%s 2>/dev/null || echo "")"
       case "$gc_last" in
+        *" state-gc skipped"*) gc_last_kind="skipped" ;;
+        *" state-gc ok"*)      gc_last_kind="ok" ;;
+        *" state-gc FAILED"*)  gc_last_kind="failed" ;;
+      esac
+      case "$gc_last" in
         *" state-gc FAILED"*)
           add_finding 0 REPORT state-gc-failed "newest state-gc receipt is a FAILURE (${gc_ts}): $(printf '%s' "$gc_last" | cut -c1-160)"
           ;;
@@ -2194,7 +2242,12 @@ if [ -d "$STATE" ]; then
       else
         gc_age_h=$(( ( $(date +%s) - gc_epoch ) / 3600 ))
         if [ "$gc_age_h" -ge "$GC_CADENCE_H" ]; then
-          add_finding 0 REPORT state-gc-stale "state-gc last ran ${gc_age_h}h ago (${gc_ts}), cadence ${GC_CADENCE_H}h — housekeeping is a side effect of shipping, so no chain has shipped in that window; the state repo grows unwatched"
+          add_finding 0 REPORT state-gc-stale "state-gc last receipt is ${gc_age_h}h old (${gc_ts}), cadence ${GC_CADENCE_H}h — housekeeping is a side effect of shipping, so no chain has shipped in that window; the state repo grows unwatched"
+        elif [ "$gc_last_kind" = "skipped" ]; then
+          # #471: a below-threshold skip is NOT housekeeping. Stamping `ran 2h
+          # ago` off one reports a deliberate no-op as work that happened, and
+          # puts this arm in contradiction with arm (b) in the SAME run.
+          clean_line "state-gc: newest receipt is a SKIP ${gc_age_h}h ago (cadence ${GC_CADENCE_H}h) — the actuator is alive, compared and declined, so no gc ran"
         else
           clean_line "state-gc: ran ${gc_age_h}h ago (cadence ${GC_CADENCE_H}h)"
         fi
@@ -2216,10 +2269,37 @@ if [ -d "$STATE" ]; then
       [ -n "$gc_loose_kib" ] || gc_loose_kib=0
       [ -n "$gc_loose_n" ] || gc_loose_n=0
       gc_min_kib=$(( GC_LOOSE_MIB * 1024 ))
-      if [ "$gc_loose_kib" -ge "$gc_min_kib" ]; then
-        add_finding 0 REPORT state-gc-loose "state repo holds ${gc_loose_kib} KiB in ${gc_loose_n} loose object(s) (threshold ${GC_LOOSE_MIB} MiB) — the byte-aware trigger has not fired, so the backstop is not keeping up"
-      else
+      if [ "$gc_loose_kib" -lt "$gc_min_kib" ]; then
         clean_line "state-gc: ${gc_loose_n} loose obj(s) / ${gc_loose_kib} KiB (threshold ${GC_LOOSE_MIB} MiB)"
+      else
+        # Over the gate. The ONLY thing that makes it this arm's finding is the
+        # actuator's own receipt saying it looked and declined while also over
+        # the gate (#471).
+        gc_skip_kib=""
+        if [ "$gc_last_kind" = "skipped" ]; then
+          gc_skip_kib="$(printf '%s\n' "$gc_last" | sed -n 's/.*loose objs \/ \([0-9][0-9]*\) KiB.*/\1/p')"
+          case "$gc_skip_kib" in ''|*[!0-9]*) gc_skip_kib="" ;; esac
+        fi
+        gc_declined_over_gate=0
+        [ -n "$gc_skip_kib" ] && [ "$gc_skip_kib" -ge "$gc_min_kib" ] && gc_declined_over_gate=1
+        if [ "$gc_declined_over_gate" = "1" ]; then
+          add_finding 0 REPORT state-gc-loose "state repo holds ${gc_loose_kib} KiB in ${gc_loose_n} loose object(s) (threshold ${GC_LOOSE_MIB} MiB) and the newest state-gc receipt is a SKIP that itself recorded ${gc_skip_kib} KiB — the actuator declined while above the check's gate, so the backstop is not keeping up (receipt: $(printf '%s' "$gc_last" | cut -c1-120))"
+        elif [ "$gc_last_kind" = "skipped" ]; then
+          # A skip that recorded a loose figure BELOW the gate is the actuator
+          # behaving correctly (live 2027-01-01T15:37:43Z: 65020 KiB, 516 KiB
+          # short) — the growth since is accumulation, and the cadence arm owns
+          # the no-ship window. Not this arm's finding. A skip with NO parseable
+          # figure cannot be judged at all, and says so rather than reading clean.
+          if [ -n "$gc_skip_kib" ]; then
+            clean_line "state-gc: ${gc_loose_n} loose obj(s) / ${gc_loose_kib} KiB is over the ${GC_LOOSE_MIB} MiB gate, but the newest receipt is a skip that recorded ${gc_skip_kib} KiB — BELOW it, so the actuator declined correctly; this is accumulation since the last gc and the cadence arm owns the no-ship window (${GC_CADENCE_H}h)"
+          else
+            add_note state-gc-unobserved "newest state-gc receipt is a skip with no parseable loose figure ('N loose objs / M KiB'), so whether the actuator declined ABOVE or BELOW the ${GC_LOOSE_MIB} MiB gate cannot be answered — the state repo holds ${gc_loose_kib} KiB in ${gc_loose_n} loose object(s)"
+          fi
+        elif [ "$gc_last_kind" = "failed" ]; then
+          clean_line "state-gc: ${gc_loose_n} loose obj(s) / ${gc_loose_kib} KiB is over the ${GC_LOOSE_MIB} MiB gate; the newest receipt is a FAILURE, reported above as its own finding"
+        else
+          clean_line "state-gc: ${gc_loose_n} loose obj(s) / ${gc_loose_kib} KiB is over the ${GC_LOOSE_MIB} MiB gate and no receipt records a skip above it (last: ${gc_last_kind:-none}) — accumulation since the last gc, not a refused actuator; the cadence arm owns the no-ship window (${GC_CADENCE_H}h)"
+        fi
       fi
     fi
   fi
