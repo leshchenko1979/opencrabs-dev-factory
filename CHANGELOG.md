@@ -37,7 +37,10 @@ are false: its matcher over-captures trailing prose, so `hq.md §Duty 4 reaches 
 `reference-fleet-reload.md §Post-compaction) in full` are read as section NAMES. Both anchors exist —
 positive control: `## Duty 4 —` at `hq.md:171`, the `[LANE]` heading in `reference-fleet-reload.md`.
 Same over-capture class that once made `oc-law-point --verify` report 45 phantom dead citations in a
-single pass. Pre-existing, non-fatal, and TOOLSMITH's surface — filed rather than patched from here.
+single pass. Pre-existing, non-fatal, and TOOLSMITH's surface — filed rather than patched from here:
+[#470](https://github.com/leshchenko1979/opencrabs-dev-factory/issues/470), parented to #398, which
+bounded only the comma and left the word boundary (#398 fixed a span ending at `, and 17 (build
+triggers) in`; neither finding here carries a comma).
 
 ### Bundled in this range
 
