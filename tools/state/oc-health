@@ -283,9 +283,17 @@ worktree_owner() { # <checkout-shaped dir> -> the repo whose admin dir OWNS it
   # The admin dir of a LINKED worktree is `<owner>/.git/worktrees/<name>`; the
   # `worktrees` component is the discriminator, so a SUBMODULE pointer
   # (`<super>/.git/modules/<name>`) is not mistaken for one.
+  g="${g%/}"
   g="${g%/*}"                                     # <owner>/.git/worktrees
   [ "${g##*/}" = "worktrees" ] || return 1
-  owner="${g%/*}"                                 # <owner>/.git
+  owner="${g%/*}"                                 # <owner>/.git (or a bare repo)
+  # Normalised to the repo's TOPLEVEL so the owner set dedupes against `$FORK`
+  # and `$SKILL_CHECK`, which are toplevels: without this the same repo would
+  # enter the set twice (`<repo>` and `<repo>/.git`) and pay two
+  # `git worktree list` calls for one answer. A BARE repo keeps its `.git`-named
+  # directory — the `*/.git` suffix only matches a real ADMIN dir, and a bare
+  # repo works as a `git -C` target as it stands.
+  case "$owner" in */.git) owner="${owner%/.git}" ;; esac
   owner="$(cd "$owner" 2>/dev/null && pwd -P)" || return 1
   [ -n "$owner" ] || return 1
   is_git_checkout "$owner" || return 1
@@ -913,6 +921,71 @@ print(m.group(1) if m else "none")
   case "$OUT" in *"1 on disk"*) ok ;; *) bad "git70-linked-counted-on-disk: $OUT" ;; esac
   rm -rf "$T/wt/stray70"
   git -C "$T/fork" worktree remove --force "$T/wt/linked" >/dev/null 2>&1
+
+  # 9d-ter. factory #468 — CHECK 2's REGISTERED POPULATION WAS TWO HARDCODED
+  #     REPOS while its on-disk half scanned $WT_PATTERNS, whose profile root is
+  #     a SHARED directory. Measured live 2027-01-01 06:0x UTC: 8 repos' trees in
+  #     one dir, `n_reg=82 n_disk=67 orphan=12`, and ALL 12 were clean,
+  #     0-unpushed, legitimately registered trees of business-ideas / ai-antispam
+  #     / miidas. The finding carries "remove via tools/git/oc-wt" — so obeying it
+  #     deletes another factory's live tree.
+  #     (a) A worktree registered in a THIRD repo (neither $FORK nor
+  #         $SKILL_CHECK) must NOT read as an orphan. THE DISCRIMINATOR.
+  mkdir -p "$T/repo468"
+  git -C "$T/repo468" init -q 2>/dev/null
+  git -C "$T/repo468" config user.email t@t; git -C "$T/repo468" config user.name t
+  echo z > "$T/repo468/f"; git -C "$T/repo468" add -A >/dev/null 2>&1
+  git -C "$T/repo468" commit -qm init >/dev/null 2>&1
+  git -C "$T/repo468" worktree add -q "$T/wt/third468" -b third468 >/dev/null 2>&1
+  chk "468-third-repo-wt-fixture" "true" \
+    "$([ -f "$T/wt/third468/.git" ] && echo true || echo false)"
+  RC=0; OUT="$(run --class git_vcs 2>&1)" || RC=$?
+  chk "468-third-repo-worktree-not-an-orphan-rc0" 0 "$RC"
+  case "$OUT" in *"orphan-worktrees"*) bad "468-third-repo-wt-reported-as-orphan: $OUT" ;; *) ok ;; esac
+  #     the clean line must show the owner DISCOVERED, not the check switched off:
+  #     "1 on disk" is the on-disk half still enumerating, and the registered
+  #     count must be non-zero — a neutered check would print neither.
+  case "$OUT" in *"worktrees: "*"registered, 1 on disk, 0 orphans"*) ok \
+    ;; *) bad "468-third-repo-clean-line: $OUT" ;; esac
+  #     (b) POSITIVE CONTROL — a GENUINE orphan, in the SAME directory, on the
+  #         SAME sweep: a dir whose `.git` POINTER names a well-formed admin path
+  #         that no repo actually lists. If the fix had silenced the check, this
+  #         arm could not go red.
+  mkdir -p "$T/wt/ghost468"
+  printf 'gitdir: %s\n' "$T/repo468/.git/worktrees/ghost468" > "$T/wt/ghost468/.git"
+  RC=0; OUT="$(run --class git_vcs 2>&1)" || RC=$?
+  chk "468-genuine-orphan-still-rc1" 1 "$RC"
+  case "$OUT" in *"orphan-worktrees"*) ok ;; *) bad "468-genuine-orphan-unreported: $OUT" ;; esac
+  #     exactly ONE orphan named (the ghost), not the whole directory: the count
+  #     is what distinguishes a working diff from a check that flags everything.
+  case "$OUT" in *"1 dir(s) on disk are NOT registered"*) ok ;; *) bad "468-genuine-orphan-count: $OUT" ;; esac
+  rm -rf "$T/wt/ghost468"
+  #     (c) MUTATION CONTROL — with the discovery reverted to the two hardcoded
+  #         repos, arm (a) must REDDEN. Neutering is done in a COPY beside the
+  #         real tool (TOOLS_DIR resolves from the script's own path), never in
+  #         place. The mutation replaces the per-candidate owner lookup with a
+  #         no-op, which leaves `_wt_owners` at `$FORK` + `$SKILL_CHECK` — the
+  #         pre-fix population exactly.
+  MUT="$TOOLS_DIR/state/.mutant-health-468-$$"
+  if sed 's#worktree_owner "\$_wtp" 2>/dev/null#:#' "$SELF" > "$MUT" 2>/dev/null \
+     && ! grep -qF 'worktree_owner "$_wtp" 2>/dev/null' "$MUT"; then
+    MRC=0; MOUT="$(OC_HEALTH_REAP_ROW=0 \
+      OC_HEALTH_STATE="$T/state" OC_HEALTH_TMP_GLOB="$T/tmp/oc-*" OC_HEALTH_TMP2_GLOB="$T/tmp2/tmp.*" OC_HEALTH_TMP3_GLOB="$T/tmp3/tmp.*" OC_HEALTH_DB="$T/db.sqlite" \
+      OC_HEALTH_SKILL_DIR="$T/skill" OC_HEALTH_FORK="$T/fork" OC_HEALTH_WT_PATTERNS="$T/wt/*" \
+      OC_HEALTH_LOG="$T/tools.log" OC_HEALTH_DAEMON_LOG_DIR="$T/logs" OC_HEALTH_DETACHED_DIR="$T/detached" \
+      OC_HEALTH_DISK_PCT=10 OC_HEALTH_ROTATION_FILE="$T/state/health-rotation.json" OC_HEALTH_SKIP_VERSION=1 \
+      OC_HEALTH_PROFILES_TOML="$T/profiles.toml" OC_HEALTH_HOMES_DIR="$T/homes" \
+      OC_HEALTH_STATE_GC_LOG="$T/state-gc.log" OC_HEALTH_GC_STATE="$T/gcrepo" OC_HEALTH_GC_LOOSE_MIB=64 \
+      bash "$MUT" --class git_vcs 2>&1)" || MRC=$?
+    rm -f "$MUT"
+    chk "CONTROL: 468 discovery reverted -> third-repo worktree reads rc 1" 1 "$MRC"
+    case "$MOUT" in *"orphan-worktrees"*) ok ;; *) bad "CONTROL: 468 mutant did not report the third-repo tree: $MOUT" ;; esac
+  else
+    rm -f "$MUT"
+    bad "CONTROL: could not revert the #468 owner discovery"
+  fi
+  git -C "$T/repo468" worktree remove --force "$T/wt/third468" >/dev/null 2>&1
+  rm -rf "$T/repo468" "$T/wt/third468"
 
   # 9d-bis. #407: the DEFAULT WT_PATTERNS. The owner moved all 148 linked
   #     worktrees to $HOME/.opencrabs/profiles/<profile>/worktrees/, and the
