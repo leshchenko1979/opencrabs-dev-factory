@@ -108,6 +108,7 @@ TOOLS = [
     ("oc-issue-log",            120),   #   9.9 s
     ("oc-audit-ship",           120),   #   2.9 s  benign stderr, rc 0
     ("oc-tg-audit",             120),   #   0.9 s  benign stderr, rc 0
+    ("oc-law-point",            120),   #   2.8 s  benign stderr, verdict on stderr
     ("oc-rebase-safety",        120),   #   4.1 s  success line on STDERR
     ("oc-roster",               180),   #   7.0 s
     ("oc-watcher-audit",        180),   #   7.9 s

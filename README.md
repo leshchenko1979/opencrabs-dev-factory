@@ -29,7 +29,7 @@ This README is the repo map; **SKILL.md is the law.** Where they disagree, SKILL
 | `session-notify.md` | `session_notify` TOOL mechanics — split from SKILL.md v0.4.262 (the delivery LAW stays in fleet-directives) |
 | `environment.md` | Shared environment facts for `~/opencrabs` — split from SKILL.md v0.4.262 |
 | `CHANGELOG.md` | Version history, **newest entry FIRST** |
-| `tools/` | The `oc-*` tool fleet, grouped one level per KIND — the group list is `ls tools/`; layout law: `SKILL.md §Directory layout` |
+| `tools/` | The `oc-*` tool fleet, grouped one level per KIND — the group list is `ls tools/`; layout law: `SKILL.md §Canonical tooling (v0.4.12, PROCESS-TOOL ownership)` → its Directory layout paragraph |
 | `tools/instruments/` | Corpus-agnostic analysis instruments — NOT fleet tools, so they carry no `oc-*` name |
 | `tools/lib/` | Shared shell libs: `oc-log.sh` (journal + rc register + flood guard), `oc-embed.sh` (job-embed decoder) |
 | `tools/docs/RC-CONTRACT.md` | SOLE per-tool rc register: fleet conventions + verdict codes (v0.4.78) |

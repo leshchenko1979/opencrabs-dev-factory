@@ -1,0 +1,393 @@
+#!/usr/bin/env bash
+# =============================================================================
+# oc-law-point — the L3 pointer mechanism for factory law (#469).
+#
+# WHY THIS EXISTS
+#   Every .md beside SKILL.md is an AUXILIARY file: catalogued by
+#   discover_aux_files() at skill load, NEVER injected. Reachable only through
+#   section recall (probabilistic) or a "see X.md §Y" pointer (L5 — measurably
+#   broken here: 11 of 162 section citations name a § that does not exist).
+#   Measured 2027-01-01: reference-fleet-delivery.md, cited as canonical from
+#   four files, was opened ZERO times in four days.
+#
+#   A tool RESULT is in context because the call produced it. No pointer to
+#   follow, no recall to fire. That is the whole reason this tool exists: it
+#   hands out a pointer ONLY after proving the target resolves, so the law
+#   arrives through a loader that cannot silently drop it.
+#
+# DOCTRINE (research/law-placement-doctrine.md):
+#   L1 SKILL.md body       guaranteed   — law needed on every turn
+#   L2 globs: frontmatter  forced       — law needed on matching paths
+#   L3 tool output         high         — THIS: situational procedure
+#   L4 aux section recall  probabilistic— reference, history
+#   L5 pointer prose       decays       — never a home for live law
+#
+# Usage:
+#   oc-law-point <term>...        rank corpus sections; prints "path  §Heading"
+#   oc-law-point <situation>      a curated recipe (--situations lists them)
+#   oc-law-point --verify         every "<file>.md §Section" citation resolves?
+#   oc-law-point --placement      the loader table
+#   oc-law-point --selftest
+#
+# Output: TSV "path<TAB>§Heading<TAB>score". Pointers on stdout, verdict on stderr.
+# Exit: 0 found/clean · 1 nothing found OR dead citation(s) · 2 usage
+#       3 corpus unreadable OR enumerated NOTHING (never a vacuous 0)
+# Env: OC_LAW_CORPUS (colon-separated dirs; default: this skill's dir)
+# =============================================================================
+set -u
+set -o pipefail
+# --- oc-root bootstrap: resolve the tools dir at ANY depth (tools/lib/oc-root.sh)
+_oc_r="$(cd "$(dirname "$0")" 2>/dev/null && pwd)" || _oc_r="."; _oc_d="$_oc_r"; while [ "$_oc_r" != "/" ] && [ "$_oc_r" != "." ] && ! { [ -f "$_oc_r/lib/oc-root.sh" ] && [ ! -L "$_oc_r/lib" ]; } && [ "$(basename "$_oc_r")" != "tools" ]; do _oc_r="$(dirname "$_oc_r")"; done
+if [ "$(basename "$_oc_r")" = "tools" ]; then _oc_d="$_oc_r"; fi
+if [ -f "$_oc_r/lib/oc-root.sh" ] && [ ! -L "$_oc_r/lib" ]; then . "$_oc_r/lib/oc-root.sh"; else OC_TOOLS_DIR="$(cd "$_oc_d" && pwd)"; fi
+_OC_LIB="$OC_TOOLS_DIR/lib/oc-log.sh"
+if [ -f "$_OC_LIB" ]; then source "$_OC_LIB"; oc_log_init "oc-law-point" "$@"; else oc_log_init() { :; }; oc_log_extra() { :; }; oc_log_finish() { :; }; oc_log_scan() { return 4; }; oc_log_rotate() { :; }; oc_log_flood_guard() { :; }; fi
+trap 'oc_log_finish $?' EXIT
+
+DEFAULT_CORPUS="$(cd "$OC_TOOLS_DIR/.." 2>/dev/null && pwd)"
+CORPUS="${OC_LAW_CORPUS:-$DEFAULT_CORPUS}"
+
+usage() { [ -n "${1:-}" ] && echo "oc-law-point: $1" >&2; cat >&2 <<'U'
+usage: oc-law-point <term>...          rank corpus sections
+       oc-law-point <situation>        a curated recipe (--situations lists them)
+       oc-law-point --verify           check every "<file>.md §Section" citation
+       oc-law-point --placement        the loader table (L1..L5)
+       oc-law-point --selftest
+Exit: 0 found/clean · 1 nothing found or dead citation(s) · 2 usage · 3 corpus empty/unreadable
+U
+exit 2; }
+
+# ---------------------------------------------------------------------------
+# corpus_files — every .md in every corpus dir. Prints one path per line.
+# Sets _CORPUS_SEEN to the file count so callers can refuse a vacuous run.
+# ---------------------------------------------------------------------------
+_corpus_files() {
+  local d
+  IFS=: read -r -a _dirs <<< "$CORPUS"
+  for d in "${_dirs[@]}"; do
+    [ -d "$d" ] || continue
+    find "$d" -maxdepth 1 -type f -name '*.md' 2>/dev/null | sort
+  done
+  return 0
+}
+
+# _count_lines <text> — never a vacuous 0: a run that walked NO file is rc 3.
+_count_lines() { printf '%s' "$1" | grep -c . || true; }
+
+# ---------------------------------------------------------------------------
+# _emit_sections <file> — one line per heading: <startline><TAB><heading>
+# Depth 2 AND DEEPER. A `##`-only scan reported every citation into a `###`
+# subsection as dead (`SKILL.md §Telegram surface law` is a `###`), which is a
+# false-absence generator — the c31 class this repo has paid for five times.
+# ---------------------------------------------------------------------------
+_emit_sections() {
+  awk '/^#{2,}[ \t]+/{ sub(/^#+[ \t]+/, ""); printf "%d\t%s\n", NR, $0 }' "$1" 2>/dev/null
+}
+
+# ---------------------------------------------------------------------------
+# cmd_search <term>... — rank sections by how many terms hit heading+body.
+# A section scores heading_hits*3 + occurrences, so an exact heading match
+# always outranks a passing mention deep in prose.
+# ---------------------------------------------------------------------------
+cmd_search() {
+  local terms="$*" files f seen
+  files="$(_corpus_files)"
+  seen="$(_count_lines "$files")"
+  if [ "${seen:-0}" -eq 0 ]; then
+    echo "corpus enumerated NOTHING under: $CORPUS" >&2
+    return 3
+  fi
+  local hits
+  hits="$(printf '%s\n' "$files" | while IFS= read -r f; do
+    [ -f "$f" ] || continue
+    # split the file at each "## " heading and score each block in awk
+    OC_LAW_TERMS="$terms" awk -v F="$f" '
+      function lower(s){ return tolower(s) }
+      BEGIN{
+        n=split(lower(ENVIRON["OC_LAW_TERMS"]), T, / +/)
+        for(i=1;i<=n;i++) if(T[i]!="") { nt++; TERMS[nt]=T[i] }
+        ns=0
+      }
+      /^## /{ sub(/^## +/,""); ns++; H[ns]=$0; B[ns]=""; next }
+      { if(ns>0) B[ns]=B[ns] " " $0 }
+      END{
+        for(i=1;i<=ns;i++){
+          hh=0; ob=0
+          lh=lower(H[i]); lb=lower(B[i])
+          for(j=1;j<=nt;j++){
+            t=TERMS[j]
+            if(index(lh,t)>0) hh++
+            c=0; s=lb
+            while((p=index(s,t))>0){ c++; s=substr(s,p+length(t)) }
+            ob+=c
+          }
+          if(hh>0 || ob>0){
+            score=hh*3 + ob
+            printf "%s\t%s\t%d\n", F, H[i], score
+          }
+        }
+      }' "$f"
+  done)"
+  if [ -z "$hits" ]; then
+    echo "no section in ${seen} file(s) mentions: $terms" >&2
+    return 1
+  fi
+  printf '%s\n' "$hits" | sort -t"$(printf '\t')" -k3,3nr | head -20 | \
+    awk -F'\t' '{ printf "%s  §%s\n", $1, $2 }'
+  echo "found $(printf '%s\n' "$hits" | wc -l | tr -d ' ') section(s) in ${seen} file(s); top 20 above" >&2
+  return 0
+}
+
+# _norm <text> — strip markdown emphasis so a citation matches a FORMATTED
+# heading. A heading carrying backticks (`#### STANDING LENS: `brain-scrub` …`)
+# read as DEAD against a plain-text citation, which is a false absence of the
+# exact class this repo has paid for five times. Normalise BOTH sides.
+_norm() { printf '%s' "$1" | tr -d '`*' | tr -s ' ' | sed 's/[[:space:]]*$//'; }
+
+# ---------------------------------------------------------------------------
+# _section_resolves <file> <cited-text> — does the cited section exist?
+# Citations routinely append a qualifier to the heading they mean
+# (`hq.md §Duty 4 — worker polls`, `SKILL.md §Hard rules (CONSENT REGISTER)`),
+# so an exact whole-string match would report a LIVE citation as dead. Try the
+# citation as written, then each shorter clause boundary, and accept the first
+# that matches a real heading as a PREFIX. Never the other way round: a heading
+# prefix read as a whole heading is what makes a dead pointer look alive.
+# ---------------------------------------------------------------------------
+_section_resolves() {
+  local target="$1" cit="$2" heads cand
+  heads="$(_emit_sections "$target" | cut -f2- | while IFS= read -r h; do _norm "$h"; echo; done)"
+  [ -n "$heads" ] || return 1
+  cit="$(_norm "$(printf '%s' "$cit" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')")"
+  for cand in "$cit" \
+              "${cit%% — *}" \
+              "${cit%% - *}" \
+              "${cit%%;*}" \
+              "${cit%%,*}" \
+              "${cit%% (*}"; do
+    cand="$(_norm "$(printf '%s' "$cand" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')")"
+    [ ${#cand} -ge 3 ] || continue
+    printf '%s\n' "$heads" | grep -qiF -- "$cand" && return 0
+  done
+  return 1
+}
+
+# ---------------------------------------------------------------------------
+# cmd_verify — every "<file>.md §Section" citation in the corpus must resolve
+# to a real file AND a real heading. This is the check that would have caught
+# the 11 dangling citations, including editor.md:262 -> reload.md §Post-compaction.
+# ---------------------------------------------------------------------------
+cmd_verify() {
+  local files f dead=0 total=0 seen
+  files="$(_corpus_files)"
+  seen="$(_count_lines "$files")"
+  if [ "${seen:-0}" -eq 0 ]; then
+    echo "corpus enumerated NOTHING under: $CORPUS" >&2
+    return 3
+  fi
+  echo "corpus: ${seen} file(s) under $CORPUS" >&2
+  # HISTORY IS NOT LAW. CHANGELOG.md records what was true at a release date and
+  # its citations are frozen there — "fixing" them would rewrite history, and
+  # failing on them makes every future release red for a reason nobody may act
+  # on. Disclosed SKIP, never a silent one (the oc-vendor-drift rule: unreachable
+  # is not clean). Use --include-history to check it anyway.
+  if [ "${INCLUDE_HISTORY:-0}" = "0" ]; then
+    files="$(printf '%s\n' "$files" | grep -v '/CHANGELOG\.md$')"
+    echo "SKIP: CHANGELOG.md (history, not live law) — --include-history to check" >&2
+  fi
+  local tmpd
+  tmpd="$(mktemp -d)" || return 3
+  printf '%s\n' "$files" | while IFS= read -r f; do
+    # A citation is a BACKTICKED "<file>.md §<section>" — the corpus convention.
+    # Grabbing past the closing backtick swallows trailing prose and then reports
+    # a live section as dead, which is a false-absence generator (c31).
+    grep -oE '`[A-Za-z0-9_.-]+\.md §[^`]+`' "$f" 2>/dev/null | tr -d '`' | while IFS= read -r cit; do
+      local base sec target
+      base="${cit%% §*}"
+      sec="${cit#*§}"
+      # strip surrounding space and any trailing punctuation the prose added
+      sec="$(printf '%s' "$sec" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+      target="$(printf '%s\n' "$files" | grep -F "/$base" | head -1)"
+      if [ -z "$target" ]; then
+        # A citation may legitimately point OUTSIDE this corpus — a brain file
+        # (TOOLS.md, USER.md) or a tool doc. That is not a dead pointer, so it
+        # must not be reported as one; it is DISCLOSED as out of scope. Only a
+        # name that resolves NOWHERE is DEAD-FILE.
+        if [ -f "${HOME}/.opencrabs/profiles/ops/$base" ] || [ -f "${HOME}/.opencrabs/$base" ]; then
+          printf 'OUTSIDE-CORPUS\t%s\t%s (resolves in the brain dir, not scanned)\n' "${f#$CORPUS/}" "$cit"
+        else
+          printf 'DEAD-FILE\t%s\t%s\n' "${f#$CORPUS/}" "$cit"
+        fi
+        continue
+      fi
+      if ! _section_resolves "$target" "$sec"; then
+        printf 'DEAD-SECTION\t%s\t%s\n' "${f#$CORPUS/}" "$cit"
+      fi
+    done
+  done > "$tmpd/out"
+  total="$(wc -l < "$tmpd/out" | tr -d ' ')"
+  dead="$(grep -c -E '^DEAD-(FILE|SECTION)' "$tmpd/out" || true)"
+  local outside
+  outside="$(grep -c '^OUTSIDE-CORPUS' "$tmpd/out" || true)"
+  [ "${outside:-0}" -gt 0 ] && echo "DISCLOSED: ${outside} citation(s) resolve outside this corpus (brain files) — not dead" >&2
+  if [ "${dead:-0}" -gt 0 ]; then
+    grep -E '^DEAD-' "$tmpd/out" | sort | head -40
+    [ "$dead" -gt 40 ] && echo "... $((dead - 40)) more" >&2
+    echo "VERIFY FAIL — $dead unresolved citation(s)" >&2
+    rm -rf "$tmpd"
+    return 1
+  fi
+  rm -rf "$tmpd"
+  echo "VERIFY OK — every citation resolves" >&2
+  return 0
+}
+
+# ---------------------------------------------------------------------------
+# cmd_situation <name> — curated recipes. This is what L3 is FOR: a situation
+# an agent can name but whose procedure is too situational for L1 and too
+# important for L5.
+# ---------------------------------------------------------------------------
+cmd_situation() {
+  case "${1:-}" in
+    tg-link)
+      cat <<'R'
+SITUATION: a Telegram link was handed to you (t.me/... or -100...)
+
+STEP 1  Resolve the link to its owning session — do NOT hand-convert it.
+        tg_session(link="https://t.me/c/3936827469/129570")
+        Returns JSON: session id, profile, topic, channel_messages row id,
+        chat message id. Exit 0 found / 1 not bound / 2 unparseable.
+        Add all_profiles=true when the chat belongs outside default/ops/family.
+
+STEP 2  Read the thread with the ids STEP 1 returned:
+        tg_get_messages(chat_id=<chat>, reply_to_id=<topic>)
+        Never guess chat_id or thread: a 3-number t.me/c/<internal>/<topic>/<msg>
+        link carries a TOPIC, a 2-number one does not, and username links
+        (t.me/<username>/...) are UNRESOLVABLE — pass the numeric chat id.
+
+WHY a tool and not a rule: tg_session is enabled, needs no approval, is banned
+nowhere — and was named in ZERO law files, then called once in its lifetime.
+The gap was routing, never capability (#469).
+R
+      return 0 ;;
+    *)
+      echo "unknown situation: ${1:-} (try: tg-link)" >&2
+      return 2 ;;
+  esac
+}
+
+cmd_placement() {
+  cat <<'P'
+THE FIVE LOADERS — place law by the mechanism that carries it, never by owner
+
+  L1  SKILL.md body          guaranteed    law needed EVERY turn of the role
+  L2  globs: frontmatter     forced        law needed when touching a path
+  L3  oc-* tool output       high          situational procedure  <-- this tool
+  L4  aux-.md section recall probabilistic reference, history, incident prose
+  L5  "see X.md §Y" prose    decays        NEVER a home for live law
+
+Every .md beside SKILL.md is CATALOGUED, not loaded: discover_aux_files()
+lists it at skill load and injects nothing. Catalogued is not loaded.
+
+L1 CEILING: SKILL.md is 31,444 B against a 32 KiB cap — 1,324 B headroom.
+"Put it in the main file" is correct and CANNOT SCALE. That is why L3 exists.
+
+Decision order: every turn -> L1 · matching paths -> L2 · detectable situation
+-> L3 (point the router at the SCRIPT, never at the file) · rarely, read once
+-> L4 · anything else -> not law: archive or delete.
+P
+  return 0
+}
+
+# ---------------------------------------------------------------------------
+# --selftest: fixture corpus, both directions, plus the controls that make a
+# green meaningful — a search that finds nothing must say so (rc 1), an empty
+# corpus must NOT be a vacuous 0 (rc 3), and a dead citation must be caught
+# while a live one in the SAME run passes.
+# ---------------------------------------------------------------------------
+if [ "${1:-}" = "--selftest" ]; then
+  d="$(mktemp -d)" || exit 3
+  trap '_rc=$?; rm -rf "$d"; oc_log_finish "$_rc"' EXIT
+  mkdir -p "$d/corpus"
+  cat > "$d/corpus/alpha.md" <<'A'
+# Alpha
+
+## Delivery discipline
+Cross-lane messages: turn-end is the default tier; now is retired.
+
+## Unrelated heading
+Nothing to see.
+A
+  cat > "$d/corpus/beta.md" <<'B'
+# Beta
+
+## Citing a live section
+See `alpha.md §Delivery discipline` for the tier rules.
+B
+  fails=0
+  say() { echo "selftest: $*" >&2; fails=$((fails + 1)); }
+
+  # 1. a term present in one section -> that section, by name
+  out="$(OC_LAW_CORPUS="$d/corpus" "$0" delivery 2>/dev/null)" || true
+  grep -q 'alpha.md  §Delivery discipline' <<< "$out" || say "search missed the live section: $out"
+
+  # 2. a term in NO section -> rc 1, never a silent 0
+  OC_LAW_CORPUS="$d/corpus" "$0" zzznotpresent >/dev/null 2>&1
+  [ $? -eq 1 ] || say "absent term did not exit 1"
+
+  # 3. EMPTY corpus -> rc 3, never a vacuous 0 (the oc-vendor-drift rule)
+  mkdir -p "$d/empty"
+  OC_LAW_CORPUS="$d/empty" "$0" anything >/dev/null 2>&1
+  [ $? -eq 3 ] || say "empty corpus did not exit 3"
+
+  # 4. a LIVE citation verifies clean
+  OC_LAW_CORPUS="$d/corpus" "$0" --verify >/dev/null 2>&1
+  [ $? -eq 0 ] || say "live citation did not verify"
+
+  # 5. a DEAD section is caught, and NAMED
+  cat >> "$d/corpus/beta.md" <<'B'
+See `alpha.md §Section that does not exist` for details.
+B
+  out="$(OC_LAW_CORPUS="$d/corpus" "$0" --verify 2>&1)"; rc=$?
+  [ $rc -eq 1 ] || say "dead section did not exit 1 (rc=$rc)"
+  grep -q 'DEAD-SECTION' <<< "$out" || say "dead section not reported"
+  grep -q 'Section that does not exist' <<< "$out" || say "dead section not NAMED"
+
+  # 6. a DEAD FILE is caught too — a citation to a file that is gone
+  cat >> "$d/corpus/beta.md" <<'B'
+See `nosuchfile.md §Anything` for details.
+B
+  out="$(OC_LAW_CORPUS="$d/corpus" "$0" --verify 2>&1)" || true
+  grep -q 'DEAD-FILE' <<< "$out" || say "dead file not reported as DEAD-FILE"
+
+  # 7. control: a citation whose file exists but is the WRONG one still fails —
+  #    proves the check reads content, not just filenames
+  sed -i 's/nosuchfile\.md/alpha.md/' "$d/corpus/beta.md"
+  out="$(OC_LAW_CORPUS="$d/corpus" "$0" --verify 2>&1)" || true
+  grep -qc 'DEAD-SECTION' <<< "$out" >/dev/null || say "wrong-file citation not caught"
+
+  # 8. --placement and a situation both answer, and --help is rc 0 (house law)
+  "$0" --placement >/dev/null 2>&1 || say "--placement failed"
+  "$0" tg-link 2>/dev/null | grep -q 'tg_session' || say "tg-link recipe names no tool"
+  "$0" --help >/dev/null 2>&1; [ $? -eq 0 ] || say "--help is not rc 0"
+  "$0" >/dev/null 2>&1; [ $? -eq 2 ] || say "no args is not rc 2"
+  "$0" --bogus >/dev/null 2>&1; [ $? -eq 2 ] || say "unknown flag is not rc 2"
+
+  if [ "$fails" -gt 0 ]; then echo "selftest: $fails FAILED" >&2; exit 1; fi
+  echo "selftest OK (8 cases)" >&2
+  exit 0
+fi
+
+# ---------------------------------------------------------------------------
+# dispatch
+# ---------------------------------------------------------------------------
+[ $# -gt 0 ] || usage
+case "$1" in
+  -h|--help) echo "usage: oc-law-point <term>... | <situation> | --verify | --placement | --selftest"; echo "Exit: 0 found/clean / 1 nothing found or dead citation / 2 usage / 3 corpus empty"; exit 0 ;;
+  --verify) shift; [ "${1:-}" = "--include-history" ] && INCLUDE_HISTORY=1; cmd_verify ;;
+  --placement) shift; cmd_placement ;;
+  --situations) echo "tg-link" ; exit 0 ;;
+  -*) usage "unknown flag: $1" ;;
+  *)
+    if cmd_situation "$1" 2>/dev/null; then exit 0; fi
+    cmd_search "$@" ;;
+esac

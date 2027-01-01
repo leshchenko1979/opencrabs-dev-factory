@@ -407,7 +407,7 @@ Discipline this clause adds:
 
 The landed term exists to keep **already-built** work out of editor dispatch — NOT to gate closure on a filing. Without it every such issue reads `unclaimed AND vetted` → DISPATCHABLE, and the sweep re-wires work that is already built. **With the term present the two sets are disjoint by construction:** an issue whose work already landed in fork `main` is never dispatched for implementation.
 
-**What closes it (owner ruling 2026-11-12):** behaviour verified on the live binary — the same finish line as everywhere else (`editor.md §Completion Definition`). A landed-but-**unverified** issue is a **SMOKE queue** item: it waits on a behavioural probe, never on an editor lane. **And the moment that probe PASSES it is CLOSED under class (d)** — the SMOKE queue drains by probe, and a probe that passed without a close leaves the item in the queue it just proved empty. Fork-standing is the normal finished state, so it is never a closure precondition and never a reason an issue reads OPEN.
+**What closes it (owner ruling 2026-11-12):** behaviour verified on the live binary — the same finish line as everywhere else (`editor.md §Autonomous Editor Goal & Continuous Phase Execution Law (v0.4.149, owner order 2026-09-12) [LANE]`). A landed-but-**unverified** issue is a **SMOKE queue** item: it waits on a behavioural probe, never on an editor lane. **And the moment that probe PASSES it is CLOSED under class (d)** — the SMOKE queue drains by probe, and a probe that passed without a close leaves the item in the queue it just proved empty. Fork-standing is the normal finished state, so it is never a closure precondition and never a reason an issue reads OPEN.
 
 ### D3 — Why the landed term exists
 

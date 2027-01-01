@@ -59,7 +59,7 @@
   build — it supersedes the entry queued behind it (finish-current / supersede-queued). A
   dispatched run sits in its own immutable-`run_id` group and is never cancelled. **Live on
   `main`** since 2026-12-21T11:27:33Z as `e3c0b7929` — a push no longer cancels a running push
-  build (`environment.md §Triggers and concurrency` carries the landing receipt). It serializes
+  build (`environment.md §Fork CI — ONE ref, `main`, FOUR workflows` carries the landing receipt). It serializes
   **builds**, never landings and never gate dispatches: `oc-status`
   and `oc-ship` accept descendant builds by ancestry matching, so pushes landing during a build
   coalesce into it instead of queueing behind it. **The landing lock was RETIRED 2026-12-12**:
