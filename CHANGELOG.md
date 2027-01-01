@@ -1,3 +1,75 @@
+## v0.4.459 — law is placed by its LOADER: `oc-law-point` is the L3 mechanism, and it can no longer lie
+
+Owner order 2027-01-01: *"we need to be aware of the mechanisms that load the files that we create …
+we need to place the important and ever used info into the well working mechanisms while the flaky
+loading should work with less important information. And … use our scripts to give out pointers to
+skill files for special situations."*
+
+That order follows a measurement, not a hunch. `reference-fleet-delivery.md`, cited as canonical from
+four files and named in the reload mandate, was **opened zero times in four days** — and the one lane
+to load it on 12-28 drafted *removal* of the citations pointing at it. My answer to that had been
+"put the fix in `editor.md`", and then "split `editor.md` into three" — both wrong in the same way:
+neither asked **which mechanism delivers the file**, and a split moves law from a file the agent is
+handed into files it must remember to open. 30.7% of `editor.md` behind a pointer decays the day it
+moves.
+
+**The five loaders, and what each one is worth.** `SKILL.md`'s body is injected when the skill
+activates (guaranteed). `globs:` frontmatter makes the gate REJECT a tool call on a matching path
+(forced). A tool's own output is in context because the call produced it (high — no pointer to
+follow). Aux section recall fires only when the words match (probabilistic). Pointer prose decays
+hardest. Every `.md` beside `SKILL.md` is **auxiliary**: `discover_aux_files()` catalogues it at load
+and injects nothing — **catalogued is not loaded**, and that one sentence is the whole correction.
+
+L1 also has a ceiling, and it is nearly reached: `SKILL.md` carries **1,324 bytes** of headroom under
+the 32 KiB cap. "Put it in the main file" is right, and cannot scale. That is what L3 is for.
+
+**`tools/audit/oc-law-point`** (591 lines) is the L3 mechanism. Verbs: `<term>…` ranks corpus
+sections and prints `path<TAB>§Heading`; `<situation>` prints a curated recipe (`--situations` lists
+them; `tg-link` is the first — a Telegram link resolves through `tg_session(link=…)` instead of
+asking the owner for a thread id); `--verify` checks every citation in the corpus; `--placement`
+prints the loader table. It refuses to print a pointer it has not proved resolves, and an empty
+corpus is rc 3, never a vacuous zero.
+
+**The instrument shipped lying, and that is the part worth recording.** Its first `--verify` printed
+`VERIFY OK`. It had examined **zero** citations: `python3 - <<'HEREDOC'` reads the *program* from
+stdin, so the piped file list was consumed by the parser and `sys.stdin` was empty inside the script.
+A second draft knew only the `` `file.md §X` `` form (closing backtick *after* the section) and was
+blind to the `` `` `file.md` §X `` `` form — **16 citations never examined**, clean again. A third
+indexed only `#` headings, so `§Restart scope` (a bold bullet label), `§ISSUE ROUTING` (a bullet) and
+`§disk absorption` / `§GENERATED-IGNORED` (bold glossary entries) read **DEAD** — five false absences
+manufactured by the checker. Each was caught by a control, not by review: the injected-dead-citation
+control went green when it should have gone red.
+
+Resolution is now one embedded Python pass (0.24 s over 25 files; a bash draft took minutes):
+word-boundary prefix match in **both** directions — a heading may prefix the citation tail
+(`§Duty T5 owns the duty…`) or the tail may prefix a longer heading (`§Post-compaction` →
+`Post-compaction skill reload & context manifest curation`) — headings **and** bold labels indexed,
+trailing punctuation stripped. A missing file and a present-but-anchorless file are **different
+verdicts**: collapsing them emitted `DEAD-FILE` for a file that is on disk, a false statement about
+the filesystem.
+
+Two new selftest arms (8 → 10) pin the two forms that fooled the earlier matchers, and each arm
+**resets its own fixture** — the first drafts inherited a stale dead citation from an earlier arm and
+stayed green under mutation, a vacuous arm one level in. Three mutation controls: removing label
+indexing reddens arm 10, reverting the citation form reddens arm 9, collapsing the two verdicts
+reddens arm 9.
+
+**What the honest instrument found on its first real run:** six dangling citations across
+`README.md`, `editor-smoke.md`, `reference-glossary.md` and `triage.md`, all repointed to sections
+that exist. The count itself is the finding: the corpus had been citing sections nobody could
+follow, and nothing reddened.
+
+**One line of L1.** `SKILL.md` gains the loader law as a bullet, because "law is placed by its
+loader" is the rule that decides where every future rule goes — and the bullet sits there at 32,746
+of 32,768 bytes, which is why it points at `oc-law-point` for the procedure and the doctrine for the
+reasoning rather than restating either.
+
+`tools/docs/RC-CONTRACT.md` gains the tool's register row (its absence was red in
+`test_rc_contract`), and `test_tool_wrappers`'s hardcoded `TOOLS` gains the sweep entry at a 120 s
+bound.
+
+Bundled without a bump of their own: nothing. This release is the doctrine and its mechanism.
+
 ## v0.4.458 — check 2 stops inventing orphans: it asks each candidate which repo owns it
 
 `oc-health --class git_vcs` check 2 compared "worktrees on disk" against "worktrees registered" —
