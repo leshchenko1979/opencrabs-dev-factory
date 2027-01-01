@@ -65,6 +65,8 @@ Refs #468 · #286 · #288
 
 - `16d5f94c9` — HEALTH-CHECKS check 2's `Where:` line names the discovered population and records the
   two-hardcoded-repos era; RC-CONTRACT's `oc-health` selftest count goes 208 → 217.
+- `2e615216b` — the bump commit: `SKILL.md` version line and this entry. Named here because the
+  version record is the only place a bundled change's ship date exists.
 - `25961bd51` — this release's battery receipt (`1283 passed, 0 failed, 6 skipped` at `16d5f94c9`,
   `tree_dirty: false`, `gate_base: 409f00693…`, `slow_awoken: []`), committed alone so the graded
   tree and the version bump stay separate commits and the #302 containment gate reads the gap as
