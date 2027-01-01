@@ -1,3 +1,76 @@
+## v0.4.458 — check 2 stops inventing orphans: it asks each candidate which repo owns it
+
+`oc-health --class git_vcs` check 2 compared "worktrees on disk" against "worktrees registered" —
+but the registered half was **two hardcoded repos** (`$FORK`, `$SKILL_CHECK`) while the on-disk half
+scanned `WT_PATTERNS`, whose profile root is **shared across eight repositories**. Every tree the
+other seven repos owned was therefore "not registered": the finding text of the day reads **12
+dir(s) on disk are NOT registered worktrees**, and each of them carried the remedy line
+`remove via tools/git/oc-wt, never rm -rf` — an instruction that, obeyed, would have deleted another
+factory's live, clean, registered tree.
+
+This was the same failure class as the worktree sweep written up in AGENTS.md rule 12: **a directory
+listing is not the population.** The check enumerated the trees it expected to find and called
+everything else residue.
+
+### #468 — the owner set is discovered from the candidates, not declared
+
+`worktree_owner()` resolves each on-disk candidate to the repo that actually owns it, by reading that
+candidate's own `.git`:
+
+- **`.git` is a FILE** → a linked worktree. Its `gitdir:` pointer is
+  `<owner>/.git/worktrees/<name>`, so the **`worktrees` path component is the discriminator** — which
+  is what keeps a SUBMODULE pointer (`<super>/.git/modules/<name>`) from being mistaken for a
+  worktree of the superproject. A relative `gitdir:` is resolved against the tree itself.
+- **`.git` is a DIRECTORY** → a standalone clone that merely LIVES under a `WT_PATTERN`
+  (`~/opencrabs-wt/1138-notify-churn` is still one). Its owner is **itself**, which is what makes it
+  registered rather than leftover. `is_git_checkout` still gates it, so an EMPTY `.git` directory
+  keeps counting as the leftover it is.
+- The owner is normalised to the repo's **toplevel** so the set dedupes against `$FORK` and
+  `$SKILL_CHECK` — without it one repo enters twice (`<repo>` and `<repo>/.git`) and pays two
+  `git worktree list` calls for one answer. A bare repo keeps its `.git`-named directory, since only
+  a real admin dir matches the `*/.git` suffix.
+
+Then **one `git -C <owner> worktree list --porcelain` per DISTINCT owner**, not per candidate: the
+measured box resolved **6 owners across 67 candidates**. The old `tail -n +2 | awk '{print $1}'` also
+silently parsed the **main worktree away** from each listing, so a repo's own checkout was invisible to
+the comparison; that is fixed with it.
+
+The shortcut was considered and rejected **in a code comment**, which is the part worth keeping:
+globbing `$HOME/*/.git/worktrees` for owner names is the same defect one level up — it assumes where
+repos live instead of asking the trees that are actually on disk.
+
+### The selftest proves the discriminator, not just the fix
+
+Three arms, and the middle one is the one that makes the other two mean anything (selftest 208 → 217):
+
+| Arm | Asserts |
+|---|---|
+| third-repo worktree is NOT an orphan | the DISCRIMINATOR — a live tree owned by a repo that is neither `$FORK` nor `$SKILL_CHECK` must read clean |
+| a GENUINE orphan in the same directory still `rc 1`, **exactly 1** named | POSITIVE CONTROL — the check still finds real residue, and the count distinguishes a working diff from a check that flags everything |
+| mutation control reverts the discovery to the two hardcoded repos | arm (a) **reddens**, so the arm is not vacuous |
+
+Verified on the landed head, not taken from the hand-off: `oc-health --selftest` →
+**PASS=217 FAIL=0**. On the live box the check now reports **98 registered, 66 on disk, 0 orphans**,
+where the pre-fix read mode of the same directory produced the false-orphan findings.
+
+**Still open, stated deliberately:** the DESTRUCTIVE REMEDY PROSE is unlanded. The code can no longer
+mint a false orphan, but the wording `remove via tools/git/oc-wt, never rm -rf` still sits on the
+genuine-orphan finding for the next real one, and a reader who trusts it inherits the hazard the code
+half just removed. That is the prose half of #468 (proposal P4, cycle 20270101-c36) and it ships
+separately.
+
+Refs #468 · #286 · #288
+
+### Bundled in this range
+
+- `16d5f94c9` — HEALTH-CHECKS check 2's `Where:` line names the discovered population and records the
+  two-hardcoded-repos era; RC-CONTRACT's `oc-health` selftest count goes 208 → 217.
+- `25961bd51` — this release's battery receipt (`1283 passed, 0 failed, 6 skipped` at `16d5f94c9`,
+  `tree_dirty: false`, `gate_base: 409f00693…`, `slow_awoken: []`), committed alone so the graded
+  tree and the version bump stay separate commits and the #302 containment gate reads the gap as
+  exempt. First bump whose receipt can re-derive its own count from the artifact — v0.4.457's fix
+  earning its keep on the next release.
+
 ## v0.4.457 — the receipt records its own gate selection, so its number can be re-derived from the artifact
 
 A battery receipt carried `pass` and `head_sha` and nothing else about WHY that many tests ran. The
