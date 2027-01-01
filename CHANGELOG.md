@@ -68,7 +68,14 @@ reasoning rather than restating either.
 `test_rc_contract`), and `test_tool_wrappers`'s hardcoded `TOOLS` gains the sweep entry at a 120 s
 bound.
 
-Bundled without a bump of their own: nothing. This release is the doctrine and its mechanism.
+### Bundled in this range
+
+- `d487e17d9` feat(factory) — the doctrine's first landing: `oc-law-point` created (selftest 8 arms), the `SKILL.md` L1 loader bullet added, four dangling citations repointed, the `test_tool_wrappers` sweep entry.
+- `ba49c8db7` fix(factory) — the verifier rewrite that made the tool honest: embedded Python pass, both citation forms, headings **and** bold labels as anchors, `DEAD-FILE` split from `DEAD-SECTION`, two new selftest arms (8 → 10) with their own fixture resets, the `RC-CONTRACT` register row (its absence was red in `test_rc_contract`), and `triage.md:53` repointed.
+- `208d32c69` chore(receipt) — battery PASS at `ba49c8db7`: 1284 passed, 0 failed, 6 skipped, 258.49 s.
+- `478dd2777` docs(release) — v0.4.458's own C8 addendum, landed after that sync and carried here.
+
+Nothing else. This release is the doctrine and its mechanism.
 
 ## v0.4.458 — check 2 stops inventing orphans: it asks each candidate which repo owns it
 
