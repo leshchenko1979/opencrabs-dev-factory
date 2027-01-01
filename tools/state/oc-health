@@ -565,34 +565,108 @@ selftest_impl() {
   RC=0; OUT="$(run --all 2>&1)" || RC=$?
   chk "state-gc-failed-rc1" 1 "$RC"
   case "$OUT" in *"state-gc-failed"*) ok ;; *) bad "state-gc-failed-finding: $OUT" ;; esac
-  # (c) CONSEQUENCE. 8 MiB of loose objects against a 64 MiB threshold: clean.
-  #     Then the SAME repo with the threshold dropped to 1 MiB: red. The bytes
-  #     are identical in both runs — only the declared threshold moves — so the
-  #     leg proves the comparison, not the fixture.
+  # (c) CONSEQUENCE — factory #471: this arm judges RECLAMATION, not LEVEL, so
+  #     EVERY leg below varies the newest receipt and nothing else. It used to
+  #     fire whenever loose bytes cleared the actuator's OWN 64 MiB gate — a
+  #     level the live repo crosses in 2.9h while the actuator only runs inside a
+  #     ship (gap median 5.2h, max 85.2h) — so it re-fired forever on a condition
+  #     only a ship can clear. The predicate is now: current loose >= gate AND
+  #     the newest receipt is a skip that ITSELF recorded loose >= gate.
+  #     First, the plain under-threshold direction (2 MiB against 64 MiB: clean).
   gc_loose_mib() { du -sm "$T/gcrepo/.git" 2>/dev/null | awk '{print $1}'; }
   printf '%s state-gc ok (12s, reclaimed 71 MiB, loose 74000 -> 0 KiB / 210 -> 0 objs; trigger: loose 74000 KiB >= 64 MiB)\n' \
     "$(date -u -d '-1 hour' +%Y-%m-%dT%H:%M:%SZ)" > "$T/state-gc.log"
   GC_LOOSE_OVERRIDE=64; RC=0; OUT="$(run --all 2>&1)" || RC=$?
   chk "state-gc-loose-under-threshold-rc0" 0 "$RC"
   case "$OUT" in *"state-gc-loose"*) bad "state-gc-loose-under-threshold-no-finding: $OUT" ;; *) ok ;; esac
-  #     (#471) The old leg here asserted LEVEL alone — over the 1 MiB gate and
-  #     red — which is the predicate this fix removes: an `ok` receipt leaves
-  #     loose at ~0, so bytes on disk above the gate are accumulation since a
-  #     ship, not a refused actuator. Arm (b) now fires only when the newest
-  #     receipt is a SKIP that ITSELF recorded loose at or above the gate, so the
-  #     leg plants exactly that receipt and keeps both directions.
-  printf '%s state-gc skipped (below threshold: 210 loose objs / 70000 KiB; gc.auto=6700, min=64 MiB)\n' \
+  #     A REAL repo over the gate: `count-objects -v`'s `size:` counts LOOSE
+  #     object bytes, so a text fixture can never reach 64 MiB — 68 MiB of
+  #     incompressible bytes does, and the sanity leg below asserts it did (a
+  #     fixture that silently fell short would make every leg under it vacuous).
+  gcb="$T/gcrepo_big"
+  mkdir -p "$gcb"
+  git -C "$gcb" init -q 2>/dev/null
+  git -C "$gcb" config user.email t@t; git -C "$gcb" config user.name t
+  echo z > "$gcb/f"; git -C "$gcb" add -A >/dev/null 2>&1
+  git -C "$gcb" commit -qm init >/dev/null 2>&1
+  head -c 71303168 /dev/urandom > "$gcb/big.bin"
+  git -C "$gcb" add -A >/dev/null 2>&1
+  git -C "$gcb" commit -qm big >/dev/null 2>&1
+  gc_big_kib="$(git -C "$gcb" count-objects -v 2>/dev/null | awk '/^size:/{print $2}')"
+  [ -n "$gc_big_kib" ] || gc_big_kib=0
+  chk "state-gc-471-big-fixture-over-gate" 1 "$( [ "$gc_big_kib" -ge 65536 ] && echo 1 || echo 0 )"
+  #     BRANCH 1 — over the gate AND the actuator declined while ALSO over it.
+  #     The receipt is the shape the actuator would write if it refused a repo
+  #     above its own gate: a skip recording 70000 KiB against min=64 MiB.
+  printf '%s state-gc skipped (below threshold: 385 loose objs / 70000 KiB; gc.auto=6700, min=64 MiB)\n' \
     "$(date -u -d '-1 hour' +%Y-%m-%dT%H:%M:%SZ)" > "$T/state-gc.log"
-  GC_LOOSE_OVERRIDE=1; RC=0; OUT="$(run --all 2>&1)" || RC=$?
+  GC_STATE_OVERRIDE="$gcb"; RC=0; OUT="$(run --all 2>&1)" || RC=$?
   chk "state-gc-loose-over-gate-skip-above-rc1" 1 "$RC"
   case "$OUT" in *"state-gc-loose"*) ok ;; *) bad "state-gc-loose-over-gate-skip-above-finding: $OUT" ;; esac
-  #     Same receipt, and the SAME bytes, against the 64 MiB gate the repo is
-  #     under: clean. Only the declared threshold moved, so the leg proves the
-  #     comparison and not the fixture.
-  GC_LOOSE_OVERRIDE=64; RC=0; OUT="$(run --all 2>&1)" || RC=$?
-  chk "state-gc-loose-under-threshold-rc0-skip-receipt" 0 "$RC"
-  case "$OUT" in *"state-gc-loose"*) bad "state-gc-loose-under-threshold-skip-no-finding: $OUT" ;; *) ok ;; esac
-  GC_LOOSE_OVERRIDE=
+  #     BRANCH 2 — the same repo, the same gate, and a FRESH `ok` receipt: an
+  #     `ok` leaves loose at ~0, so everything on disk now is accumulation since
+  #     a ship. NOT this arm's finding; the cadence arm owns the no-ship window.
+  printf '%s state-gc ok (12s, reclaimed 71 MiB, loose 74000 -> 0 KiB / 210 -> 0 objs; trigger: loose 74000 KiB >= 64 MiB)\n' \
+    "$(date -u -d '-1 hour' +%Y-%m-%dT%H:%M:%SZ)" > "$T/state-gc.log"
+  GC_STATE_OVERRIDE="$gcb"; RC=0; OUT="$(run --all 2>&1)" || RC=$?
+  chk "state-gc-loose-over-gate-after-ok-rc0" 0 "$RC"
+  case "$OUT" in *"state-gc-loose"*) bad "state-gc-loose-over-gate-after-ok-no-finding: $OUT" ;; *) ok ;; esac
+  case "$OUT" in *"accumulation since the last gc"*) ok ;; *) bad "state-gc-loose-over-gate-after-ok-names-accumulation: $OUT" ;; esac
+  #     THE LIVE SHAPE (measured 2027-01-01T15:37:43Z, 65020 KiB against a 64 MiB
+  #     gate — 516 KiB short, a CORRECT skip): over the gate now, and the newest
+  #     receipt a skip recorded BELOW it. Clean, and the line says why.
+  printf '%s state-gc skipped (below threshold: 180 loose objs / 65020 KiB; gc.auto=6700, min=64 MiB)\n' \
+    "$(date -u -d '-1 hour' +%Y-%m-%dT%H:%M:%SZ)" > "$T/state-gc.log"
+  GC_STATE_OVERRIDE="$gcb"; RC=0; OUT="$(run --all 2>&1)" || RC=$?
+  chk "state-gc-loose-over-gate-skip-below-rc0" 0 "$RC"
+  case "$OUT" in *"state-gc-loose"*) bad "state-gc-loose-over-gate-skip-below-no-finding: $OUT" ;; *) ok ;; esac
+  case "$OUT" in *"BELOW it, so the actuator declined correctly"*) ok ;; *) bad "state-gc-loose-over-gate-skip-below-says-below: $OUT" ;; esac
+  #     A skip whose receipt carries NO parseable loose figure cannot be judged
+  #     at all: a NOTE, never a clean reading, and never a finding.
+  printf '%s state-gc skipped (gc.auto=0: automatic housekeeping disabled by config)\n' \
+    "$(date -u -d '-1 hour' +%Y-%m-%dT%H:%M:%SZ)" > "$T/state-gc.log"
+  GC_STATE_OVERRIDE="$gcb"; RC=0; OUT="$(run --all --json 2>&1)" || RC=$?
+  chk "state-gc-loose-over-gate-skip-unparseable-rc0" 0 "$RC"
+  case "$OUT" in *'"slug":"state-gc-unobserved"'*"skip with no parseable loose figure"*) ok ;; *) bad "state-gc-loose-over-gate-skip-unparseable-note: $OUT" ;; esac
+  case "$OUT" in *'"slug":"state-gc-loose"'*) bad "state-gc-loose-over-gate-skip-unparseable-no-finding: $OUT" ;; *) ok ;; esac
+  #     ARM (a) ON A SKIP (#471, the contradiction the issue names): a skip is
+  #     NOT a run. The cadence line must say so instead of stamping "ran 2h ago",
+  #     which reported a deliberate no-op as housekeeping that happened.
+  printf '%s state-gc skipped (below threshold: 180 loose objs / 65020 KiB; gc.auto=6700, min=64 MiB)\n' \
+    "$(date -u -d '-2 hour' +%Y-%m-%dT%H:%M:%SZ)" > "$T/state-gc.log"
+  GC_STATE_OVERRIDE="$gcb"; RC=0; OUT="$(run --all 2>&1)" || RC=$?
+  chk "state-gc-skip-is-not-a-run-rc0" 0 "$RC"
+  case "$OUT" in *"newest receipt is a SKIP"*) ok ;; *) bad "state-gc-skip-is-not-a-run: $OUT" ;; esac
+  case "$OUT" in *"state-gc: ran"*) bad "state-gc-skip-stamped-as-a-run: $OUT" ;; *) ok ;; esac
+  #     MUTATION CONTROL for the #471 predicate: neuter ONLY the comparison
+  #     between the receipt's recorded loose figure and the gate (leaving the
+  #     skip-kind parse, both clean lines and the cadence arm untouched). Branch 1
+  #     must then go green, which proves the leg above is pinning that comparison
+  #     and not the fixture. The mutant runs as a COPY beside the tool, never in
+  #     place, and on `--class logs`: the state-gc arm is a BASE invariant, so any
+  #     class reaches it, while `--all` would also pick up fixtures later legs
+  #     plant and redden for an unrelated reason.
+  MUT="$TOOLS_DIR/state/.mutant-health-471-$$"
+  if sed 's|\[ "\$gc_skip_kib" -ge "\$gc_min_kib" \] \&\& gc_declined_over_gate=1|:|' "$SELF" > "$MUT" 2>/dev/null \
+     && ! grep -qF '[ "$gc_skip_kib" -ge "$gc_min_kib" ] && gc_declined_over_gate=1' "$MUT"; then
+    printf '%s state-gc skipped (below threshold: 385 loose objs / 70000 KiB; gc.auto=6700, min=64 MiB)\n' \
+      "$(date -u -d '-1 hour' +%Y-%m-%dT%H:%M:%SZ)" > "$T/state-gc.log"
+    MRC=0; MOUT="$(OC_HEALTH_REAP_ROW=0 \
+      OC_HEALTH_STATE="$T/state" OC_HEALTH_TMP_GLOB="$T/tmp/oc-*" OC_HEALTH_TMP2_GLOB="$T/tmp2/tmp.*" OC_HEALTH_TMP3_GLOB="$T/tmp3/tmp.*" OC_HEALTH_DB="$T/db.sqlite" \
+      OC_HEALTH_SKILL_DIR="$T/skill" OC_HEALTH_FORK="$T/fork" OC_HEALTH_WT_PATTERNS="$T/wt/*" \
+      OC_HEALTH_LOG="$T/tools.log" OC_HEALTH_DAEMON_LOG_DIR="$T/logs" OC_HEALTH_DETACHED_DIR="$T/detached" \
+      OC_HEALTH_DISK_PCT=10 OC_HEALTH_ROTATION_FILE="$T/state/health-rotation-mut471.json" OC_HEALTH_SKIP_VERSION=1 \
+      OC_HEALTH_PROFILES_TOML="$T/profiles.toml" OC_HEALTH_HOMES_DIR="$T/homes" \
+      OC_HEALTH_STATE_GC_LOG="$T/state-gc.log" OC_HEALTH_GC_STATE="$gcb" OC_HEALTH_GC_LOOSE_MIB=64 \
+      bash "$MUT" --class logs 2>&1)" || MRC=$?
+    rm -f "$MUT"
+    chk "CONTROL: 471 predicate neutered -> over-gate skip-at-or-above reads rc 0" 0 "$MRC"
+    case "$MOUT" in *"state-gc-loose"*) bad "CONTROL: 471 mutant still reported state-gc-loose: $MOUT" ;; *) ok ;; esac
+  else
+    rm -f "$MUT"
+    bad "CONTROL: could not neuter the #471 skip-vs-gate predicate"
+  fi
+  GC_STATE_OVERRIDE=; GC_LOOSE_OVERRIDE=
   # (d) ABSENT log is a NOTE, never a finding: a profile that has never shipped
   #     has no receipts, and reporting that as a defect would be the "unset
   #     direction" mistake #426 names. rc stays 0, the note count moves.
