@@ -1,3 +1,48 @@
+## v0.4.460 — the routing gap was a measurement error: case WITHDRAWN, lesson kept
+
+v0.4.459 shipped a doctrine with a case in it that was wrong. Owner annotation on
+`research/law-placement-doctrine.md` §Applied to the two open cases: *"Remove this link, the sessions
+find other methods just fine."*
+
+The case claimed `tg_session` was an unreachable routing hop — a Telegram link arrives, no lane knows
+the way to a session id, so the rule belongs in L3 with an L1 one-liner naming the script. The
+evidence was that **`tg_session` is named in zero law files**. That is a measurement of the CORPUS.
+The claim was about the CAPABILITY, and the two are not the same object. Lanes reach their own
+methods; a tool nobody cites is unfashionable, not unavailable. This is the absence law (
+`SKILL.md` §Hard rules, EVERY ABSENCE ASSERTION NAMES A POSITIVE CONTROL) turned on its own author:
+the citation count was a correct zero, correctly instrumented, and
+**vacuous** — it described the documentation, not the runtime.
+
+The claim had propagated past the doctrine into three law surfaces, so the withdrawal is four cuts:
+
+- **`research/law-placement-doctrine.md`** — the case is marked **WITHDRAWN**, not softened, and the
+  space it freed carries the lesson: an uncited tool measures the corpus, never the capability.
+- **`SKILL.md`** — the L1 bullet loses the `tg_session(link=…)` clause. It now says `--situations`
+  lists the situation recipes, and stops naming one.
+- **`tools/audit/oc-law-point`** — `tg-link` is kept as a **convenience, not a gap-fix**: a
+  three-number `t.me/c/` link carries a forum topic and a two-number one does not, so the recipe
+  saves a wrong guess. It no longer claims to repair a missing route. The tool's own header is
+  corrected with it — 6 dead citations had accumulated, not "11 of 162".
+- **`tools/docs/RC-CONTRACT.md`** — the tool's register row drops the routing-gap framing.
+
+**Two rotted figures went with it**, because a doctrine about measurement discipline carrying stale
+numbers refutes itself. The L5 row said "4 of 11 section citations dangle"; the honest count is
+**6 genuinely dead, with no gate ever reddening on one**. The L1 headroom line quoted 1,324 B, a
+figure the v0.4.459 bullet then spent: `SKILL.md` stands at **32,660 of 32,768 B, 108 B free**, and
+the doctrine now says to MEASURE that number with `oc-lint-laws` rather than trust prose that was
+true one commit ago.
+
+**A separate find, disclosed not fixed.** `oc-lint-laws` reports 2 `SECTION-CITATION` findings that
+are false: its matcher over-captures trailing prose, so `hq.md §Duty 4 reaches for` and
+`reference-fleet-reload.md §Post-compaction) in full` are read as section NAMES. Both anchors exist —
+positive control: `## Duty 4 —` at `hq.md:171`, the `[LANE]` heading in `reference-fleet-reload.md`.
+Same over-capture class that once made `oc-law-point --verify` report 45 phantom dead citations in a
+single pass. Pre-existing, non-fatal, and TOOLSMITH's surface — filed rather than patched from here.
+
+### Bundled in this range
+
+- `920fdefb9` fix(skill) — the withdrawal across the three law surfaces, plus the tool-header
+  correction.
 ## v0.4.459 — law is placed by its LOADER: `oc-law-point` is the L3 mechanism, and it can no longer lie
 
 Owner order 2027-01-01: *"we need to be aware of the mechanisms that load the files that we create …
