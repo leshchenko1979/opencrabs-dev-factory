@@ -6,7 +6,8 @@
 #   Every .md beside SKILL.md is an AUXILIARY file: catalogued by
 #   discover_aux_files() at skill load, NEVER injected. Reachable only through
 #   section recall (probabilistic) or a "see X.md §Y" pointer (L5 — measurably
-#   broken here: 11 of 162 section citations name a § that does not exist).
+#   broken here: 6 such citations named a § that did not exist, and no gate had
+#   ever reddened on one).
 #   Measured 2027-01-01: reference-fleet-delivery.md, cited as canonical from
 #   four files, was opened ZERO times in four days.
 #
@@ -425,9 +426,8 @@ STEP 2  Read the thread with the ids STEP 1 returned:
         link carries a TOPIC, a 2-number one does not, and username links
         (t.me/<username>/...) are UNRESOLVABLE — pass the numeric chat id.
 
-WHY a tool and not a rule: tg_session is enabled, needs no approval, is banned
-nowhere — and was named in ZERO law files, then called once in its lifetime.
-The gap was routing, never capability (#469).
+Kept as a CONVENIENCE, not as a gap-fix (owner, 2027-01-01: lanes reach their
+methods without it, so nothing here claims an absence any more).
 R
       return 0 ;;
     *)
@@ -449,8 +449,9 @@ THE FIVE LOADERS — place law by the mechanism that carries it, never by owner
 Every .md beside SKILL.md is CATALOGUED, not loaded: discover_aux_files()
 lists it at skill load and injects nothing. Catalogued is not loaded.
 
-L1 CEILING: SKILL.md is 31,444 B against a 32 KiB cap — 1,324 B headroom.
-"Put it in the main file" is correct and CANNOT SCALE. That is why L3 exists.
+L1 CEILING: SKILL.md sits just under its 32 KiB cap. "Put it in the main file"
+is correct and CANNOT SCALE. Measure it with tools/audit/oc-lint-laws, never
+trust one written here — a measurement in prose is a claim that rots.
 
 Decision order: every turn -> L1 · matching paths -> L2 · detectable situation
 -> L3 (point the router at the SCRIPT, never at the file) · rarely, read once
