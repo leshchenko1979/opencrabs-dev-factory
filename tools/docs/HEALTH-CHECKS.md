@@ -228,6 +228,21 @@ silently tidy up after sloppy lanes and hide the pattern.
 
 ---
 
+## 19. State-repo housekeeping — `REPORT` (two arms: cadence + reclamation)
+
+- **Where:** `$OC_DEV_STATE/state-gc.log` (one receipt per attempted run, written by the detached runner inside `oc-ship`; `OC_HEALTH_STATE_GC_LOG` overrides), and the state repo itself via `git count-objects -v` (`OC_HEALTH_GC_STATE` overrides).
+- **Why two arms:** housekeeping is a SIDE EFFECT of shipping — the actuator only ever runs inside a ship — so "has it run" and "is the repo fat" are two different questions with two different owners. Reporting one condition from both arms is what factory #471 was.
+- **Arm (a) cadence:** the newest receipt is older than `OC_HEALTH_GC_CADENCE_H` (48h) -> `state-gc-stale`. An ABSENT log is a NOTE, never a finding: a profile that has never shipped has no receipts. A newest receipt that is a **skip** is worded as a skip (`newest receipt is a SKIP`) and NEVER as `ran Nh ago` — a below-threshold skip is a deliberate no-op, and stamping it as a run reports housekeeping that did not happen. A newest receipt that is a **FAILURE** is `state-gc-failed` at any age.
+- **Arm (b) reclamation, not level (factory #471):** the question arm (b) can answer is *did the actuator decline while over its own gate*, so its baseline is the actuator's own receipt, whose `loose A -> B KiB` is the only record of what the actuator did. `state-gc-loose` fires ONLY when **current loose bytes ≥ the check's gate** AND **the newest receipt is a `skipped` that itself recorded loose ≥ that gate**.
+  - Over the gate with a fresh `ok` receipt (which leaves loose at ~0) is accumulation since a ship: clean line, and the cadence arm owns the no-ship window — one condition is never reported twice.
+  - A skip recording loose **below** the gate (the live shape: `2027-01-01T15:37:43Z`, 65020 KiB against 64 MiB — 516 KiB short) is the actuator behaving correctly: clean, and the line says so.
+  - A skip with **no parseable loose figure** (the `gc.auto=0` form has none) is a `state-gc-unobserved` NOTE — never a clean reading, never a finding.
+  - The baseline is read out of the receipt's `N loose objs / M KiB` and **never** out of its `min=` field: `min=` is the ACTUATOR's gate and a skip is by construction recorded below it, so that comparison would be unreachable rather than discriminating.
+- **Remediation:** report only. Reclamation happens on the next ship (the detached runner fires at `OC_SHIP_STATE_GC_MIN_MIB`, default 64 MiB); the check never gc's the state repo itself.
+- **Quirk:** n/a — the finding IS the signal.
+
+---
+
 ## Never touch (evidence / live state)
 
 - `workers-ledger.json` itself, `tools.log`, `journal/`, `incident-evidence-*`,
