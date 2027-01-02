@@ -168,15 +168,9 @@ to another session, another role's topic, the forum General area, an unrelated c
 lives in that heading and nowhere else: a pointer that re-enumerates it drifts the moment the
 section grows.
 
-- **A pytest parametrize id must not read a live clock, a pid, or any other per-process value**
-  (factory#461, 2026-12-31). `pytest-xdist` collects in every worker INDEPENDENTLY, so ids built
-  from `int(time.time())` differ between workers and the battery ABORTS at collection —
-  `ERROR gw2 - Different tests were collected between gw0 and gw2` — before a single test runs.
-  **A module-level constant does NOT fix it** (measured: three separate processes printed three
-  different ids, one per second, because each worker imports the module itself); pass explicit
-  literal `ids=[...]`. The test BODIES may keep the live clock — that is the shape under test;
-  only the collected node ids must be frozen. This is a COLLECTION defect, not a load one: a
-  serial run never sees it, and `-n 4` is in `addopts`.
+- **A `parametrize` id must never read a live clock, a pid, or any other per-process value**
+  (factory#461): xdist collects per worker, so a non-literal id aborts the battery at collection.
+  The mechanics and the fix are at `tools/tests/pytest/README.md` §Adding a test.
 
 ## Glossary — official terms (v0.4.62; one concept = one name)
 
@@ -197,17 +191,16 @@ is RETIRED)**, the daemon facts, the cargo ban and actor attribution. It carries
 no §Hard rules bullet carries it:
 
 - **A sub-agent's worktree is cut from the PARENT SESSION's working directory — never from a repo
-  lookup.** `worktree::create(&context.working_dir(), agent_id)`
-  (`subagent_host/spawn.rs:386`) → `is_git_repo(parent_dir)` (`worktree.rs:141`) → **not a work tree
-  ⇒ `None` ⇒ the child silently shares the parent's directory**, so an editor lane rooted at `~` or
-  `/` produces NO worktree and no error, however many repos sit under `/root`. `working_directory`
-  is **not a config key** (`src/config/startup_checks.rs` refuses it by name — serde drops it
+  lookup.** `worktree::create` is called with the session's own directory, then probed with
+  `is_git_repo` → **not a work tree ⇒ no tree ⇒ the child silently shares the parent's directory**,
+  so an editor lane rooted at `~` or `/` produces NO worktree and no error, however many repos sit
+  under `/root`. `working_directory` is **not a config key** (refused by name — serde drops it
   silently), so `None` means the session never set one and the launch cwd (`/`) applies; an explicit
-  `set_working_directory` DOES stick, which is what makes a path in a lane's prompt look like a
-  default when it was one edit. Remedy is the SESSION, not the spawn: root the lane in a repository
-  before spawning (`set_working_directory` absolute, or `/cd <path>`), and the tree lands at
-  `~/.opencrabs/profiles/ops/worktrees/<agent-id>`. The receipt renders ONE sentence for five causes
-  (`opencrabs#1333`), so read the daemon log for `sub-agent worktree:` — never the receipt.
+  `set_working_directory` DOES stick. Remedy is the SESSION, not the spawn: root the lane in a
+  repository before spawning (`/cd <path>` or `set_working_directory`). The receipt renders ONE sentence for five causes
+  (`opencrabs#1333`), so **the receipt IS the diagnosis** — read its `Worktree: none — <cause> —`
+  clause for which of the five you hit and the one remedy that changes it. The daemon log carries
+  nothing for `NotARepo`, the arm a lane actually hits.
 
 - **`gh` in `~/opencrabs` has exactly one remote (`origin` → `leshchenko1979/opencrabs`).** `-R`/`--repo`
   is still MANDATORY on every call: an unscoped call relies on the default and 404s on a typo.
@@ -257,19 +250,15 @@ HARVEST role is RETIRED. Fork branch lifecycle is still Triage's
   is admissible only where the SAME instrument prints non-zero on a known-present control in the
   SAME run. Arm one scope you know exists, confirm the count is ≥ 1, then assert 0.
   **Three ways that control gets defeated (c35 D4, all three measured):** (i) **a correctly-instrumented
-  zero is still UNPROVEN** — `0 zombie keyboard(s) known` was the right tool, proving the code ran, and
-  vacuous because nothing had been cleared since boot; ask what the zero would look like if the thing
-  had ever been present. (ii) **the control must run through the SAME instrument that produced the
-  zero** — three false absences in one session came from a harness `grep` returning `0 matches` for
-  strings that were present (`usage` = 39 under bash), each "controlled" by a DIFFERENT tool, which is
-  how a dead instrument passes a check for dead instruments. (iii) **a fixture must reproduce the real
-  failure, rc included** — `oc-smoke`'s fake `gh` returns rc 0 with empty output for a missing issue
-  where real `gh` returns rc 1, so the probe `st=$(gh …) || …` never fires, the ABSENT branch is
-  unreachable in production, and selftest arm 14 still greps the marker and passes. Two behaviours a
-  resolver must discriminate come from two DIFFERENT knobs. Without the
-  control the zero measures your own instrument, not the tree: this cycle produced five separate
-  false-absence readings, and three of them were `grep` option-parsing artifacts (a pattern starting
-  with `-`, a `|`-bearing literal, a binary treated as text) rather than findings. `strings` is the
+  zero is still UNPROVEN** — ask what the zero would look like if the thing had ever been present;
+  (ii) **the control must run through the SAME instrument that produced the zero** — a dead
+  instrument passes a check for dead instruments; (iii) **a fixture must reproduce the real failure,
+  rc included** — a stub returning rc 0 where the real tool returns 1 leaves the failure branch
+  unreachable while the arm stays green. Without the control the zero measures your own instrument,
+  not the tree: one cycle produced five false-absence readings, three of them `grep` option-parsing
+  artifacts. `strings` is the canonical example — it drops multi-byte UTF-8, so an
+  emoji-prefixed marker reads absent under it and present under `grep -a` (see §Test ontology,
+  FEATURE-PRESENCE CHECK).
   canonical example — it drops multi-byte UTF-8, so an emoji-prefixed marker reads absent under it
   and present under `grep -a` (see §Test ontology, FEATURE-PRESENCE CHECK).
 - Relay only PREDICATED claims (v0.4.6, from fabrication deviation #3): any

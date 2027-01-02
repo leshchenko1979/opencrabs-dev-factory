@@ -367,7 +367,8 @@ What STAYS at this factory, because it is process law about US and not about the
   cycle being read. Measured c31, 2026-12-02T19:55:48Z: tracked 2, on-disk 12; `git grep` 6 headings
   vs 39 on disk.
 - **Landing discipline: see §Duty 6 — ONE version batch, no design gate, no plan card, no owner
-  approval; a fix whose owner is elsewhere is ROUTED and recorded as routed.**
+  approval; a fix whose owner is elsewhere is ROUTED and recorded as routed.** The authority for
+  that is `editor.md` §EXCEPTION 3 (owner order 2026-09-25 21:29Z), which is its only home.
 - **Checkable Completion Formula**: `DONE = the poll was ISSUED and its row's instant recorded + the authoritative intake read POSTDATES that instant + every PROPOSAL in the census (counted as proposals, never as files) is read + each finding re-verified first-hand (an unreproduced finding is NOT a finding) + every accepted finding landed in a version batch SHIPPED AFTER the intake OR recorded as routed with its owner named + registry notes updated.`
   The formula this replaces said "landed in the Duty-6 version batch", which is UNSATISFIABLE
   whenever the poll postdates the batch — and a poll is normally taken BECAUSE a review just

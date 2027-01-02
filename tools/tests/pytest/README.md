@@ -269,6 +269,15 @@ Rules that are not negotiable:
   `scratch`, `state_dir`, `ledger_sandbox`, `git_repo`, `gh_stub`.
 - **`timeout` is a number, not a guess.** 1800 s for a real selftest; tens of
   seconds for a fixture-level tool call.
+- **A `parametrize` id must never read a live clock, a pid, or any other per-process value**
+  (factory#461, 2026-12-31). `pytest-xdist` collects in every worker INDEPENDENTLY, so ids built
+  from `int(time.time())` differ between workers and the battery ABORTS at collection —
+  `ERROR gw2 - Different tests were collected between gw0 and gw2` — before a single test runs.
+  **A module-level constant does NOT fix it** (measured: three separate processes printed three
+  different ids, one per second, because each worker imports the module itself). Pass explicit
+  literal `ids=[...]`. The test BODIES may keep the live clock — that is the shape under test;
+  only the collected node ids must be frozen. This is a COLLECTION defect, not a load one: a
+  serial run never sees it, and `-n 4` is in `addopts`.
 - **A leg that writes the canonical receipt must be `serial`.** The lock is the
   only thing preventing two lanes from interleaving writes.
 - **A dedicated module never repeats the selftest blanket.** `<tool> --selftest`

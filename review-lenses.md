@@ -278,9 +278,8 @@ change only on census evidence + owner word (see FAMILY: META).
      step writes its log line BEFORE the next step — owner tool-logging
      rule), selftest coverage vs the documented interface, dead flags/verbs,
      divergence between SKILL.md tool-table rows and actual behavior (flags,
-     rc, paths). Findings cite file:line. Fold of the ruling on
-     ACCEPTED): the F adoption check also covers Duty-4 notify-brief quality
-     (no separate lens).
+     rc, paths). Findings cite file:line. Also covers Duty-4 notify-brief
+     quality — a fold, not a family of its own.
 
 #### RULE BLOCK: SKILL.md size budget — NOT a family (no lens of its own; Reviewer B enforces it)
 
