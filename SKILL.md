@@ -228,6 +228,9 @@ HARVEST role is RETIRED. Fork branch lifecycle is still Triage's
 
 - **LAW IS PLACED BY ITS LOADER, NOT BY ITS OWNER (owner order 2027-01-01, #469).** Every `.md` beside this one is **auxiliary**: `discover_aux_files` CATALOGUES it at load and injects nothing — **catalogued is not loaded**. Loaders, by reliability: **L1** this body (injected on activation; the `globs:` gate can force it first) · **L2** `globs:` frontmatter (the gate REJECTS a tool call on a matching path) · **L3** an `oc-*` tool's OUTPUT (the call produces it — no pointer to follow) · **L4** aux-section recall (probabilistic, fires only when the words match) · **L5** cross-file §-pointer prose (decays; 6 were already dangling). Needed every turn → **L1**; when touching a path → **L2**; in a detectable situation → **L3**, pointing the router at the **script, never the file**; read-once background → **L4**; anything else is **not law** — archive or delete. **L1 is nearly full under the 32 KiB cap, so "put it in the main file" is right and cannot scale — that is why L3 exists.** `tools/audit/oc-law-point <term>` finds which section holds a thing; `--verify` proves every cross-file §-citation resolves; `--placement` prints the table; `--situations` lists the situation recipes.
 
+- **A reload demand NAMES ITS FILES, and the list is DELTA-scoped (c36 ED-a5b-P1/2fbf-P5).** Any
+  phase boundary that crosses a landing re-reads `git diff <claimed-tag>..HEAD -- '*.md'` rather
+  than the whole set, and names what it read. A reload that cannot name a file did not happen.
 - Reports to Alexey: every issue/PR reference
   carries the LINK behind the number (binary issues: `https://github.com/leshchenko1979/opencrabs/issues/N`;
   factory issues: `https://github.com/leshchenko1979/opencrabs-dev-factory/issues/N`;
@@ -256,11 +259,11 @@ HARVEST role is RETIRED. Fork branch lifecycle is still Triage's
   rc included** — a stub returning rc 0 where the real tool returns 1 leaves the failure branch
   unreachable while the arm stays green. Without the control the zero measures your own instrument,
   not the tree: one cycle produced five false-absence readings, three of them `grep` option-parsing
-  artifacts. `strings` is the canonical example — it drops multi-byte UTF-8, so an
+  artifacts (a pattern starting with `-`, a `|`-bearing literal, a binary treated as text) rather than
+  findings. `strings` is the canonical example — it drops multi-byte UTF-8, so an
   emoji-prefixed marker reads absent under it and present under `grep -a` (see §Test ontology,
-  FEATURE-PRESENCE CHECK).
-  canonical example — it drops multi-byte UTF-8, so an emoji-prefixed marker reads absent under it
-  and present under `grep -a` (see §Test ontology, FEATURE-PRESENCE CHECK).
+  FEATURE-PRESENCE CHECK). **(iv) a green control does not validate the SEARCH TERM** — a control
+  proves the instrument can see, not that the pattern you grepped for is the name the tree uses.
 - Relay only PREDICATED claims (v0.4.6, from fabrication deviation #3): any
   build/deploy/artifact claim you pass onward must carry evidence YOU verified
   same-turn — run id against the API, sha against `ls-remote`/job-name embed,

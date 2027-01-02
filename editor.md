@@ -381,7 +381,12 @@ The editor's whole shipping instruction is four beats. Nothing else is yours.
 
 **When a chain comes back to you red**, the diagnosis vocabulary is `shipper.md §Duty S2` (the rc meanings) and `tools/docs/RC-CONTRACT.md` (the canonical register); the fix round is §Phase 6-Fix. Do not re-dispatch a gate to "check" it.
 
+- **`worktree: none` on a spawn is a SILENT COLLISION, not a cosmetic line** (c36 ED-a384-P5). The child shares your directory, so any already-running child of yours is editing the same files — check for live siblings before spawning a second one. The five causes and their remedies: `SKILL.md` §Shared environment facts.
+
 - **Checkable Completion Formula**: DONE = the sha is on `origin/main` and the editor's turn ends there. The ship phase is the SHIPPER's; your obligation resumes at Phase 6 smoke, on the notify.
+
+- **The HAND-OFF is a push, and the ONE read you may make afterwards is `oc-ship --status`** — read-only, it composes "is it live" without arming anything. It is not `oc-ship`, `oc-land` or a wait: those take work you do not own.
+- **A FACTORY commit does not go through `oc-land`** (binary-only by design, owner ruling 2026-12-30): land it with a plain `git merge --ff-only` + `git push origin main`. Canon: `reference-fleet-build-ship.md` §`SCOPE-BINARY-ONLY`.
 
 ## Phase 6 — Smoke Verification (oc-smoke)
 

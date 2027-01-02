@@ -145,7 +145,7 @@ runs on every tool change and on HQ request; failures route back to
 the offending change, never waived. Battery growth follows the tools it
 covers — new tool = new tests in the same batch.
 
-- **Checkable Completion Formula**: DONE = `python3 -m pytest` exits 0 (all test cases PASS, zero failed or skipped) + test count recorded in `battery-last.json`.
+- **Checkable Completion Formula**: DONE = `python3 -m pytest` exits 0 (every test PASS, zero failed) + test count recorded in `battery-last.json`. **Do NOT write "zero skipped"** — the receipt has no skip key (the skip branch increments nothing), so that clause is unsatisfiable on a run that legitimately skips. A declared skip is visible in the run output, not the receipt.
 
 ## Escalation to HQ
 

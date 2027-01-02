@@ -37,9 +37,9 @@ This README is the repo map; **SKILL.md is the law.** Where they disagree, SKILL
 | `tools/docs/HEALTH-CLASSES.md` | Health classification taxonomy and remediations |
 | `tools/tests/pytest/` | Battery: full selftest suite. Receipt → `tools/tests/battery-last.json` |
 | `tools/archive/compiler.md` | ARCHIVED runbook for the retired COMPILER role (re-enable = load this file) |
-| `evidence/` | **FROZEN EVIDENCE, never swept, never a home for new files.** One-off lane evidence records, tracked. The **LIVE** `evidence/` root is the STATE repo's (`$OC_DEV_STATE/evidence/`) — same two-root split as `reviews/`, see `hq.md` §Duty 6 — the three artifact classes with two roots. A path written as `evidence/…` in a tool doc resolves against the STATE root |
-| `reviews/` | **FROZEN EVIDENCE, never swept, never written into.** Historical review trees from before the STATE-repo move; the live root is `$OC_DEV_STATE/reviews/` |
-| `tools/reports/` | One-off patrol reports, frozen — **not a home for new reports**; write those to the cycle dir under `$OC_DEV_STATE/reviews/` |
+| `evidence/` | **FROZEN EVIDENCE, never swept, never a home for new files.** The LIVE root is `~/.opencrabs/profiles/ops/opencrabs-dev/evidence/` — `$OC_DEV_STATE` is **NOT set in a normal shell**, so write the literal path and never the variable. Same two-root split as `reviews/`, see `hq.md` §Duty 6 — the three artifact classes with two roots. A path written as `evidence/…` in a tool doc resolves against the STATE root |
+| `reviews/` | **FROZEN EVIDENCE, never swept, never written into.** Historical review trees from before the STATE-repo move; the live root is the literal `~/.opencrabs/profiles/ops/opencrabs-dev/reviews/` |
+| `tools/reports/` | One-off patrol reports, frozen — **not a home for new reports**; write those to the cycle dir under the literal state `reviews/` root |
 
 ## Roles
 
