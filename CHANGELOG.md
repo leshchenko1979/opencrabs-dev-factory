@@ -1,3 +1,66 @@
+## v0.4.462 — cycle c36 closes: the batch that unblocked its own cap
+
+Landed cycle `20270101-c36` under EXCEPTION 3 (accepted findings land in their entirety, no
+owner gate). **61 findings returned, 61 dispositioned, 16 landed.**
+
+### The structural result
+
+Six of the 24 Duty-4 asks were **cap-blocked before they were content-blocked** — `SKILL.md`
+had 108 B free and `editor-smoke.md` had 10. So the batch's first act was B-2: the pytest/xdist
+mechanics left the always-loaded router for `tools/tests/pytest/README.md`, where the
+enforcement actually lives, and the router kept a two-line rule plus a pointer. That is the
+#469 doctrine applied to itself — L1 carries the rule, L3 carries the mechanics.
+
+`SKILL.md` **32,660 → 31,936 B**; `review-lenses.md` **31,866 → 31,824 B**. Neither is
+FILE-OVERSIZE any more, and the freed headroom is what let three further asks land in the same
+batch.
+
+### Law corrections worth naming
+
+- **G-3 (HIGH) — the router told lanes to read a log that is empty.** `SKILL.md:210` said "read
+  the daemon log for `sub-agent worktree:` — never the receipt". The binary does the opposite:
+  `receipt_line` renders `Worktree: none — <cause> — …` with a distinct cause and one remedy per
+  `NoTree` variant (`worktree.rs:199,251`), while the `NotARepo` arm — the one a lane actually
+  hits — returns at `:278` with **no tracing call at all**. Nine lanes carried a rule that
+  pointed them away from the only diagnostic that exists.
+- **A-1 / D-1 / F-2 — three lenses, one dead line.** `triage.md:62` cited `state/oc-questions`,
+  deleted 2026-12-30, with a stale 8-verb list; the register's own RETIRED row names ten verbs.
+  The line now points at the meta-factory path and at that row instead of restating a verb set
+  that moves.
+- **G-1 (HIGH) — `hq.md` lost its `§EXCEPTION 3` pointer** in `f4da85a99`, which read a
+  duplicated bullet as noise. That pointer is the only home of the no-owner-gate authority, so
+  the carve-out had landed in a file the carved-out role never opens — the same class c34
+  recorded.
+- **TM-2fae-P1 — `toolsmith.md`'s DONE formula was unsatisfiable.** It demanded "zero failed or
+  skipped"; the receipt has no skip key (the skip branch increments nothing and writes no
+  field), and three consecutive receipts read `6 skipped`. A formula that cannot be met on a
+  healthy run teaches lanes to ignore formulas.
+- **TM-2fae-P3 — the closer could not find a worktree receipt.** `oc-issue-close --receipt`
+  defaults against the SKILL tools dir, not the tree that ran the battery.
+- **ED-4b44-P3 — `README.md` presented `$OC_DEV_STATE` as a live root.** It is unset in a normal
+  shell; the literal path is now written and the variable named as the trap it is.
+
+### Against the reviewers (3 REFUTED)
+
+A-2, D-2 and F-3 were false claims, each killed with a positive control: `SKILL.md` has zero
+`question` mentions at HEAD **and** at the subject (`worktree` → 11 at both); the install doc
+already reconciles its own example entry in the same paragraph; and `oc-smoke --help` prints
+the unbounded-probe warning three lines below the line the lens quoted.
+
+### Routed, not dropped (13)
+
+Eight lens and five Duty-4 findings are tools/ code — TOOLSMITH's surface: the `oc_snap_guard`
+deferral has no test leg, `oc-smoke`'s rc-137 branch is unarmed, `oc-cycle.sh` is loaded five
+ways, `oc-land:498` and `oc-commit:799-803` state the same gate-2c differently, and `oc-ship:2458`
+still prints an unset session id in its skip message. Plus **HQ-P1**: the review carrier has no
+close leg — it can open a cycle and dispatch children, and nothing persists or closes, which is
+why this cycle sat open for 24h while all eleven reports existed in the children's records.
+
+### The cap work is not done
+
+`triage.md` (54,830), `hq.md` (48,446) and `editor.md` (67,682) remain OVER and need a **split**,
+not a trim — the doctrine's own open case from #469.
+
 ## v0.4.461 — state-gc arm (b) asks whether the actuator declined over the gate, not whether the repo is over it
 
 Found by the `oc-version-heartbeat` cron on 2027-01-02T02:14:56Z: all four version fields agreed
