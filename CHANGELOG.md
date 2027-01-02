@@ -1,3 +1,49 @@
+## v0.4.461 — state-gc arm (b) asks whether the actuator declined over the gate, not whether the repo is over it
+
+Found by the `oc-version-heartbeat` cron on 2027-01-02T02:14:56Z: all four version fields agreed
+at `0.4.460` — SKILL.md frontmatter, the newest CHANGELOG heading, the `v0.4.460` tag on
+`4a852e15a`, and the ledger row — so nothing contradicted itself. What moved was the **law
+digest**: `00889c63…` on the tree against `292858e2…` on the newest skill-bump stamp, `CAUSE
+UNBUMPED-LAW`. One declared LAW_FILE changed after the stamp: `tools/docs/HEALTH-CHECKS.md`
+(+15, carried in `e933d4704`) — the oc-health card that records the #471 predicate. This entry is
+that bump; it adds no law text of its own.
+
+**The fix it publishes (#471).** `tools/state/oc-health`'s state-gc arm (b) compared the state
+repo's loose bytes against the SAME 64 MiB gate the actuator fires on (`oc-ship:3118`) and against
+no baseline, so it re-fired forever on accumulation that only a ship can clear — measured live, the
+repo grows 22.4 MiB/h (gate crossed in 2.9 h) while the actuator runs only inside a ship (median
+gap 5.2 h, max 85.2 h). It now asks the question it can answer: **did the actuator decline while
+over the gate**, with its baseline taken from the actuator's own receipt, whose `loose A -> B KiB`
+is the only record of what it did.
+
+- loose ≥ gate AND the newest receipt is a skip that itself recorded loose ≥ gate →
+  `state-gc-loose` fires (a genuine under-fire);
+- loose ≥ gate with a fresh `ok` receipt (loose back at ~0) → accumulation since a ship: a clean
+  line naming it, and the 48 h cadence arm keeps the no-ship window, so one condition is never
+  reported by two arms;
+- `FAILED` stays `state-gc-failed`; an absent or unparseable receipt stays a NOTE.
+
+Arm (a) is fixed in the same commit because the two arms contradicted each other in one run: a
+below-threshold skip was reported as `state-gc: ran 2h ago`, i.e. a deliberate no-op stamped as
+housekeeping that happened. A skip now says it is a skip, and one parse of the newest receipt
+feeds both arms.
+
+**What it cannot reach, stated rather than left to discover.** The firing branch needs a receipt
+the shipped actuator cannot currently produce, so the leg pinning it is constructed and its
+reachability condition is spelled out in the card. The battery receipt is `1284 passed, 6 skipped,
+0 failed` at `e933d4704` (run `local-20270101T184243Z-1486745`), re-run in this lane at HEAD
+`e67a849fd` (`local-20270102T022414Z-2488744`) for the sync gate.
+
+### Bundled in this range
+
+- `9ae730208` fix(tools) — state-gc arm (b) judges reclamation, not level (#471).
+- `1ec0c7ad6` test(tools) — pin both directions of the #471 predicate and mutate it.
+- `e933d4704` docs(contract) — record the #471 rule in `tools/docs/HEALTH-CHECKS.md` and move the
+  oc-health selftest count to 232.
+- `e67a849fd` chore(receipt) — battery PASS 1284/0 for `e933d470`.
+- `c6f462328`, `e267d183a` docs(release) — v0.4.460's own C8 addenda, landed after that sync and
+  carried here.
+
 ## v0.4.460 — the routing gap was a measurement error: case WITHDRAWN, lesson kept
 
 v0.4.459 shipped a doctrine with a case in it that was wrong. Owner annotation on
