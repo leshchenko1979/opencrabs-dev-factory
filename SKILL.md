@@ -252,7 +252,7 @@ HARVEST role is RETIRED. Fork branch lifecycle is still Triage's
   NOT there — `grep` → 0 hits, a file missing, a marker absent from a binary, a flag not supported —
   is admissible only where the SAME instrument prints non-zero on a known-present control in the
   SAME run. Arm one scope you know exists, confirm the count is ≥ 1, then assert 0.
-  **Three ways that control gets defeated (c35 D4, all three measured):** (i) **a correctly-instrumented
+  **Four ways that control gets defeated (c35 D4 + c36 ED-a384-P2, all measured):** (i) **a correctly-instrumented
   zero is still UNPROVEN** — ask what the zero would look like if the thing had ever been present;
   (ii) **the control must run through the SAME instrument that produced the zero** — a dead
   instrument passes a check for dead instruments; (iii) **a fixture must reproduce the real failure,
